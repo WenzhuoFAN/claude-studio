@@ -516,6 +516,16 @@ button.tnode:hover { border-color: var(--line2); background: #232837; }
 .chip.danger { color: #fff; background: var(--bad); border-color: var(--bad); font-weight: 600; }
 .chip.danger:hover { border-color: #fff; }
 .tag.danger { color: #fff; background: var(--bad); border-color: var(--bad); }
+.tag-x { background: none; border: 0; color: var(--muted); cursor: pointer; padding: 0 0 0 4px; font: inherit; }
+.tag-x:hover { color: var(--bad); }
+.optpop.perm { min-width: 300px; }
+.perm-pop { display: flex; flex-direction: column; gap: 4px; }
+.perm-opt { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; background: none; border: 1px solid transparent; border-radius: 8px; padding: 6px 8px; color: var(--text); font: inherit; cursor: pointer; }
+.perm-opt:hover { border-color: var(--line2); }
+.perm-opt.on { border-color: var(--claude); background: var(--bg3); }
+.perm-opt.danger b { color: var(--bad); }
+.denycard { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 2px 0 6px 0; padding: 6px 10px; border: 1px solid var(--line2); border-left: 3px solid var(--claude); border-radius: 8px; background: var(--bg2); }
+.denycard.done { border-left-color: var(--line2); }
 .optpop { width: 280px; display: flex; flex-direction: column; gap: 10px; padding: 10px 12px; font-size: 12.5px; color: var(--muted); }
 
 .pop-group { display: flex; flex-direction: column; gap: 6px; }

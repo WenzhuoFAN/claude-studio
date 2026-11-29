@@ -37,7 +37,8 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync, readFileSync } from "node:fs";
 import os from "node:os";
 import { extractAnswer, fillArgs, type AgentDef } from "../../../../packages/bridge/src/registry";
-import type { AgentTestResult, GeminiBackend, Settings, SetupInfo } from "../shared/types";
+import type { AgentTestResult, GeminiBackend, Permission, Settings, SetupInfo } from "../shared/types";
+import { PERMISSIONS } from "../shared/types";
 
 let win: BrowserWindow | null = null;
 let runs: RunManager;
@@ -542,6 +543,14 @@ function registerIpc() {
   });
   ipcMain.handle("createProject", (_e, name: string, folder: string) => projects.create(name, folder));
   ipcMain.handle("renameProject", (_e, id: string, name: string) => projects.rename(id, name));
+  ipcMain.handle("setProjectPermission", (_e, id: string, p: string) => {
+    if (!PERMISSIONS.includes(p as Permission)) throw new Error("未知的权限模式");
+    projects.setPermission(id, p as Permission);
+  });
+  ipcMain.handle("setProjectRules", (_e, id: string, rules: unknown, on: boolean) => {
+    const r = cleanRules(rules);
+    if (r) projects.setAllowRules(id, r, !!on);
+  });
   ipcMain.handle("removeProject", (_e, id: string) => projects.remove(id));
   ipcMain.handle("createFolder", (_e, parent: string, name: string) => {
     if (!parent || !path.isAbsolute(parent) || !existsSync(parent)) throw new Error("请先选择一个已存在的上级文件夹");
@@ -606,6 +615,13 @@ function registerIpc() {
   });
 }
 
+/** Command rules from the renderer: Bash(...) / PowerShell(...) only, no newlines. */
+function cleanRules(r: unknown): string[] | undefined {
+  if (!Array.isArray(r)) return undefined;
+  const out = r.map(String).filter((x) => /^(Bash|PowerShell)\([^\r\n()]{1,200}\)$/.test(x));
+  return out.length ? [...new Set(out)].slice(0, 50) : undefined;
+}
+
 /** Validate run options from the renderer; missing Claude choices (older renderer) fall back to 设置. */
 function cleanOptions(options?: Partial<RunOptions>): RunOptions {
   const s = loadSettings();
@@ -616,7 +632,8 @@ function cleanOptions(options?: Partial<RunOptions>): RunOptions {
     claudeModel: String(options?.claudeModel ?? s.claudeModel ?? "").trim(),
     claudeEffort: String(options?.claudeEffort ?? s.claudeEffort ?? ""),
     paths: cleanGrants(options?.paths),
-    permission: options?.permission === "full" ? "full" : "whitelist",
+    permission: PERMISSIONS.includes(options?.permission as Permission) ? (options!.permission as Permission) : "whitelist",
+    allowOnce: cleanRules(options?.allowOnce),
   };
   if (opts.claudeModel && !/^[\w.\-:\[\]]+$/.test(opts.claudeModel)) throw new Error(`Claude 模型名称无效：${opts.claudeModel}`);
   if (opts.claudeEffort && !/^[a-z]+$/.test(opts.claudeEffort)) throw new Error(`Claude 思考等级无效：${opts.claudeEffort}`);
@@ -842,7 +859,7 @@ app.whenReady().then(async () => {
   agents = new AgentStore();
   const appSrv = await startAppServer(agents);
   agents.on("changed", (list) => win?.webContents.send("agentsChanged", list));
-  runs = new RunManager({ agents: () => agents.all(), settings: loadSettings, agentsFile: AGENTS_FILE, appUrl: appSrv.url, appToken: appSrv.token });
+  runs = new RunManager({ agents: () => agents.all(), settings: loadSettings, agentsFile: AGENTS_FILE, appUrl: appSrv.url, appToken: appSrv.token, projectRules: (pid) => projects.get(pid)?.allowRules ?? [] });
   projects = new ProjectStore();
   migrateLegacyRuns();
   runs.on("event", (id, ev) => win?.webContents.send("runEvent", id, ev));

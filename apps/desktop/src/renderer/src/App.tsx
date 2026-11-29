@@ -1,7 +1,8 @@
-import { Component, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Component, Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { marked } from "marked";
 import DOMPurify from "dompurify";
-import type { Activity, AgentDef, Attachment, AuthInfo, Settings, StageResult, Board, CodexModel, EnvStatus, MaoApi, PathGrant, Project, Quota, RunEvent, RunMeta, RunOptions, PathCheck, SubQuota, UpdateStatus } from "../../shared/types";
+import { PERMISSIONS } from "../../shared/types";
+import type { Permission, Activity, AgentDef, Attachment, AuthInfo, Settings, StageResult, Board, CodexModel, EnvStatus, MaoApi, PathGrant, Project, Quota, RunEvent, RunMeta, RunOptions, PathCheck, SubQuota, UpdateStatus } from "../../shared/types";
 import { SettingsPage } from "./Settings";
 import { ACT_ICON, AGENT_ORDER, EFFORT_TEXT, deriveCards, deriveLead, fmtSec, fmtTokens, setRegistry, WHO, who, type Activity as WorkerAct, type Card } from "./derive";
 
@@ -83,9 +84,67 @@ const TOOL_LABEL: Record<string, string> = {
   read_notes: "读留言",
 };
 
+/** A command refused by the permission rules (not a command that ran and failed). */
+const isDenied = (preview: string) => /denied|not allowed|permission|don't ask mode|requires approval/i.test(preview) && !/exit code/i.test(preview);
+
+/** Rules that allow a command: one per program in it (cd x && docker build … → Bash(cd:*), Bash(docker:*)). */
+function commandRules(tool: string, cmd: string): { rules: string[]; names: string[] } {
+  const names: string[] = [];
+  for (const part of cmd.split(/&&|\|\||;|\||\n/)) {
+    const words = part.trim().split(/\s+/).filter((w) => !/^\w+=/.test(w)); // FOO=bar cmd → cmd
+    const first = (words[0] ?? "").replace(/^["'(]+|["')]+$/g, "");
+    if (first && /^[\w./~@+-]+$/.test(first) && !names.includes(first)) names.push(first);
+  }
+  return { rules: names.map((n) => `${tool}(${n}:*)`), names };
+}
+
+/** Under a refused command: 允许一次 / 本项目总是允许 / 拒绝 (the conversation then continues by itself). */
+function DenyCard({ tool, cmd, meta, project, running }: { tool: string; cmd: string; meta: RunMeta; project: Project | null; running: boolean }) {
+  const { rules, names } = commandRules(tool, cmd);
+  const [state, setState] = useState<"" | "once" | "project" | "no" | "busy">("");
+  const [err, setErr] = useState("");
+  const always = !!project && rules.length > 0 && rules.every((r) => project.allowRules?.includes(r));
+  if (!rules.length || meta.options?.permission === "full") return null;
+  const go = async (scope: "once" | "project") => {
+    setState("busy");
+    setErr("");
+    try {
+      if (scope === "project" && project) await mao.setProjectRules(project.id, rules, true);
+      else await mao.setRunOptions(meta.id, { ...DEFAULT_OPTS, ...meta.options, allowOnce: rules });
+      const what = scope === "project" ? "以后在这个项目里都允许" : "只允许这一次";
+      // a running claude keeps the permissions it started with: restart it (redirect) so the rule applies
+      await mao.steerRun(meta.id, `[权限] 已允许运行这条命令（${what}）：\n${cmd}\n请重新运行它，然后继续之前的工作。`, undefined, "redirect");
+      setState(scope);
+    } catch (e) {
+      setErr(cleanError(e));
+      setState("");
+    }
+  };
+  if (state === "no") return <div className="denycard done small muted">已拒绝。</div>;
+  if (state === "once" || state === "project" || always)
+    return <div className="denycard done small ok-text">✓ 已允许{state === "once" ? "这一次" : "（本项目总是允许 " + names.join("、") + "）"}</div>;
+  return (
+    <div className="denycard">
+      <span className="small">这条命令需要你允许：</span>
+      <button className="btn small primary" disabled={state === "busy"} onClick={() => go("once")} title={running ? "会打断 Claude 当前这一步，带着这个权限重新开始" : undefined}>
+        允许一次
+      </button>
+      {project && (
+        <button className="btn small" disabled={state === "busy"} onClick={() => go("project")} title={rules.join("  ")}>
+          本项目总是允许 {names.join("、")}
+        </button>
+      )}
+      <button className="btn small" disabled={state === "busy"} onClick={() => setState("no")}>
+        拒绝
+      </button>
+      {err && <span className="small bad-text">{err}</span>}
+    </div>
+  );
+}
+
 /** Explain a failed tool call in plain words (the full text stays in the tooltip). */
 function denyReason(preview: string): string {
-  if (/has been denied because Claude Code is running in don't ask mode/i.test(preview)) return "被权限规则拒绝：复合命令或不在白名单内（Claude 会改用单条命令重试）";
+  if (/has been denied because Claude Code is running in don't ask mode/i.test(preview)) return "不在白名单内，没有运行";
   if (/denied/i.test(preview)) return "被拒绝：" + preview.slice(0, 80);
   return "出错：" + preview.slice(0, 100);
 }
@@ -843,11 +902,16 @@ function ChatView(props: { events: RunEvent[]; running: boolean; meta: RunMeta |
             return (
               <div key={i} className="tools">
                 {it.items.map(({ ev, result }) => (
-                  <div key={ev.id} className={"toolline " + (result?.isError ? "err" : "")} title={result?.preview ?? ""}>
-                    <span className={"tname" + (ev.name.startsWith("mcp__") ? " collab" : "")}>{TOOL_LABEL[ev.name.replace(/^mcp__[^_]+__/, "")] ?? ev.name.replace(/^mcp__[^_]+__/, "")}</span>
-                    <span className="tsum">{ev.summary}</span>
-                    {result?.isError && <span className="terr">{denyReason(result.preview)}</span>}
-                  </div>
+                  <Fragment key={ev.id}>
+                    <div className={"toolline " + (result?.isError ? "err" : "")} title={result?.preview ?? ""}>
+                      <span className={"tname" + (ev.name.startsWith("mcp__") ? " collab" : "")}>{TOOL_LABEL[ev.name.replace(/^mcp__[^_]+__/, "")] ?? ev.name.replace(/^mcp__[^_]+__/, "")}</span>
+                      <span className="tsum">{ev.summary}</span>
+                      {result?.isError && <span className="terr">{denyReason(result.preview)}</span>}
+                    </div>
+                    {result?.isError && (ev.name === "Bash" || ev.name === "PowerShell") && isDenied(result.preview) && props.meta && (
+                      <DenyCard tool={ev.name} cmd={ev.cmd ?? ev.summary} meta={props.meta} project={props.project} running={props.running} />
+                    )}
+                  </Fragment>
                 ))}
               </div>
             );
@@ -1365,6 +1429,16 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
                 {m.options.claudeModel !== undefined && <span className="tag">Claude 模型 {CLAUDE_MODEL_TEXT[m.options.claudeModel] ?? (m.options.claudeModel || "默认")}</span>}
                 {m.options.claudeEffort && <span className="tag">Claude 思考 {EFFORT_TEXT[m.options.claudeEffort] ?? m.options.claudeEffort}</span>}
                 {m.options.permission === "full" && <span className="tag danger" title="这个对话以「完全权限」运行：命令不再受白名单限制">⚠ 完全权限</span>}
+                {m.options.permission === "auto" && <span className="tag" title="自动模式：普通命令经安全检查后直接运行">权限 自动</span>}
+                {m.options.permission === "plan" && <span className="tag" title="计划模式：只分析，不改文件">权限 计划</span>}
+                {props.project?.allowRules?.map((r) => (
+                  <span key={r} className="tag" title={`本项目总是允许：${r}（点 × 取消）`}>
+                    ✓ {r.replace(/^(\w+)\((.*):\*\)$/, "$2")}
+                    <button className="tag-x" onClick={() => props.project && mao.setProjectRules(props.project.id, [r], false)} aria-label="取消">
+                      ×
+                    </button>
+                  </span>
+                ))}
                 {m.options.splitSmall && <span className="tag">拆小任务</span>}
                 <span className="tag">Codex 模型 {m.options.codexModel || "默认"}</span>
                 {m.options.codexEffort && <span className="tag">Codex 推理 {EFFORT_TEXT[m.options.codexEffort] ?? m.options.codexEffort}</span>}
@@ -1403,7 +1477,7 @@ const optsFromSettings = (s: Settings): RunOptions => ({ splitSmall: s.splitSmal
 
 function loadOpts(): RunOptions {
   try {
-    const { paths: _p, ...o } = JSON.parse(localStorage.getItem("runOptions") ?? "{}");
+    const { paths: _p, permission: _m, allowOnce: _a, ...o } = JSON.parse(localStorage.getItem("runOptions") ?? "{}");
     return { ...DEFAULT_OPTS, ...o };
   } catch {
     return DEFAULT_OPTS;
@@ -1414,7 +1488,7 @@ function loadOpts(): RunOptions {
  *  On a narrow composer (container query) they collapse into one [⚙ 模型] chip with everything in one popover. */
 function OptionsChips({ opts, setOpts, models, midway }: { opts: RunOptions; setOpts: (o: RunOptions) => void; models: CodexModel[]; midway?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
-  const [open, setOpen] = useState<null | "claude" | "codex" | "all">(null);
+  const [open, setOpen] = useState<null | "claude" | "codex" | "all" | "perm">(null);
   useEffect(() => {
     if (!open) return;
     const h = (e: MouseEvent) => {
@@ -1435,7 +1509,7 @@ function OptionsChips({ opts, setOpts, models, midway }: { opts: RunOptions; set
   const xm = model?.name ?? (opts.codexModel || "默认");
   const xe = opts.codexEffort ? (EFFORT_TEXT[opts.codexEffort] ?? opts.codexEffort) : "";
   const later = midway ? "（改了从下一条消息开始生效）" : "";
-  const toggle = (w: "claude" | "codex" | "all") => setOpen((o) => (o === w ? null : w));
+  const toggle = (w: "claude" | "codex" | "all" | "perm") => setOpen((o) => (o === w ? null : w));
 
   const claude = (
     <div className="pop-group">
@@ -1497,18 +1571,29 @@ function OptionsChips({ opts, setOpts, models, midway }: { opts: RunOptions; set
       把任务拆小
     </label>
   );
-  const full = opts.permission === "full";
+  const perm: Permission = opts.permission ?? "whitelist";
+  const full = perm === "full";
+  const pickPerm = (p: Permission) => {
+    setOpen(null);
+    if (p === perm) return;
+    if (p === "full" && !confirm(FULL_CONFIRM)) return;
+    setOpts({ ...opts, permission: p });
+  };
   const permChip = (
-    <button
-      className={"chip perm" + (full ? " danger" : "")}
-      onClick={() => {
-        if (full) return setOpts({ ...opts, permission: "whitelist" });
-        if (confirm(FULL_CONFIRM)) setOpts({ ...opts, permission: "full" });
-      }}
-      title={(full ? "完全权限：Claude 可以直接运行任何命令（docker、ssh、launchctl…），Codex 不再有沙箱。点一下改回白名单" : "白名单：只能运行少数安全命令（npm、node、git status…）。点一下切换到完全权限") + later}
-    >
-      {full ? "⚠ 完全权限" : <><span className="chip-k">权限</span> 白名单</>}
+    <button className={"chip perm" + (full ? " danger" : "") + (open === "perm" ? " open" : "")} onClick={() => toggle("perm")} title={PERM_INFO[perm].tip + later}>
+      {full ? "⚠ 完全权限" : <><span className="chip-k">权限</span> {PERM_INFO[perm].name}</>}
     </button>
+  );
+  const permPop = (
+    <div className="pop-group perm-pop">
+      <div className="pop-title">权限{midway ? "（这个对话）" : "（这个项目的新对话）"}</div>
+      {PERMISSIONS.map((p) => (
+        <button key={p} className={"perm-opt" + (p === perm ? " on" : "") + (p === "full" ? " danger" : "")} onClick={() => pickPerm(p)}>
+          <b>{p === "full" ? "⚠ " : ""}{PERM_INFO[p].name}</b>
+          <span className="muted small">{PERM_INFO[p].tip}</span>
+        </button>
+      ))}
+    </div>
   );
   return (
     <div className="optchips" ref={ref}>
@@ -1531,7 +1616,8 @@ function OptionsChips({ opts, setOpts, models, midway }: { opts: RunOptions; set
           ⚙ 模型
         </button>
       </div>
-      {open && (
+      {open === "perm" && <div className="optpop perm">{permPop}</div>}
+      {open && open !== "perm" && (
         <div className={"optpop " + open}>
           {open !== "codex" && claude}
           {open === "all" && split}
@@ -1542,6 +1628,12 @@ function OptionsChips({ opts, setOpts, models, midway }: { opts: RunOptions; set
     </div>
   );
 }
+const PERM_INFO: Record<Permission, { name: string; tip: string }> = {
+  whitelist: { name: "白名单", tip: "只自动运行少数安全命令（npm、node、git status…）；别的命令会在对话里问你「允许一次 / 本项目总是允许」" },
+  auto: { name: "自动", tip: "Claude Code 的自动模式：普通命令经安全检查后直接运行，明显有风险的仍会被拒绝并问你" },
+  plan: { name: "计划", tip: "只读取和分析、给出计划，不改任何文件（Codex 只读）；确认后再切到别的模式执行" },
+  full: { name: "完全权限", tip: "和 Claude 桌面版的最高权限一样：任何命令都直接运行（docker、ssh、launchctl…），Codex 不再有沙箱" },
+};
 const FULL_CONFIRM =
   "切换到「完全权限」？\n\n" +
   "Claude 将可以不经询问运行任何命令（和 Claude 桌面版的最高权限一样），用的是你这台电脑上的账号：可以删除或改动任何文件、使用 SSH 密钥、运行 docker / launchctl、推送代码等。Codex 的委派也不再有沙箱，Gemini（Antigravity）也能运行命令。\n\n" +
@@ -1694,7 +1786,8 @@ function AppInner() {
   const setOpts = (o: RunOptions) => {
     setOptsState(o);
     try {
-      const { paths: _p, ...keep } = o;
+      // permission is per project (Project.permission), never carried over globally
+      const { paths: _p, permission: _m, allowOnce: _a, ...keep } = o;
       localStorage.setItem("runOptions", JSON.stringify(keep));
     } catch {
       /* ignore */
@@ -1813,9 +1906,13 @@ function AppInner() {
   };
   const canAttach = !!project;
   // Options shown under the input: the draft choice for a new conversation, the conversation's own otherwise.
-  const shownOpts: RunOptions = isNew || !meta ? opts : { ...DEFAULT_OPTS, ...meta.options };
+  // A new conversation starts with the project's permission; choosing one there makes it the project's default.
+  const shownOpts: RunOptions = isNew || !meta ? { ...opts, permission: project?.permission ?? "whitelist" } : { ...DEFAULT_OPTS, ...meta.options };
   const changeOpts = (o: RunOptions) => {
-    if (isNew || !meta) return setOpts(o);
+    if (isNew || !meta) {
+      if (project && o.permission && o.permission !== (project.permission ?? "whitelist")) mao.setProjectPermission(project.id, o.permission).catch((e) => setError(cleanError(e)));
+      return setOpts(o);
+    }
     mao.setRunOptions(meta.id, o).catch((e) => setError(cleanError(e)));
   };
   const grants = shownOpts.paths ?? [];
@@ -1851,7 +1948,7 @@ function AppInner() {
         await mao.sendMessage(meta!.id, text, att);
       } else if (isNew) {
         if (!project) throw new Error("请先在左侧选择或新建一个项目");
-        const m = await mao.startRun(text, project.id, opts, att);
+        const m = await mao.startRun(text, project.id, { ...opts, permission: project.permission ?? "whitelist" }, att);
         setOptsState((o) => ({ ...o, paths: [] }));
         await selectRun(m.id);
       }

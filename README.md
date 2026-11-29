@@ -335,12 +335,14 @@ claude-studio/
 - 模型名：`deepseek-v4.1-flash`
 - API Key：留空
 
-### 权限：白名单 / 完全权限
+### 权限：白名单 / 自动 / 计划 / 完全权限
 
-输入框下面的「权限」开关（每个对话单独设置，中途切换从下一条消息开始生效）：
+输入框下面的「权限」按钮（新对话用项目的默认权限，在新对话里选的会成为这个项目的默认；已经开始的对话单独设置，中途切换从下一条消息开始生效）：
 
-- **白名单**（默认）：Claude 只能运行少数安全命令（npm、npx、node、git status / diff 等），每次一条；Codex 在沙箱里，Gemini（Antigravity）不能运行命令。
-- **⚠ 完全权限**：和 Claude 桌面版的最高权限一样（Claude Code 的 `bypassPermissions`）：任何命令都直接执行（docker、launchctl、ssh、curl、&& 和管道……），Codex 的编辑任务不再有沙箱（`danger-full-access`），Gemini（Antigravity）也能运行命令。用的是你自己的账号，可以删改任何文件、使用 SSH 密钥，所以切换时会先确认一次；开着时开关和分工面板都显示红色「⚠ 完全权限」。DeepSeek 仍然在受 Claude 监管的命令模式下。附加为「只读」的路径依然禁止 Claude 修改。
+- **白名单**（默认）：只自动运行少数安全命令（npm、npx、node、git status / diff 等）。别的命令被拒绝时，对话里那条命令下面会出现「允许一次 / 本项目总是允许 / 拒绝」：选允许后对话自动继续（正在运行时会打断当前这一步、带着新权限重新开始）。「本项目总是允许」的规则（例如 `Bash(docker:*)`）保存在项目里，分工面板里能看到，点 × 取消。
+- **自动**：Claude Code 的 auto 模式，普通命令经安全检查后直接运行，明显有风险的仍会被拒绝并询问。
+- **计划**：只读取和分析、给出计划，不改任何文件；Codex 只能只读。
+- **⚠ 完全权限**：和 Claude 桌面版的最高权限一样（Claude Code 的 `bypassPermissions`）：任何命令都直接执行，Codex 的编辑任务不再有沙箱（`danger-full-access`），Gemini（Antigravity）也能运行命令。用的是你自己的账号，可以删改任何文件、使用 SSH 密钥，所以选择时会先确认；开着时按钮和分工面板都显示红色「⚠ 完全权限」。DeepSeek 在所有模式下都保持受 Claude 监管的命令模式。附加为「只读」的路径在任何模式下都禁止 Claude 修改。
 
 ### Gemini 的两种连接方式
 
