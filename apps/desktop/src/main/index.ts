@@ -36,7 +36,7 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync, readFileSync } from "node:fs";
 import os from "node:os";
 import { extractAnswer, fillArgs, type AgentDef } from "../../../../packages/bridge/src/registry";
-import type { AgentTestResult, GeminiBackend, Settings } from "../shared/types";
+import type { AgentTestResult, GeminiBackend, Settings, SetupInfo } from "../shared/types";
 
 let win: BrowserWindow | null = null;
 let runs: RunManager;
@@ -60,6 +60,24 @@ function geminiBackend(): GeminiBackend {
   const k = keyInfo("gemini");
   return locateAgy() || !(k.stored || k.env) ? "agy" : "apikey";
 }
+/**
+ * Gemini joins the team by itself once its 连接方式 works (subscription: agy signed in; API key: Gemini CLI +
+ * key), so it shows up top-left without hunting for 「＋ 加入团队」. Not again after the user removed it.
+ */
+function autoJoinGemini(s: SetupInfo) {
+  const g = s.tools.find((t) => t.id === "gemini");
+  if (!g || g.inTeam || geminiMember() || loadSettings().geminiRemoved) return;
+  const ready = g.backend === "agy" ? !!g.agy?.path && g.agy.loggedIn === true : !!g.path && !!(g.key?.stored || g.key?.env);
+  if (!ready) return;
+  const p = agentPresets().find((x) => x.key === "gemini");
+  if (!p?.def) return;
+  try {
+    agents.upsert(p.def);
+    pushSetup();
+  } catch {
+    /* keep the card's 「＋ 加入团队」 */
+  }
+}
 /** Tell the window the 安装与登录 cards changed. */
 let setupTimer: NodeJS.Timeout | null = null;
 const pushSetup = () => {
@@ -67,7 +85,7 @@ const pushSetup = () => {
   if (setupTimer) return;
   setupTimer = setTimeout(() => {
     setupTimer = null;
-    if (win && !win.isDestroyed()) setupInfo(setupCtx(), false).then((s) => win?.webContents.send("setup", s)).catch(() => {});
+    if (win && !win.isDestroyed()) setupInfo(setupCtx(), false).then((s) => (autoJoinGemini(s), win?.webContents.send("setup", s))).catch(() => {});
   }, 300);
 };
 /** A program was installed / a key changed: look again everywhere. */
@@ -412,7 +430,12 @@ function registerIpc() {
   ipcMain.handle("checkUpdate", () => updater.check());
   ipcMain.handle("installUpdate", () => (updater.status.state === "available" ? updater.install() : requestQuit(true)));
   ipcMain.handle("saveAgent", (_e, def: AgentDef, apiKey?: string | null) => agents.upsert(def, apiKey));
-  ipcMain.handle("removeAgent", (_e, id: string) => agents.remove(id));
+  ipcMain.handle("removeAgent", (_e, id: string) => {
+    const a = agents.get(id);
+    agents.remove(id);
+    // the user took Gemini out of the team: do not add it back automatically
+    if (a && geminiMember() === undefined && (isAntigravity(a) || (a.type === "cli" && /gemini/i.test(`${a.id} ${a.name} ${a.cli?.args ?? ""}`)))) saveSettings({ geminiRemoved: true });
+  });
   ipcMain.handle("setAgentDefaults", (_e, id: string, model?: string | null, effort?: string | null) => agents.setDefaults(id, model == null ? null : String(model), effort == null ? null : String(effort)));
   ipcMain.handle("agentModels", (_e, id: string) => agentModels(id));
   ipcMain.handle("setAgentAvatar", (_e, id: string, png: string) => agents.setAvatar(id, png));
@@ -429,7 +452,11 @@ function registerIpc() {
     const r = await dialog.showOpenDialog(win!, process.platform === "win32" ? { title: "选择可执行文件", properties: ["openFile"], filters: [{ name: "程序", extensions: ["exe", "cmd", "bat", "com"] }, { name: "全部", extensions: ["*"] }] } : { title: "选择可执行文件", properties: ["openFile", "treatPackageAsDirectory", "showHiddenFiles"] });
     return r.canceled ? null : (r.filePaths[0] ?? null);
   });
-  ipcMain.handle("setupInfo", (_e, v?: boolean) => setupInfo(setupCtx(), !!v));
+  ipcMain.handle("setupInfo", async (_e, v?: boolean) => {
+    const s = await setupInfo(setupCtx(), !!v);
+    autoJoinGemini(s);
+    return s;
+  });
   ipcMain.handle("installTool", async (_e, id: string) => {
     if (!["claude", "codex", "gemini", "agy", "node"].includes(id)) throw new Error("这个程序不能自动安装");
     const ok = await installer.install(id as any);
@@ -464,6 +491,7 @@ function registerIpc() {
   });
   ipcMain.handle("agyLogin", () => openAgyLogin(pushSetup));
   ipcMain.handle("addGemini", async () => {
+    saveSettings({ geminiRemoved: false });
     const p = agentPresets().find((x) => x.key === "gemini");
     if (!p?.def) throw new Error("没有找到 Gemini CLI，请先安装");
     const existing = agents.all().find((a) => a.id === p.def!.id || a.name === p.def!.name);
@@ -818,6 +846,8 @@ app.whenReady().then(async () => {
   });
   runs.on("claudeAuthSuspect", () => auth.claudeMaybeLoggedOut());
   auth.checkAll();
+  // startup: add Gemini to the team if its 连接方式 is already set up (signed in / key present)
+  setupInfo(setupCtx(), false).then(autoJoinGemini).catch(() => {});
   quota = new QuotaTracker();
   quota.on("changed", (q) => win?.webContents.send("quota", q));
   runs.on("claudeQuota", (info) => quota.fromClaudeEvent(info));

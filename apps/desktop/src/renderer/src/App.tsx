@@ -10,6 +10,7 @@ const WHO_SHORT: Record<string, string> = { claude: "主管 · 规划 / 审查 /
 import claudeAvatar from "./assets/avatars/claude.png";
 import codexAvatar from "./assets/avatars/codex.png";
 import deepseekAvatar from "./assets/avatars/deepseek.png";
+import geminiAvatar from "./assets/avatars/gemini.png";
 
 declare global {
   interface Window {
@@ -21,7 +22,7 @@ const mao = window.mao;
 export const APP_NAME = "Claude 的工作室";
 
 type Who = string;
-export const BUILTIN_AVATARS: Record<string, string> = { claude: claudeAvatar, codex: codexAvatar, deepseek: deepseekAvatar };
+export const BUILTIN_AVATARS: Record<string, string> = { claude: claudeAvatar, codex: codexAvatar, deepseek: deepseekAvatar, gemini: geminiAvatar };
 /** CSS variable carrying the agent's colour (borders, rings, accents). */
 const acc = (id: string) => ({ ["--ac" as any]: who(id).color }) as React.CSSProperties;
 
