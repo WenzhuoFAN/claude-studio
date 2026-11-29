@@ -5,8 +5,6 @@ name: windows
 
 on:
   workflow_dispatch:
-  push:
-    branches: [gemini-antigravity] # TEMP: test run before the workflow is on main
   workflow_call:
 
 permissions:
