@@ -1,0 +1,132 @@
+// macOS self-update without Apple code signing (Squirrel.Mac only installs signed apps).
+// 1. download the release's universal .zip (the file listed in latest-mac.yml) and check its sha512
+// 2. unpack it with ditto into <userData>/update, check bundle id + version
+// 3. on restart / quit a detached helper script waits for this process to exit, moves the old .app aside,
+//    moves the new one in (rolls back on failure), clears the quarantine flag and relaunches with `open`.
+// When the app cannot replace itself (run from the dmg, App Translocation, a folder it cannot write)
+// the caller falls back to the manual download page.
+import { app } from "electron";
+import { execFile, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { accessSync, constants, createWriteStream, existsSync, mkdirSync, openSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+
+export const RELEASES = "https://github.com/WenzhuoFAN/claude-studio/releases";
+const UPDATE_DIR = () => path.join(app.getPath("userData"), "update");
+export const UPDATE_LOG = () => path.join(UPDATE_DIR(), "update.log");
+
+/** The running .app bundle (…/Claude 的工作室.app). */
+export function currentBundle(): string {
+  return path.resolve(app.getPath("exe"), "..", "..", "..");
+}
+
+/** Can this copy replace itself? null = yes, otherwise why not (shown to the user). */
+export function cannotSelfUpdate(bundle = currentBundle()): string | null {
+  if (!bundle.endsWith(".app")) return "找不到应用包";
+  if (bundle.startsWith("/Volumes/")) return "应用正在从安装盘（dmg）里运行：请先把它拖进「应用程序」";
+  if (bundle.includes("/AppTranslocation/")) return "macOS 把应用放在了临时位置运行（App Translocation）：请把它拖进「应用程序」后再打开";
+  try {
+    accessSync(path.dirname(bundle), constants.W_OK);
+    accessSync(bundle, constants.W_OK);
+  } catch {
+    return `没有权限替换 ${bundle}（需要管理员账户）`;
+  }
+  return null;
+}
+
+const run = (cmd: string, args: string[]) =>
+  new Promise<string>((resolve, reject) =>
+    execFile(cmd, args, { timeout: 300000, maxBuffer: 4 * 1024 * 1024 }, (err, out, errOut) => (err ? reject(new Error(`${path.basename(cmd)}: ${String(errOut || err.message).trim().slice(0, 300)}`)) : resolve(String(out).trim()))),
+  );
+const plist = (appPath: string, key: string) => run("/usr/libexec/PlistBuddy", ["-c", `Print :${key}`, path.join(appPath, "Contents", "Info.plist")]);
+
+export interface MacFile {
+  url: string;
+  sha512: string;
+  size?: number;
+}
+
+/** The zip from latest-mac.yml (electron-updater's UpdateInfo.files). */
+export function pickZip(files: MacFile[] | undefined): MacFile | undefined {
+  return (files ?? []).find((f) => /\.zip$/i.test(f.url) && /universal/i.test(f.url)) ?? (files ?? []).find((f) => /\.zip$/i.test(f.url));
+}
+
+/**
+ * Download + verify + unpack. Returns the path of the unpacked new .app.
+ * `zipFile` (tests): use a local zip instead of downloading (no checksum then).
+ */
+export async function prepareMacUpdate(version: string, file: MacFile | undefined, onPercent: (p: number) => void, signal?: AbortSignal, zipFile?: string): Promise<string> {
+  const dir = UPDATE_DIR();
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  let zip = zipFile;
+  if (!zip) {
+    if (!file) throw new Error("发布里没有 mac 的 zip 文件");
+    const url = /^https:\/\//.test(file.url) ? file.url : `${RELEASES}/download/v${version}/${encodeURIComponent(file.url)}`;
+    zip = path.join(dir, "update.zip");
+    const res = await fetch(url, { signal });
+    if (!res.ok || !res.body) throw new Error(`下载失败：HTTP ${res.status}`);
+    const total = Number(res.headers.get("content-length") ?? file.size ?? 0);
+    const hash = createHash("sha512");
+    let got = 0;
+    let last = -1;
+    const body = Readable.fromWeb(res.body as any);
+    body.on("data", (c: Buffer) => {
+      hash.update(c);
+      got += c.length;
+      const p = total ? Math.floor((got / total) * 100) : -1;
+      if (p !== last && p >= 0) onPercent((last = p));
+    });
+    await pipeline(body, createWriteStream(zip), signal ? { signal } : {});
+    if (hash.digest("base64") !== file.sha512) throw new Error("校验失败（sha512 和 latest-mac.yml 不一致），已丢弃下载的文件");
+  }
+  const out = path.join(dir, "new");
+  mkdirSync(out, { recursive: true });
+  await run("/usr/bin/ditto", ["-x", "-k", zip, out]);
+  const name = readdirSync(out).find((n) => n.endsWith(".app"));
+  if (!name) throw new Error("更新包里没有 .app");
+  const newApp = path.join(out, name);
+  const id = await plist(newApp, "CFBundleIdentifier");
+  const mine = await plist(currentBundle(), "CFBundleIdentifier").catch(() => id);
+  if (id !== mine) throw new Error(`更新包的应用标识不对（${id}）`);
+  const v = await plist(newApp, "CFBundleShortVersionString");
+  if (!zipFile && v !== version) throw new Error(`更新包的版本是 ${v}，应该是 ${version}`);
+  if (!zipFile) rmSync(zip, { force: true });
+  return newApp;
+}
+
+const HELPER = `#!/bin/bash
+# Claude 的工作室: replace the app after it quits. Args: pid old-app new-app relaunch(1/0)
+PID="$1"; OLD="$2"; NEW="$3"; RELAUNCH="$4"
+echo "$(date '+%F %T') waiting for pid $PID"
+for i in $(seq 1 240); do kill -0 "$PID" 2>/dev/null || break; sleep 0.5; done
+if kill -0 "$PID" 2>/dev/null; then echo "the app did not quit: update skipped"; exit 1; fi
+if [ ! -d "$NEW/Contents/MacOS" ]; then echo "new app missing: $NEW"; exit 1; fi
+/usr/bin/xattr -dr com.apple.quarantine "$NEW" 2>/dev/null
+BAK="$(dirname "$OLD")/.$(basename "$OLD" .app).old-$$.app"
+if ! mv "$OLD" "$BAK"; then echo "cannot move the old app aside"; [ "$RELAUNCH" = 1 ] && /usr/bin/open "$OLD"; exit 1; fi
+if ! mv "$NEW" "$OLD"; then
+  echo "cannot move the new app in: rolling back"
+  rm -rf "$OLD" 2>/dev/null; mv "$BAK" "$OLD"
+  [ "$RELAUNCH" = 1 ] && /usr/bin/open "$OLD"; exit 1
+fi
+rm -rf "$BAK"
+/usr/bin/xattr -dr com.apple.quarantine "$OLD" 2>/dev/null
+echo "$(date '+%F %T') updated: $OLD"
+[ "$RELAUNCH" = 1 ] && /usr/bin/open "$OLD"
+exit 0
+`;
+
+/** Start the helper (detached); the caller quits the app right after. */
+export function spawnMacInstaller(newApp: string, relaunch: boolean, bundle = currentBundle()): void {
+  const dir = UPDATE_DIR();
+  mkdirSync(dir, { recursive: true });
+  const script = path.join(dir, "install.sh");
+  writeFileSync(script, HELPER, { mode: 0o755 });
+  if (!existsSync(newApp)) throw new Error("下载的新版本不见了，请重新检查更新");
+  const log = openSync(UPDATE_LOG(), "a");
+  const p = spawn("/bin/bash", [script, String(process.pid), bundle, newApp, relaunch ? "1" : "0"], { detached: true, stdio: ["ignore", log, log] });
+  p.unref();
+}

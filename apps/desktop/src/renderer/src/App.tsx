@@ -665,7 +665,9 @@ function UpdateBanner() {
   if (s.state === "available")
     return (
       <div className="banner update">
-        <span>新版本 v{s.version} 已发布（当前 v{s.current}）。Mac 版需要手动下载安装：下载 dmg，把应用拖进「应用程序」替换旧版。</span>
+        <span>
+          新版本 v{s.version} 已发布（当前 v{s.current}）。{s.reason ? s.reason + "。" : ""}请手动安装：下载 dmg，把应用拖进「应用程序」替换旧版。
+        </span>
         <button className="btn small primary" onClick={() => mao.installUpdate()}>
           去下载
         </button>

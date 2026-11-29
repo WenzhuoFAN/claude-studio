@@ -376,9 +376,11 @@ export interface MaoApi {
 
 /** Auto-update state (installed build only). */
 export interface UpdateStatus {
-  /** available: macOS only — unsigned builds cannot update themselves, the user downloads the new version (url). */
+  /** available: macOS only — this copy cannot replace itself (reason), the user downloads the new version (url). */
   state: "idle" | "checking" | "latest" | "available" | "downloading" | "ready" | "error";
   url?: string;
+  /** macOS: why the update has to be installed by hand */
+  reason?: string;
   current: string;
   version?: string;
   percent?: number;
