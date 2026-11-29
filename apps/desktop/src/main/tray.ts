@@ -23,6 +23,9 @@ let base: NativeImage;
 let busy: NativeImage;
 const iconFile = (ext: "ico" | "png") => path.join(app.getAppPath(), "build", `icon.${ext}`);
 const running = () => ctx.runs().filter((r) => r.status === "running");
+const MAC = process.platform === "darwin";
+/** where the app goes when the window is closed */
+const PLACE = MAC ? "菜单栏" : "托盘";
 
 export const isQuitting = () => quitting;
 /** Before a real quit (tray 退出, Ctrl+Q, installing an update, Windows shutting down). */
@@ -64,9 +67,10 @@ function withDot(img: NativeImage): NativeImage {
 export function setupTray(c: TrayCtx) {
   ctx = c;
   const png = nativeImage.createFromPath(iconFile("png"));
-  base = process.platform === "win32" ? nativeImage.createFromPath(iconFile("ico")) : png.resize({ width: 32, height: 32 });
+  base = process.platform === "win32" ? nativeImage.createFromPath(iconFile("ico")) : png.resize({ width: MAC ? 18 : 32, height: MAC ? 18 : 32, quality: "best" });
   if (base.isEmpty()) base = png;
   busy = withDot(png);
+  if (MAC) busy = busy.resize({ width: 18, height: 18, quality: "best" });
   tray = new Tray(base);
   tray.on("click", () => {
     const w = ctx.win();
@@ -74,7 +78,17 @@ export function setupTray(c: TrayCtx) {
     else showWindow();
   });
   refreshTray();
-  app.on("before-quit", markQuitting);
+  // A quit from elsewhere (macOS: ⌘Q / Dock → 退出): ask first while tasks run, like the tray's 退出.
+  app.on("before-quit", (e) => {
+    if (!quitting && running().length) {
+      e.preventDefault();
+      requestQuit(false);
+      return;
+    }
+    markQuitting();
+  });
+  // macOS: clicking the Dock icon brings the hidden window back.
+  app.on("activate", showWindow);
 }
 
 export function refreshTray() {
@@ -95,6 +109,7 @@ export function refreshTray() {
         },
       },
       ...(up.state === "ready" ? [{ type: "separator" as const }, { label: `重启并更新到 v${up.version}`, click: () => requestQuit(true) }] : []),
+      ...(up.state === "available" ? [{ type: "separator" as const }, { label: `下载新版本 v${up.version}…`, click: () => ctx.installUpdate() }] : []),
       { type: "separator" },
       { label: "退出", click: () => requestQuit(false) },
     ])),
@@ -131,7 +146,10 @@ export function onWindowClose(e: Electron.Event): boolean {
   const s = loadSettings();
   if (!s.trayHintShown) {
     saveSettings({ trayHintShown: true });
-    notify("已最小化到托盘", "任务会继续运行。单击托盘图标打开窗口，右键托盘图标可以退出。");
+    notify(
+      `已最小化到${PLACE}`,
+      MAC ? "任务会继续运行。点菜单栏图标或 Dock 图标打开窗口，按 ⌘Q 退出。" : "任务会继续运行。单击托盘图标打开窗口，右键托盘图标可以退出。",
+    );
   }
   return true;
 }

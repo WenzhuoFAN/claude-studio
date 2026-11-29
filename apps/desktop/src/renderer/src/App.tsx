@@ -112,6 +112,10 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { err: Error | nu
   }
 }
 
+/** macOS shows ⌘ where Windows shows Ctrl (the key handlers accept both). */
+export const IS_MAC = /Mac/i.test(navigator.platform || navigator.userAgent);
+const MOD = IS_MAC ? "⌘" : "Ctrl";
+
 // ------------------------------------------------------------------ modals
 function Modal(props: { title: string; children: ReactNode; onClose: () => void }) {
   useEffect(() => {
@@ -623,7 +627,19 @@ function UpdateBanner() {
     mao.getUpdate().then(setS);
     return mao.onUpdate(setS);
   }, []);
-  if (!s || s.state !== "ready" || later === s.version) return null;
+  if (!s || (s.state !== "ready" && s.state !== "available") || later === s.version) return null;
+  if (s.state === "available")
+    return (
+      <div className="banner update">
+        <span>新版本 v{s.version} 已发布（当前 v{s.current}）。Mac 版需要手动下载安装：下载 dmg，把应用拖进「应用程序」替换旧版。</span>
+        <button className="btn small primary" onClick={() => mao.installUpdate()}>
+          去下载
+        </button>
+        <button className="btn small" onClick={() => setLater(s.version ?? "")}>
+          稍后
+        </button>
+      </div>
+    );
   return (
     <div className="banner update">
       <span>新版本 v{s.version} 已下载，重启即可更新（当前 v{s.current}）。</span>
@@ -1513,7 +1529,7 @@ function AddMenu(props: { disabled: boolean; onFiles: () => void; onPaths: (kind
       </button>
       {open && (
         <div className="menu-pop">
-          <button onClick={() => pick(props.onFiles)} title="复制一份到应用的附件文件夹（也可以直接 Ctrl+V 粘贴或拖进输入框）">
+          <button onClick={() => pick(props.onFiles)} title={`复制一份到应用的附件文件夹（也可以直接 ${MOD}+V 粘贴或拖进输入框）`}>
             <span className="mi">📎</span>
             <span>
               添加文件<small>复制一份交给 Claude，图片 ≤20 MB，文件 ≤50 MB</small>
@@ -1825,7 +1841,7 @@ function AppInner() {
     : isNew
       ? "描述你的任务，例如：用 TypeScript 写一个命令行待办事项工具，支持 add/list/done，并配上单元测试"
       : running
-        ? "补充或纠正方向，Claude 做完当前这一步就会看到（Ctrl+Enter 引导）"
+        ? `补充或纠正方向，Claude 做完当前这一步就会看到（${MOD}+Enter 引导）`
         : "继续对 Claude 说（会接着这个对话的上下文）";
 
   return (
@@ -1926,7 +1942,7 @@ function AppInner() {
               onTyped={(p) => mao.checkPath(p.replace(/^["']|["']$/g, "")).then((c) => addGrants([c]))}
             />
             {project && <OptionsChips opts={shownOpts} setOpts={changeOpts} models={models} midway={!isNew} />}
-            <span className="hint" title="Ctrl+Enter 发送；可以 Ctrl+V 粘贴或拖入图片和文件">{running ? "Ctrl+Enter 引导" : "Ctrl+Enter 发送"}</span>
+            <span className="hint" title={`${MOD}+Enter 发送；可以 ${MOD}+V 粘贴或拖入图片和文件`}>{running ? `${MOD}+Enter 引导` : `${MOD}+Enter 发送`}</span>
             {running ? (
               <>
                 <button className="btn primary" onClick={() => send("steer")} disabled={(!draft.trim() && !att.length) || busy} title="不打断：Claude 做完当前这一步就会看到这条消息，并据此调整（正在运行的委派会先交还给 Claude 决定）">

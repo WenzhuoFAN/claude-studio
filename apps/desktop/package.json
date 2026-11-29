@@ -12,7 +12,8 @@
     "start": "electron-vite preview",
     "typecheck": "tsc -p .",
     "dist": "npm --prefix ../../packages/bridge run build && electron-vite build && electron-builder --win nsis --publish never",
-    "release": "powershell -NoProfile -ExecutionPolicy Bypass -File ../../scripts/release.ps1"
+    "release": "powershell -NoProfile -ExecutionPolicy Bypass -File ../../scripts/release.ps1",
+    "dist:mac": "npm --prefix ../../packages/bridge run build && electron-vite build && electron-builder --mac --universal --publish never"
   },
   "devDependencies": {
     "@types/node": "^26.6.10",
@@ -95,6 +96,46 @@
       "shortcutName": "Claude 的工作室",
       "deleteAppDataOnUninstall": false,
       "artifactName": "ClaudeStudio-Setup-${version}.${ext}"
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "universal"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "universal"
+          ]
+        }
+      ],
+      "icon": "build/icon-mac.png",
+      "category": "public.app-category.developer-tools",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "artifactName": "ClaudeStudio-${version}-mac-${arch}.${ext}",
+      "extendInfo": {
+        "NSAppleEventsUsageDescription": "用于在终端或访达中打开项目文件夹。"
+      }
+    },
+    "dmg": {
+      "artifactName": "ClaudeStudio-${version}-mac-${arch}.${ext}",
+      "contents": [
+        {
+          "x": 140,
+          "y": 190
+        },
+        {
+          "x": 400,
+          "y": 190,
+          "type": "link",
+          "path": "/Applications"
+        }
+      ]
     }
   },
   "dependencies": {

@@ -4,10 +4,12 @@ import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { readBoard } from "../../../../packages/bridge/src/board";
 import path from "node:path";
-import { deepseekKey, freshUserEnv, locateCodex, locateDsh } from "../../../../packages/bridge/src/locate";
+import { deepseekKey, freshUserEnv, locateCodex, locateDsh, killTree, loginShellEnv, which } from "../../../../packages/bridge/src/locate";
 import type { Attachment, CodexModel, EnvStatus, RunOptions } from "../shared/types";
 import { cleanStaging, preview, stageBlob, stageFiles } from "./attachments";
 
+// macOS: an app started from Finder has a minimal PATH and no shell variables (API keys): load the login shell's.
+loginShellEnv();
 // Same id as the installer's shortcuts (build.appId): needed for Windows notifications and taskbar grouping.
 if (process.platform === "win32") app.setAppUserModelId("io.github.claude-studio");
 import { APP_NAME, BRIDGE, DATA, DEFAULT_WORKDIR, PACKAGED, ROOT, RUNS, USER_DIR, boardPath, locateClaude, migrateRepoData } from "./paths";
@@ -26,7 +28,7 @@ app.on("second-instance", () => showWindow());
 
 let updater: Updater;
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync, readFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, readFileSync } from "node:fs";
 import os from "node:os";
 import { extractAnswer, splitArgs, type AgentDef } from "../../../../packages/bridge/src/registry";
 import type { AgentTestResult, Settings } from "../shared/types";
@@ -97,7 +99,7 @@ async function testAgent(def: AgentDef, apiKey?: string | null): Promise<AgentTe
         ? spawn(process.env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c", `""${c.exe}" ${args.map(q).join(" ")}"`], { cwd: dir, env, windowsHide: true, windowsVerbatimArguments: true })
         : spawn(c.exe, args, { cwd: dir, env, windowsHide: true });
       const timer = setTimeout(() => {
-        execFile("taskkill.exe", ["/PID", String(p.pid), "/T", "/F"], () => {});
+        killTree(p.pid);
         done(false, "超时（240s）");
       }, 240000); // cloud CLIs retry on "server busy" before answering
       let finished = false;
@@ -124,6 +126,18 @@ async function testAgent(def: AgentDef, apiKey?: string | null): Promise<AgentTe
 
 /** Find Gemini CLI's node entry script (npm global install): returns node.exe + bundle/gemini.js, or null. */
 function locateGemini(): { node: string; script: string } | null {
+  if (process.platform !== "win32") {
+    // npm global bin/gemini is a symlink to …/@google/gemini-cli/bundle/gemini.js
+    for (const g of which("gemini")) {
+      try {
+        const script = realpathSync(g);
+        if (/\.js$/.test(script)) return { node: which("node")[0] ?? "node", script };
+      } catch {
+        /* broken link */
+      }
+    }
+    return null;
+  }
   const dirs: string[] = [];
   try {
     for (const p of execFileSync("where.exe", ["gemini.cmd"], { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }).split(/\r?\n/)) if (p.trim()) dirs.push(path.dirname(p.trim()));
@@ -249,7 +263,7 @@ function buildBridge(): Promise<{ ok: boolean; output: string }> {
   const dir = path.join(ROOT, "packages", "bridge");
   const run = (args: string) =>
     new Promise<{ ok: boolean; output: string }>((resolve) => {
-      execFile(process.env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c", `npm ${args}`], { cwd: dir, windowsHide: true, timeout: 300000 }, (err, so, se) =>
+      execFile(process.platform === "win32" ? (process.env.ComSpec ?? "cmd.exe") : "/bin/sh", process.platform === "win32" ? ["/d", "/s", "/c", `npm ${args}`] : ["-c", `npm ${args}`], { cwd: dir, windowsHide: true, timeout: 300000 }, (err, so, se) =>
         resolve({ ok: !err, output: `${so}\n${se}`.trim().slice(-3000) }),
       );
     });
@@ -289,7 +303,8 @@ function createWindow() {
   win.on("close", (e) => onWindowClose(e));
   win.on("session-end", markQuitting); // Windows is logging off / shutting down
   win.webContents.on("before-input-event", (e, i) => {
-    if (i.type === "keyDown" && i.control && !i.alt && !i.shift && i.key.toLowerCase() === "q") {
+    // (macOS: ⌘Q comes from the app menu and goes through before-quit)
+    if (process.platform === "win32" && i.type === "keyDown" && i.control && !i.alt && !i.shift && i.key.toLowerCase() === "q") {
       e.preventDefault();
       requestQuit(false);
     }
@@ -325,7 +340,7 @@ function registerIpc() {
   ipcMain.handle("agentPresets", () => agentPresets());
   ipcMain.handle("getUpdate", () => updater.status);
   ipcMain.handle("checkUpdate", () => updater.check());
-  ipcMain.handle("installUpdate", () => requestQuit(true));
+  ipcMain.handle("installUpdate", () => (updater.status.state === "available" ? updater.install() : requestQuit(true)));
   ipcMain.handle("saveAgent", (_e, def: AgentDef, apiKey?: string | null) => agents.upsert(def, apiKey));
   ipcMain.handle("removeAgent", (_e, id: string) => agents.remove(id));
   ipcMain.handle("setAgentDefaults", (_e, id: string, model?: string | null, effort?: string | null) => agents.setDefaults(id, model == null ? null : String(model), effort == null ? null : String(effort)));
@@ -458,6 +473,7 @@ function icacls(args: string[], timeoutMs = 300_000): Promise<{ code: number | n
 
 async function hasFullControl(folder: string): Promise<boolean> {
   if (!existsSync(folder)) return false;
+  if (process.platform !== "win32") return true; // the Windows sandbox ACL step does not exist elsewhere
   const { code, out } = await icacls([folder], 20_000);
   if (code !== 0) return false;
   const user = (process.env.USERNAME ?? "").toLowerCase();
@@ -468,6 +484,7 @@ async function hasFullControl(folder: string): Promise<boolean> {
 }
 
 async function grantFullControl(folder: string): Promise<{ ok: boolean; output: string }> {
+  if (process.platform !== "win32") return { ok: true, output: "这个系统不需要额外授权" };
   const { code, out } = await icacls([folder, "/grant", `${currentUser()}:(OI)(CI)(F)`]);
   const ok = code === 0 && (await hasFullControl(folder));
   return { ok, output: ok ? `已授予：${currentUser()} 对 ${folder} 的完全控制权限` : `授予失败（${code}）：${out.trim().slice(0, 400)}` };
@@ -683,6 +700,19 @@ app.whenReady().then(async () => {
   watchForNotifications();
   updater.start();
   win!.webContents.once("did-finish-load", () => setTimeout(autorun, 800));
+  // MAO_SMOKE=1 (CI): the window loaded and the preload API is there → print a line and quit (exit 1 on timeout).
+  if (process.env.MAO_SMOKE) {
+    const t = setTimeout(() => {
+      console.log("[smoke] FAIL: the window did not load");
+      app.exit(1);
+    }, 90_000);
+    win!.webContents.once("did-finish-load", async () => {
+      const api = await win!.webContents.executeJavaScript("typeof window.mao").catch((e) => String(e));
+      console.log(`[smoke] ${api === "object" ? "OK" : "FAIL"} v${app.getVersion()} ${process.platform}/${process.arch} api=${api} claude=${locateClaude() ?? "-"} bridge=${existsSync(BRIDGE)}`);
+      clearTimeout(t);
+      setTimeout(() => app.exit(api === "object" && existsSync(BRIDGE) ? 0 : 1), 500);
+    });
+  }
 });
 
 /** Tray icon / menu follow the runs and updates; Windows notifications when the user is away. */
@@ -719,10 +749,12 @@ function watchForNotifications() {
   updater.on("changed", (s: { state: string; version?: string }) => {
     refreshTray();
     if (s.state === "ready") notifyAway("新版本已下载", `v${s.version} 已准备好：右键托盘图标选「重启并更新」，或下次退出时自动安装。`);
+    if (s.state === "available") notifyAway("有新版本", `v${s.version} 已发布：点菜单栏图标 →「下载新版本」，下载后拖进「应用程序」替换旧版。`);
   });
 }
 
-app.on("before-quit", () => {
+// will-quit: after before-quit was not cancelled (the tray may ask first while tasks run).
+app.on("will-quit", () => {
   runs?.stopAll();
   auth?.stopAll();
 });

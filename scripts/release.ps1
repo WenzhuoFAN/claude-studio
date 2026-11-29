@@ -7,13 +7,17 @@
   .\scripts\release.ps1 1.1.0
   .\scripts\release.ps1 patch            # 1.1.0 -> 1.1.1
   .\scripts\release.ps1 minor -Notes "新功能：……"
+  .\scripts\release.ps1 1.2.0 -Draft       # 先建草稿，确认后在 GitHub 上点「Publish」
 
   需要：git 工作区干净、在 main 分支、gh 已登录（gh auth login）。
   GitHub 登录由 gh 自己处理，本脚本不读取、不保存任何 token。
+  Windows 文件在本机打包；Mac 的 dmg / zip 由 GitHub Actions（.github/workflows/mac.yml，macOS 机器）
+  打包后上传到同一个 Release，脚本最后会启动这个工作流（大约 10–20 分钟）。
 #>
 param(
   [Parameter(Mandatory = $true)][string]$Version,
-  [string]$Notes = ""
+  [string]$Notes = "",
+  [switch]$Draft
 )
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
@@ -58,7 +62,12 @@ try {
   $notesFile = New-TemporaryFile
   try {
     [IO.File]::WriteAllText($notesFile, $Notes, (New-Object Text.UTF8Encoding $false))
-    Invoke-Checked 'gh release create' { gh release create "v$v" @files --repo $Repo --target main --title "Claude 的工作室 v$v" --notes-file $notesFile }
+    $draftArg = @(); if ($Draft) { $draftArg = @('--draft') }
+    Invoke-Checked 'gh release create' { gh release create "v$v" @files @draftArg --repo $Repo --target main --title "Claude 的工作室 v$v" --notes-file $notesFile }
   } finally { Remove-Item $notesFile -ErrorAction SilentlyContinue }
-  Write-Host "已发布：https://github.com/$Repo/releases/tag/v$v" -ForegroundColor Green
+  Write-Host ($(if ($Draft) { '草稿已建好：' } else { '已发布：' }) + "https://github.com/$Repo/releases/tag/v$v") -ForegroundColor Green
+
+  # 5) Mac 版：在 GitHub Actions 的 macOS 机器上打包，上传到同一个 Release
+  Invoke-Checked 'gh workflow run mac.yml' { gh workflow run mac.yml --repo $Repo --ref main -f "tag=v$v" }
+  Write-Host "Mac 版正在 GitHub Actions 上打包（约 10–20 分钟）：https://github.com/$Repo/actions/workflows/mac.yml" -ForegroundColor Cyan
 } finally { Pop-Location }

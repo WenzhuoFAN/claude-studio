@@ -1,4 +1,6 @@
 import { app } from "electron";
+import os from "node:os";
+import { unixBinDirs, which } from "../../../../packages/bridge/src/locate";
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync } from "node:fs";
 import path from "node:path";
@@ -66,6 +68,13 @@ export function locateClaude(): string | null {
   if (claudeCache !== undefined) return claudeCache;
   const override = process.env.CLAUDE_PATH;
   if (override && existsSync(override)) return (claudeCache = override);
+  if (process.platform !== "win32") {
+    // macOS: the native installer puts claude in ~/.local/bin or ~/.claude/local; npm / Homebrew put it on PATH.
+    const p =
+      which("claude")[0] ??
+      [path.join(os.homedir(), ".claude", "local", "claude"), ...unixBinDirs().map((d) => path.join(d, "claude"))].find((x) => existsSync(x));
+    return (claudeCache = p ?? null);
+  }
   const where = (name: string): string[] => {
     try {
       return execFileSync("where.exe", [name], { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "ignore"] })

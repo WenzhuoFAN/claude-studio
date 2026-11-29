@@ -1,5 +1,6 @@
 // Runs `claude -p --output-format stream-json` in a workdir, parses its stream into
 // normalized RunEvents, persists everything under logs/runs/<id>/ and notifies listeners.
+import { killTree } from "../../../../packages/bridge/src/locate";
 import { spawn, execFile, type ChildProcess } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -116,9 +117,6 @@ const DSH_RULES = `
 
 const fmtSize = (n: number) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 
-function killTree(pid?: number) {
-  if (pid) execFile("taskkill.exe", ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, () => {});
-}
 
 function newId(): string {
   const d = new Date();
