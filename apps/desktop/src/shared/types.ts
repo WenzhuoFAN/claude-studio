@@ -51,6 +51,9 @@ export interface AppInfo {
   runsDir: string;
   resDir: string;
   electron: string;
+  /** for display-only redaction of user-name paths (shared/redact.ts) */
+  home: string;
+  user: string;
 }
 
 export interface AgentTestResult {
