@@ -11,7 +11,7 @@ import { locateCodex } from "./locate.js";
 const authDir = () => process.env.MAO_AUTH_DIR ?? "";
 
 export interface AuthState {
-  state: "ok" | "needed" | "logging_in" | "timeout" | "cancelled";
+  state: "ok" | "needed" | "logging_in" | "timeout" | "cancelled" | "missing";
   reason?: string;
   at: number;
   /** who asked (conversation id), for the UI */
@@ -82,6 +82,13 @@ export async function ensureAgentLogin(agentId: string, name: string, check: () 
  * waitSec. Returns null when logged in, otherwise a message explaining why the task did not run.
  */
 export async function ensureCodexLogin(waitSec: number, onWaiting?: () => void): Promise<string | null> {
+  // Not installed: no login to wait for.
+  try {
+    locateCodex();
+  } catch {
+    if (!process.env.MAO_SIM_CODEX_LOGGED_OUT)
+      return "Codex 未安装（找不到 codex 程序），这个子任务没有执行。请改派给其他成员或自己完成，并告诉用户：可以在「设置 → 智能体 → 程序路径」里指定 Codex 的位置。";
+  }
   if (await codexLoggedIn()) {
     const cur = readAuth("codex");
     if (cur && cur.state !== "ok") writeAuth("codex", { state: "ok", at: Date.now() });

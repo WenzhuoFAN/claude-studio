@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { AgentDef, AgentTestResult, AppInfo, CodexModel, MaoApi, Project, Quota, Settings, UpdateStatus } from "../../shared/types";
 import { EFFORT_TEXT, who } from "./derive";
 import { Avatar, DeepseekBalance, IS_MAC, QuotaLine } from "./App";
+import { AgentPathsSection } from "./AgentPaths";
 import geminiAvatar from "./assets/avatars/gemini.png";
 import dafeiyuAvatar from "./assets/avatars/dafeiyu.png";
 
@@ -671,6 +672,7 @@ export function SettingsPage({ agents, quota, onClose }: { agents: AgentDef[]; q
             })}
           </div>
           {err && <div className="modal-err">⚠ {err}</div>}
+          {s && <AgentPathsSection s={s} saveSettings={saveNow} />}
         </section>
 
         {s && <AgentModelsSection s={s} saveSettings={saveNow} agents={agents} codexModels={models} />}

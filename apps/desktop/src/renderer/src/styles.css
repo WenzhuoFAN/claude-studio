@@ -536,3 +536,11 @@ button.tnode:hover { border-color: var(--line2); background: #232837; }
 .grant.w .gmode { color: var(--warn); border-color: var(--warn); }
 .grant .gx { flex: none; background: none; border: 0; color: var(--muted); width: 20px; height: 20px; border-radius: 50%; cursor: pointer; font-size: 14px; line-height: 1; }
 .grant .gx:hover { color: var(--bad); background: var(--bg3); }
+/* Settings → 智能体 → 程序路径 */
+.agent-paths { margin-top: 18px; display: flex; flex-direction: column; gap: 10px; }
+.agent-paths h4 { margin: 0; font-size: 14px; color: var(--text); }
+.agent-paths p { margin: 0; }
+.agent-paths .ap-row > span { color: var(--text); }
+.agent-paths .row { flex-wrap: wrap; align-items: center; }
+.agent-paths .row input { flex-basis: 260px; }
+.banner .banner-actions { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-top: 4px; }

@@ -280,7 +280,7 @@ function presence(w: Who, env: EnvStatus | null, act: Activity, q: Quota, auth?:
 
 function AuthBanner({ auth }: { auth: AuthInfo | null }) {
   if (!auth) return null;
-  const rows = Object.keys(auth).filter((a) => a !== "deepseek" && auth[a] && auth[a].state !== "ok");
+  const rows = Object.keys(auth).filter((a) => a !== "deepseek" && auth[a] && auth[a].state !== "ok" && auth[a].state !== "missing");
   if (!rows.length) return null;
   return (
     <>
@@ -325,16 +325,16 @@ function presenceBase(w: Who, env: EnvStatus | null, act: Activity): { state: "o
   let why = "";
   if (w === "claude") {
     ok = !!env.claude;
-    why = ok ? (env.bridgeBuilt ? "Bridge 已就绪" : "⚠ Bridge 未编译，无法委派") : (IS_MAC ? "未找到 claude" : "未找到 claude.exe");
+    why = ok ? (env.bridgeBuilt ? "Bridge 已就绪" : "⚠ Bridge 未编译，无法委派") : "未安装或没有找到";
   } else if (w !== "deepseek" && w !== "codex") {
     why = env.agents?.[w] ?? "";
     ok = !why;
   } else if (w === "codex") {
     ok = !!env.codex;
-    why = ok ? "" : "未找到 codex.exe";
+    why = ok ? "" : "未安装或没有找到";
   } else {
     ok = !!env.dsh && env.deepseekKey;
-    why = !env.dsh ? "未找到 dsh" : env.deepseekKey ? "" : "缺少 DEEPSEEK_API_KEY";
+    why = !env.dsh ? "未安装或没有找到" : env.deepseekKey ? "" : "缺少 DEEPSEEK_API_KEY";
   }
   const n = act[w] ?? 0;
   if (!ok) return { state: "off", tip: `${who(w).name}：不可用（${why}）` };
@@ -474,12 +474,23 @@ function Sidebar(props: {
 }
 
 // ------------------------------------------------------------------ env banner
-function EnvBanner({ env, onRefresh }: { env: EnvStatus | null; onRefresh: () => void }) {
+function EnvBanner({ env, onRefresh, onOpenPaths }: { env: EnvStatus | null; onRefresh: () => void; onOpenPaths: () => void }) {
   const [building, setBuilding] = useState(false);
   const [out, setOut] = useState<string | null>(null);
+  const [copied, setCopied] = useState<"" | "busy" | "ok" | "fail">("");
   if (!env) return null;
+  const restart = IS_MAC ? "装好后按 ⌘Q 退出本应用再打开（或点下面的「重新检测」）" : "装好后点下面的「重新检测」";
+  const orPath = "，或在「设置 → 智能体 → 程序路径」里指定它的位置";
   const problems: ReactNode[] = [];
-  if (!env.claude) problems.push(<li key="c">{IS_MAC ? "找不到 Claude Code（claude）。在终端安装并登录后，按 ⌘Q 退出本应用再打开；或在 ~/.zshrc 里设置 CLAUDE_PATH。" : "找不到 Claude Code（claude.exe）。请先安装并登录，或设置环境变量 CLAUDE_PATH。"}</li>);
+  if (!env.claude)
+    problems.push(
+      <li key="c">
+        <b>Claude Code 未安装</b>（找不到 {IS_MAC ? "claude" : "claude.exe"}）。
+        {IS_MAC ? "在「终端」运行 curl -fsSL https://claude.ai/install.sh | bash，再运行 claude 登录；" : "请先安装并登录 Claude Code；"}
+        {restart}
+        {orPath}。
+      </li>,
+    );
   if (!env.bridgeBuilt)
     problems.push(
       <li key="b">
@@ -499,18 +510,50 @@ function EnvBanner({ env, onRefresh }: { env: EnvStatus | null; onRefresh: () =>
         </button>
       </li>,
     );
-  if (!env.codex) problems.push(<li key="x">{IS_MAC ? "找不到 Codex（委派给 Codex 会失败）。在终端运行 npm i -g @openai/codex 并 codex login，然后 ⌘Q 退出本应用再打开；或在 ~/.zshrc 里设置 CODEX_PATH。" : "找不到 Codex（委派给 Codex 会失败）。安装 Codex 桌面版，或设置 CODEX_PATH。"}</li>);
-  if (!env.dsh) problems.push(<li key="d">找不到 DeepSeek Harness（委派给 DeepSeek 会失败，不用 DeepSeek 可以忽略）。安装它，或设置 DSH_PATH{IS_MAC ? "（写在 ~/.zshrc 里）" : ""}。</li>);
-  else if (!env.deepseekKey) problems.push(<li key="k">没有找到用户环境变量 DEEPSEEK_API_KEY（委派给 DeepSeek 会失败）。</li>);
+  if (!env.codex)
+    problems.push(
+      <li key="x">
+        <b>Codex 未安装</b>（委派给 Codex 会失败）。
+        {IS_MAC ? "装好 Node.js 后在「终端」运行 npm install -g @openai/codex，再运行 codex login；" : "安装 Codex 桌面版并登录；"}
+        {restart}
+        {orPath}。
+      </li>,
+    );
+  if (!env.dsh)
+    problems.push(
+      <li key="d">
+        <b>DeepSeek Harness 未安装</b>（委派给 DeepSeek 会失败，不用 DeepSeek 可以忽略）。安装后{IS_MAC ? "按 ⌘Q 重开" : "点「重新检测」"}
+        {orPath}。
+      </li>,
+    );
+  else if (!env.deepseekKey)
+    problems.push(<li key="k">{IS_MAC ? "没有找到环境变量 DEEPSEEK_API_KEY（委派给 DeepSeek 会失败）。在 ~/.zshrc 里加一行 export DEEPSEEK_API_KEY=你的key，然后 ⌘Q 重开。" : "没有找到用户环境变量 DEEPSEEK_API_KEY（委派给 DeepSeek 会失败）。"}</li>);
   if (!problems.length) return null;
+  const copy = async () => {
+    setCopied("busy");
+    try {
+      await mao.copyDiagnostics();
+      setCopied("ok");
+    } catch {
+      setCopied("fail");
+    }
+  };
   return (
     <div className="banner">
       <b>环境检查</b>
       <ul>{problems}</ul>
       {out && <pre>{out}</pre>}
-      <button className="linkbtn" onClick={onRefresh}>
-        重新检测
-      </button>
+      <div className="banner-actions">
+        <button className="linkbtn" onClick={onRefresh}>
+          重新检测
+        </button>
+        <button className="linkbtn" onClick={onOpenPaths}>
+          设置程序路径…
+        </button>
+        <button className="linkbtn" disabled={copied === "busy"} onClick={copy} title="复制查找过程（PATH、查找过的位置、版本号）到剪贴板，不含任何 Key">
+          {copied === "busy" ? "正在收集…" : copied === "ok" ? "✓ 已复制诊断信息" : copied === "fail" ? "复制失败" : "复制诊断信息"}
+        </button>
+      </div>
     </div>
   );
 }
@@ -1683,6 +1726,7 @@ function AppInner() {
       () => window.removeEventListener("drop", stopDrop),
       mao.onAgentsChanged((l) => loadAgents(l)),
       mao.onAuth(setAuth),
+      mao.onEnvChanged(refreshEnv),
       mao.onActivity(setActivity),
       mao.onQuota(setQuota),
       mao.onRunsChanged(setRuns),
@@ -1881,10 +1925,17 @@ function AppInner() {
             </>
           )}
         </header>
-        <EnvBanner env={env} onRefresh={refreshEnv} />
+        <EnvBanner
+          env={env}
+          onRefresh={() => mao.status(true).then(setEnv)}
+          onOpenPaths={() => {
+            setShowSettings(true);
+            setTimeout(() => document.getElementById("agent-paths")?.scrollIntoView({ behavior: "smooth", block: "center" }), 250);
+          }}
+        />
         <AuthBanner auth={auth} />
         <UpdateBanner />
-        <ChatView events={events} running={running} meta={meta} project={project} welcome={{ projects, onPick: newConversation, onNewProject: openNewProject }} authWait={(id) => !!auth?.[id] && auth[id].state !== "ok"} />
+        <ChatView events={events} running={running} meta={meta} project={project} welcome={{ projects, onPick: newConversation, onNewProject: openNewProject }} authWait={(id) => !!auth?.[id] && auth[id].state !== "ok" && auth[id].state !== "missing"} />
         <div
           className={"composer" + (dragOver ? " drag" : "")}
           onDragOver={(e) => {

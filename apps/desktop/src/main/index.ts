@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from "electron";
 import { checkPath, cleanGrants } from "./grants";
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
@@ -21,6 +21,7 @@ import { AGENTS_FILE, AgentStore } from "./agents";
 import { callOpenAi, startAppServer } from "./appserver";
 import { loadSettings, saveSettings } from "./settings";
 import { Updater } from "./updater";
+import { applyAgentPaths, refreshAgentPaths, detectAgentPath, diagnostics, testAgentPath } from "./agentpaths";
 import { markQuitting, trayTest, notifyAway, onWindowClose, refreshTray, requestQuit, setupTray, showWindow } from "./tray";
 // One instance per data folder: opening the shortcut again shows the window that is already running (maybe in the tray).
 if (!app.requestSingleInstanceLock()) app.exit(0);
@@ -319,7 +320,14 @@ function createWindow() {
 }
 
 function registerIpc() {
-  ipcMain.handle("status", () => envStatus());
+  // fresh = 「重新检测」: look for the programs again (one may have been installed since)
+  ipcMain.handle("status", (_e, fresh?: boolean) => {
+    if (fresh) {
+      refreshAgentPaths();
+      auth.recheckInstalled();
+    }
+    return envStatus();
+  });
   ipcMain.handle("defaultWorkdir", () => DEFAULT_WORKDIR);
   ipcMain.handle("pickDir", async (_e, current?: string) => {
     const r = await dialog.showOpenDialog(win!, {
@@ -355,11 +363,28 @@ function registerIpc() {
     return `data:image/${ext};base64,` + readFileSync(f).toString("base64");
   });
   ipcMain.handle("pickExecutable", async () => {
-    const r = await dialog.showOpenDialog(win!, { title: "选择可执行文件", properties: ["openFile"], filters: [{ name: "程序", extensions: ["exe", "cmd", "bat", "com"] }, { name: "全部", extensions: ["*"] }] });
+    // macOS: CLIs have no extension, and may sit inside an .app bundle (Codex.app/Contents/Resources/codex).
+    const r = await dialog.showOpenDialog(win!, process.platform === "win32" ? { title: "选择可执行文件", properties: ["openFile"], filters: [{ name: "程序", extensions: ["exe", "cmd", "bat", "com"] }, { name: "全部", extensions: ["*"] }] } : { title: "选择可执行文件", properties: ["openFile", "treatPackageAsDirectory", "showHiddenFiles"] });
     return r.canceled ? null : (r.filePaths[0] ?? null);
   });
   ipcMain.handle("getSettings", () => loadSettings());
-  ipcMain.handle("saveSettings", (_e, s: Partial<Settings>) => saveSettings(s));
+  ipcMain.handle("saveSettings", (_e, s: Partial<Settings>) => {
+    const before = JSON.stringify(loadSettings().agentPaths ?? {});
+    const next = saveSettings(s);
+    if (JSON.stringify(next.agentPaths ?? {}) !== before) {
+      applyAgentPaths(next);
+      auth.recheckInstalled();
+      win?.webContents.send("envChanged");
+    }
+    return next;
+  });
+  ipcMain.handle("detectAgentPath", (_e, id) => (id === "claude" || id === "codex" || id === "dsh" ? detectAgentPath(id) : null));
+  ipcMain.handle("testAgentPath", (_e, id, p) => testAgentPath(id, String(p ?? "")));
+  ipcMain.handle("copyDiagnostics", async () => {
+    const text = await diagnostics(loadSettings());
+    clipboard.writeText(text);
+    return text;
+  });
   ipcMain.handle("appInfo", () => ({ version: app.getVersion(), packaged: PACKAGED, userDir: USER_DIR, dataDir: DATA, runsDir: RUNS, resDir: PACKAGED ? process.resourcesPath : ROOT, electron: process.versions.electron }));
   ipcMain.handle("refreshBalance", () => quota.refreshDeepseek());
   ipcMain.handle("getBoard", (_e, pid: string) => readBoard(boardPath(pid)));
@@ -390,7 +415,7 @@ function registerIpc() {
     if (!existsSync(project.folder)) throw new Error(`项目文件夹不存在：${project.folder}`);
     const workdir = project.folder;
     const st = envStatus();
-    if (!st.claude) throw new Error("找不到 Claude Code（claude.exe），无法开始。");
+    if (!st.claude) throw new Error(process.platform === "win32" ? "找不到 Claude Code（claude.exe），无法开始。可以在「设置 → 智能体 → 程序路径」里指定它的位置。" : "找不到 Claude Code（claude），无法开始。可以在「设置 → 智能体 → 程序路径」里指定它的位置。");
     if (!st.bridgeBuilt) throw new Error("bridge 还没编译，请先点上方提示里的「编译 bridge」。");
     return runs.start(task.trim(), workdir, project.id, cleanOptions(options), Array.isArray(attachments) ? attachments : []);
   });
@@ -663,6 +688,7 @@ function migrateLegacyRuns() {
 
 app.whenReady().then(async () => {
   migrateRepoData();
+  applyAgentPaths(loadSettings()); // 「程序路径」 overrides, before anything looks for the CLIs
   cleanStaging();
   agents = new AgentStore();
   const appSrv = await startAppServer(agents);
