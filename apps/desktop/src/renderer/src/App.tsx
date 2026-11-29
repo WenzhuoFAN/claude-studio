@@ -280,7 +280,7 @@ function presence(w: Who, env: EnvStatus | null, act: Activity, q: Quota, auth?:
 
 function AuthBanner({ auth }: { auth: AuthInfo | null }) {
   if (!auth) return null;
-  const rows = Object.keys(auth).filter((a) => a !== "deepseek" && auth[a] && auth[a].state !== "ok" && auth[a].state !== "missing");
+  const rows = Object.keys(auth).filter((a) => a !== "deepseek" && auth[a] && auth[a].state !== "ok" && auth[a].state !== "missing" && auth[a].state !== "signed_out");
   if (!rows.length) return null;
   return (
     <>
@@ -479,16 +479,12 @@ function EnvBanner({ env, onRefresh, onOpenPaths }: { env: EnvStatus | null; onR
   const [out, setOut] = useState<string | null>(null);
   const [copied, setCopied] = useState<"" | "busy" | "ok" | "fail">("");
   if (!env) return null;
-  const restart = IS_MAC ? "装好后按 ⌘Q 退出本应用再打开（或点下面的「重新检测」）" : "装好后点下面的「重新检测」";
-  const orPath = "，或在「设置 → 智能体 → 程序路径」里指定它的位置";
+  const fix = "点下面的「一键安装 / 登录…」：应用会自动安装到自己的文件夹，不用打开终端";
   const problems: ReactNode[] = [];
   if (!env.claude)
     problems.push(
       <li key="c">
-        <b>Claude Code 未安装</b>（找不到 {IS_MAC ? "claude" : "claude.exe"}）。
-        {IS_MAC ? "在「终端」运行 curl -fsSL https://claude.ai/install.sh | bash，再运行 claude 登录；" : "请先安装并登录 Claude Code；"}
-        {restart}
-        {orPath}。
+        <b>Claude Code 未安装</b>（找不到 {IS_MAC ? "claude" : "claude.exe"}）。{fix}。
       </li>,
     );
   if (!env.bridgeBuilt)
@@ -513,21 +509,16 @@ function EnvBanner({ env, onRefresh, onOpenPaths }: { env: EnvStatus | null; onR
   if (!env.codex)
     problems.push(
       <li key="x">
-        <b>Codex 未安装</b>（委派给 Codex 会失败）。
-        {IS_MAC ? "装好 Node.js 后在「终端」运行 npm install -g @openai/codex，再运行 codex login；" : "安装 Codex 桌面版并登录；"}
-        {restart}
-        {orPath}。
+        <b>Codex 未安装</b>（委派给 Codex 会失败）。{fix}。
       </li>,
     );
   if (!env.dsh)
     problems.push(
       <li key="d">
-        <b>DeepSeek Harness 未安装</b>（委派给 DeepSeek 会失败，不用 DeepSeek 可以忽略）。安装后{IS_MAC ? "按 ⌘Q 重开" : "点「重新检测」"}
-        {orPath}。
+        <b>DeepSeek Harness 未安装</b>（委派给 DeepSeek 会失败，不用 DeepSeek 可以忽略）。从官网下载安装后点「重新检测」，或在设置里指定程序路径。
       </li>,
     );
-  else if (!env.deepseekKey)
-    problems.push(<li key="k">{IS_MAC ? "没有找到环境变量 DEEPSEEK_API_KEY（委派给 DeepSeek 会失败）。在 ~/.zshrc 里加一行 export DEEPSEEK_API_KEY=你的key，然后 ⌘Q 重开。" : "没有找到用户环境变量 DEEPSEEK_API_KEY（委派给 DeepSeek 会失败）。"}</li>);
+  else if (!env.deepseekKey) problems.push(<li key="k">还没有 DeepSeek API Key（委派给 DeepSeek 会失败）。在「设置 → 智能体 → 安装与登录」的 DeepSeek 卡片里填入即可。</li>);
   if (!problems.length) return null;
   const copy = async () => {
     setCopied("busy");
@@ -548,7 +539,7 @@ function EnvBanner({ env, onRefresh, onOpenPaths }: { env: EnvStatus | null; onR
           重新检测
         </button>
         <button className="linkbtn" onClick={onOpenPaths}>
-          设置程序路径…
+          一键安装 / 登录…
         </button>
         <button className="linkbtn" disabled={copied === "busy"} onClick={copy} title="复制查找过程（PATH、查找过的位置、版本号）到剪贴板，不含任何 Key">
           {copied === "busy" ? "正在收集…" : copied === "ok" ? "✓ 已复制诊断信息" : copied === "fail" ? "复制失败" : "复制诊断信息"}
@@ -1930,12 +1921,12 @@ function AppInner() {
           onRefresh={() => mao.status(true).then(setEnv)}
           onOpenPaths={() => {
             setShowSettings(true);
-            setTimeout(() => document.getElementById("agent-paths")?.scrollIntoView({ behavior: "smooth", block: "center" }), 250);
+            setTimeout(() => document.getElementById("agent-setup")?.scrollIntoView({ behavior: "smooth", block: "start" }), 250);
           }}
         />
         <AuthBanner auth={auth} />
         <UpdateBanner />
-        <ChatView events={events} running={running} meta={meta} project={project} welcome={{ projects, onPick: newConversation, onNewProject: openNewProject }} authWait={(id) => !!auth?.[id] && auth[id].state !== "ok" && auth[id].state !== "missing"} />
+        <ChatView events={events} running={running} meta={meta} project={project} welcome={{ projects, onPick: newConversation, onNewProject: openNewProject }} authWait={(id) => !!auth?.[id] && auth[id].state !== "ok" && auth[id].state !== "missing" && auth[id].state !== "signed_out"} />
         <div
           className={"composer" + (dragOver ? " drag" : "")}
           onDragOver={(e) => {

@@ -204,8 +204,8 @@ export interface Quota {
 }
 
 export interface AuthStatus {
-  /** missing = the program is not installed (no login is started) */
-  state: "ok" | "needed" | "logging_in" | "timeout" | "cancelled" | "simulated" | "missing";
+  /** missing = the program is not installed (no login is started); signed_out = the user clicked 退出登录 */
+  state: "ok" | "needed" | "logging_in" | "timeout" | "cancelled" | "simulated" | "missing" | "signed_out";
   reason?: string;
   at: number;
   /** the CLI printed a login URL that can be reopened */
@@ -232,7 +232,61 @@ export interface EnvStatus {
   root: string;
 }
 
+/** Settings → 智能体 → 安装与登录 */
+export type ToolId = "claude" | "codex" | "dsh" | "gemini" | "node";
+
+export interface InstallJob {
+  tool: ToolId;
+  running: boolean;
+  /** what is happening now, for the card */
+  step: string;
+  /** download progress 0-100, when known */
+  percent?: number;
+  /** last lines of installer output (never contains keys) */
+  log: string[];
+  ok?: boolean;
+  error?: string;
+  at: number;
+}
+
+export interface SetupTool {
+  id: Exclude<ToolId, "node">;
+  /** program in use, null = not installed / not found */
+  path: string | null;
+  /** it is the copy the app installed into its tools folder */
+  managed: boolean;
+  /** login state (claude / codex) */
+  auth?: AuthStatus;
+  /** API key (deepseek via dsh, gemini): stored in the app / found in the environment */
+  key?: { stored: boolean; env: boolean };
+  /** gemini: already in the team (agents list) */
+  inTeam?: boolean;
+  /** --version, when known */
+  version?: string;
+}
+
+export interface SetupInfo {
+  tools: SetupTool[];
+  jobs: Partial<Record<ToolId, InstallJob>>;
+  toolsDir: string;
+  /** managed Node.js version (e.g. v24.11.0), null = not installed */
+  node: string | null;
+}
+
 export interface MaoApi {
+  /** 安装与登录 cards */
+  setupInfo(versions?: boolean): Promise<SetupInfo>;
+  onSetup(cb: (s: SetupInfo) => void): () => void;
+  installTool(id: ToolId): Promise<boolean>;
+  cancelInstall(id: ToolId): Promise<void>;
+  /** "login" | "relogin" | "logout" for claude / codex */
+  loginAction(id: "claude" | "codex", action: "login" | "relogin" | "logout"): Promise<void>;
+  /** store (or with "" remove) an API key; the value never comes back */
+  setApiKey(id: "deepseek" | "gemini", key: string): Promise<void>;
+  /** add the Gemini CLI agent to the team */
+  addGemini(): Promise<AgentDef>;
+  openExternal(url: string): Promise<void>;
+
   /** fresh: look for the programs again instead of using what was found before */
   status(fresh?: boolean): Promise<EnvStatus>;
   defaultWorkdir(): Promise<string>;

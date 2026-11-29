@@ -544,3 +544,33 @@ button.tnode:hover { border-color: var(--line2); background: #232837; }
 .agent-paths .row { flex-wrap: wrap; align-items: center; }
 .agent-paths .row input { flex-basis: 260px; }
 .banner .banner-actions { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-top: 4px; }
+/* Settings → 智能体 → 安装与登录 */
+.agent-setup { margin: 6px 0 16px; display: flex; flex-direction: column; gap: 10px; }
+.agent-setup h4 { margin: 0; font-size: 14px; }
+.agent-setup > p { margin: 0; }
+.setup-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; }
+.setup-card { border: 1px solid var(--line); background: var(--bg2); border-radius: var(--radius); padding: 12px; display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+.setup-card.ok { border-color: #234a2e; }
+.setup-card.warn { border-color: #5a4720; }
+.setup-card.busy { border-color: #2d3d70; }
+.sc-head { display: flex; align-items: center; gap: 10px; }
+.sc-av { width: 34px; height: 34px; border-radius: 50%; object-fit: cover; }
+.sc-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sc-pill { font-size: 11.5px; padding: 1px 9px; border-radius: 99px; border: 1px solid var(--line2); color: var(--muted); }
+.sc-pill.ok { color: #7ee293; border-color: #2f6b3c; }
+.sc-pill.warn { color: var(--warn); border-color: #6b5527; }
+.sc-pill.busy { color: #8fa4ff; border-color: #3a4c8a; }
+.sc-pill.off { color: #ffb4b4; border-color: #6d2b2f; }
+.sc-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.setup-card .row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.setup-card .btn.small { margin-left: 0; }
+.sc-key input { flex: 1; min-width: 140px; }
+.sc-bar { height: 6px; border-radius: 3px; background: var(--bg3); overflow: hidden; position: relative; }
+.sc-bar i { display: block; height: 100%; background: var(--deepseek); transition: width .3s; }
+.sc-bar i.indet { width: 35%; position: absolute; animation: sc-indet 1.3s ease-in-out infinite; }
+@keyframes sc-indet { 0% { left: -35%; } 100% { left: 100%; } }
+.sc-log { max-height: 180px; overflow: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; margin: 0; font-size: 11.5px; white-space: pre-wrap; word-break: break-all; }
+.sc-foot { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.sc-foot .btn.small { margin-left: 0; }
+.adv-paths { margin-top: 14px; }
+.adv-paths > summary { cursor: pointer; color: var(--muted); font-size: 13px; }

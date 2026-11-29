@@ -1,0 +1,276 @@
+// Settings → 智能体 → 安装与登录: one card per command-line agent with its state
+// (未安装 / 安装中 / 未登录 / 就绪) and the buttons to get there without a terminal.
+import { useEffect, useState } from "react";
+import type { InstallJob, MaoApi, SetupInfo, SetupTool } from "../../shared/types";
+import { Avatar, IS_MAC } from "./App";
+import geminiAvatar from "./assets/avatars/gemini.png";
+import { toPngDataUrl } from "./Settings";
+
+const mao = (window as unknown as { mao: MaoApi }).mao;
+const cleanError = (e: any) => String(e?.message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
+
+const META: Record<SetupTool["id"], { name: string; desc: string; keyUrl?: string; keyName?: string; download?: string }> = {
+  claude: { name: "Claude Code", desc: "主管：规划、委派、审查。需要 Claude 账号登录。" },
+  codex: { name: "Codex", desc: "实现与重构。需要 ChatGPT / OpenAI 账号登录。" },
+  dsh: {
+    name: "DeepSeek（dsh）",
+    desc: "便宜的样板代码、测试、文档。需要 DeepSeek Harness 和 API Key。",
+    keyUrl: "https://platform.deepseek.com/api_keys",
+    keyName: "DEEPSEEK_API_KEY",
+    download: "https://deepseek.com/harness/en/",
+  },
+  gemini: { name: "Gemini CLI", desc: "长上下文通读、审查第二意见（可选）。需要 Google AI Studio 的 API Key。", keyUrl: "https://aistudio.google.com/apikey", keyName: "GEMINI_API_KEY" },
+};
+
+type Phase = { label: "未安装" | "安装中" | "未登录" | "登录中" | "缺少 Key" | "就绪"; cls: "off" | "busy" | "warn" | "ok" };
+function phase(t: SetupTool, job?: InstallJob): Phase {
+  if (job?.running) return { label: "安装中", cls: "busy" };
+  if (!t.path) return { label: "未安装", cls: "off" };
+  if (t.id === "claude" || t.id === "codex") {
+    const s = t.auth?.state;
+    if (s === "ok" || s === undefined) return { label: "就绪", cls: "ok" };
+    if (s === "logging_in" || s === "needed" || s === "simulated") return { label: "登录中", cls: "busy" };
+    return { label: "未登录", cls: "warn" };
+  }
+  return t.key?.stored || t.key?.env ? { label: "就绪", cls: "ok" } : { label: "缺少 Key", cls: "warn" };
+}
+
+function shortPath(p: string) {
+  return p.replace(/^([A-Za-z]:\\Users\\[^\\]+|\/Users\/[^/]+|\/home\/[^/]+)/, "~");
+}
+
+function KeyBox({ t }: { t: SetupTool }) {
+  const m = META[t.id];
+  const id = t.id === "dsh" ? "deepseek" : "gemini";
+  const [v, setV] = useState("");
+  const [msg, setMsg] = useState<string | null>(null);
+  const save = async (key: string) => {
+    setMsg(null);
+    try {
+      await mao.setApiKey(id, key);
+      setV("");
+      setMsg(key ? "✓ 已加密保存" : "已清除");
+    } catch (e) {
+      setMsg("✗ " + cleanError(e));
+    }
+  };
+  return (
+    <div className="sc-key">
+      <div className="row">
+        <input
+          type="password"
+          value={v}
+          autoComplete="off"
+          spellCheck={false}
+          placeholder={t.key?.stored ? "已保存（加密）。输入新 Key 可替换" : t.key?.env ? `已在用环境变量 ${m.keyName}` : "粘贴 API Key"}
+          onChange={(e) => setV(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && v.trim()) save(v);
+          }}
+        />
+        <button className="btn small primary" disabled={!v.trim()} onClick={() => save(v)}>
+          保存
+        </button>
+        {t.key?.stored && (
+          <button className="btn small" onClick={() => save("")} title="删除应用里保存的 Key（环境变量里的不受影响）">
+            清除
+          </button>
+        )}
+        <button className="linkbtn" onClick={() => mao.openExternal(m.keyUrl!)}>
+          去官网获取 Key ↗
+        </button>
+      </div>
+      {msg && <div className={"small " + (msg.startsWith("✗") ? "bad-text" : "ok-text")}>{msg}</div>}
+    </div>
+  );
+}
+
+function Card({ t, job, onRecheck }: { t: SetupTool; job?: InstallJob; onRecheck: () => void }) {
+  const m = META[t.id];
+  const ph = phase(t, job);
+  const [showLog, setShowLog] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const act = async (f: () => Promise<unknown>) => {
+    setErr(null);
+    try {
+      await f();
+    } catch (e) {
+      setErr(cleanError(e));
+    }
+  };
+  const installable = t.id !== "dsh";
+  const login = t.id === "claude" || t.id === "codex";
+  const authState = t.auth?.state;
+  return (
+    <div className={"setup-card " + ph.cls}>
+      <div className="sc-head">
+        {t.id === "gemini" ? <img className="sc-av" src={geminiAvatar} alt="" /> : <Avatar who={t.id === "dsh" ? "deepseek" : t.id} size={34} />}
+        <div className="sc-title">
+          <b>{m.name}</b>
+          <span className={"sc-pill " + ph.cls}>{ph.label}</span>
+        </div>
+      </div>
+      <div className="muted small">{m.desc}</div>
+      {t.path && !job?.running && (
+        <div className="small sc-path" title={t.path}>
+          {t.managed && <span className="tag">应用安装</span>} {t.version ? <span>{t.version} · </span> : null}
+          <span className="muted">{shortPath(t.path)}</span>
+        </div>
+      )}
+
+      {job?.running ? (
+        <div className="sc-job">
+          <div className="small">{job.step}</div>
+          <div className="sc-bar">
+            <i style={job.percent !== undefined ? { width: `${job.percent}%` } : undefined} className={job.percent === undefined ? "indet" : ""} />
+          </div>
+          <div className="row">
+            <button className="btn small" onClick={() => mao.cancelInstall(t.id)}>
+              取消
+            </button>
+            <button className="linkbtn" onClick={() => setShowLog((x) => !x)}>
+              {showLog ? "收起日志" : "查看日志"}
+            </button>
+          </div>
+        </div>
+      ) : !t.path ? (
+        <div className="row sc-actions">
+          {installable ? (
+            <button className="btn small primary" onClick={() => act(() => mao.installTool(t.id))}>
+              一键安装
+            </button>
+          ) : (
+            <button className="btn small primary" onClick={() => mao.openExternal(m.download!)}>
+              去下载 DeepSeek Harness ↗
+            </button>
+          )}
+          <button className="btn small" onClick={onRecheck}>
+            重新检测
+          </button>
+        </div>
+      ) : login ? (
+        <div className="row sc-actions">
+          {authState === "logging_in" || authState === "needed" || authState === "simulated" ? (
+            <>
+              <span className="small muted">已打开浏览器，请在网页里完成登录</span>
+              <button className="btn small" onClick={() => mao.authAction(t.id, "reopen")}>
+                重新打开登录页
+              </button>
+              <button className="btn small" onClick={() => mao.authAction(t.id, "cancel")}>
+                取消
+              </button>
+            </>
+          ) : ph.cls === "ok" ? (
+            <>
+              <button className="btn small" onClick={() => act(() => mao.loginAction(t.id as "claude" | "codex", "relogin"))}>
+                重新登录
+              </button>
+              <button
+                className="btn small"
+                onClick={() => {
+                  if (confirm(`退出 ${m.name} 的登录？（和在终端里运行 ${t.id === "claude" ? "claude auth logout" : "codex logout"} 一样，其他使用它的程序也会退出登录）`)) act(() => mao.loginAction(t.id as "claude" | "codex", "logout"));
+                }}
+              >
+                退出登录
+              </button>
+            </>
+          ) : (
+            <>
+              <button className="btn small primary" onClick={() => act(() => mao.loginAction(t.id as "claude" | "codex", "login"))}>
+                登录
+              </button>
+              {t.auth?.reason && authState !== "cancelled" && <span className="small muted">{t.auth.reason}</span>}
+            </>
+          )}
+        </div>
+      ) : (
+        <>
+          <KeyBox t={t} />
+          {t.id === "gemini" && !t.inTeam && (
+            <div className="row sc-actions">
+              <button className="btn small" onClick={() => act(async () => {
+                    const a = await mao.addGemini();
+                    await mao.setAgentAvatar(a.id, await toPngDataUrl(geminiAvatar)).catch(() => {});
+                  })}>
+                ＋ 加入团队
+              </button>
+              <span className="small muted">加入后 Claude 才会把任务派给 Gemini</span>
+            </div>
+          )}
+        </>
+      )}
+
+      {!job?.running && job && job.ok === false && (
+        <div className="small bad-text">
+          ✗ 安装失败：{job.error}{" "}
+          <button className="linkbtn" onClick={() => setShowLog((x) => !x)}>
+            {showLog ? "收起日志" : "查看日志"}
+          </button>
+        </div>
+      )}
+      {!job?.running && job?.ok && t.path && login && ph.cls !== "ok" && <div className="small ok-text">✓ 已安装，下一步：登录</div>}
+      {showLog && job && <pre className="sc-log">{job.log.slice(-80).join("\n") || "(还没有输出)"}</pre>}
+      {err && <div className="small bad-text">✗ {err}</div>}
+    </div>
+  );
+}
+
+export function AgentSetupSection() {
+  const [info, setInfo] = useState<SetupInfo | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState("");
+  // pushes from the main process carry no versions: keep the ones we have for the same program
+  const merge = (n: SetupInfo) =>
+    setInfo((old) => ({
+      ...n,
+      tools: n.tools.map((t) => {
+        const o = old?.tools.find((x) => x.id === t.id);
+        return t.version === undefined && o?.path === t.path ? { ...t, version: o?.version } : t;
+      }),
+    }));
+  const load = () => mao.setupInfo(true).then(setInfo);
+  useEffect(() => {
+    load();
+    return mao.onSetup(merge);
+  }, []);
+  const recheck = async () => {
+    setBusy(true);
+    await mao.status(true);
+    await load();
+    setBusy(false);
+  };
+  if (!info) return <div className="muted small">正在检查已安装的程序…</div>;
+  return (
+    <div className="agent-setup" id="agent-setup">
+      <h4>安装与登录</h4>
+      <p className="muted small">
+        缺什么就点「一键安装」：装在应用自己的文件夹里（不需要管理员权限，不改系统 PATH），装好后点「登录」在浏览器里登录，或填入 API Key。{IS_MAC ? "全程不用打开「终端」。" : ""}
+      </p>
+      <div className="setup-grid">
+        {info.tools.map((t) => (
+          <Card key={t.id} t={t} job={info.jobs[t.id]} onRecheck={recheck} />
+        ))}
+      </div>
+      <div className="row sc-foot">
+        <button className="btn small" disabled={busy} onClick={recheck}>
+          {busy ? "检测中…" : "重新检测"}
+        </button>
+        <button
+          className="btn small"
+          onClick={async () => {
+            setCopied("…");
+            await mao.copyDiagnostics().then(
+              () => setCopied("✓ 已复制"),
+              () => setCopied("复制失败"),
+            );
+          }}
+        >
+          {copied || "复制诊断信息"}
+        </button>
+        <button className="linkbtn" onClick={() => mao.openPath(info.toolsDir)} title={info.toolsDir}>
+          工具文件夹{info.node ? `（Node.js ${info.node}）` : ""}
+        </button>
+      </div>
+    </div>
+  );
+}

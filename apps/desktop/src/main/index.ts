@@ -4,7 +4,10 @@ import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { readBoard } from "../../../../packages/bridge/src/board";
 import path from "node:path";
-import { deepseekKey, freshUserEnv, locateCodex, locateDsh, killTree, loginShellEnv, which } from "../../../../packages/bridge/src/locate";
+import { deepseekKey, freshUserEnv, locateCodex, locateDsh, killTree, loginShellEnv, managedGemini, useManagedPath, which } from "../../../../packages/bridge/src/locate";
+import { applyKeys, setKey } from "./apikeys";
+import { ToolInstaller } from "./tools";
+import { forgetVersions, setupInfo } from "./setup";
 import type { Attachment, CodexModel, EnvStatus, RunOptions } from "../shared/types";
 import { cleanStaging, preview, stageBlob, stageFiles } from "./attachments";
 
@@ -40,6 +43,26 @@ let projects: ProjectStore;
 let quota: QuotaTracker;
 let auth: AuthManager;
 let agents: AgentStore;
+let installer: ToolInstaller;
+const setupCtx = () => ({ auth, installer, agents: () => agents.all(), gemini: locateGemini });
+/** Tell the window the 安装与登录 cards changed. */
+let setupTimer: NodeJS.Timeout | null = null;
+const pushSetup = () => {
+  // at most every 300 ms (download progress)
+  if (setupTimer) return;
+  setupTimer = setTimeout(() => {
+    setupTimer = null;
+    if (win && !win.isDestroyed()) setupInfo(setupCtx(), false).then((s) => win?.webContents.send("setup", s)).catch(() => {});
+  }, 300);
+};
+/** A program was installed / a key changed: look again everywhere. */
+const envChangedAll = () => {
+  refreshAgentPaths();
+  forgetVersions();
+  auth.recheckInstalled();
+  win?.webContents.send("envChanged");
+  pushSetup();
+};
 
 const safe = <T>(f: () => T): T | null => {
   try {
@@ -127,6 +150,8 @@ async function testAgent(def: AgentDef, apiKey?: string | null): Promise<AgentTe
 
 /** Find Gemini CLI's node entry script (npm global install): returns node.exe + bundle/gemini.js, or null. */
 function locateGemini(): { node: string; script: string } | null {
+  const managed = managedGemini(); // installed by the app (Settings → 智能体 → 安装)
+  if (managed) return managed;
   if (process.platform !== "win32") {
     // npm global bin/gemini is a symlink to …/@google/gemini-cli/bundle/gemini.js
     for (const g of which("gemini")) {
@@ -204,7 +229,7 @@ function agentPresets(): { key: string; label: string; note: string; def: AgentD
               output: "jsonl",
               answerField: "content",
               healthCmd: `"${g.node}" -e "process.exit(process.env.GEMINI_API_KEY ? 0 : 1)"`,
-              loginCmd: "explorer.exe https://aistudio.google.com/apikey",
+              loginCmd: process.platform === "win32" ? "explorer.exe https://aistudio.google.com/apikey" : "/usr/bin/open https://aistudio.google.com/apikey",
             },
           }
         : null,
@@ -366,6 +391,38 @@ function registerIpc() {
     // macOS: CLIs have no extension, and may sit inside an .app bundle (Codex.app/Contents/Resources/codex).
     const r = await dialog.showOpenDialog(win!, process.platform === "win32" ? { title: "选择可执行文件", properties: ["openFile"], filters: [{ name: "程序", extensions: ["exe", "cmd", "bat", "com"] }, { name: "全部", extensions: ["*"] }] } : { title: "选择可执行文件", properties: ["openFile", "treatPackageAsDirectory", "showHiddenFiles"] });
     return r.canceled ? null : (r.filePaths[0] ?? null);
+  });
+  ipcMain.handle("setupInfo", (_e, v?: boolean) => setupInfo(setupCtx(), !!v));
+  ipcMain.handle("installTool", async (_e, id: string) => {
+    if (!["claude", "codex", "gemini", "node"].includes(id)) throw new Error("这个程序不能自动安装");
+    const ok = await installer.install(id as any);
+    envChangedAll();
+    return ok;
+  });
+  ipcMain.handle("cancelInstall", (_e, id: string) => installer.cancel(id as any));
+  ipcMain.handle("loginAction", async (_e, id: string, action: string) => {
+    if (id !== "claude" && id !== "codex") throw new Error("未知的智能体");
+    if (action === "logout") await auth.logout(id);
+    else await auth.login(id, action === "relogin");
+    pushSetup();
+  });
+  ipcMain.handle("setApiKey", (_e, id: string, key: string) => {
+    if (id !== "deepseek" && id !== "gemini") throw new Error("未知的 Key");
+    setKey(id, String(key ?? ""));
+    if (id === "deepseek") quota.refreshDeepseek();
+    win?.webContents.send("envChanged");
+    pushSetup();
+  });
+  ipcMain.handle("addGemini", async () => {
+    const p = agentPresets().find((x) => x.key === "gemini");
+    if (!p?.def) throw new Error("没有找到 Gemini CLI，请先安装");
+    const existing = agents.all().find((a) => a.id === p.def!.id || a.name === p.def!.name);
+    const saved = agents.upsert({ ...p.def, id: existing?.id ?? p.def.id });
+    pushSetup();
+    return saved;
+  });
+  ipcMain.handle("openExternal", (_e, url: string) => {
+    if (/^https:\/\/[\w.-]+(\/\S*)?$/.test(String(url))) shell.openExternal(String(url));
   });
   ipcMain.handle("getSettings", () => loadSettings());
   ipcMain.handle("saveSettings", (_e, s: Partial<Settings>) => {
@@ -689,6 +746,10 @@ function migrateLegacyRuns() {
 app.whenReady().then(async () => {
   migrateRepoData();
   applyAgentPaths(loadSettings()); // 「程序路径」 overrides, before anything looks for the CLIs
+  useManagedPath(); // app-installed Node.js / CLIs (userData/tools) first on PATH for everything we start
+  applyKeys(); // DEEPSEEK_API_KEY / GEMINI_API_KEY saved in Settings
+  installer = new ToolInstaller();
+  installer.on("changed", () => pushSetup());
   cleanStaging();
   agents = new AgentStore();
   const appSrv = await startAppServer(agents);
@@ -701,7 +762,10 @@ app.whenReady().then(async () => {
   runs.on("activity", (a) => win?.webContents.send("activity", a));
   auth = new AuthManager();
   auth.findAgent = (id) => agents.get(id);
-  auth.on("changed", (a) => win?.webContents.send("auth", a));
+  auth.on("changed", (a) => {
+    win?.webContents.send("auth", a);
+    pushSetup();
+  });
   runs.on("claudeAuthSuspect", () => auth.claudeMaybeLoggedOut());
   auth.checkAll();
   quota = new QuotaTracker();
