@@ -399,11 +399,24 @@ function createWindow() {
       requestQuit(false);
     }
   });
-  // Never open external pages inside the app.
+  // Never open external pages inside the app: links (also a plain click on a link in a message, which
+  // would otherwise navigate this window away) go to the system browser. Other schemes (file:, javascript:,
+  // custom app links) are never opened.
+  const openOutside = (url: string) => {
+    if (/^(https?|mailto):/i.test(url)) shell.openExternal(url);
+  };
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/.test(url)) shell.openExternal(url);
+    openOutside(url);
     return { action: "deny" };
   });
+  const appUrl = () => win?.webContents.getURL() ?? "";
+  const keepInApp = (e: Electron.Event, url: string) => {
+    if (url.split("#")[0] === appUrl().split("#")[0]) return; // in-page anchor
+    e.preventDefault();
+    openOutside(url);
+  };
+  win.webContents.on("will-navigate", keepInApp);
+  win.webContents.on("will-redirect", keepInApp);
   if (process.env.ELECTRON_RENDERER_URL) win.loadURL(process.env.ELECTRON_RENDERER_URL);
   else win.loadFile(path.join(__dirname, "../renderer/index.html"));
 }
@@ -507,6 +520,10 @@ function registerIpc() {
     const saved = agents.upsert({ ...p.def, id: existing?.id ?? p.def.id });
     pushSetup();
     return saved;
+  });
+  ipcMain.handle("openLink", (_e, url: string) => {
+    const u = String(url ?? "");
+    if (/^(https?:\/\/|mailto:)\S+$/i.test(u)) shell.openExternal(u);
   });
   ipcMain.handle("openExternal", (_e, url: string) => {
     if (/^https:\/\/[\w.-]+(\/\S*)?$/.test(String(url))) shell.openExternal(String(url));

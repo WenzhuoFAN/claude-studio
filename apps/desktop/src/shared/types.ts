@@ -322,6 +322,8 @@ export interface MaoApi {
   /** open agy in a terminal window for the Google sign-in (the page shows a code to paste there) */
   agyLogin(): Promise<void>;
   openExternal(url: string): Promise<void>;
+  /** a link in a message: http(s) / mailto in the system browser / mail app */
+  openLink(url: string): Promise<void>;
 
   /** fresh: look for the programs again instead of using what was found before */
   status(fresh?: boolean): Promise<EnvStatus>;

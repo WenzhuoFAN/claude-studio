@@ -52,7 +52,15 @@ export function Avatar({ who: id, size = 26 }: { who: Who; size?: number }) {
 
 function Md({ text }: { text: string }) {
   const html = useMemo(() => DOMPurify.sanitize(marked.parse(text, { async: false, gfm: true, breaks: true }) as string), [text]);
-  return <div className="md" dangerouslySetInnerHTML={{ __html: html }} />;
+  // Links open in the system browser (the main process also blocks navigating this window away).
+  const onClick = (e: React.MouseEvent) => {
+    const a = (e.target as HTMLElement).closest("a");
+    if (!a) return;
+    e.preventDefault();
+    const href = a.getAttribute("href") ?? "";
+    if (/^(https?|mailto):/i.test(href)) mao.openLink(href);
+  };
+  return <div className="md" onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
 function useNow(active: boolean) {
