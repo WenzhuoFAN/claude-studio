@@ -325,7 +325,7 @@ function presenceBase(w: Who, env: EnvStatus | null, act: Activity): { state: "o
   let why = "";
   if (w === "claude") {
     ok = !!env.claude;
-    why = ok ? (env.bridgeBuilt ? "Bridge 已就绪" : "⚠ Bridge 未编译，无法委派") : "未找到 claude.exe";
+    why = ok ? (env.bridgeBuilt ? "Bridge 已就绪" : "⚠ Bridge 未编译，无法委派") : (IS_MAC ? "未找到 claude" : "未找到 claude.exe");
   } else if (w !== "deepseek" && w !== "codex") {
     why = env.agents?.[w] ?? "";
     ok = !why;
@@ -479,7 +479,7 @@ function EnvBanner({ env, onRefresh }: { env: EnvStatus | null; onRefresh: () =>
   const [out, setOut] = useState<string | null>(null);
   if (!env) return null;
   const problems: ReactNode[] = [];
-  if (!env.claude) problems.push(<li key="c">找不到 Claude Code（claude.exe）。请先安装并登录，或设置环境变量 CLAUDE_PATH。</li>);
+  if (!env.claude) problems.push(<li key="c">{IS_MAC ? "找不到 Claude Code（claude）。在终端安装并登录后，按 ⌘Q 退出本应用再打开；或在 ~/.zshrc 里设置 CLAUDE_PATH。" : "找不到 Claude Code（claude.exe）。请先安装并登录，或设置环境变量 CLAUDE_PATH。"}</li>);
   if (!env.bridgeBuilt)
     problems.push(
       <li key="b">
@@ -499,8 +499,8 @@ function EnvBanner({ env, onRefresh }: { env: EnvStatus | null; onRefresh: () =>
         </button>
       </li>,
     );
-  if (!env.codex) problems.push(<li key="x">找不到 Codex（委派给 Codex 会失败）。安装 Codex 桌面版，或设置 CODEX_PATH。</li>);
-  if (!env.dsh) problems.push(<li key="d">找不到 DeepSeek Harness（委派给 DeepSeek 会失败）。安装它，或设置 DSH_PATH。</li>);
+  if (!env.codex) problems.push(<li key="x">{IS_MAC ? "找不到 Codex（委派给 Codex 会失败）。在终端运行 npm i -g @openai/codex 并 codex login，然后 ⌘Q 退出本应用再打开；或在 ~/.zshrc 里设置 CODEX_PATH。" : "找不到 Codex（委派给 Codex 会失败）。安装 Codex 桌面版，或设置 CODEX_PATH。"}</li>);
+  if (!env.dsh) problems.push(<li key="d">找不到 DeepSeek Harness（委派给 DeepSeek 会失败，不用 DeepSeek 可以忽略）。安装它，或设置 DSH_PATH{IS_MAC ? "（写在 ~/.zshrc 里）" : ""}。</li>);
   else if (!env.deepseekKey) problems.push(<li key="k">没有找到用户环境变量 DEEPSEEK_API_KEY（委派给 DeepSeek 会失败）。</li>);
   if (!problems.length) return null;
   return (
