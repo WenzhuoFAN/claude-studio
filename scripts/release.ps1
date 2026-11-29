@@ -42,7 +42,7 @@ try {
   # 1) 版本号（只改 apps/desktop/package.json，不建 git tag；tag 由 gh release 创建）
   Push-Location $Desktop
   try { Invoke-Checked 'npm version' { npm version $Version --no-git-tag-version | Out-Null } } finally { Pop-Location }
-  $v = (Get-Content (Join-Path $Desktop 'package.json') -Raw | ConvertFrom-Json).version
+  $v = (Get-Content (Join-Path $Desktop 'package.json') -Raw -Encoding utf8 | ConvertFrom-Json).version
   Write-Host "版本 v$v" -ForegroundColor Cyan
 
   # 2) 打包
