@@ -27,6 +27,8 @@ export interface Settings {
   geminiBackend?: GeminiBackend;
   /** The user removed Gemini from the team: it is not added back automatically. */
   geminiRemoved?: boolean;
+  /** Browser tools run without a visible window (default: a window you can watch). */
+  browserHeadless?: boolean;
 }
 
 export type GeminiBackend = "agy" | "apikey";
@@ -125,6 +127,8 @@ export interface RunOptions {
   permission?: Permission;
   /** 「允许一次」 rules for the next message only (cleared once it starts). */
   allowOnce?: string[];
+  /** Claude may operate a browser (Playwright tools) in this conversation */
+  browser?: boolean;
 }
 
 /**
@@ -188,6 +192,8 @@ export interface Project {
   permission?: Permission;
   /** 「本项目总是允许」 command rules, e.g. Bash(docker:*), added to the whitelist of every conversation here. */
   allowRules?: string[];
+  /** Browser on for new conversations in this project. */
+  browser?: boolean;
   /** Created automatically to hold conversations from before projects existed. */
   legacy?: boolean;
 }
@@ -262,7 +268,7 @@ export interface EnvStatus {
 }
 
 /** Settings → 智能体 → 安装与登录 */
-export type ToolId = "claude" | "codex" | "dsh" | "gemini" | "agy" | "node";
+export type ToolId = "claude" | "codex" | "dsh" | "gemini" | "agy" | "browser" | "node";
 
 export interface InstallJob {
   tool: ToolId;
@@ -389,6 +395,8 @@ export interface MaoApi {
   setProjectPermission(projectId: string, permission: Permission): Promise<void>;
   /** add (on) / remove 「本项目总是允许」 command rules */
   setProjectRules(projectId: string, rules: string[], on: boolean): Promise<void>;
+  /** browser on / off for new conversations in a project */
+  setProjectBrowser(projectId: string, on: boolean): Promise<void>;
   /** Copy files (by path) into the attachments staging folder. */
   stageFiles(paths: string[]): Promise<StageResult>;
   /** Save a pasted image / file that has no path (e.g. a screenshot) into staging. */

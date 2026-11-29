@@ -70,6 +70,7 @@ const api: MaoApi = {
   setRunOptions: (id, options) => ipcRenderer.invoke("setRunOptions", id, options),
   setProjectPermission: (id, p) => ipcRenderer.invoke("setProjectPermission", id, p),
   setProjectRules: (id, rules, on) => ipcRenderer.invoke("setProjectRules", id, rules, on),
+  setProjectBrowser: (id, on) => ipcRenderer.invoke("setProjectBrowser", id, on),
   stageFiles: (paths) => ipcRenderer.invoke("stageFiles", paths),
   stageBlob: (name, mime, data) => ipcRenderer.invoke("stageBlob", name, mime, data),
   pickAttachments: () => ipcRenderer.invoke("pickAttachments"),

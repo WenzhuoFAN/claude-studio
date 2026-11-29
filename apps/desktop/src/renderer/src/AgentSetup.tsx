@@ -19,6 +19,7 @@ const META: Record<SetupTool["id"], { name: string; desc: string; keyUrl?: strin
     keyName: "DEEPSEEK_API_KEY",
     download: "https://deepseek.com/harness/en/",
   },
+  browser: { name: "浏览器", desc: "让 Claude 操作网页（打开、点击、填表、读内容、截图）。用应用自己的独立浏览器，不碰你的 Chrome；装好后在输入框下方打开「🌐 浏览器」。" },
   gemini: { name: "Gemini", desc: "长上下文通读、审查第二意见（可选）。用 Gemini CLI，需要 Google AI Studio 的 API Key。", keyUrl: "https://aistudio.google.com/apikey", keyName: "GEMINI_API_KEY" },
 };
 
@@ -28,6 +29,7 @@ type Phase = { label: "未安装" | "安装中" | "未登录" | "登录中" | "�
 function phase(t: SetupTool, job: InstallJob | undefined, isAgy: boolean): Phase {
   if (job?.running) return { label: "安装中", cls: "busy" };
   if (!t.path) return { label: "未安装", cls: "off" };
+  if (t.id === "browser") return { label: "就绪", cls: "ok" };
   if (isAgy) {
     if (t.agy?.loggedIn) return { label: "就绪", cls: "ok" };
     if (t.agy?.loggingIn) return { label: "登录中", cls: "busy" };
@@ -92,6 +94,30 @@ function KeyBox({ t }: { t: SetupTool }) {
   );
 }
 
+/** Browser card, installed: show a window or run in the background. */
+function BrowserOpts() {
+  const [headless, setHeadless] = useState<boolean | null>(null);
+  useEffect(() => {
+    mao.getSettings().then((s) => setHeadless(!!s.browserHeadless));
+  }, []);
+  if (headless === null) return null;
+  return (
+    <div className="row sc-actions">
+      <label className="check small">
+        <input
+          type="checkbox"
+          checked={headless}
+          onChange={(e) => {
+            setHeadless(e.target.checked);
+            mao.saveSettings({ browserHeadless: e.target.checked });
+          }}
+        />{" "}
+        后台运行（不显示浏览器窗口；需要你登录网站时请关掉）
+      </label>
+    </div>
+  );
+}
+
 /** Gemini's 连接方式 switch: Google subscription (Antigravity CLI) / API key (Gemini CLI). */
 function BackendSwitch({ t, onErr }: { t: SetupTool; onErr: (e: string | null) => void }) {
   const pick = (b: "agy" | "apikey") => {
@@ -135,7 +161,9 @@ function Card({ t: raw, jobs, onRecheck }: { t: SetupTool; jobs: SetupInfo["jobs
   return (
     <div className={"setup-card " + ph.cls}>
       <div className="sc-head">
-        {t.id === "gemini" ? <img className="sc-av" src={geminiAvatar} alt="" /> : <Avatar who={t.id === "dsh" ? "deepseek" : t.id} size={34} />}
+        {t.id === "browser" ? (
+          <span className="avatar img letter sc-av" style={{ width: 34, height: 34, background: "#2f6fd6", fontSize: 18 }}>🌐</span>
+        ) : t.id === "gemini" ? <img className="sc-av" src={geminiAvatar} alt="" /> : <Avatar who={t.id === "dsh" ? "deepseek" : t.id} size={34} />}
         <div className="sc-title">
           <b>{m.name}</b>
           <span className={"sc-pill " + ph.cls}>{ph.label}</span>
@@ -180,6 +208,8 @@ function Card({ t: raw, jobs, onRecheck }: { t: SetupTool; jobs: SetupInfo["jobs
             重新检测
           </button>
         </div>
+      ) : t.id === "browser" ? (
+        <BrowserOpts />
       ) : isAgy ? (
         <div className="row sc-actions">
           {!t.agy?.loggedIn ? (

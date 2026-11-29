@@ -480,7 +480,7 @@ function registerIpc() {
     return s;
   });
   ipcMain.handle("installTool", async (_e, id: string) => {
-    if (!["claude", "codex", "gemini", "agy", "node"].includes(id)) throw new Error("这个程序不能自动安装");
+    if (!["claude", "codex", "gemini", "agy", "browser", "node"].includes(id)) throw new Error("这个程序不能自动安装");
     const ok = await installer.install(id as any);
     envChangedAll();
     return ok;
@@ -564,6 +564,7 @@ function registerIpc() {
     if (!PERMISSIONS.includes(p as Permission)) throw new Error("未知的权限模式");
     projects.setPermission(id, p as Permission);
   });
+  ipcMain.handle("setProjectBrowser", (_e, id: string, on: boolean) => projects.setBrowser(id, !!on));
   ipcMain.handle("setProjectRules", (_e, id: string, rules: unknown, on: boolean) => {
     const r = cleanRules(rules);
     if (r) projects.setAllowRules(id, r, !!on);
@@ -651,6 +652,7 @@ function cleanOptions(options?: Partial<RunOptions>): RunOptions {
     paths: cleanGrants(options?.paths),
     permission: PERMISSIONS.includes(options?.permission as Permission) ? (options!.permission as Permission) : "whitelist",
     allowOnce: cleanRules(options?.allowOnce),
+    browser: !!options?.browser,
   };
   if (opts.claudeModel && !/^[\w.\-:\[\]]+$/.test(opts.claudeModel)) throw new Error(`Claude 模型名称无效：${opts.claudeModel}`);
   if (opts.claudeEffort && !/^[a-z]+$/.test(opts.claudeEffort)) throw new Error(`Claude 思考等级无效：${opts.claudeEffort}`);
