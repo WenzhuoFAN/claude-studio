@@ -4,6 +4,7 @@ import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { readBoard } from "../../../../packages/bridge/src/board";
 import path from "node:path";
+import { redactText } from "../shared/redact";
 import { agyStatus, antigravityAgent, isAntigravity, openAgyLogin } from "./antigravity";
 import { deepseekKey, freshUserEnv, locateAgy, locateCodex, locateDsh, killTree, loginShellEnv, managedGemini, useManagedPath, which } from "../../../../packages/bridge/src/locate";
 import { applyKeys, keyInfo, setKey } from "./apikeys";
@@ -78,6 +79,13 @@ function autoJoinGemini(s: SetupInfo) {
     /* keep the card's 「＋ 加入团队」 */
   }
 }
+const osUser = () => {
+  try {
+    return os.userInfo().username;
+  } catch {
+    return path.basename(os.homedir());
+  }
+};
 /** Tell the window the 安装与登录 cards changed. */
 let setupTimer: NodeJS.Timeout | null = null;
 const pushSetup = () => {
@@ -516,11 +524,12 @@ function registerIpc() {
   ipcMain.handle("detectAgentPath", (_e, id) => (id === "claude" || id === "codex" || id === "dsh" ? detectAgentPath(id) : null));
   ipcMain.handle("testAgentPath", (_e, id, p) => testAgentPath(id, String(p ?? "")));
   ipcMain.handle("copyDiagnostics", async () => {
-    const text = await diagnostics(loadSettings());
+    // the copied text is meant to be pasted somewhere: no user-name paths in it either
+    const text = redactText(await diagnostics(loadSettings()), { home: os.homedir(), user: osUser(), projects: projects.list().map((p) => p.folder) });
     clipboard.writeText(text);
     return text;
   });
-  ipcMain.handle("appInfo", () => ({ version: app.getVersion(), packaged: PACKAGED, userDir: USER_DIR, dataDir: DATA, runsDir: RUNS, resDir: PACKAGED ? process.resourcesPath : ROOT, electron: process.versions.electron }));
+  ipcMain.handle("appInfo", () => ({ version: app.getVersion(), packaged: PACKAGED, userDir: USER_DIR, dataDir: DATA, runsDir: RUNS, resDir: PACKAGED ? process.resourcesPath : ROOT, electron: process.versions.electron, home: os.homedir(), user: osUser() }));
   ipcMain.handle("refreshBalance", () => quota.refreshDeepseek());
   ipcMain.handle("getBoard", (_e, pid: string) => readBoard(boardPath(pid)));
   ipcMain.handle("getActivity", () => runs.activity());
