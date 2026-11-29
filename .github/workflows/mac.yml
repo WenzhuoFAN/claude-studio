@@ -57,6 +57,33 @@ jobs:
           kill $pid 2>/dev/null || true
           grep -q "\[smoke\] OK" smoke.log
 
+      - name: Self-update test (a copy of the app replaces itself from the built zip)
+        run: |
+          src=$(ls -d dist/mac-universal/*.app | head -1)
+          mkdir -p "$RUNNER_TEMP/Apps"
+          app="$RUNNER_TEMP/Apps/$(basename "$src")"
+          ditto "$src" "$app"
+          touch "$app/Contents/Resources/old-marker"
+          exe="$app/Contents/MacOS/$(defaults read "$app/Contents/Info" CFBundleExecutable)"
+          zip=$(ls dist/*-mac-universal.zip | head -1)
+          # the app checks the download against latest-mac.yml: same sha512 (base64) as Node computes
+          want=$(awk -v f="$(basename "$zip")" '$0 ~ "url: "f {getline; print $2; exit}' dist/latest-mac.yml)
+          got=$(node -e "process.stdout.write(require('crypto').createHash('sha512').update(require('fs').readFileSync(process.argv[1])).digest('base64'))" "$zip")
+          echo "latest-mac.yml: $want"; echo "computed:       $got"
+          test -n "$want" && test "$want" = "$got"
+          MAO_MAC_UPDATE_ZIP="$PWD/$zip" MAO_MAC_UPDATE_NO_RELAUNCH=1 MAO_USER_DATA="$RUNNER_TEMP/upd" "$exe" > upd.log 2>&1 &
+          for i in $(seq 1 180); do [ -e "$app/Contents/Resources/old-marker" ] || break; sleep 1; done
+          sleep 3
+          tail -20 upd.log || true
+          echo "--- helper log"; cat "$RUNNER_TEMP/upd/update/update.log" || true
+          ls -la "$RUNNER_TEMP/Apps"
+          grep -qF "[update-test] prepared=true" upd.log
+          test ! -e "$app/Contents/Resources/old-marker"
+          test -x "$exe"
+          test -z "$(ls -A "$RUNNER_TEMP/Apps" | grep old-)"
+          codesign -v "$app"
+          echo "[update-test] OK"
+
       - uses: actions/upload-artifact@v4
         with:
           name: mac

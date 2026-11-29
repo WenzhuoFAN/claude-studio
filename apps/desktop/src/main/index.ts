@@ -838,8 +838,9 @@ function watchForNotifications() {
   });
   updater.on("changed", (s: { state: string; version?: string }) => {
     refreshTray();
-    if (s.state === "ready") notifyAway("新版本已下载", `v${s.version} 已准备好：右键托盘图标选「重启并更新」，或下次退出时自动安装。`);
+    if (s.state === "ready" && process.platform !== "darwin") notifyAway("新版本已下载", `v${s.version} 已准备好：右键托盘图标选「重启并更新」，或下次退出时自动安装。`);
     if (s.state === "available") notifyAway("有新版本", `v${s.version} 已发布：点菜单栏图标 →「下载新版本」，下载后拖进「应用程序」替换旧版。`);
+    if (s.state === "ready" && process.platform === "darwin") notifyAway("新版本已下载", `v${s.version} 已准备好：点窗口上方的「立即重启」完成更新，或下次退出时自动安装。`);
   });
 }
 
