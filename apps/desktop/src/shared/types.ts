@@ -21,6 +21,20 @@ export interface Settings {
   minimizeToTray: boolean;
   /** The one-time 「已最小化到托盘」 notification was shown. */
   trayHintShown?: boolean;
+  /** 「程序路径」: executable overrides; empty = find it automatically. */
+  agentPaths?: Partial<Record<AgentPathId, string>>;
+}
+
+export type AgentPathId = "claude" | "codex" | "dsh";
+
+export interface AgentPathTest {
+  ok: boolean;
+  /** first line of --version */
+  text: string;
+  error?: string;
+  /** the program that was tested */
+  path?: string;
+  durationSec?: number;
 }
 
 export interface AppInfo {
@@ -190,7 +204,8 @@ export interface Quota {
 }
 
 export interface AuthStatus {
-  state: "ok" | "needed" | "logging_in" | "timeout" | "cancelled" | "simulated";
+  /** missing = the program is not installed (no login is started) */
+  state: "ok" | "needed" | "logging_in" | "timeout" | "cancelled" | "simulated" | "missing";
   reason?: string;
   at: number;
   /** the CLI printed a login URL that can be reopened */
@@ -218,7 +233,8 @@ export interface EnvStatus {
 }
 
 export interface MaoApi {
-  status(): Promise<EnvStatus>;
+  /** fresh: look for the programs again instead of using what was found before */
+  status(fresh?: boolean): Promise<EnvStatus>;
   defaultWorkdir(): Promise<string>;
   pickDir(current?: string): Promise<string | null>;
   listRuns(): Promise<RunMeta[]>;
@@ -235,6 +251,8 @@ export interface MaoApi {
   getQuota(): Promise<Quota>;
   getAuth(): Promise<AuthInfo>;
   onAuth(cb: (a: AuthInfo) => void): () => void;
+  /** the 「程序路径」 setting changed: check the environment again */
+  onEnvChanged(cb: () => void): () => void;
   authAction(agent: string, action: "reopen" | "cancel" | "retry"): Promise<void>;
   listAgents(): Promise<AgentDef[]>;
   agentAvatars(): Promise<Record<string, string>>;
@@ -256,6 +274,12 @@ export interface MaoApi {
   onAgentsChanged(cb: (agents: AgentDef[]) => void): () => void;
   pickImage(): Promise<string | null>;
   pickExecutable(): Promise<string | null>;
+  /** 「自动检测」: where the app finds the program with no override */
+  detectAgentPath(id: AgentPathId): Promise<string | null>;
+  /** 「测试」: run <path> --version (empty path = the program in use) */
+  testAgentPath(id: AgentPathId, path: string): Promise<AgentPathTest>;
+  /** 「复制诊断信息」: copies the report to the clipboard and returns it */
+  copyDiagnostics(): Promise<string>;
   getSettings(): Promise<Settings>;
   saveSettings(s: Partial<Settings>): Promise<Settings>;
   appInfo(): Promise<AppInfo>;

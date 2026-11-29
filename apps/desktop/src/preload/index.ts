@@ -8,7 +8,7 @@ const on = (channel: string, cb: (...a: any[]) => void) => {
 };
 
 const api: MaoApi = {
-  status: () => ipcRenderer.invoke("status"),
+  status: (fresh) => ipcRenderer.invoke("status", !!fresh),
   defaultWorkdir: () => ipcRenderer.invoke("defaultWorkdir"),
   pickDir: (current) => ipcRenderer.invoke("pickDir", current),
   listRuns: () => ipcRenderer.invoke("listRuns"),
@@ -25,6 +25,7 @@ const api: MaoApi = {
   getQuota: () => ipcRenderer.invoke("getQuota"),
   getAuth: () => ipcRenderer.invoke("getAuth"),
   onAuth: (cb) => on("auth", cb),
+  onEnvChanged: (cb) => on("envChanged", cb),
   authAction: (agent, action) => ipcRenderer.invoke("authAction", agent, action),
   listAgents: () => ipcRenderer.invoke("listAgents"),
   agentAvatars: () => ipcRenderer.invoke("agentAvatars"),
@@ -43,6 +44,9 @@ const api: MaoApi = {
   onTrayNew: (cb) => on("trayNew", cb),
   pickImage: () => ipcRenderer.invoke("pickImage"),
   pickExecutable: () => ipcRenderer.invoke("pickExecutable"),
+  detectAgentPath: (id) => ipcRenderer.invoke("detectAgentPath", id),
+  testAgentPath: (id, p) => ipcRenderer.invoke("testAgentPath", id, p),
+  copyDiagnostics: () => ipcRenderer.invoke("copyDiagnostics"),
   getSettings: () => ipcRenderer.invoke("getSettings"),
   saveSettings: (s) => ipcRenderer.invoke("saveSettings", s),
   appInfo: () => ipcRenderer.invoke("appInfo"),

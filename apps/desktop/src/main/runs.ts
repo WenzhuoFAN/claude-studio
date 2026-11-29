@@ -413,7 +413,7 @@ export class RunManager extends EventEmitter {
     if (steer) for (const sid of steer.sids) this.push(id, { k: "steer_ack", sid });
     else this.push(id, files.length ? { k: "user", text, attachments: files } : { k: "user", text });
     if (!claude) {
-      this.push(id, { k: "stderr", text: "找不到 claude.exe。请确认 Claude Code 已安装，或设置环境变量 CLAUDE_PATH。" });
+      this.push(id, { k: "stderr", text: process.platform === "win32" ? "找不到 claude.exe。请确认 Claude Code 已安装，或在「设置 → 智能体 → 程序路径」里指定它的位置。" : "找不到 claude。请确认 Claude Code 已安装（终端里 which claude 能找到），或在「设置 → 智能体 → 程序路径」里指定它的位置。" });
       this.push(id, { k: "exit", code: null, stopped: false });
       this.saveMeta({ ...meta, status: "failed", endedAt: Date.now() });
       return;
@@ -437,6 +437,10 @@ export class RunManager extends EventEmitter {
             args: [BRIDGE],
             env: {
               ELECTRON_RUN_AS_NODE: "1",
+              // 「程序路径」 overrides and the PATH they need (npm CLIs start with #!/usr/bin/env node)
+              ...(process.env.CODEX_PATH ? { CODEX_PATH: process.env.CODEX_PATH } : {}),
+              ...(process.env.DSH_PATH ? { DSH_PATH: process.env.DSH_PATH } : {}),
+              ...(process.platform !== "win32" && process.env.PATH ? { PATH: process.env.PATH } : {}),
               MAO_LOG_DIR: runDir,
               MAO_AUTH_DIR: process.env.MAO_AUTH_DIR ?? "",
               ...(process.env.MAO_SIM_CODEX_LOGGED_OUT ? { MAO_SIM_CODEX_LOGGED_OUT: process.env.MAO_SIM_CODEX_LOGGED_OUT } : {}),

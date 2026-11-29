@@ -1,6 +1,6 @@
 import { app } from "electron";
 import os from "node:os";
-import { unixBinDirs, which } from "../../../../packages/bridge/src/locate";
+import { findUnix } from "../../../../packages/bridge/src/locate";
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync } from "node:fs";
 import path from "node:path";
@@ -62,6 +62,12 @@ export function migrateRepoData(): string[] {
 }
 
 let claudeCache: string | null | undefined;
+/** Forget the found location (after the 「程序路径」 setting changed). */
+export const resetClaudeCache = () => {
+  claudeCache = undefined;
+};
+/** macOS / Linux: where the native installer puts claude besides the usual bin folders. */
+export const claudeExtraPaths = () => [path.join(os.homedir(), ".claude", "local", "claude"), path.join(os.homedir(), ".local", "bin", "claude")];
 
 /** Find the native claude.exe (the npm shim is claude.cmd / claude.ps1 next to node). */
 export function locateClaude(): string | null {
@@ -70,10 +76,7 @@ export function locateClaude(): string | null {
   if (override && existsSync(override)) return (claudeCache = override);
   if (process.platform !== "win32") {
     // macOS: the native installer puts claude in ~/.local/bin or ~/.claude/local; npm / Homebrew put it on PATH.
-    const p =
-      which("claude")[0] ??
-      [path.join(os.homedir(), ".claude", "local", "claude"), ...unixBinDirs().map((d) => path.join(d, "claude"))].find((x) => existsSync(x));
-    return (claudeCache = p ?? null);
+    return (claudeCache = findUnix("claude", claudeExtraPaths()) ?? null);
   }
   const where = (name: string): string[] => {
     try {

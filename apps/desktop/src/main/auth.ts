@@ -72,12 +72,42 @@ export class AuthManager extends EventEmitter {
     this.emit("changed", this.info);
   }
 
+  /** Is the program there at all? (No login flow / wait for a program that is not installed.) */
+  private installed(agent: string): boolean {
+    if (agent === "claude") return !!locateClaude();
+    if (agent === "codex") {
+      if (simulated()) return true;
+      try {
+        locateCodex();
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  }
+  private missing(agent: string) {
+    this.finish(agent, { state: "missing", reason: "未安装", at: Date.now() });
+  }
+
   /** Startup check of both CLIs. */
   async checkAll() {
-    if (!(await codexLoggedIn())) this.startLogin("codex", "需要登录");
-    else this.set("codex", { state: "ok", at: Date.now() });
-    if (!(await claudeLoggedIn())) this.startLogin("claude", "需要登录");
-    else this.set("claude", { state: "ok", at: Date.now() });
+    for (const a of ["codex", "claude"]) await this.checkOne(a);
+  }
+  private async checkOne(agent: string) {
+    if (!this.installed(agent)) return this.missing(agent);
+    if (!(await this.check(agent))) this.startLogin(agent, "需要登录");
+    else this.finish(agent, { state: "ok", at: Date.now() });
+  }
+
+  /** The 「程序路径」 setting changed: re-check what was missing (or is missing now). */
+  async recheckInstalled() {
+    for (const a of ["codex", "claude"]) {
+      const st = this.info[a]?.state;
+      const now = this.installed(a);
+      if (!now && st !== "missing") this.missing(a);
+      else if (now && (st === "missing" || st === "timeout" || st === undefined)) await this.checkOne(a);
+    }
   }
 
   /** The bridge asks for a Codex login by writing codex.json. */
@@ -98,11 +128,12 @@ export class AuthManager extends EventEmitter {
 
   /** Called when a Claude run failed in a way that looks like an auth problem. */
   async claudeMaybeLoggedOut() {
-    if (!this.flows.claude && !(await claudeLoggedIn())) this.startLogin("claude", "登录已失效");
+    if (!this.flows.claude && this.installed("claude") && !(await claudeLoggedIn())) this.startLogin("claude", "登录已失效");
   }
 
   startLogin(agent: string, reason: string) {
     if (this.flows[agent]) return; // only one login process per agent
+    if (!this.installed(agent)) return this.missing(agent);
     let proc: ChildProcess | null = null;
     const flow: Flow = { proc: null, startedAt: Date.now(), poll: setInterval(() => this.pollFlow(agent), 3000) };
     this.flows[agent] = flow;
@@ -119,7 +150,7 @@ export class AuthManager extends EventEmitter {
         proc = spawn(exe, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"], shell: /\.(cmd|bat)$/i.test(exe) });
       } else {
         const exe = locateClaude();
-        if (!exe) throw new Error("找不到 claude.exe");
+        if (!exe) throw new Error(process.platform === "win32" ? "找不到 claude.exe" : "找不到 claude");
         proc = spawn(exe, ["auth", "login"], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
       }
     } catch (e: any) {

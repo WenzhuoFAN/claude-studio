@@ -24,29 +24,105 @@ export function which(name: string): string[] {
 /** macOS / Linux: the usual places a CLI lands when PATH is short (an app started from Finder). */
 export function unixBinDirs(): string[] {
   const h = os.homedir();
-  return [path.join(h, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin", path.join(h, ".npm-global", "bin"), path.join(h, ".volta", "bin"), path.join(h, ".bun", "bin")];
+  return [path.join(h, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin", path.join(h, ".npm-global", "bin"), path.join(h, ".local", "node", "bin"), path.join(h, ".volta", "bin"), path.join(h, ".bun", "bin")];
 }
 const firstExisting = (l: string[]) => l.find((p) => existsSync(p));
 
+/** Node version managers (nvm, fnm, asdf, mise): their bin folders are often only on PATH in an interactive shell. */
+export function nodeBinDirs(): string[] {
+  const h = os.homedir();
+  const versions = (root: string, sub: string[]) => {
+    try {
+      return readdirSync(root)
+        .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
+        .map((v) => path.join(root, v, ...sub));
+    } catch {
+      return [];
+    }
+  };
+  return [
+    ...versions(path.join(h, ".nvm", "versions", "node"), ["bin"]),
+    ...versions(path.join(h, ".fnm", "node-versions"), ["installation", "bin"]),
+    ...versions(path.join(h, "Library", "Application Support", "fnm", "node-versions"), ["installation", "bin"]),
+    path.join(h, ".asdf", "shims"),
+    path.join(h, ".local", "share", "mise", "shims"),
+  ];
+}
+
+/** Result of the last login-shell load (for the diagnostics): never contains variable values. */
+export const shellEnvInfo: { tried: boolean; ok: boolean; error?: string } = { tried: false, ok: false };
+
+/** macOS / Linux: ask the login shell (PATH from ~/.zshrc etc.). `name` is one of our fixed command names. */
+export function shellWhich(name: string): string | undefined {
+  if (WIN || !/^[\w.-]+$/.test(name)) return undefined;
+  try {
+    const out = execFileSync(process.env.SHELL || "/bin/zsh", ["-ilc", "command -v " + name], {
+      encoding: "utf8",
+      timeout: 8000,
+      stdio: ["ignore", "pipe", "ignore"],
+      env: { ...process.env, DISABLE_AUTO_UPDATE: "true" },
+    });
+    return out
+      .split(/\r?\n/)
+      .map((x) => x.trim())
+      .filter((x) => x.startsWith("/") && existsSync(x))
+      .pop();
+  } catch {
+    return undefined;
+  }
+}
+
+/** Fixed places to look on macOS / Linux, in order. */
+export function unixCandidates(name: string, extra: string[] = []): string[] {
+  return [...new Set([...extra, ...[...unixBinDirs(), ...nodeBinDirs()].map((d) => path.join(d, name))])];
+}
+
+/** Make sure the folder of a found CLI is on PATH (npm CLIs start with `#!/usr/bin/env node`, node sits next to them). */
+function onPath(exe: string): string {
+  if (WIN) return exe;
+  const dir = path.dirname(exe);
+  const parts = (process.env.PATH ?? "").split(":");
+  if (!parts.includes(dir)) process.env.PATH = [...parts.filter(Boolean), dir].join(":");
+  return exe;
+}
+
+/** macOS / Linux lookup: PATH, then the login shell, then the fixed places (`extra` first). */
+export function findUnix(name: string, extra: string[] = []): string | undefined {
+  const p = which(name)[0] ?? shellWhich(name) ?? firstExisting(unixCandidates(name, extra));
+  return p ? onPath(p) : undefined;
+}
+
+export const CODEX_APP_PATHS = () => [
+  "/Applications/Codex.app/Contents/Resources/codex",
+  path.join(os.homedir(), "Applications", "Codex.app", "Contents", "Resources", "codex"),
+  "/Applications/Codex.app/Contents/Resources/app/bin/codex",
+];
+export const DSH_APP_PATHS = () =>
+  ["/Applications", path.join(os.homedir(), "Applications")].flatMap((a) => [
+    path.join(a, "DeepSeek Harness.app", "Contents", "Resources", "runtime", "cli", "bin", "dsh"),
+    path.join(a, "DeepSeek Harness.app", "Contents", "Resources", "app", "runtime", "cli", "bin", "dsh"),
+    path.join(a, "DeepSeekHarness.app", "Contents", "Resources", "runtime", "cli", "bin", "dsh"),
+  ]);
+
 let codexCache: string | undefined;
 let dshCache: string | undefined;
+
+/** Forget found locations (after the 「程序路径」 setting changed). */
+export function resetLocateCache(): void {
+  codexCache = undefined;
+  dshCache = undefined;
+}
 
 export function locateCodex(): string {
   if (codexCache) return codexCache;
   const override = process.env.CODEX_PATH;
   if (override) {
     if (!existsSync(override)) throw new Error(`CODEX_PATH points to a missing file: ${override}`);
-    return (codexCache = override);
+    return (codexCache = onPath(override));
   }
   if (!WIN) {
-    // macOS: codex on PATH (npm / Homebrew), then the Codex app bundle.
-    const p =
-      which("codex")[0] ??
-      firstExisting([
-        ...unixBinDirs().map((d) => path.join(d, "codex")),
-        "/Applications/Codex.app/Contents/Resources/codex",
-        path.join(os.homedir(), "Applications", "Codex.app", "Contents", "Resources", "codex"),
-      ]);
+    // macOS: codex on PATH (npm / Homebrew / nvm), the login shell, then the Codex app bundle.
+    const p = findUnix("codex") ?? firstExisting(CODEX_APP_PATHS());
     if (p) return (codexCache = p);
     throw new Error("Codex executable not found. Install Codex (npm i -g @openai/codex, or the Codex app) or set CODEX_PATH.");
   }
@@ -90,16 +166,10 @@ export function locateDsh(): string {
   const override = process.env.DSH_PATH;
   if (override) {
     if (!existsSync(override)) throw new Error(`DSH_PATH points to a missing file: ${override}`);
-    return (dshCache = override);
+    return (dshCache = onPath(override));
   }
   if (!WIN) {
-    const p =
-      which("dsh")[0] ??
-      firstExisting([
-        ...unixBinDirs().map((d) => path.join(d, "dsh")),
-        "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh",
-        path.join(os.homedir(), "Applications", "DeepSeek Harness.app", "Contents", "Resources", "runtime", "cli", "bin", "dsh"),
-      ]);
+    const p = findUnix("dsh", DSH_APP_PATHS());
     if (p) return (dshCache = p);
     throw new Error("dsh not found. Install DeepSeek Harness or set DSH_PATH.");
   }
@@ -168,6 +238,7 @@ export function loginShellEnv(): void {
   if (WIN || process.env.MAO_SHELL_ENV_DONE) return;
   process.env.MAO_SHELL_ENV_DONE = "1";
   const shell = process.env.SHELL || "/bin/zsh";
+  shellEnvInfo.tried = true;
   try {
     const mark = "__MAO_ENV__";
     const out = execFileSync(shell, ["-ilc", `printf '${mark}'; env -0; printf '${mark}'`], {
@@ -187,12 +258,15 @@ export function loginShellEnv(): void {
         process.env.PATH = [...v.split(":").filter((p) => p && !have.has(p)), ...(process.env.PATH ?? "").split(":")].filter(Boolean).join(":");
       } else if (process.env[k] === undefined && !/^(_|SHLVL|PWD|OLDPWD)$/.test(k)) process.env[k] = v;
     }
-  } catch {
-    /* no usable login shell: keep the environment as it is */
+    shellEnvInfo.ok = body.length > 0;
+    if (!body) shellEnvInfo.error = "登录 shell 没有输出环境变量";
+  } catch (e: any) {
+    // no usable login shell: keep the environment as it is (only the error kind is kept, never output)
+    shellEnvInfo.error = e?.code === "ETIMEDOUT" || e?.signal ? "登录 shell 超时（~/.zshrc 里可能有需要交互的命令）" : `登录 shell 启动失败（${e?.code ?? "退出码 " + (e?.status ?? "?")}）`;
   }
   // and the usual bin folders, in case the shell profile does not add them
   const have = new Set((process.env.PATH ?? "").split(":"));
-  const extra = unixBinDirs().filter((d) => !have.has(d) && existsSync(d));
+  const extra = [...unixBinDirs(), ...nodeBinDirs().slice(0, 1)].filter((d) => !have.has(d) && existsSync(d));
   if (extra.length) process.env.PATH = [process.env.PATH, ...extra].filter(Boolean).join(":");
 }
 
