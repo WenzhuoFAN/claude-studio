@@ -25,6 +25,8 @@ export interface Settings {
   agentPaths?: Partial<Record<AgentPathId, string>>;
   /** How the Gemini member is reached: Google subscription (Antigravity CLI) or API key (Gemini CLI). Unset = pick automatically. */
   geminiBackend?: GeminiBackend;
+  /** The user removed Gemini from the team: it is not added back automatically. */
+  geminiRemoved?: boolean;
 }
 
 export type GeminiBackend = "agy" | "apikey";
