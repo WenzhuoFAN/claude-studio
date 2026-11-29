@@ -5,6 +5,7 @@ import type { CmdRecord } from "./cmdpolicy.js";
 import { appendFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { killTree } from "./locate.js";
 import { diffSnapshots, snapshot, type FileChanges } from "./snapshot.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -75,11 +76,6 @@ export const cancellers = new Map<string, (reason: string) => void>();
 /** Cancelled before the agent process started (e.g. while waiting for a login). */
 export const preCancelled = new Map<string, string>();
 
-function killTree(pid: number | undefined) {
-  if (!pid) return;
-  // On Windows child.kill() only kills the direct child (cmd.exe / electron launcher), not the tree.
-  execFile("taskkill.exe", ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, () => {});
-}
 
 export async function runAgent(spec: RunSpec): Promise<AgentResult> {
   mkdirSync(LOG_DIR, { recursive: true });

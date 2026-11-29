@@ -1,0 +1,79 @@
+# macOS build: an unsigned (ad-hoc signed) universal .dmg + .zip for Apple Silicon and Intel Macs.
+# Started by scripts/release.ps1 after the Windows release (or by hand: Actions → mac → Run workflow).
+# It uploads the files to the GitHub Release of `tag` (creating a draft release if there is none yet).
+name: mac
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to upload to, e.g. v1.2.0 (empty = build only, files kept as a workflow artifact)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install
+        run: |
+          npm ci --prefix packages/bridge --no-audit --no-fund
+          npm ci --prefix apps/desktop --no-audit --no-fund
+
+      - name: Version check
+        if: inputs.tag != ''
+        run: |
+          v=$(node -p "require('./apps/desktop/package.json').version")
+          if [ "v$v" != "${{ inputs.tag }}" ]; then echo "package.json is $v but the tag is ${{ inputs.tag }}"; exit 1; fi
+
+      - name: Build (universal dmg + zip)
+        working-directory: apps/desktop
+        run: npm run dist:mac
+
+      - name: List
+        run: ls -la dist
+
+      - name: Smoke test (the app starts and loads its window)
+        run: |
+          app=$(ls -d dist/mac-universal/*.app | head -1)
+          exe="$app/Contents/MacOS/$(defaults read "$PWD/$app/Contents/Info" CFBundleExecutable)"
+          codesign -dv "$app" 2>&1 | head -5 || true
+          lipo -archs "$exe"
+          MAO_SMOKE=1 MAO_USER_DATA="$RUNNER_TEMP/smoke" "$exe" 2>&1 | tee smoke.log &
+          pid=$!
+          for i in $(seq 1 120); do kill -0 $pid 2>/dev/null || break; sleep 1; done
+          kill $pid 2>/dev/null || true
+          grep -q "\[smoke\] OK" smoke.log
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: |
+            dist/*.dmg
+            dist/*.zip
+            dist/*.blockmap
+            dist/latest-mac.yml
+          if-no-files-found: error
+
+      - name: Upload to the release
+        if: inputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "Claude 的工作室 $TAG" --notes "Claude 的工作室 $TAG"
+          fi
+          gh release upload "$TAG" dist/*.dmg dist/*.zip dist/*.blockmap dist/latest-mac.yml --clobber

@@ -33,12 +33,21 @@ const BLOCK: [RegExp, string][] = [
   [/\[(System\.)?Environment\]::SetEnvironmentVariable\b|\bsetx(\.exe)?\b/i, "修改用户 / 系统环境变量"],
   [/\bgit\s+push\b|\bnpm\s+(publish|unpublish|deprecate|owner)\b|\bgh\s+(release|repo|pr\s+(create|merge)|gist)\b|\b(twine|cargo|dotnet\s+nuget)\s+(upload|publish|push)\b|\bnpx\s+(np|semantic-release)\b/i, "推送 / 发布到外部"],
   [/\b(Disable|Set)-(MpPreference|NetFirewallProfile)\b|\bnetsh\s+(advfirewall|firewall)\b/i, "关闭安全防护"],
+  // macOS / Unix
+  [/(^|[\s;&|(])sudo\b|\bsu\s+-|\bdoas\b/i, "提升权限（sudo）"],
+  [/\bsecurity\s+(find|dump|delete|add|export|import|unlock|set)-|Library\/Keychains|Library\/Cookies|Application Support\/(Google\/Chrome|Microsoft Edge|BraveSoftware|Firefox)/i, "读取或修改钥匙串 / 浏览器资料"],
+  [/\blaunchctl\s+(load|unload|bootstrap|bootout|enable|disable|submit)\b|\bcrontab\b|LaunchAgents|LaunchDaemons/i, "服务 / 计划任务"],
+  [/\bdefaults\s+(write|delete)\b|\b(csrutil|nvram)\b|\bspctl\s+--master-disable|\bdiskutil\s+(erase|partition|zero|secureErase|apfs\s+delete)/i, "修改系统设置 / 磁盘"],
+  [/(^|[\s;&|(])(reboot|halt|poweroff)\b/i, "关机 / 重启 / 注销"],
+  [/(^|[\s;&|(])chown\b/i, "用户 / 权限修改"],
+  [/>>?\s*\S*\.(zshrc|bashrc|bash_profile|zprofile|profile)\b/i, "修改用户 / 系统环境变量"],
 ];
 
 const REVIEW: [RegExp, string][] = [
   [/\b(iwr|irm|curl|wget|Invoke-WebRequest|Invoke-RestMethod|Start-BitsTransfer|DownloadFile|DownloadString)\b|https?:\/\//i, "联网下载"],
   [/\bnpm\s+(i|install|add)\b[^\n]*\s(-g|--global)\b|\b(winget|choco|scoop|pip|pip3|pipx|cargo|go)\s+install\b|\bInstall-(Module|Package)\b/i, "安装全局工具"],
-  [/\bStart-Process\b|\bInvoke-Item\b|\bcmd(\.exe)?\s+\/c\s+start\b/i, "启动外部程序"],
+  [/\bStart-Process\b|\bInvoke-Item\b|\bcmd(\.exe)?\s+\/c\s+start\b|(^|[\s;&|(])open\s|\bosascript\b/i, "启动外部程序"],
+  [/\bbrew\s+(install|upgrade|tap)\b/i, "安装全局工具"],
   [/\bgit\s+(reset\s+--hard|clean\s+-[a-z]*f|checkout\s+--\s|commit|rebase|remote)\b/i, "改写 git 历史 / 配置"],
   [/\b(Stop-Process|taskkill|kill)\b/i, "结束进程"],
 ];
@@ -53,6 +62,13 @@ function absPaths(cmd: string): string[] {
   for (const m of cmd.matchAll(quoted)) out.push(m[2]);
   cmd = cmd.replace(quoted, " ");
   for (const m of cmd.matchAll(/(?:^|[\s"'=(,])((?:[A-Za-z]:[\\/]|\\\\)[^\s"'|;,)]*)/g)) out.push(m[1]);
+  // macOS / Unix absolute paths and ~/…
+  if (process.platform !== "win32") {
+    for (const m of cmd.matchAll(/(?:^|[\s"'=(,])((?:\/|~\/)[^\s"'|;,)<>]+)/g)) {
+      const p = m[1].replace(/^~(?=\/)/, process.env.HOME ?? "~");
+      if (!/^\/dev\/(null|stdout|stderr|tty)$/.test(p)) out.push(p);
+    }
+  }
   return out;
 }
 

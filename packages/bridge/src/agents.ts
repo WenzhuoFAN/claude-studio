@@ -357,7 +357,7 @@ export async function delegateToDeepseek(a: { task: string; cwd: string; timeout
   if (pathGrants().some((g) => !g.write && inTemp(g.path))) {
     const t = path.join(LOG_DIR, "dsh-tmp");
     mkdirSync(t, { recursive: true });
-    env.TEMP = env.TMP = t;
+    env.TEMP = env.TMP = env.TMPDIR = t;
   }
   // The workspace of a headless dsh run is its cwd; `workspace-write` lets it edit only there.
   // (--add-dir is for *additional* dirs, so it is not needed for cwd itself.)

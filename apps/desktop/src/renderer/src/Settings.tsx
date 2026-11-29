@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { AgentDef, AgentTestResult, AppInfo, CodexModel, MaoApi, Project, Quota, Settings, UpdateStatus } from "../../shared/types";
 import { EFFORT_TEXT, who } from "./derive";
-import { Avatar, DeepseekBalance, QuotaLine } from "./App";
+import { Avatar, DeepseekBalance, IS_MAC, QuotaLine } from "./App";
 import geminiAvatar from "./assets/avatars/gemini.png";
 import dafeiyuAvatar from "./assets/avatars/dafeiyu.png";
 
@@ -157,6 +157,7 @@ function UpdateRow() {
     idle: "",
     checking: "正在检查…",
     latest: "已是最新版本",
+    available: `新版本 v${s.version ?? ""} 已发布（Mac 版需要手动下载安装）`,
     downloading: `正在下载 v${s.version ?? ""}（${s.percent ?? 0}%）`,
     ready: `v${s.version} 已下载，重启即可更新`,
     error: `检查失败：${s.error ?? ""}`,
@@ -166,6 +167,11 @@ function UpdateRow() {
       <button className="btn small" disabled={s.state === "checking" || s.state === "downloading"} onClick={() => mao.checkUpdate().then(setS)}>
         检查更新
       </button>
+      {s.state === "available" && (
+        <button className="btn small primary" onClick={() => mao.installUpdate()}>
+          去下载 v{s.version}
+        </button>
+      )}
       {s.state === "ready" && (
         <button className="btn small primary" onClick={() => mao.installUpdate()}>
           立即重启并更新
@@ -698,9 +704,9 @@ export function SettingsPage({ agents, quota, onClose }: { agents: AgentDef[]; q
           <section>
             <h3>窗口</h3>
             <label className="check">
-              <input type="checkbox" checked={s.minimizeToTray !== false} onChange={async (e) => setS(await mao.saveSettings({ minimizeToTray: e.target.checked }))} /> 关闭窗口时最小化到托盘
+              <input type="checkbox" checked={s.minimizeToTray !== false} onChange={async (e) => setS(await mao.saveSettings({ minimizeToTray: e.target.checked }))} /> {IS_MAC ? "关闭窗口时隐藏到菜单栏（任务继续运行）" : "关闭窗口时最小化到托盘"}
             </label>
-            <div className="muted small">点窗口右上角的 × 只是隐藏到屏幕右下角的托盘，正在运行的任务继续跑，完成或需要你处理时会弹出 Windows 通知。单击托盘图标打开窗口；真正退出：右键托盘图标 →「退出」，或按 Ctrl+Q。关掉这一项后，× 会直接退出应用。</div>
+            <div className="muted small">{IS_MAC ? "点窗口左上角的红色关闭按钮只是隐藏窗口，应用留在菜单栏和 Dock 里，正在运行的任务继续跑，完成或需要你处理时会弹出通知。点菜单栏图标或 Dock 图标打开窗口；按 ⌘Q 退出。关掉这一项后，关闭窗口就会退出应用。" : <>点窗口右上角的 × 只是隐藏到屏幕右下角的托盘，正在运行的任务继续跑，完成或需要你处理时会弹出 Windows 通知。单击托盘图标打开窗口；真正退出：右键托盘图标 →「退出」，或按 Ctrl+Q。关掉这一项后，× 会直接退出应用。</>}</div>
           </section>
         )}
 

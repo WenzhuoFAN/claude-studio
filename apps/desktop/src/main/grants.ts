@@ -41,6 +41,16 @@ const SECRET_ROOTS = [
   path.join(LOCAL, "Microsoft", "Edge", "User Data"),
   path.join(LOCAL, "BraveSoftware"),
   path.join(APPDATA, "Claude 的工作室"),
+  // macOS
+  path.join(HOME, "Library", "Keychains"),
+  path.join(HOME, "Library", "Cookies"),
+  path.join(HOME, "Library", "Safari"),
+  path.join(HOME, "Library", "Application Support", "Google", "Chrome"),
+  path.join(HOME, "Library", "Application Support", "Microsoft Edge"),
+  path.join(HOME, "Library", "Application Support", "BraveSoftware"),
+  path.join(HOME, "Library", "Application Support", "Firefox"),
+  path.join(HOME, "Library", "Application Support", "Claude 的工作室"),
+  path.join(HOME, "Library", "Application Support", "Claude"),
 ];
 
 /** Allowed after an explicit warning: very broad folders. */
@@ -48,6 +58,14 @@ function broad(p: string): string | undefined {
   const win = process.env.SystemRoot ?? "C:\\Windows";
   const r = lower(p);
   if (path.parse(p).root.toLowerCase() === r || /^[a-z]:\\?$/i.test(p)) return "这是整个磁盘的根目录";
+  if (process.platform !== "win32") {
+    for (const sys of ["/System", "/Library", "/Applications", "/usr", "/bin", "/sbin", "/private", "/etc", "/var", "/opt"])
+      if (inside(p, sys)) return "这是系统 / 程序文件夹";
+    if (r === lower("/Users") || r === lower("/Volumes")) return "这是所有用户 / 所有磁盘的上一级文件夹";
+    if (r === lower(HOME)) return "这是你的整个用户文件夹（包含各种登录信息）";
+    if (inside(p, path.join(HOME, "Library"))) return "这是应用数据文件夹（包含各种程序的登录信息）";
+    return undefined;
+  }
   if (inside(p, win)) return "这是 Windows 系统文件夹";
   for (const pf of [process.env.ProgramFiles, process.env["ProgramFiles(x86)"], process.env.ProgramData].filter(Boolean) as string[])
     if (inside(p, pf)) return "这是程序安装 / 系统数据文件夹";
@@ -59,7 +77,7 @@ function broad(p: string): string | undefined {
 export function checkPath(raw: string): PathCheck {
   let p = String(raw ?? "").trim().replace(/^"(.*)"$/, "$1");
   if (!p) return { path: "", kind: "dir", error: "路径为空" };
-  if (!path.isAbsolute(p)) return { path: p, kind: "dir", error: "请填写完整的绝对路径，例如 D:\\资料\\报告" };
+  if (!path.isAbsolute(p)) return { path: p, kind: "dir", error: process.platform === "win32" ? "请填写完整的绝对路径，例如 D:\\资料\\报告" : "请填写完整的绝对路径，例如 /Users/你的名字/资料" };
   if (!existsSync(p)) return { path: p, kind: "dir", error: "找不到这个文件或文件夹" };
   try {
     p = realpathSync.native(p);

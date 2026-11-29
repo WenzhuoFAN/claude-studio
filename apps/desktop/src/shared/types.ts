@@ -298,7 +298,9 @@ export interface MaoApi {
 
 /** Auto-update state (installed build only). */
 export interface UpdateStatus {
-  state: "idle" | "checking" | "latest" | "downloading" | "ready" | "error";
+  /** available: macOS only — unsigned builds cannot update themselves, the user downloads the new version (url). */
+  state: "idle" | "checking" | "latest" | "available" | "downloading" | "ready" | "error";
+  url?: string;
   current: string;
   version?: string;
   percent?: number;

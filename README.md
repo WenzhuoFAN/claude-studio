@@ -17,6 +17,23 @@
    找不到时左上角对应的头像会变灰，鼠标悬停能看到原因；也可以用环境变量 `CLAUDE_PATH` / `CODEX_PATH` / `DSH_PATH` 指定位置。
 4. 数据（项目、对话记录、看板、智能体配置、设置）保存在 `%APPDATA%\Claude 的工作室\`，卸载时不会删除。开发版和安装版共用这份数据。
 
+### macOS
+
+1. 从 [Releases](https://github.com/WenzhuoFAN/claude-studio/releases) 下载 `ClaudeStudio-<版本>-mac-universal.dmg`（Apple 芯片和 Intel 芯片的 Mac 都能用），打开后把「Claude 的工作室」拖进「应用程序」。
+2. **第一次打开**：安装包没有 Apple 开发者签名，直接双击会提示「无法验证开发者」或「已损坏」。任选一种方式放行（只需要一次）：
+   - 在「应用程序」里**右键（或按住 Control 点按）**应用 →「打开」→ 在弹窗里再点「打开」；
+   - 或者在「系统设置 → 隐私与安全性」底部点「仍要打开」；
+   - 如果提示「已损坏，无法打开」，在终端运行：
+     ```
+     xattr -dr com.apple.quarantine "/Applications/Claude 的工作室.app"
+     ```
+3. 需要的命令行工具和 Windows 一样：**Claude Code**（`claude`，已登录）、**Codex**（`npm i -g @openai/codex` 或 Codex 桌面版，已登录）、可选的 **DeepSeek Harness**（`dsh`）和 **Gemini CLI**。应用启动时会读取你的登录 shell（`~/.zshrc` 等）里的环境变量和 PATH，所以 `DEEPSEEK_API_KEY` / `GEMINI_API_KEY` 写在 `~/.zshrc` 里就行。找不到时可以用 `CLAUDE_PATH` / `CODEX_PATH` / `DSH_PATH` 指定位置。
+4. 数据保存在 `~/Library/Application Support/Claude 的工作室/`。
+5. 和 Windows 版的区别：
+   - 点窗口左上角的红色关闭按钮只是隐藏窗口，应用留在**菜单栏**（右上角的小图标）和 Dock 里，任务继续跑；点菜单栏图标或 Dock 图标打开窗口，**⌘Q** 退出。快捷键里的 Ctrl 换成 ⌘（例如 ⌘+Enter 发送）。
+   - **不会自动更新**：macOS 只允许有开发者签名的应用自我更新。有新版本时，窗口顶部和菜单栏菜单会提示「去下载」，下载新的 dmg 拖进「应用程序」替换旧版即可（数据不受影响）。
+   - DeepSeek 不需要「授予沙箱权限」这一步（那是 Windows 文件夹权限的问题）。
+
 开发时也可以不安装，直接从源码启动：
 
 ```powershell
@@ -332,12 +349,15 @@ claude-studio/
 
 ## 自动更新（多台电脑）
 
+> macOS 版没有自动更新（未签名的应用不能自我更新），只会提示有新版本并给出下载链接，见上面「macOS」一节。
+
+
 安装版（1.1.0 起）每次启动和之后每 4 小时，会到本仓库的 [Releases](https://github.com/WenzhuoFAN/claude-studio/releases) 检查新版本，后台下载好后在窗口顶部提示「新版本已下载」：点「立即重启」马上更新；点「稍后」的话，下次退出应用时（右键托盘图标 →「退出」，或 Ctrl+Q）自动安装；应用常驻托盘时，也可以随时右键托盘图标选「重启并更新」。设置 → 关于 里也有「检查更新」。
 
 - 1.1.0 之前的版本没有自动更新，需要从 Releases 手动下载安装一次，之后就会自己更新。
 - 只更新程序本身。项目、对话记录、智能体和设置都保存在各自电脑的 `%APPDATA%\Claude 的工作室` 里，不会同步。在新电脑上添加 Gemini 或本地大肥鱼，用设置里的「从模板添加」；Gemini 还需要在那台电脑上安装 Gemini CLI 并设置 `GEMINI_API_KEY`。
 - 安装包没有代码签名，所以更新时不校验发布者签名（`verifyUpdateCodeSignature: false`），只校验 `latest.yml` 里的 SHA-512。
-- 发布新版本（维护者）：`.\scripts\release.ps1 patch`（或 `minor` / `1.2.0`）。脚本会改版本号、打包、提交推送，然后用 `gh release create` 上传安装包、`latest.yml` 和 `.blockmap`。GitHub 登录由 `gh` 自己处理，脚本不读取也不保存 token。
+- 发布新版本（维护者）：`.\scripts\release.ps1 patch`（或 `minor` / `1.2.0`，加 `-Draft` 先建草稿）。脚本会改版本号、打包、提交推送，然后用 `gh release create` 上传安装包、`latest.yml` 和 `.blockmap`；最后启动 GitHub Actions 的 `mac` 工作流（`.github/workflows/mac.yml`，macOS 机器），它打包 Mac 的 universal `.dmg` / `.zip`、做一次启动冒烟测试，再把文件和 `latest-mac.yml` 上传到同一个 Release（约 10–20 分钟）。GitHub 登录由 `gh` 自己处理，脚本不读取也不保存 token。
 
 ## 从源码构建
 

@@ -1,12 +1,15 @@
 // Auto-update from GitHub Releases (electron-updater). Only the installed build updates itself;
 // projects, conversations, agents and settings stay on each computer.
 // The installer is unsigned, so no publisher check is done (win.verifyUpdateCodeSignature = false).
-import { app } from "electron";
+import { app, shell } from "electron";
 import { EventEmitter } from "node:events";
 import { autoUpdater } from "electron-updater";
 import type { UpdateStatus } from "../shared/types";
 
 const EVERY_HOURS = 4;
+// macOS: Squirrel.Mac only installs signed apps, and this build is unsigned: tell the user and link the download.
+const MAC = process.platform === "darwin";
+const RELEASES = "https://github.com/WenzhuoFAN/claude-studio/releases";
 
 export class Updater extends EventEmitter {
   status: UpdateStatus = { state: "idle", current: app.getVersion() };
@@ -14,11 +17,13 @@ export class Updater extends EventEmitter {
 
   constructor() {
     super();
-    autoUpdater.autoDownload = true;
-    autoUpdater.autoInstallOnAppQuit = true; // "稍后" = installs the next time the app is closed
+    autoUpdater.autoDownload = !MAC;
+    autoUpdater.autoInstallOnAppQuit = !MAC; // "稍后" = installs the next time the app quits
     autoUpdater.on("checking-for-update", () => this.set({ state: "checking" }));
     autoUpdater.on("update-not-available", () => this.set({ state: "latest", checkedAt: Date.now() }));
-    autoUpdater.on("update-available", (i) => this.set({ state: "downloading", version: i.version, percent: 0 }));
+    autoUpdater.on("update-available", (i) =>
+      this.set(MAC ? { state: "available", version: i.version, url: `${RELEASES}/tag/v${i.version}` } : { state: "downloading", version: i.version, percent: 0 }),
+    );
     autoUpdater.on("download-progress", (p) => this.set({ state: "downloading", percent: Math.round(p.percent) }));
     autoUpdater.on("update-downloaded", (i) => this.set({ state: "ready", version: i.version }));
     autoUpdater.on("error", (e) => this.set({ state: "error", error: String(e?.message ?? e).split("\n")[0].slice(0, 300) }));
@@ -42,7 +47,7 @@ export class Updater extends EventEmitter {
       this.set({ state: "error", error: "开发版不检查更新（只有安装版会自动更新）" });
       return this.status;
     }
-    if (this.status.state === "downloading" || this.status.state === "ready") return this.status;
+    if (this.status.state === "downloading" || this.status.state === "ready" || this.status.state === "available") return this.status;
     try {
       await autoUpdater.checkForUpdates();
     } catch (e: any) {
@@ -53,6 +58,7 @@ export class Updater extends EventEmitter {
 
   /** Restart now and install the downloaded version. */
   install() {
-    if (this.status.state === "ready") autoUpdater.quitAndInstall(true, true);
+    if (this.status.state === "available") shell.openExternal(this.status.url ?? RELEASES);
+    else if (this.status.state === "ready") autoUpdater.quitAndInstall(true, true);
   }
 }
