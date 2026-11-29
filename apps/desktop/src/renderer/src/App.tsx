@@ -1276,15 +1276,8 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
   const totalTokens = claudeTokens + Object.values(parts).reduce((a, p) => a + p.tok, 0);
   return (
     <aside className="panel">
+      {/* only the view switch: the conversation's name is already in the middle column's title bar */}
       <div className="panel-head">
-        <div className="ph-title">
-          <h3>分工面板</h3>
-          {m && (
-            <div className="crumbs" title={props.project?.folder ?? m.workdir}>
-              {props.project?.name ?? "（无项目）"} › {m.title}
-            </div>
-          )}
-        </div>
         {m && (
           <div className="viewtoggle">
             <button className={view === "cards" ? "on" : ""} onClick={() => setV("cards")} title="卡片" aria-label="卡片">
