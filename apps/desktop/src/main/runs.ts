@@ -63,6 +63,8 @@ export interface RunContext {
   agentsFile: string;
   appUrl: string;
   appToken: string;
+  /** the project's 「本项目总是允许」 rules */
+  projectRules?: (projectId: string) => string[];
 }
 
 /** Team roster for the lead, built from the registry at spawn time (so CLAUDE.md never needs editing). */
@@ -88,6 +90,15 @@ const GUI_RULES = `
 - 每次 Bash/PowerShell 调用只写一条命令；不要用 ; && || 管道 | 、if ($?)、$LASTEXITCODE、$env: 赋值、heredoc，这些会被直接拒绝。
 - 创建或修改文件用 Write / Edit 工具，不要用 shell 写文件。
 - 想知道退出码就单独运行那条命令，工具结果里会显示是否出错。`;
+
+const ASK_RULES = `
+[被拒绝的命令] 不在白名单里的命令会被拒绝，界面会在那条命令下面让用户选「允许一次 / 本项目总是允许 / 拒绝」。命令被拒绝时：不要换个写法或借 npm 脚本等方式绕过；如果这条命令确实需要，用一句话说明要运行什么、为什么，然后结束本轮，等用户允许后（他会发来「[权限] 已允许 …」）再重新运行。`;
+
+const AUTO_RULES = `
+[权限] 用户为这个对话选择了「自动」模式：普通命令会经过安全检查后自动放行，可以用 && 和管道；明显有风险的操作仍会被拒绝，被拒绝时按下面的规则处理。`;
+
+const PLAN_RULES = `
+[权限] 用户为这个对话选择了「计划」模式：只读取和分析，给出计划，不修改任何文件。委派也只能做只读分析（Codex 用 read-only），不要把改文件的任务交给任何人。计划写好后结束本轮，等用户确认后再执行（用户会把模式切换成别的再让你继续）。`;
 
 const FULL_RULES = `
 [权限] 用户为这个对话选择了「完全权限」：所有工具和命令都可以直接执行，不再受上面 [命令规则] 和 CLAUDE.md「约束」里白名单、单条命令、不要全局安装 / 不要 git push 这些限制（可以用 && 和管道，可以运行 docker、launchctl、ssh、curl 等）。
@@ -463,7 +474,7 @@ export class RunManager extends EventEmitter {
               ...(meta.options?.codexEffort ? { MAO_CODEX_EFFORT: meta.options.codexEffort } : {}),
               ...(existsSync(attDir) ? { MAO_ATTACH_DIR: attDir } : {}),
               MAO_DSH_COMMANDS: this.ctx.settings().dshCommands === false ? "0" : "1",
-              MAO_PERMISSION: meta.options?.permission === "full" ? "full" : "whitelist",
+              MAO_PERMISSION: meta.options?.permission ?? "whitelist",
               ...(grants.length ? { MAO_PATH_GRANTS: JSON.stringify(grants) } : {}),
             },
           },
@@ -473,11 +484,15 @@ export class RunManager extends EventEmitter {
     const allowed: string[] = JSON.parse(readFileSync(ALLOWED_TOOLS, "utf8"));
     // stream-json in both directions: stdin stays open for steering messages; claude echoes each
     // user message back (--replay-user-messages) when it actually reads it.
-    // 「完全权限」: Claude Code's bypassPermissions (the same as its own highest mode); otherwise dontAsk + whitelist.
-    const full = meta.options?.permission === "full";
+    // 「完全权限」: Claude Code's bypassPermissions (the same as its own highest mode). Otherwise the whitelist plus
+    // this project's 「总是允许」 rules and this message's 「允许一次」 rules, under dontAsk / auto / plan.
+    const perm = meta.options?.permission ?? "whitelist";
+    const full = perm === "full";
+    const extra = [...(meta.projectId ? (this.ctx.projectRules?.(meta.projectId) ?? []) : []), ...(meta.options?.allowOnce ?? [])];
+    if (meta.options?.allowOnce?.length) this.saveMeta({ ...meta, options: { ...meta.options, allowOnce: undefined } });
     const args = ["-p", "--input-format", "stream-json", "--replay-user-messages", "--output-format", "stream-json", "--verbose", "--mcp-config", mcpFile, "--strict-mcp-config"];
     if (full) args.push("--permission-mode", "bypassPermissions", "--dangerously-skip-permissions");
-    else args.push("--permission-mode", "dontAsk", "--allowedTools", ...allowed);
+    else args.push("--permission-mode", perm === "whitelist" ? "dontAsk" : perm, "--allowedTools", ...allowed, ...extra);
     // Attached paths: readable (Read/Glob/Grep rules); read-only ones also get Edit/Write denied (deny wins).
     if (!full) for (const g of grants) args.push(`Read(${claudeRule(g)})`);
     const deny = grants.filter((g) => !g.write).flatMap((g) => [`Edit(${claudeRule(g)})`, `Write(${claudeRule(g)})`]);
@@ -499,6 +514,7 @@ export class RunManager extends EventEmitter {
     if (meta.projectId) sys += "\n" + COLLAB_RULES + `\n你的对话编号：${meta.id}`;
     if (meta.options?.splitSmall) sys += "\n" + SPLIT_RULE;
     if (full) sys += "\n" + FULL_RULES;
+    else sys += "\n" + (perm === "auto" ? AUTO_RULES : perm === "plan" ? PLAN_RULES : "") + ASK_RULES;
     sys += grantsPrompt(grants);
     sys += "\n[模型] 每个智能体的默认模型由用户在设置里选定；委派时不要传 model 参数，除非用户在对话里明确要求某个模型。";
     if (meta.options?.codexModel || meta.options?.codexEffort)
@@ -603,7 +619,8 @@ export class RunManager extends EventEmitter {
               pending.set(c.id, { who, task: String(c.input?.task ?? "") });
               this.push(id, { k: "delegate", id: c.id, who, task: String(c.input?.task ?? ""), mode: c.input?.mode });
             } else if (name !== "ToolSearch") {
-              this.push(id, { k: "tool", id: c.id, name, summary: toolSummary(name, c.input) });
+              const cmd = (name === "Bash" || name === "PowerShell") && typeof c.input?.command === "string" ? c.input.command : undefined;
+              this.push(id, { k: "tool", id: c.id, name, summary: toolSummary(name, c.input), ...(cmd ? { cmd } : {}) });
             }
           }
         }

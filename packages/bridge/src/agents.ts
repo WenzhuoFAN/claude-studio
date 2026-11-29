@@ -159,7 +159,10 @@ async function delegateToCodexOnce(a: {
   // --image takes several values, so it goes first (the next "--json" ends the list).
   for (const img of a.images ?? []) args.push("--image", checkReadable(img, cwd));
   // 「完全权限」 conversation: an edit task runs without Codex's sandbox (network, files outside cwd)
-  const sandbox = a.mode === "workspace-write" && process.env.MAO_PERMISSION === "full" ? "danger-full-access" : a.mode;
+  const perm = process.env.MAO_PERMISSION;
+  // 「计划」 conversation: analysis only, so Codex never gets write access
+  if (perm === "plan") a = { ...a, mode: "read-only", allowNetwork: false };
+  const sandbox = a.mode === "workspace-write" && perm === "full" ? "danger-full-access" : a.mode;
   args.push("--json", "--skip-git-repo-check", "-s", sandbox, "-C", cwd);
   const att = attachDir();
   if (att && a.mode === "workspace-write") args.push("--add-dir", att);

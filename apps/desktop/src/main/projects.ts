@@ -3,7 +3,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { EventEmitter } from "node:events";
-import type { Project } from "../shared/types";
+import type { Permission, Project } from "../shared/types";
 import { DATA } from "./paths";
 const FILE = path.join(DATA, "projects.json");
 
@@ -67,6 +67,24 @@ export class ProjectStore extends EventEmitter {
     if (!p) throw new Error("没有这个项目");
     if (!name.trim()) throw new Error("项目名称不能为空");
     p.name = name.trim();
+    this.save();
+  }
+
+  /** Default permission for new conversations here. */
+  setPermission(id: string, permission: Permission) {
+    const p = this.get(id);
+    if (!p) throw new Error("没有这个项目");
+    p.permission = permission;
+    this.save();
+  }
+
+  /** 「本项目总是允许」 rules: add (on) or remove (off). */
+  setAllowRules(id: string, rules: string[], on: boolean) {
+    const p = this.get(id);
+    if (!p) throw new Error("没有这个项目");
+    const cur = new Set(p.allowRules ?? []);
+    for (const r of rules) on ? cur.add(r) : cur.delete(r);
+    p.allowRules = [...cur];
     this.save();
   }
 

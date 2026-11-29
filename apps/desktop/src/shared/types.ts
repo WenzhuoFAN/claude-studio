@@ -73,7 +73,7 @@ export type RunEventBody =
   | { k: "delegate_detached"; id: string; bg: string }
   | { k: "init"; model: string; mcp: string; sessionId: string }
   | { k: "text"; text: string }
-  | { k: "tool"; id: string; name: string; summary: string }
+  | { k: "tool"; id: string; name: string; summary: string; /** full command (Bash / PowerShell) */ cmd?: string }
   | { k: "tool_result"; id: string; isError: boolean; preview: string }
   | { k: "delegate"; id: string; who: Worker; task: string; mode?: string }
   | {
@@ -123,9 +123,18 @@ export interface RunOptions {
    * command without asking (Claude Code's bypassPermissions), Codex without sandbox, Antigravity may run commands.
    */
   permission?: Permission;
+  /** 「允许一次」 rules for the next message only (cleared once it starts). */
+  allowOnce?: string[];
 }
 
-export type Permission = "whitelist" | "full";
+/**
+ * whitelist: dontAsk + whitelist (+ the project's 「总是允许」 rules); a denied command offers 允许一次 / 总是允许.
+ * auto: Claude Code's auto mode (a safety check approves ordinary commands, risky ones are denied).
+ * plan: plan only — read and analyse, no edits (Codex read-only).
+ * full: bypassPermissions, like the Claude desktop app's highest mode.
+ */
+export type Permission = "whitelist" | "auto" | "plan" | "full";
+export const PERMISSIONS: Permission[] = ["whitelist", "auto", "plan", "full"];
 
 export interface PathGrant {
   path: string;
@@ -175,6 +184,10 @@ export interface Project {
   createdAt: number;
   /** Hidden from the list (files and logs are kept). */
   removed?: boolean;
+  /** Permission for new conversations in this project (each conversation can still change its own). */
+  permission?: Permission;
+  /** 「本项目总是允许」 command rules, e.g. Bash(docker:*), added to the whitelist of every conversation here. */
+  allowRules?: string[];
   /** Created automatically to hold conversations from before projects existed. */
   legacy?: boolean;
 }
@@ -370,6 +383,10 @@ export interface MaoApi {
   steerRun(runId: string, text: string, attachments: Attachment[] | undefined, mode: "steer" | "redirect"): Promise<void>;
   /** Change a conversation's model / effort options; used from its next message on. */
   setRunOptions(runId: string, options: RunOptions): Promise<void>;
+  /** default permission for new conversations in a project */
+  setProjectPermission(projectId: string, permission: Permission): Promise<void>;
+  /** add (on) / remove 「本项目总是允许」 command rules */
+  setProjectRules(projectId: string, rules: string[], on: boolean): Promise<void>;
   /** Copy files (by path) into the attachments staging folder. */
   stageFiles(paths: string[]): Promise<StageResult>;
   /** Save a pasted image / file that has no path (e.g. a screenshot) into staging. */
