@@ -13,13 +13,13 @@ import { chmodSync, copyFileSync, createWriteStream, existsSync, mkdirSync, read
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { agyInstallPath, managedClaude, managedCodex, managedGemini, managedNode, managedNodeDir, managedNpmCli, managedPrefix, useManagedPath } from "../../../../packages/bridge/src/locate";
+import { BROWSER_MCP_PKG, agyInstallPath, managedBrowserMcp, managedBrowsersDir, managedClaude, managedCodex, managedGemini, managedModules, managedNode, managedNodeDir, managedNpmCli, managedPrefix, useManagedPath } from "../../../../packages/bridge/src/locate";
 import type { InstallJob, ToolId } from "../shared/types";
 import { TOOLS } from "./paths";
 
 const WIN = process.platform === "win32";
-const NPM_PKG: Partial<Record<ToolId, string>> = { claude: "@anthropic-ai/claude-code", codex: "@openai/codex", gemini: "@google/gemini-cli" };
-const LABEL: Record<ToolId, string> = { claude: "Claude Code", codex: "Codex", gemini: "Gemini CLI", agy: "Antigravity CLI", dsh: "DeepSeek Harness", node: "Node.js" };
+const NPM_PKG: Partial<Record<ToolId, string>> = { claude: "@anthropic-ai/claude-code", codex: "@openai/codex", gemini: "@google/gemini-cli", browser: BROWSER_MCP_PKG };
+const LABEL: Record<ToolId, string> = { claude: "Claude Code", codex: "Codex", gemini: "Gemini CLI", agy: "Antigravity CLI", browser: "浏览器工具", dsh: "DeepSeek Harness", node: "Node.js" };
 /** Google's release server for Antigravity CLI (the one its official install.sh / install.ps1 use). */
 const AGY_UPDATER = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app";
 const NODE_DIST = ["https://nodejs.org/dist", "https://npmmirror.com/mirrors/node"];
@@ -67,6 +67,7 @@ export class ToolInstaller extends EventEmitter {
       else if (id === "node" || !managedNode() || !managedNpmCli()) await this.installNode(id);
       if (id !== "node" && id !== "agy") {
         await this.npmInstall(id, NPM_PKG[id]!);
+        if (id === "browser") await this.installChromium();
         this.verify(id);
       }
       this.upd(id, { running: false, ok: true, step: `${LABEL[id]} 已安装`, percent: undefined });
@@ -232,12 +233,27 @@ export class ToolInstaller extends EventEmitter {
     // Nothing secret goes to npm.
     for (const k of Object.keys(env)) if (/(KEY|TOKEN|SECRET|PASSWORD)/i.test(k)) delete env[k];
     useManagedPath(env); // postinstall scripts call `node`
-    await this.run(id, node, [npm, "install", "-g", "--prefix", prefix, `${pkg}@latest`, `--allow-scripts=${pkg}`, "--no-audit", "--no-fund", "--loglevel", "http"], env);
+    await this.run(id, node, [npm, "install", "-g", "--prefix", prefix, /@\d/.test(pkg.slice(1)) ? pkg : `${pkg}@latest`, `--allow-scripts=${pkg.replace(/(.)@.*$/, "$1")}`, "--no-audit", "--no-fund", "--loglevel", "http"], env);
+  }
+
+  /**
+   * The browser the Playwright tools drive: Playwright's own Chromium, downloaded into <tools>/ms-playwright
+   * by the Playwright that came with @playwright/mcp (so the versions match). The user's Chrome is never used.
+   */
+  private async installChromium() {
+    const id: ToolId = "browser";
+    const m = managedModules();
+    const cli = [path.join(m, "@playwright", "mcp", "node_modules", "playwright", "cli.js"), path.join(m, "playwright", "cli.js")].find((p) => existsSync(p));
+    if (!cli) throw new Error("没有找到 Playwright，无法下载浏览器");
+    this.upd(id, { step: "下载浏览器（Chromium，约 150 MB）…" });
+    const env: NodeJS.ProcessEnv = { ...process.env, PLAYWRIGHT_BROWSERS_PATH: managedBrowsersDir() };
+    for (const k of Object.keys(env)) if (/(KEY|TOKEN|SECRET|PASSWORD)/i.test(k)) delete env[k];
+    await this.run(id, managedNode()!, [cli, "install", "chromium"], env);
   }
 
   /** The program is where the app looks for it (and the Claude binary is not the small placeholder). */
   private verify(id: ToolId) {
-    const p = id === "claude" ? managedClaude() : id === "codex" ? managedCodex() : id === "gemini" ? managedGemini()?.script : id === "agy" ? (existsSync(agyInstallPath()) ? agyInstallPath() : undefined) : managedNode();
+    const p = id === "claude" ? managedClaude() : id === "codex" ? managedCodex() : id === "gemini" ? managedGemini()?.script : id === "agy" ? (existsSync(agyInstallPath()) ? agyInstallPath() : undefined) : id === "browser" ? managedBrowserMcp()?.script : managedNode();
     if (!p) throw new Error(`npm 装完了，但没有找到 ${LABEL[id]} 的程序文件`);
     if (id === "claude" && p.endsWith(".exe") && statSync(p).size < 1_000_000)
       throw new Error("Claude Code 的安装脚本没有运行（只有占位文件），请点「重试」");

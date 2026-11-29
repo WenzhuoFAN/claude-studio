@@ -78,6 +78,14 @@ export class ProjectStore extends EventEmitter {
     this.save();
   }
 
+  /** Browser on / off for new conversations here. */
+  setBrowser(id: string, on: boolean) {
+    const p = this.get(id);
+    if (!p) throw new Error("没有这个项目");
+    p.browser = on;
+    this.save();
+  }
+
   /** 「本项目总是允许」 rules: add (on) or remove (off). */
   setAllowRules(id: string, rules: string[], on: boolean) {
     const p = this.get(id);

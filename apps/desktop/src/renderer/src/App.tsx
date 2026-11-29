@@ -2,7 +2,7 @@ import { Component, Fragment, useEffect, useMemo, useRef, useState, type ReactNo
 import { marked } from "marked";
 import DOMPurify from "dompurify";
 import { PERMISSIONS } from "../../shared/types";
-import type { Permission, Activity, AgentDef, Attachment, AuthInfo, Settings, StageResult, Board, CodexModel, EnvStatus, MaoApi, PathGrant, Project, Quota, RunEvent, RunMeta, RunOptions, PathCheck, SubQuota, UpdateStatus } from "../../shared/types";
+import type { Permission, SetupInfo, Activity, AgentDef, Attachment, AuthInfo, Settings, StageResult, Board, CodexModel, EnvStatus, MaoApi, PathGrant, Project, Quota, RunEvent, RunMeta, RunOptions, PathCheck, SubQuota, UpdateStatus } from "../../shared/types";
 import { SettingsPage } from "./Settings";
 import { ACT_ICON, AGENT_ORDER, EFFORT_TEXT, deriveCards, deriveLead, fmtSec, fmtTokens, setRegistry, WHO, who, type Activity as WorkerAct, type Card } from "./derive";
 
@@ -82,6 +82,22 @@ function timeLabel(ts: number) {
 const runTokens = (r: RunMeta) => Object.values(r.tokens ?? {}).reduce((a, b) => a + (b ?? 0), 0);
 
 const TOOL_LABEL: Record<string, string> = {
+  browser_navigate: "🌐 打开网页",
+  browser_navigate_back: "🌐 后退",
+  browser_snapshot: "🌐 读取页面",
+  browser_click: "🌐 点击",
+  browser_type: "🌐 输入",
+  browser_fill_form: "🌐 填表",
+  browser_select_option: "🌐 选择",
+  browser_press_key: "🌐 按键",
+  browser_hover: "🌐 悬停",
+  browser_take_screenshot: "🌐 截图",
+  browser_wait_for: "🌐 等待",
+  browser_tabs: "🌐 标签页",
+  browser_close: "🌐 关闭浏览器",
+  browser_evaluate: "🌐 运行脚本",
+  browser_file_upload: "🌐 上传文件",
+  browser_handle_dialog: "🌐 处理弹窗",
   wait_delegation: "继续等待后台委派",
   cancel_delegation: "取消委派",
   project_status: "查看项目看板",
@@ -1437,6 +1453,7 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
                 {m.options.claudeModel !== undefined && <span className="tag">Claude 模型 {CLAUDE_MODEL_TEXT[m.options.claudeModel] ?? (m.options.claudeModel || "默认")}</span>}
                 {m.options.claudeEffort && <span className="tag">Claude 思考 {EFFORT_TEXT[m.options.claudeEffort] ?? m.options.claudeEffort}</span>}
                 {m.options.permission === "full" && <span className="tag danger" title="这个对话以「完全权限」运行：命令不再受白名单限制">⚠ 完全权限</span>}
+                {m.options.browser && m.options.permission !== "plan" && <span className="tag" title="这个对话里 Claude 可以操作浏览器">🌐 浏览器</span>}
                 {m.options.permission === "auto" && <span className="tag" title="自动模式：普通命令经安全检查后直接运行">权限 自动</span>}
                 {m.options.permission === "plan" && <span className="tag" title="计划模式：只分析，不改文件">权限 计划</span>}
                 {props.project?.allowRules?.map((r) => (
@@ -1485,7 +1502,7 @@ const optsFromSettings = (s: Settings): RunOptions => ({ splitSmall: s.splitSmal
 
 function loadOpts(): RunOptions {
   try {
-    const { paths: _p, permission: _m, allowOnce: _a, ...o } = JSON.parse(localStorage.getItem("runOptions") ?? "{}");
+    const { paths: _p, permission: _m, allowOnce: _a, browser: _b, ...o } = JSON.parse(localStorage.getItem("runOptions") ?? "{}");
     return { ...DEFAULT_OPTS, ...o };
   } catch {
     return DEFAULT_OPTS;
@@ -1497,6 +1514,12 @@ function loadOpts(): RunOptions {
 function OptionsChips({ opts, setOpts, models, midway }: { opts: RunOptions; setOpts: (o: RunOptions) => void; models: CodexModel[]; midway?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState<null | "claude" | "codex" | "all" | "perm">(null);
+  const [browserReady, setBrowserReady] = useState<boolean | null>(null);
+  useEffect(() => {
+    const f = (s: SetupInfo) => setBrowserReady(!!s.tools.find((t) => t.id === "browser")?.path);
+    mao.setupInfo(false).then(f).catch(() => {});
+    return mao.onSetup(f);
+  }, []);
   useEffect(() => {
     if (!open) return;
     const h = (e: MouseEvent) => {
@@ -1603,9 +1626,29 @@ function OptionsChips({ opts, setOpts, models, midway }: { opts: RunOptions; set
       ))}
     </div>
   );
+  const plan = perm === "plan";
+  const browserOn = !!opts.browser && !plan;
+  const browserChip = (
+    <button
+      className={"chip" + (browserOn ? " active" : "")}
+      disabled={plan}
+      onClick={() => setOpts({ ...opts, browser: !opts.browser })}
+      title={
+        plan
+          ? "「计划」模式下不能操作浏览器"
+          : browserReady === false
+            ? "浏览器工具还没安装：设置 → 智能体 → 安装与登录 → 浏览器 → 一键安装"
+            : (browserOn ? "Claude 可以操作浏览器（打开网页、点击、填表、截图）。点一下关闭" : "让 Claude 可以操作浏览器") + later
+      }
+    >
+      🌐 {browserOn ? "浏览器 ✓" : "浏览器"}
+      {browserOn && browserReady === false ? " ⚠" : ""}
+    </button>
+  );
   return (
     <div className="optchips" ref={ref}>
       {permChip}
+      {browserChip}
       <div className="chips-wide">
         <button className={"chip" + (open === "claude" ? " open" : "")} onClick={() => toggle("claude")} title={`Claude 的模型和思考等级${later}`}>
           <span className="chip-k">Claude</span> {cm}
@@ -1795,7 +1838,7 @@ function AppInner() {
     setOptsState(o);
     try {
       // permission is per project (Project.permission), never carried over globally
-      const { paths: _p, permission: _m, allowOnce: _a, ...keep } = o;
+      const { paths: _p, permission: _m, allowOnce: _a, browser: _b, ...keep } = o;
       localStorage.setItem("runOptions", JSON.stringify(keep));
     } catch {
       /* ignore */
@@ -1915,10 +1958,11 @@ function AppInner() {
   const canAttach = !!project;
   // Options shown under the input: the draft choice for a new conversation, the conversation's own otherwise.
   // A new conversation starts with the project's permission; choosing one there makes it the project's default.
-  const shownOpts: RunOptions = isNew || !meta ? { ...opts, permission: project?.permission ?? "whitelist" } : { ...DEFAULT_OPTS, ...meta.options };
+  const shownOpts: RunOptions = isNew || !meta ? { ...opts, permission: project?.permission ?? "whitelist", browser: !!project?.browser } : { ...DEFAULT_OPTS, ...meta.options };
   const changeOpts = (o: RunOptions) => {
     if (isNew || !meta) {
       if (project && o.permission && o.permission !== (project.permission ?? "whitelist")) mao.setProjectPermission(project.id, o.permission).catch((e) => setError(cleanError(e)));
+      if (project && !!o.browser !== !!project.browser) mao.setProjectBrowser(project.id, !!o.browser).catch((e) => setError(cleanError(e)));
       return setOpts(o);
     }
     mao.setRunOptions(meta.id, o).catch((e) => setError(cleanError(e)));
@@ -1956,7 +2000,7 @@ function AppInner() {
         await mao.sendMessage(meta!.id, text, att);
       } else if (isNew) {
         if (!project) throw new Error("请先在左侧选择或新建一个项目");
-        const m = await mao.startRun(text, project.id, { ...opts, permission: project.permission ?? "whitelist" }, att);
+        const m = await mao.startRun(text, project.id, { ...opts, permission: project.permission ?? "whitelist", browser: !!project.browser }, att);
         setOptsState((o) => ({ ...o, paths: [] }));
         await selectRun(m.id);
       }

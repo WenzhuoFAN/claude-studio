@@ -3,7 +3,7 @@
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { agyInstallPath, deepseekKey, freshUserEnv, locateAgy, locateCodex, locateDsh, managedClaude, managedCodex, managedModules, managedNode } from "../../../../packages/bridge/src/locate";
+import { agyInstallPath, managedBrowserMcp, deepseekKey, freshUserEnv, locateAgy, locateCodex, locateDsh, managedClaude, managedCodex, managedModules, managedNode } from "../../../../packages/bridge/src/locate";
 import type { AgentDef } from "../../../../packages/bridge/src/registry";
 import type { GeminiBackend, SetupInfo, SetupTool } from "../shared/types";
 import { agyCachedLogin, agyLoggingIn, agyStatus, isAntigravity } from "./antigravity";
@@ -80,6 +80,9 @@ export async function setupInfo(
       inTeam: ctx.agents().some(isGemini),
     },
   ];
+  // Browser tools (Playwright MCP + its Chromium), installed by the app only.
+  const bm = safe(managedBrowserMcp) ?? null;
+  tools.push({ id: "browser", path: bm?.script ?? null, managed: !!bm, version: bm ? safe(() => "v" + JSON.parse(readFileSync(path.join(path.dirname(bm.script), "package.json"), "utf8")).version) ?? undefined : undefined });
   // Gemini's other 连接方式: Antigravity CLI on the Google subscription.
   const agy = safe(locateAgy) ?? null;
   // `agy models` is a network call: run it on a full refresh, otherwise use the last answer
@@ -90,6 +93,7 @@ export async function setupInfo(
   if (withVersions)
     await Promise.all(
       tools.map(async (t) => {
+        if (t.id === "browser") return;
         t.version = t.id === "gemini" ? (t.path ? pkgVersion(t.path) : undefined) : await versionOf(t.path);
       }),
     );

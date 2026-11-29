@@ -426,3 +426,26 @@ export function locateAgy(): string | undefined {
   if (existsSync(std)) return std;
   return WIN ? which("agy.exe")[0] : findUnix("agy");
 }
+
+/** Playwright MCP (browser tools for Claude) pinned by the app; installed with 设置 → 安装与登录 → 浏览器. */
+export const BROWSER_MCP_PKG = "@playwright/mcp@0.0.86";
+/** Where its browser (Chromium) is downloaded: inside the app's tools folder, not the user's cache. */
+export function managedBrowsersDir(): string {
+  const t = toolsDir();
+  return t ? path.join(t, "ms-playwright") : "";
+}
+/** The installed browser tools: managed node + the MCP server script + a downloaded Chromium. */
+export function managedBrowserMcp(): { node: string; script: string; browsers: string } | undefined {
+  const m = managedModules();
+  const node = managedNode();
+  const browsers = managedBrowsersDir();
+  if (!m || !node || !browsers) return undefined;
+  const script = path.join(m, "@playwright", "mcp", "cli.js");
+  if (!existsSync(script)) return undefined;
+  try {
+    if (!readdirSync(browsers).some((d) => /^chromium-\d+$/.test(d))) return undefined;
+  } catch {
+    return undefined;
+  }
+  return { node, script, browsers };
+}
