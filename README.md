@@ -335,6 +335,15 @@ claude-studio/
 - 模型名：`deepseek-v4.1-flash`
 - API Key：留空
 
+### Gemini 的两种连接方式
+
+设置 → 智能体 → 安装与登录 → **Gemini** 卡片上有「连接方式」开关，团队里始终只有一个 Gemini（同一个头像和名字），切换后 Claude 的委派会自动改走对应的程序：
+
+- **Google 订阅（Antigravity）**（推荐，Google AI Pro / Ultra）：Gemini CLI 从 2026-06-18 起不再接受 Google 账号登录，订阅用户改用 Google 的 **Antigravity CLI**（`agy`）。卡片上点「一键安装」：应用按官方安装脚本的方式从 Google 的发布服务器下载、做 SHA-512 校验，装到 `~/.local/bin/agy`（Windows：`%LOCALAPPDATA%\agy\bin\agy.exe`），不需要管理员权限，之后它会自己更新。再点「登录」：会打开一个终端窗口，回车选 Google OAuth → 浏览器里登录 → 把网页给的授权码粘贴回终端（第一次还会问是否允许 Google 收集交互数据，按自己意愿选）。登录状态用 `agy models` 判断，应用不读任何令牌文件。
+  - 委派时运行 `agy --output-format stream-json --input-format stream-json --mode accept-edits --model {model} -p=`，任务以一条 stream-json 消息从 stdin 传入。能改工作目录里的文件；无界面模式下运行命令会被拒绝（结果里会列出被拒绝的操作）。
+  - 「各智能体默认模型」列出 `agy models` 返回的、这个账号能用的模型；留空用 agy 自己的默认。剩余额度只能在终端里的 `/usage` 看（卡片上的「打开 Antigravity 终端」）。
+- **API Key（Gemini CLI）**：原来的方式，见下面的示例。
+
 示例：Google 的 Gemini CLI（命令行程序，能直接改项目里的文件）
 1. 安装：`npm install -g @google/gemini-cli`。
 2. 在 [Google AI Studio](https://aistudio.google.com/apikey) 申请 API Key，设成用户环境变量 `GEMINI_API_KEY`。用 Google 账号登录的方式已不再支持命令行客户端。环境变量设好后不用重启应用：命令行智能体每次启动时都会读取最新的用户环境变量，日志里会把 Key 打码。

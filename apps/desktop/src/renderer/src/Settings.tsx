@@ -342,9 +342,10 @@ export function AgentEditor({ initial, onClose }: { initial: AgentDef | null; on
                 <div className="row wrap">
                   <label className="field inline">
                     <span>任务传入</span>
-                    <select value={d.cli!.input} onChange={(e) => setCli({ input: e.target.value as "stdin" | "arg" })}>
+                    <select value={d.cli!.input} onChange={(e) => setCli({ input: e.target.value as "stdin" | "arg" | "stream-json" })}>
                       <option value="stdin">标准输入（推荐）</option>
                       <option value="arg">命令行参数</option>
+                      <option value="stream-json">标准输入（stream-json 消息，Antigravity）</option>
                     </select>
                   </label>
                   <label className="field inline">
@@ -534,7 +535,9 @@ function AgentModelsSection(props: { s: Settings; saveSettings: (p: Partial<Sett
           const model = isApi ? (a.openai?.model ?? "") : (a.defaultModel ?? "");
           const effort = a.defaultEffort ?? "";
           const opts = [...new Set([...(l?.models ?? []), ...(isApi && model ? [model] : [])])].map((m) => ({ value: m }));
-          const gemini = /gemini/i.test(`${a.id} ${a.name} ${args}`);
+          // Gemini on the Google subscription (Antigravity CLI) has its own model list and no API-key quota note
+          const agy = /(^|[\\/])agy(\.exe)?$/i.test(a.cli?.exe ?? "");
+          const gemini = !agy && /gemini/i.test(`${a.id} ${a.name} ${args}`);
           return (
             <div key={a.id} className={"amodel" + (a.enabled ? "" : " off")}>
               <Avatar who={a.id} size={30} />
