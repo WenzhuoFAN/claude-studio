@@ -23,7 +23,11 @@ export interface Settings {
   trayHintShown?: boolean;
   /** 「程序路径」: executable overrides; empty = find it automatically. */
   agentPaths?: Partial<Record<AgentPathId, string>>;
+  /** How the Gemini member is reached: Google subscription (Antigravity CLI) or API key (Gemini CLI). Unset = pick automatically. */
+  geminiBackend?: GeminiBackend;
 }
+
+export type GeminiBackend = "agy" | "apikey";
 
 export type AgentPathId = "claude" | "codex" | "dsh";
 
@@ -233,7 +237,7 @@ export interface EnvStatus {
 }
 
 /** Settings → 智能体 → 安装与登录 */
-export type ToolId = "claude" | "codex" | "dsh" | "gemini" | "node";
+export type ToolId = "claude" | "codex" | "dsh" | "gemini" | "agy" | "node";
 
 export interface InstallJob {
   tool: ToolId;
@@ -250,7 +254,7 @@ export interface InstallJob {
 }
 
 export interface SetupTool {
-  id: Exclude<ToolId, "node">;
+  id: Exclude<ToolId, "node" | "agy">;
   /** program in use, null = not installed / not found */
   path: string | null;
   /** it is the copy the app installed into its tools folder */
@@ -259,8 +263,11 @@ export interface SetupTool {
   auth?: AuthStatus;
   /** API key (deepseek via dsh, gemini): stored in the app / found in the environment */
   key?: { stored: boolean; env: boolean };
-  /** gemini: already in the team (agents list) */
+  /** gemini / agy: already in the team (agents list) */
   inTeam?: boolean;
+  /** gemini: which 连接方式 is active, and the Antigravity CLI side of it */
+  backend?: GeminiBackend;
+  agy?: { path: string | null; managed: boolean; version?: string; loggedIn?: boolean; loggingIn: boolean };
   /** --version, when known */
   version?: string;
 }
@@ -285,6 +292,10 @@ export interface MaoApi {
   setApiKey(id: "deepseek" | "gemini", key: string): Promise<void>;
   /** add the Gemini CLI agent to the team */
   addGemini(): Promise<AgentDef>;
+  /** switch the Gemini member between Google subscription (agy) and API key (Gemini CLI) */
+  setGeminiBackend(b: GeminiBackend): Promise<void>;
+  /** open agy in a terminal window for the Google sign-in (the page shows a code to paste there) */
+  agyLogin(): Promise<void>;
   openExternal(url: string): Promise<void>;
 
   /** fresh: look for the programs again instead of using what was found before */

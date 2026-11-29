@@ -1,6 +1,7 @@
 // Agent registry (agents.json, maintained by the desktop app) and generic adapters.
 //   builtin  -> codex / deepseek (existing code paths)
-//   cli      -> any command-line agent: args template with {task} {cwd} {model}, task via stdin or arg,
+//   cli      -> any command-line agent: args template with {task} {cwd} {model}, task via stdin or arg
+//               (or stdin as one stream-json message, Antigravity CLI's --input-format stream-json),
 //               output plain text or JSONL (answerField = dotted path of the final answer)
 //   openai   -> OpenAI-compatible chat API. Run by the desktop app (it holds the encrypted key); the bridge
 //               calls the app over 127.0.0.1 with a per-session token, so keys never reach this process.
@@ -25,7 +26,8 @@ export interface AgentDef {
   cli?: {
     exe: string;
     args: string;
-    input: "stdin" | "arg";
+    /** "stream-json": stdin gets one {"event":"user","message":{"content":task}} line (Antigravity CLI) */
+    input: "stdin" | "arg" | "stream-json";
     output: "text" | "jsonl";
     answerField?: string;
     healthCmd?: string;
@@ -86,9 +88,9 @@ function getPath(obj: any, dotted: string): unknown {
 
 const num = (...vs: unknown[]) => vs.find((v): v is number => typeof v === "number");
 
-/** Token usage from a result/stats event, snake_case or camelCase (Gemini CLI: result.stats). */
+/** Token usage from a result/stats event, snake_case or camelCase (Gemini CLI: result.stats; Antigravity: result.usage). */
 function usageOf(ev: any): Usage | undefined {
-  const u = ev?.stats ?? ev?.usage;
+  const u = ev?.stats ?? ev?.usage ?? (ev?.event === "result" ? ev?.result?.usage : undefined);
   if (!u || typeof u !== "object") return undefined;
   const r: Usage = {
     inputTokens: num(u.input_tokens, u.inputTokens, u.prompt_tokens),
@@ -131,6 +133,14 @@ class GenericParser implements Parser {
     this.use = usageOf(ev) ?? this.use;
     if (ev?.type === "result" && ev.status && ev.status !== "success") this.failed = true;
     if (ev?.type === "error" || ev?.error) this.errs.push(String(ev.error?.message ?? ev.error ?? ev.message ?? "error"));
+    // Antigravity CLI: {"event":"result","result":{"status":"SUCCESS"|"ERROR","error":…,"denied_actions":[…]}}
+    const r = ev?.event === "result" ? ev.result : undefined;
+    if (r && typeof r === "object") {
+      if (r.status && String(r.status).toUpperCase() !== "SUCCESS") this.failed = true;
+      if (r.error) this.errs.push(String(r.error));
+      if (Array.isArray(r.denied_actions) && r.denied_actions.length)
+        this.errs.push(`被拒绝的操作（无界面模式不能弹窗确认）：${r.denied_actions.map((d: any) => d?.display_name ?? d?.action ?? "?").join("、")}`);
+    }
   }
   finalAnswer() {
     return this.mode === "text" ? this.lines.join("\n").trim() : (this.streamed || this.answer).trim();
@@ -171,6 +181,7 @@ export async function runCliAgent(def: AgentDef, task: string, cwd: string, time
   const dirs = [...new Set(pathGrants().map(grantDir))].join(",");
   task = grantsNote() + task;
   const args = fillArgs(c.args ?? "", { cwd, task: c.input === "arg" ? task : "", model: useModel, effort: def.defaultEffort || "", dirs });
+  const stdin = c.input === "stdin" ? task : c.input === "stream-json" ? JSON.stringify({ event: "user", message: { content: task } }) + "\n" : "";
   if (c.input === "arg" && !(c.args ?? "").includes("{task}")) args.push(task);
   const quote = (a: string) => (/[\s"&|<>^]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a);
   const { env, secrets } = freshUserEnv();
@@ -182,7 +193,7 @@ export async function runCliAgent(def: AgentDef, task: string, cwd: string, time
     args: isScript ? ["/d", "/s", "/c", `""${c.exe}" ${args.map(quote).join(" ")}"`] : args,
     windowsVerbatimArguments: isScript,
     cwd,
-    task: c.input === "stdin" ? task : "",
+    task: stdin,
     timeoutSec,
     parser: new GenericParser(c.output, c.answerField),
   }).then((r) => ({ ...r, model: (c.args ?? "").includes("{model}") ? useModel || "默认" : undefined }));

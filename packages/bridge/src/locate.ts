@@ -411,3 +411,18 @@ export function managedGemini(): { node: string; script: string } | undefined {
   const script = path.join(m, "@google", "gemini-cli", "bundle", "gemini.js");
   return existsSync(script) ? { node, script } : undefined;
 }
+
+/**
+ * Where Google's own installer puts Antigravity CLI (`agy`): ~/.local/bin/agy, Windows
+ * %LOCALAPPDATA%\agy\bin\agy.exe. The app installs it to the same place so `agy` keeps
+ * self-updating and works in the user's own terminal too.
+ */
+export function agyInstallPath(): string {
+  return WIN ? path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), "AppData", "Local"), "agy", "bin", "agy.exe") : path.join(os.homedir(), ".local", "bin", "agy");
+}
+/** Antigravity CLI: the standard install location first, then PATH. */
+export function locateAgy(): string | undefined {
+  const std = agyInstallPath();
+  if (existsSync(std)) return std;
+  return WIN ? which("agy.exe")[0] : findUnix("agy");
+}

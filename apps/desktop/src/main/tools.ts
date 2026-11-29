@@ -9,17 +9,19 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { createWriteStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { chmodSync, copyFileSync, createWriteStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { managedClaude, managedCodex, managedGemini, managedNode, managedNodeDir, managedNpmCli, managedPrefix, useManagedPath } from "../../../../packages/bridge/src/locate";
+import { agyInstallPath, managedClaude, managedCodex, managedGemini, managedNode, managedNodeDir, managedNpmCli, managedPrefix, useManagedPath } from "../../../../packages/bridge/src/locate";
 import type { InstallJob, ToolId } from "../shared/types";
 import { TOOLS } from "./paths";
 
 const WIN = process.platform === "win32";
 const NPM_PKG: Partial<Record<ToolId, string>> = { claude: "@anthropic-ai/claude-code", codex: "@openai/codex", gemini: "@google/gemini-cli" };
-const LABEL: Record<ToolId, string> = { claude: "Claude Code", codex: "Codex", gemini: "Gemini CLI", dsh: "DeepSeek Harness", node: "Node.js" };
+const LABEL: Record<ToolId, string> = { claude: "Claude Code", codex: "Codex", gemini: "Gemini CLI", agy: "Antigravity CLI", dsh: "DeepSeek Harness", node: "Node.js" };
+/** Google's release server for Antigravity CLI (the one its official install.sh / install.ps1 use). */
+const AGY_UPDATER = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app";
 const NODE_DIST = ["https://nodejs.org/dist", "https://npmmirror.com/mirrors/node"];
 
 export class ToolInstaller extends EventEmitter {
@@ -61,8 +63,9 @@ export class ToolInstaller extends EventEmitter {
     this.upd(id, { tool: id, running: true, step: "准备中…", log: [], ok: undefined, error: undefined, percent: undefined });
     try {
       mkdirSync(TOOLS, { recursive: true });
-      if (id === "node" || !managedNode() || !managedNpmCli()) await this.installNode(id);
-      if (id !== "node") {
+      if (id === "agy") await this.installAgy();
+      else if (id === "node" || !managedNode() || !managedNpmCli()) await this.installNode(id);
+      if (id !== "node" && id !== "agy") {
         await this.npmInstall(id, NPM_PKG[id]!);
         this.verify(id);
       }
@@ -164,6 +167,61 @@ export class ToolInstaller extends EventEmitter {
     this.log(id, `✓ Node.js ${version} 已装到 ${dest}`);
   }
 
+  /**
+   * Antigravity CLI, the way Google's install.sh / install.ps1 do it: platform manifest → download →
+   * SHA-512 check → ~/.local/bin/agy (Windows %LOCALAPPDATA%\agy\bin\agy.exe). It updates itself later.
+   * Unlike the official script it does not run `agy install` (that edits the shell profile / PATH).
+   */
+  private async installAgy() {
+    const id: ToolId = "agy";
+    const ac = (this.aborts[id] ??= new AbortController());
+    const arch = process.arch === "arm64" ? "arm64" : process.arch === "x64" ? "amd64" : "";
+    const os = WIN ? "windows" : process.platform === "darwin" ? "darwin" : process.platform === "linux" ? "linux" : "";
+    if (!arch || !os) throw new Error(`Antigravity CLI 不支持这个系统：${process.platform} ${process.arch}`);
+    this.upd(id, { step: "查找 Antigravity CLI 最新版本…" });
+    const man = JSON.parse(await this.fetchText(`${AGY_UPDATER}/manifests/${os}_${arch}.json`, ac.signal));
+    const url = String(man?.url ?? "");
+    const want = String(man?.sha512 ?? "").toLowerCase();
+    if (!/^https:\/\/storage\.googleapis\.com\//.test(url) || !/^[0-9a-f]{128}$/.test(want)) throw new Error("版本清单格式不对，已停止安装");
+    this.log(id, `Antigravity CLI ${man.version}（${new URL(url).host}）`);
+    const dl = path.join(TOOLS, ".download");
+    rmSync(dl, { recursive: true, force: true });
+    mkdirSync(dl, { recursive: true });
+    const file = path.join(dl, path.basename(new URL(url).pathname));
+    this.upd(id, { step: `下载 Antigravity CLI ${man.version}…`, percent: 0 });
+    const res = await fetch(url, { signal: ac.signal });
+    if (!res.ok || !res.body) throw new Error(`下载失败：HTTP ${res.status}`);
+    const total = Number(res.headers.get("content-length") ?? 0);
+    const hash = createHash("sha512");
+    let got = 0;
+    let lastPct = -1;
+    const body = Readable.fromWeb(res.body as any);
+    body.on("data", (c: Buffer) => {
+      hash.update(c);
+      got += c.length;
+      const pct = total ? Math.floor((got / total) * 100) : -1;
+      if (pct !== lastPct && pct >= 0) {
+        lastPct = pct;
+        this.upd(id, { percent: pct });
+      }
+    });
+    await pipeline(body, createWriteStream(file), { signal: ac.signal });
+    if (hash.digest("hex") !== want) throw new Error("校验失败（SHA-512 不一致），已丢弃下载的文件");
+    this.log(id, "✓ SHA-512 校验通过");
+    let bin = file;
+    if (/\.tar\.gz$/.test(file)) {
+      this.upd(id, { step: "解压…", percent: undefined });
+      await this.run(id, "/usr/bin/tar", ["-xzf", file, "-C", dl, "antigravity"], {});
+      bin = path.join(dl, "antigravity");
+    }
+    const dest = agyInstallPath();
+    mkdirSync(path.dirname(dest), { recursive: true });
+    copyFileSync(bin, dest);
+    if (!WIN) chmodSync(dest, 0o755);
+    rmSync(dl, { recursive: true, force: true });
+    this.log(id, `✓ 已装到 ${dest}`);
+  }
+
   private async npmInstall(id: ToolId, pkg: string) {
     const node = managedNode()!;
     const npm = managedNpmCli()!;
@@ -179,7 +237,7 @@ export class ToolInstaller extends EventEmitter {
 
   /** The program is where the app looks for it (and the Claude binary is not the small placeholder). */
   private verify(id: ToolId) {
-    const p = id === "claude" ? managedClaude() : id === "codex" ? managedCodex() : id === "gemini" ? managedGemini()?.script : managedNode();
+    const p = id === "claude" ? managedClaude() : id === "codex" ? managedCodex() : id === "gemini" ? managedGemini()?.script : id === "agy" ? (existsSync(agyInstallPath()) ? agyInstallPath() : undefined) : managedNode();
     if (!p) throw new Error(`npm 装完了，但没有找到 ${LABEL[id]} 的程序文件`);
     if (id === "claude" && p.endsWith(".exe") && statSync(p).size < 1_000_000)
       throw new Error("Claude Code 的安装脚本没有运行（只有占位文件），请点「重试」");

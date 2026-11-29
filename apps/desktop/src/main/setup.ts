@@ -3,9 +3,10 @@
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { deepseekKey, freshUserEnv, locateCodex, locateDsh, managedClaude, managedCodex, managedModules, managedNode } from "../../../../packages/bridge/src/locate";
+import { agyInstallPath, deepseekKey, freshUserEnv, locateAgy, locateCodex, locateDsh, managedClaude, managedCodex, managedModules, managedNode } from "../../../../packages/bridge/src/locate";
 import type { AgentDef } from "../../../../packages/bridge/src/registry";
-import type { SetupInfo, SetupTool } from "../shared/types";
+import type { GeminiBackend, SetupInfo, SetupTool } from "../shared/types";
+import { agyCachedLogin, agyLoggingIn, agyStatus, isAntigravity } from "./antigravity";
 import { keyInfo } from "./apikeys";
 import type { AuthManager } from "./auth";
 import { runVersion } from "./agentpaths";
@@ -19,7 +20,7 @@ const safe = <T>(f: () => T): T | null => {
     return null;
   }
 };
-const isGemini = (a: AgentDef) => a.type === "cli" && /gemini/i.test(`${a.id} ${a.name} ${a.cli?.args ?? ""}`);
+const isGemini = (a: AgentDef) => a.type === "cli" && (isAntigravity(a) || /gemini/i.test(`${a.id} ${a.name} ${a.cli?.args ?? ""}`));
 
 /** Version strings, per program path (a --version run can take seconds). */
 const versions = new Map<string, string>();
@@ -57,7 +58,7 @@ function managedNodeVersion(): Promise<string | null> {
 }
 
 export async function setupInfo(
-  ctx: { auth: AuthManager; installer: ToolInstaller; agents: () => AgentDef[]; gemini: () => { node: string; script: string } | null },
+  ctx: { auth: AuthManager; installer: ToolInstaller; agents: () => AgentDef[]; gemini: () => { node: string; script: string } | null; backend: () => GeminiBackend },
   withVersions: boolean,
 ): Promise<SetupInfo> {
   const claude = locateClaude();
@@ -79,6 +80,13 @@ export async function setupInfo(
       inTeam: ctx.agents().some(isGemini),
     },
   ];
+  // Gemini's other 连接方式: Antigravity CLI on the Google subscription.
+  const agy = safe(locateAgy) ?? null;
+  // `agy models` is a network call: run it on a full refresh, otherwise use the last answer
+  const loggedIn = agy ? (withVersions || agyCachedLogin() === undefined ? (await agyStatus(withVersions))?.ok : agyCachedLogin()) : undefined;
+  const gem = tools.find((t) => t.id === "gemini")!;
+  gem.backend = ctx.backend();
+  gem.agy = { path: agy, managed: !!agy && agy === agyInstallPath(), loggedIn, loggingIn: agyLoggingIn(), version: withVersions && agy ? await versionOf(agy) : undefined };
   if (withVersions)
     await Promise.all(
       tools.map(async (t) => {
