@@ -89,6 +89,11 @@ const GUI_RULES = `
 - 创建或修改文件用 Write / Edit 工具，不要用 shell 写文件。
 - 想知道退出码就单独运行那条命令，工具结果里会显示是否出错。`;
 
+const FULL_RULES = `
+[权限] 用户为这个对话选择了「完全权限」：所有工具和命令都可以直接执行，不再受上面 [命令规则] 和 CLAUDE.md「约束」里白名单、单条命令、不要全局安装 / 不要 git push 这些限制（可以用 && 和管道，可以运行 docker、launchctl、ssh、curl 等）。
+- 你在用用户自己的账号操作这台电脑：仍然不要做用户没要求的破坏性操作（删除用户数据、git push --force、改系统设置、读取或打印密钥），这类操作先问用户。
+- Codex 的委派不再有沙箱（可以联网、可以改工作目录以外的文件）；Gemini（Antigravity）也可以运行命令。`;
+
 const STEER_RULES = `
 [任务中引导] 用户可以在你工作时发消息引导你（消息以「[任务中引导]」开头，在你当前这一步完成后送到）。收到后：
 - 先重新规划：引导优先于原计划；它改变了需求就按新需求做，不要把原计划做完再说。
@@ -458,6 +463,7 @@ export class RunManager extends EventEmitter {
               ...(meta.options?.codexEffort ? { MAO_CODEX_EFFORT: meta.options.codexEffort } : {}),
               ...(existsSync(attDir) ? { MAO_ATTACH_DIR: attDir } : {}),
               MAO_DSH_COMMANDS: this.ctx.settings().dshCommands === false ? "0" : "1",
+              MAO_PERMISSION: meta.options?.permission === "full" ? "full" : "whitelist",
               ...(grants.length ? { MAO_PATH_GRANTS: JSON.stringify(grants) } : {}),
             },
           },
@@ -467,9 +473,13 @@ export class RunManager extends EventEmitter {
     const allowed: string[] = JSON.parse(readFileSync(ALLOWED_TOOLS, "utf8"));
     // stream-json in both directions: stdin stays open for steering messages; claude echoes each
     // user message back (--replay-user-messages) when it actually reads it.
-    const args = ["-p", "--input-format", "stream-json", "--replay-user-messages", "--output-format", "stream-json", "--verbose", "--mcp-config", mcpFile, "--strict-mcp-config", "--permission-mode", "dontAsk", "--allowedTools", ...allowed];
+    // 「完全权限」: Claude Code's bypassPermissions (the same as its own highest mode); otherwise dontAsk + whitelist.
+    const full = meta.options?.permission === "full";
+    const args = ["-p", "--input-format", "stream-json", "--replay-user-messages", "--output-format", "stream-json", "--verbose", "--mcp-config", mcpFile, "--strict-mcp-config"];
+    if (full) args.push("--permission-mode", "bypassPermissions", "--dangerously-skip-permissions");
+    else args.push("--permission-mode", "dontAsk", "--allowedTools", ...allowed);
     // Attached paths: readable (Read/Glob/Grep rules); read-only ones also get Edit/Write denied (deny wins).
-    for (const g of grants) args.push(`Read(${claudeRule(g)})`);
+    if (!full) for (const g of grants) args.push(`Read(${claudeRule(g)})`);
     const deny = grants.filter((g) => !g.write).flatMap((g) => [`Edit(${claudeRule(g)})`, `Write(${claudeRule(g)})`]);
     if (deny.length) args.push("--disallowedTools", ...deny);
     if (!first && meta.sessionId) args.push("--resume", meta.sessionId);
@@ -488,6 +498,7 @@ export class RunManager extends EventEmitter {
     if (st.dshCommands !== false) sys += "\n" + DSH_RULES;
     if (meta.projectId) sys += "\n" + COLLAB_RULES + `\n你的对话编号：${meta.id}`;
     if (meta.options?.splitSmall) sys += "\n" + SPLIT_RULE;
+    if (full) sys += "\n" + FULL_RULES;
     sys += grantsPrompt(grants);
     sys += "\n[模型] 每个智能体的默认模型由用户在设置里选定；委派时不要传 model 参数，除非用户在对话里明确要求某个模型。";
     if (meta.options?.codexModel || meta.options?.codexEffort)

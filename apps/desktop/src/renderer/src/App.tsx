@@ -1364,6 +1364,7 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
               <div className="summary-row">
                 {m.options.claudeModel !== undefined && <span className="tag">Claude 模型 {CLAUDE_MODEL_TEXT[m.options.claudeModel] ?? (m.options.claudeModel || "默认")}</span>}
                 {m.options.claudeEffort && <span className="tag">Claude 思考 {EFFORT_TEXT[m.options.claudeEffort] ?? m.options.claudeEffort}</span>}
+                {m.options.permission === "full" && <span className="tag danger" title="这个对话以「完全权限」运行：命令不再受白名单限制">⚠ 完全权限</span>}
                 {m.options.splitSmall && <span className="tag">拆小任务</span>}
                 <span className="tag">Codex 模型 {m.options.codexModel || "默认"}</span>
                 {m.options.codexEffort && <span className="tag">Codex 推理 {EFFORT_TEXT[m.options.codexEffort] ?? m.options.codexEffort}</span>}
@@ -1496,8 +1497,22 @@ function OptionsChips({ opts, setOpts, models, midway }: { opts: RunOptions; set
       把任务拆小
     </label>
   );
+  const full = opts.permission === "full";
+  const permChip = (
+    <button
+      className={"chip perm" + (full ? " danger" : "")}
+      onClick={() => {
+        if (full) return setOpts({ ...opts, permission: "whitelist" });
+        if (confirm(FULL_CONFIRM)) setOpts({ ...opts, permission: "full" });
+      }}
+      title={(full ? "完全权限：Claude 可以直接运行任何命令（docker、ssh、launchctl…），Codex 不再有沙箱。点一下改回白名单" : "白名单：只能运行少数安全命令（npm、node、git status…）。点一下切换到完全权限") + later}
+    >
+      {full ? "⚠ 完全权限" : <><span className="chip-k">权限</span> 白名单</>}
+    </button>
+  );
   return (
     <div className="optchips" ref={ref}>
+      {permChip}
       <div className="chips-wide">
         <button className={"chip" + (open === "claude" ? " open" : "")} onClick={() => toggle("claude")} title={`Claude 的模型和思考等级${later}`}>
           <span className="chip-k">Claude</span> {cm}
@@ -1527,6 +1542,10 @@ function OptionsChips({ opts, setOpts, models, midway }: { opts: RunOptions; set
     </div>
   );
 }
+const FULL_CONFIRM =
+  "切换到「完全权限」？\n\n" +
+  "Claude 将可以不经询问运行任何命令（和 Claude 桌面版的最高权限一样），用的是你这台电脑上的账号：可以删除或改动任何文件、使用 SSH 密钥、运行 docker / launchctl、推送代码等。Codex 的委派也不再有沙箱，Gemini（Antigravity）也能运行命令。\n\n" +
+  "只在你信任这个任务时使用。它只对你选择的对话生效（中途切换从下一条消息开始），随时可以点「⚠ 完全权限」改回白名单。";
 const SPLIT_TIP = "把任务拆小：让 Claude 把 Codex 的工作拆成几分钟能完成的小单元，每个单元审查通过后再委派下一个";
 
 /** 「+」: attach files (copied) or hand paths to the agents in place. */

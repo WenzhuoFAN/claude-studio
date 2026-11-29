@@ -616,6 +616,7 @@ function cleanOptions(options?: Partial<RunOptions>): RunOptions {
     claudeModel: String(options?.claudeModel ?? s.claudeModel ?? "").trim(),
     claudeEffort: String(options?.claudeEffort ?? s.claudeEffort ?? ""),
     paths: cleanGrants(options?.paths),
+    permission: options?.permission === "full" ? "full" : "whitelist",
   };
   if (opts.claudeModel && !/^[\w.\-:\[\]]+$/.test(opts.claudeModel)) throw new Error(`Claude 模型名称无效：${opts.claudeModel}`);
   if (opts.claudeEffort && !/^[a-z]+$/.test(opts.claudeEffort)) throw new Error(`Claude 思考等级无效：${opts.claudeEffort}`);

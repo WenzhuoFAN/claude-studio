@@ -335,6 +335,13 @@ claude-studio/
 - 模型名：`deepseek-v4.1-flash`
 - API Key：留空
 
+### 权限：白名单 / 完全权限
+
+输入框下面的「权限」开关（每个对话单独设置，中途切换从下一条消息开始生效）：
+
+- **白名单**（默认）：Claude 只能运行少数安全命令（npm、npx、node、git status / diff 等），每次一条；Codex 在沙箱里，Gemini（Antigravity）不能运行命令。
+- **⚠ 完全权限**：和 Claude 桌面版的最高权限一样（Claude Code 的 `bypassPermissions`）：任何命令都直接执行（docker、launchctl、ssh、curl、&& 和管道……），Codex 的编辑任务不再有沙箱（`danger-full-access`），Gemini（Antigravity）也能运行命令。用的是你自己的账号，可以删改任何文件、使用 SSH 密钥，所以切换时会先确认一次；开着时开关和分工面板都显示红色「⚠ 完全权限」。DeepSeek 仍然在受 Claude 监管的命令模式下。附加为「只读」的路径依然禁止 Claude 修改。
+
 ### Gemini 的两种连接方式
 
 设置 → 智能体 → 安装与登录 → **Gemini** 卡片上有「连接方式」开关，团队里始终只有一个 Gemini（同一个头像和名字），切换后 Claude 的委派会自动改走对应的程序：
