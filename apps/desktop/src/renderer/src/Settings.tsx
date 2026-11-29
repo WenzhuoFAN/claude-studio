@@ -3,6 +3,7 @@ import type { AgentDef, AgentTestResult, AppInfo, CodexModel, MaoApi, Project, Q
 import { EFFORT_TEXT, who } from "./derive";
 import { Avatar, DeepseekBalance, IS_MAC, QuotaLine } from "./App";
 import { AgentPathsSection } from "./AgentPaths";
+import { AgentSetupSection } from "./AgentSetup";
 import geminiAvatar from "./assets/avatars/gemini.png";
 import dafeiyuAvatar from "./assets/avatars/dafeiyu.png";
 
@@ -34,7 +35,7 @@ function cropToSquare(src: string): Promise<string> {
 const PRESET_AVATARS: Record<string, string> = { gemini: geminiAvatar, dafeiyu: dafeiyuAvatar };
 
 /** Bundled image URL → PNG data URL (what setAgentAvatar expects). */
-async function toPngDataUrl(url: string): Promise<string> {
+export async function toPngDataUrl(url: string): Promise<string> {
   const blob = await (await fetch(url)).blob();
   return new Promise((resolve, reject) => {
     const r = new FileReader();
@@ -617,6 +618,7 @@ export function SettingsPage({ agents, quota, onClose }: { agents: AgentDef[]; q
             </button>
           </div>
           <p className="muted small">Claude 是主管，下面是它可以派活的成员。新增的成员会自动出现在 Claude 的团队名单里（按「擅长」说明分派），不需要改任何代码。</p>
+          <AgentSetupSection />
           <Presets agents={agents} />
 
           <div className="agent-list">
@@ -672,7 +674,12 @@ export function SettingsPage({ agents, quota, onClose }: { agents: AgentDef[]; q
             })}
           </div>
           {err && <div className="modal-err">⚠ {err}</div>}
-          {s && <AgentPathsSection s={s} saveSettings={saveNow} />}
+          {s && (
+            <details className="adv-paths" id="agent-paths-details">
+              <summary>高级：手动指定程序路径</summary>
+              <AgentPathsSection s={s} saveSettings={saveNow} />
+            </details>
+          )}
         </section>
 
         {s && <AgentModelsSection s={s} saveSettings={saveNow} agents={agents} codexModels={models} />}

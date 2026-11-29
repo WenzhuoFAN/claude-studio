@@ -1,6 +1,6 @@
 import { app } from "electron";
 import os from "node:os";
-import { findUnix } from "../../../../packages/bridge/src/locate";
+import { findUnix, managedClaude } from "../../../../packages/bridge/src/locate";
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync } from "node:fs";
 import path from "node:path";
@@ -28,6 +28,9 @@ export const BRIDGE = PACKAGED ? path.join(RES, "bridge", "dist", "index.js") : 
 export const CLAUDE_MD = path.join(RES, "CLAUDE.md");
 export const ALLOWED_TOOLS = path.join(RES, "config", "claude-allowed-tools.json");
 export const DEFAULT_WORKDIR = path.join(USER_DIR, "workspace");
+/** App-managed Node.js and CLIs (Settings → 智能体 → 安装); the bridge gets it as MAO_TOOLS_DIR. */
+export const TOOLS = path.join(USER_DIR, "tools");
+process.env.MAO_TOOLS_DIR = TOOLS;
 /** Project boards live in the app's data dir, never inside the user's project folder. */
 export const BOARDS = path.join(DATA, "boards");
 export const boardPath = (projectId: string) => path.join(BOARDS, projectId, "board.json");
@@ -74,6 +77,9 @@ export function locateClaude(): string | null {
   if (claudeCache !== undefined) return claudeCache;
   const override = process.env.CLAUDE_PATH;
   if (override && existsSync(override)) return (claudeCache = override);
+  // Installed by the app (Settings → 智能体 → 安装): before anything else.
+  const managed = managedClaude();
+  if (managed) return (claudeCache = managed);
   if (process.platform !== "win32") {
     // macOS: the native installer puts claude in ~/.local/bin or ~/.claude/local; npm / Homebrew put it on PATH.
     return (claudeCache = findUnix("claude", claudeExtraPaths()) ?? null);

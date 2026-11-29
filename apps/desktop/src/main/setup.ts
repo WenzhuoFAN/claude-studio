@@ -1,0 +1,89 @@
+// Settings → 智能体 → 安装与登录: what each card shows (installed? logged in? key?), wired to the
+// installer (tools.ts), the login manager (auth.ts) and the stored API keys (apikeys.ts).
+import { execFile } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { deepseekKey, freshUserEnv, locateCodex, locateDsh, managedClaude, managedCodex, managedModules, managedNode } from "../../../../packages/bridge/src/locate";
+import type { AgentDef } from "../../../../packages/bridge/src/registry";
+import type { SetupInfo, SetupTool } from "../shared/types";
+import { keyInfo } from "./apikeys";
+import type { AuthManager } from "./auth";
+import { runVersion } from "./agentpaths";
+import { TOOLS, locateClaude } from "./paths";
+import type { ToolInstaller } from "./tools";
+
+const safe = <T>(f: () => T): T | null => {
+  try {
+    return f();
+  } catch {
+    return null;
+  }
+};
+const isGemini = (a: AgentDef) => a.type === "cli" && /gemini/i.test(`${a.id} ${a.name} ${a.cli?.args ?? ""}`);
+
+/** Version strings, per program path (a --version run can take seconds). */
+const versions = new Map<string, string>();
+async function versionOf(exe: string | null): Promise<string | undefined> {
+  if (!exe) return undefined;
+  if (versions.has(exe)) return versions.get(exe);
+  const v = await runVersion(exe, 15000);
+  const text = v.ok ? v.text.replace(/\s*\(.*\)\s*$/, "").slice(0, 60) : "";
+  versions.set(exe, text);
+  return text;
+}
+export const forgetVersions = () => versions.clear();
+
+function pkgVersion(script: string): string | undefined {
+  // …/@google/gemini-cli/bundle/gemini.js → …/@google/gemini-cli/package.json
+  try {
+    return "v" + JSON.parse(readFileSync(path.join(path.dirname(path.dirname(script)), "package.json"), "utf8")).version;
+  } catch {
+    return undefined;
+  }
+}
+
+let nodeVersion: { exe: string; v: string } | null = null;
+function managedNodeVersion(): Promise<string | null> {
+  const exe = managedNode();
+  if (!exe) return Promise.resolve(null);
+  if (nodeVersion?.exe === exe && nodeVersion.v) return Promise.resolve(nodeVersion.v);
+  return new Promise((resolve) =>
+    execFile(exe, ["-v"], { windowsHide: true, timeout: 10000 }, (err, out) => {
+      const v = err ? "" : String(out).trim();
+      nodeVersion = { exe, v };
+      resolve(v || null);
+    }),
+  );
+}
+
+export async function setupInfo(
+  ctx: { auth: AuthManager; installer: ToolInstaller; agents: () => AgentDef[]; gemini: () => { node: string; script: string } | null },
+  withVersions: boolean,
+): Promise<SetupInfo> {
+  const claude = locateClaude();
+  const codex = safe(locateCodex);
+  const dsh = safe(locateDsh);
+  const g = ctx.gemini();
+  const ds = keyInfo("deepseek");
+  const gk = keyInfo("gemini");
+  const tools: SetupTool[] = [
+    { id: "claude", path: claude, managed: !!claude && claude === managedClaude(), auth: ctx.auth.info.claude },
+    { id: "codex", path: codex, managed: !!codex && codex === managedCodex(), auth: ctx.auth.info.codex },
+    // Windows: a DEEPSEEK_API_KEY set in the user environment after the app started is found too.
+    { id: "dsh", path: dsh, managed: false, key: { stored: ds.stored, env: ds.env || (!ds.stored && !!safe(deepseekKey)) } },
+    {
+      id: "gemini",
+      path: g?.script ?? null,
+      managed: !!g && !!managedModules() && g.script.startsWith(managedModules()),
+      key: { stored: gk.stored, env: gk.env || (!gk.stored && !!freshUserEnv().env.GEMINI_API_KEY) },
+      inTeam: ctx.agents().some(isGemini),
+    },
+  ];
+  if (withVersions)
+    await Promise.all(
+      tools.map(async (t) => {
+        t.version = t.id === "gemini" ? (t.path ? pkgVersion(t.path) : undefined) : await versionOf(t.path);
+      }),
+    );
+  return { tools, jobs: ctx.installer.jobs, toolsDir: TOOLS, node: existsSync(TOOLS) ? await managedNodeVersion() : null };
+}

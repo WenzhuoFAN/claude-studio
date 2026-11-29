@@ -441,6 +441,7 @@ export class RunManager extends EventEmitter {
               ...(process.env.CODEX_PATH ? { CODEX_PATH: process.env.CODEX_PATH } : {}),
               ...(process.env.DSH_PATH ? { DSH_PATH: process.env.DSH_PATH } : {}),
               ...(process.platform !== "win32" && process.env.PATH ? { PATH: process.env.PATH } : {}),
+              ...(process.env.MAO_TOOLS_DIR ? { MAO_TOOLS_DIR: process.env.MAO_TOOLS_DIR } : {}),
               MAO_LOG_DIR: runDir,
               MAO_AUTH_DIR: process.env.MAO_AUTH_DIR ?? "",
               ...(process.env.MAO_SIM_CODEX_LOGGED_OUT ? { MAO_SIM_CODEX_LOGGED_OUT: process.env.MAO_SIM_CODEX_LOGGED_OUT } : {}),

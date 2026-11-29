@@ -6,6 +6,7 @@ import { appendFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import type { AgentDef } from "../../../../packages/bridge/src/registry";
 import type { AgentStore } from "./agents";
+import { storedKeyEnv } from "./apikeys";
 
 export interface OpenAiResult {
   ok: boolean;
@@ -109,6 +110,8 @@ export function startAppServer(agents: AgentStore): Promise<{ url: string; token
       res.end(JSON.stringify(obj));
     };
     if (req.headers.authorization !== `Bearer ${token}`) return send(401, { ok: false, error: "unauthorized" });
+    // The bridge asks once at startup for the API keys saved in Settings (never written to disk unencrypted).
+    if (req.method === "GET" && req.url === "/env") return send(200, { ok: true, env: storedKeyEnv() });
     if (req.method !== "POST" || req.url !== "/agent/run") return send(404, { ok: false, error: "not found" });
     let raw = "";
     for await (const chunk of req) {

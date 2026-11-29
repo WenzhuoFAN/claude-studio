@@ -67,7 +67,7 @@ export class AuthManager extends EventEmitter {
 
   private set(agent: string, s: AuthStatus) {
     this.info = { ...this.info, [agent]: s };
-    if (agent !== "claude") writeAuth(agent, { state: s.state === "simulated" ? "logging_in" : s.state, reason: s.reason, at: s.at } as AuthState);
+    if (agent !== "claude") writeAuth(agent, { state: s.state === "simulated" ? "logging_in" : s.state === "signed_out" ? "cancelled" : s.state, reason: s.reason, at: s.at } as AuthState);
     if (false) writeAuth("codex", { state: s.state === "simulated" ? "logging_in" : s.state, reason: s.reason, at: s.at } as AuthState);
     this.emit("changed", this.info);
   }
@@ -96,7 +96,8 @@ export class AuthManager extends EventEmitter {
   }
   private async checkOne(agent: string) {
     if (!this.installed(agent)) return this.missing(agent);
-    if (!(await this.check(agent))) this.startLogin(agent, "需要登录");
+    // MAO_NO_AUTO_LOGIN=1 (tests): never open a browser by itself; the card / banner offers 登录.
+    if (!(await this.check(agent))) process.env.MAO_NO_AUTO_LOGIN ? this.finish(agent, { state: "cancelled", reason: "需要登录", at: Date.now() }) : this.startLogin(agent, "需要登录");
     else this.finish(agent, { state: "ok", at: Date.now() });
   }
 
@@ -216,6 +217,31 @@ export class AuthManager extends EventEmitter {
   /** Retry after timeout / cancel. */
   retry(agent: string) {
     if (!this.flows[agent]) this.startLogin(agent, "需要登录");
+  }
+
+  /** 退出登录 (claude auth logout / codex logout). The CLI removes its own credentials; we never touch them. */
+  async logout(agent: "claude" | "codex") {
+    if (this.flows[agent]) this.finish(agent, { state: "cancelled", reason: "已取消登录", at: Date.now() });
+    const exe = agent === "claude" ? locateClaude() : (() => {
+      try {
+        return locateCodex();
+      } catch {
+        return null;
+      }
+    })();
+    if (!exe) return this.missing(agent);
+    if (agent === "codex" && simulated()) return this.finish(agent, { state: "signed_out", reason: "已退出登录（模拟）", at: Date.now() });
+    await new Promise<void>((resolve) => execFile(exe, agent === "claude" ? ["auth", "logout"] : ["logout"], { windowsHide: true, timeout: 30000 }, () => resolve()));
+    const still = await this.check(agent);
+    this.finish(agent, still ? { state: "ok", at: Date.now() } : { state: "signed_out", reason: "已退出登录", at: Date.now() });
+  }
+
+  /** 登录 / 重新登录 from Settings. 重新登录 signs out first (a logged-in CLI would finish its login at once). */
+  async login(agent: "claude" | "codex", relogin: boolean) {
+    if (relogin) await this.logout(agent);
+    else if (await this.check(agent)) return this.finish(agent, { state: "ok", at: Date.now() });
+    if (this.flows[agent]) return this.reopen(agent);
+    this.startLogin(agent, relogin ? "重新登录" : "需要登录");
   }
 
   stopAll() {

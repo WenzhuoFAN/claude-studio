@@ -10,6 +10,7 @@ import { ensureAgentLogin } from "./auth.js";
 import { claimFiles, collabEnabled, delegationConflicts, postNote, projectStatus, readNotes, releaseFiles, takeUnread, waitForFiles } from "./collab.js";
 import { cancellers, delegationScope, preCancelled, type AgentResult } from "./runner.js";
 import { readFileSync } from "node:fs";
+import { useManagedPath } from "./locate.js";
 import path from "node:path";
 
 const server = new McpServer({ name: "mao-bridge", version: "0.3.0" });
@@ -300,4 +301,15 @@ if (collabEnabled()) {
   );
 }
 
+// Desktop app: API keys saved in Settings (DEEPSEEK_API_KEY / GEMINI_API_KEY) and the app-managed tools on PATH.
+useManagedPath();
+if (process.env.MAO_APP_URL && process.env.MAO_APP_TOKEN) {
+  try {
+    const r = await fetch(`${process.env.MAO_APP_URL}/env`, { headers: { authorization: `Bearer ${process.env.MAO_APP_TOKEN}` }, signal: AbortSignal.timeout(5000) });
+    const j: any = await r.json();
+    for (const [k, v] of Object.entries(j?.env ?? {})) if (/^(DEEPSEEK|GEMINI)_API_KEY$/.test(k) && typeof v === "string" && v) process.env[k] = v;
+  } catch {
+    /* app not reachable: keep the inherited environment */
+  }
+}
 await server.connect(new StdioServerTransport());

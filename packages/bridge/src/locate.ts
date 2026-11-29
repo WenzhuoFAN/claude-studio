@@ -120,6 +120,9 @@ export function locateCodex(): string {
     if (!existsSync(override)) throw new Error(`CODEX_PATH points to a missing file: ${override}`);
     return (codexCache = onPath(override));
   }
+  // Installed by the app (Settings → 智能体 → 安装): before anything else.
+  const managed = managedCodex();
+  if (managed) return (codexCache = managed);
   if (!WIN) {
     // macOS: codex on PATH (npm / Homebrew / nvm), the login shell, then the Codex app bundle.
     const p = findUnix("codex") ?? firstExisting(CODEX_APP_PATHS());
@@ -305,4 +308,106 @@ export function killTree(pid: number | undefined): void {
       }
     }
   }, 3000).unref?.();
+}
+
+// ---------------------------------------------------------------- app-managed tools (Settings → 智能体 → 安装)
+// The desktop app installs Node.js and npm CLIs into <userData>/tools (MAO_TOOLS_DIR): no admin rights,
+// no system PATH changes. These folders are searched before anything else.
+
+/** <userData>/tools, or "" outside the desktop app. */
+export const toolsDir = () => process.env.MAO_TOOLS_DIR ?? "";
+
+/** Folder of the managed Node.js (node.exe / bin/node). */
+export function managedNodeDir(): string {
+  const t = toolsDir();
+  return t ? path.join(t, "node") : "";
+}
+export function managedNode(): string | undefined {
+  const d = managedNodeDir();
+  if (!d) return undefined;
+  const p = WIN ? path.join(d, "node.exe") : path.join(d, "bin", "node");
+  return existsSync(p) ? p : undefined;
+}
+/** npm's own entry script inside the managed Node.js. */
+export function managedNpmCli(): string | undefined {
+  const d = managedNodeDir();
+  if (!d) return undefined;
+  const p = WIN ? path.join(d, "node_modules", "npm", "bin", "npm-cli.js") : path.join(d, "lib", "node_modules", "npm", "bin", "npm-cli.js");
+  return existsSync(p) ? p : undefined;
+}
+/** `npm install -g --prefix <this>` target. */
+export function managedPrefix(): string {
+  const t = toolsDir();
+  return t ? path.join(t, "npm") : "";
+}
+/** node_modules of the managed prefix (Windows: <prefix>/node_modules, elsewhere <prefix>/lib/node_modules). */
+export function managedModules(): string {
+  const p = managedPrefix();
+  return p ? (WIN ? path.join(p, "node_modules") : path.join(p, "lib", "node_modules")) : "";
+}
+/** Folders to put in front of PATH for everything the app starts. */
+export function managedBinDirs(): string[] {
+  const n = managedNodeDir();
+  const p = managedPrefix();
+  if (!n || !p) return [];
+  return WIN ? [p, n] : [path.join(p, "bin"), path.join(n, "bin")];
+}
+/** Prepend the managed bin folders to PATH (once). */
+export function useManagedPath(env: NodeJS.ProcessEnv = process.env): void {
+  const dirs = managedBinDirs();
+  if (!dirs.length) return;
+  const key = WIN ? (Object.keys(env).find((k) => k.toLowerCase() === "path") ?? "Path") : "PATH";
+  const sep = WIN ? ";" : ":";
+  const cur = (env[key] ?? "").split(sep).filter(Boolean);
+  const norm = (x: string) => (WIN ? x.toLowerCase() : x);
+  const have = new Set(cur.map(norm));
+  const add = dirs.filter((d) => !have.has(norm(d)));
+  if (add.length) env[key] = [...add, ...cur].join(sep);
+}
+
+/** Native binary of an npm package that ships per-platform optional packages (Codex). */
+function nativeIn(pkgDir: string, platPkgs: string[], exe: string): string | undefined {
+  for (const pp of platPkgs) {
+    for (const root of [path.join(pkgDir, "node_modules", pp), path.join(path.dirname(path.dirname(pkgDir)), pp)]) {
+      const vendor = path.join(root, "vendor");
+      try {
+        for (const triple of readdirSync(vendor)) {
+          for (const p of [path.join(vendor, triple, "bin", exe), path.join(vendor, triple, "codex", exe)]) if (existsSync(p)) return p;
+        }
+      } catch {
+        /* not there */
+      }
+    }
+  }
+  return undefined;
+}
+
+/** Codex installed by the app (its native binary, so it can be started without node). */
+export function managedCodex(): string | undefined {
+  const m = managedModules();
+  if (!m) return undefined;
+  const pkg = path.join(m, "@openai", "codex");
+  if (!existsSync(pkg)) return undefined;
+  const plat = `${process.platform === "win32" ? "win32" : process.platform}-${process.arch}`;
+  const native = nativeIn(pkg, [`@openai/codex-${plat}`], WIN ? "codex.exe" : "codex");
+  if (native) return native;
+  const shim = WIN ? undefined : path.join(managedPrefix(), "bin", "codex");
+  return shim && existsSync(shim) ? shim : undefined;
+}
+/** Claude Code installed by the app (the npm package ships the native binary as bin/claude.exe). */
+export function managedClaude(): string | undefined {
+  const m = managedModules();
+  if (!m) return undefined;
+  const p = path.join(m, "@anthropic-ai", "claude-code", "bin", "claude.exe");
+  if (existsSync(p)) return p;
+  const shim = WIN ? undefined : path.join(managedPrefix(), "bin", "claude");
+  return shim && existsSync(shim) ? shim : undefined;
+}
+/** Gemini CLI installed by the app: the managed node + its bundle script. */
+export function managedGemini(): { node: string; script: string } | undefined {
+  const m = managedModules();
+  const node = managedNode();
+  if (!m || !node) return undefined;
+  const script = path.join(m, "@google", "gemini-cli", "bundle", "gemini.js");
+  return existsSync(script) ? { node, script } : undefined;
 }

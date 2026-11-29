@@ -11,6 +11,11 @@ import {
   CODEX_APP_PATHS,
   DSH_APP_PATHS,
   deepseekKey,
+  managedBinDirs,
+  managedClaude,
+  managedCodex,
+  managedNode,
+  toolsDir,
   locateCodex,
   locateDsh,
   resetLocateCache,
@@ -151,7 +156,9 @@ export async function diagnostics(settings: Settings): Promise<string> {
     }
   }
   L.push("");
-  L.push(`DEEPSEEK_API_KEY：${deepseekKey() ? "已设置" : "未设置"}（只显示是否设置）`);
+  L.push(`DEEPSEEK_API_KEY：${deepseekKey() ? "已设置" : "未设置"} · GEMINI_API_KEY：${process.env.GEMINI_API_KEY ? "已设置" : "未设置"}（只显示是否设置）`);
+  L.push(`应用安装的工具：${short(toolsDir() || "(无)")} · Node.js ${managedNode() ? "✓" : "✗"} · Claude Code ${managedClaude() ? "✓" : "✗"} · Codex ${managedCodex() ? "✓" : "✗"}`);
+  L.push(`  PATH 前面加上：${managedBinDirs().map(short).join("，") || "(无)"}`);
   L.push(`Bridge：${existsSync(BRIDGE) ? "已就绪" : "未编译"}`);
   return L.join("\n");
 }
