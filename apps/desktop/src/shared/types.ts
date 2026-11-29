@@ -118,7 +118,14 @@ export interface RunOptions {
   claudeEffort?: string;
   /** Files / folders attached in place (「+」→「添加文件路径」): every agent may access them. */
   paths?: PathGrant[];
+  /**
+   * Claude's permissions. "whitelist" (default): dontAsk + the command whitelist. "full": every tool and
+   * command without asking (Claude Code's bypassPermissions), Codex without sandbox, Antigravity may run commands.
+   */
+  permission?: Permission;
 }
+
+export type Permission = "whitelist" | "full";
 
 export interface PathGrant {
   path: string;

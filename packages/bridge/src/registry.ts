@@ -183,6 +183,8 @@ export async function runCliAgent(def: AgentDef, task: string, cwd: string, time
   const args = fillArgs(c.args ?? "", { cwd, task: c.input === "arg" ? task : "", model: useModel, effort: def.defaultEffort || "", dirs });
   const stdin = c.input === "stdin" ? task : c.input === "stream-json" ? JSON.stringify({ event: "user", message: { content: task } }) + "\n" : "";
   if (c.input === "arg" && !(c.args ?? "").includes("{task}")) args.push(task);
+  // 「完全权限」 conversation: Antigravity CLI may run commands too (headless mode denies them otherwise)
+  if (process.env.MAO_PERMISSION === "full" && /(^|[\\/])agy(\.exe)?$/i.test(c.exe)) args.unshift("--dangerously-skip-permissions");
   const quote = (a: string) => (/[\s"&|<>^]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a);
   const { env, secrets } = freshUserEnv();
   return runAgent({
