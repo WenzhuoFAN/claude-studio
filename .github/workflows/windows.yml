@@ -1,0 +1,66 @@
+# Windows build: the NSIS installer + blockmap + latest.yml (electron-updater reads latest.yml from the
+# GitHub Release). Unsigned, like the builds made on the Windows PC. Called by release.yml, or by hand
+# (Actions → windows → Run workflow) to get a test installer as a workflow artifact.
+name: windows
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install
+        run: |
+          npm ci --prefix packages/bridge --no-audit --no-fund
+          npm ci --prefix apps/desktop --no-audit --no-fund
+
+      - name: Build (NSIS installer)
+        working-directory: apps/desktop
+        run: npm run dist
+
+      - name: Check the files electron-updater needs
+        run: |
+          v=$(node -p "require('./apps/desktop/package.json').version")
+          ls -la dist
+          for f in "ClaudeStudio-Setup-$v.exe" "ClaudeStudio-Setup-$v.exe.blockmap" latest.yml; do test -f "dist/$f" || { echo "missing dist/$f"; exit 1; }; done
+          grep -q "^version: $v$" dist/latest.yml || { echo "latest.yml is not $v"; cat dist/latest.yml; exit 1; }
+          # latest.yml's sha512 must match the installer (the app checks it before installing)
+          want=$(awk '/^sha512: /{print $2; exit}' dist/latest.yml)
+          got=$(node -e "process.stdout.write(require('crypto').createHash('sha512').update(require('fs').readFileSync(process.argv[1])).digest('base64'))" "dist/ClaudeStudio-Setup-$v.exe")
+          test -n "$want" && test "$want" = "$got"
+
+      - name: Smoke test (the app starts and loads its window)
+        run: |
+          MAO_SMOKE=1 MAO_USER_DATA="$RUNNER_TEMP/smoke" ./dist/win-unpacked/ClaudeStudio.exe > smoke.log 2>&1 &
+          pid=$!
+          for i in $(seq 1 120); do grep -q "\[smoke\]" smoke.log 2>/dev/null && break; sleep 1; done
+          sleep 2
+          cat smoke.log
+          kill $pid 2>/dev/null || true
+          grep -q "\[smoke\] OK" smoke.log
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            dist/*.exe
+            dist/*.blockmap
+            dist/latest.yml
+          if-no-files-found: error

@@ -1,0 +1,73 @@
+# One release for both systems: Windows (windows.yml) and Mac (mac.yml) are built and tested, then the
+# publish job puts every file into the GitHub Release `v<version>`. Nothing is published unless both
+# builds pass. Started by scripts/release.sh / scripts/release.ps1 after they push the version bump
+# to main, or by hand: Actions → release → Run workflow (package.json on main must already have the version).
+name: release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version in apps/desktop/package.json, e.g. 1.3.1"
+        required: true
+      notes:
+        description: "Release notes (empty = default text)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version check
+        env:
+          WANT: ${{ inputs.version }}
+        run: |
+          v=$(node -p "require('./apps/desktop/package.json').version")
+          if [ "$v" != "$WANT" ]; then echo "package.json is $v but the release is $WANT"; exit 1; fi
+          if gh release view "v$WANT" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "release v$WANT already exists"; exit 1; fi
+        # gh needs a token even to read
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+
+  windows:
+    needs: check
+    uses: ./.github/workflows/windows.yml
+
+  mac:
+    needs: check
+    uses: ./.github/workflows/mac.yml
+    with:
+      tag: ""
+
+  publish:
+    needs: [windows, mac]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      V: ${{ inputs.version }}
+      NOTES: ${{ inputs.notes }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+      - name: Check
+        run: |
+          ls -la files
+          grep -q "^version: $V$" files/latest.yml
+          grep -q "^version: $V$" files/latest-mac.yml
+          ls files/ClaudeStudio-Setup-$V.exe files/ClaudeStudio-Setup-$V.exe.blockmap files/ClaudeStudio-$V-mac-universal.zip files/ClaudeStudio-$V-mac-universal.dmg
+      - name: Publish
+        run: |
+          [ -n "$NOTES" ] || NOTES="Claude 的工作室 v$V
+
+          已安装 1.1.0 及以上版本的电脑会自动更新；更早的版本请手动下载安装包安装一次。"
+          printf '%s\n' "$NOTES" > notes.md
+          gh release create "v$V" files/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Claude 的工作室 v$V" --notes-file notes.md
+          echo "https://github.com/$GITHUB_REPOSITORY/releases/tag/v$V"
