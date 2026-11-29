@@ -13,6 +13,7 @@
     "typecheck": "tsc -p .",
     "dist": "npm --prefix ../../packages/bridge run build && electron-vite build && electron-builder --win nsis --publish never",
     "release": "powershell -NoProfile -ExecutionPolicy Bypass -File ../../scripts/release.ps1",
+    "release:sh": "bash ../../scripts/release.sh",
     "dist:mac": "npm --prefix ../../packages/bridge run build && electron-vite build && electron-builder --mac --universal --publish never"
   },
   "devDependencies": {

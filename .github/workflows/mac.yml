@@ -1,5 +1,5 @@
 # macOS build: an unsigned (ad-hoc signed) universal .dmg + .zip for Apple Silicon and Intel Macs.
-# Started by scripts/release.ps1 after the Windows release (or by hand: Actions → mac → Run workflow).
+# Called by release.yml (Windows + Mac in one release), or by hand: Actions → mac → Run workflow.
 # It uploads the files to the GitHub Release of `tag` (creating a draft release if there is none yet).
 name: mac
 
@@ -8,6 +8,13 @@ on:
     inputs:
       tag:
         description: "Release tag to upload to, e.g. v1.2.0 (empty = build only, files kept as a workflow artifact)"
+        required: false
+        default: ""
+  # release.yml: build only (tag ""), its publish job uploads the files together with the Windows ones
+  workflow_call:
+    inputs:
+      tag:
+        type: string
         required: false
         default: ""
 
