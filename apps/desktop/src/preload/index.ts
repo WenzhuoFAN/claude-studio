@@ -57,6 +57,7 @@ const api: MaoApi = {
   setGeminiBackend: (b) => ipcRenderer.invoke("setGeminiBackend", b),
   agyLogin: () => ipcRenderer.invoke("agyLogin"),
   openExternal: (url) => ipcRenderer.invoke("openExternal", url),
+  openLink: (url) => ipcRenderer.invoke("openLink", url),
   getSettings: () => ipcRenderer.invoke("getSettings"),
   saveSettings: (s) => ipcRenderer.invoke("saveSettings", s),
   appInfo: () => ipcRenderer.invoke("appInfo"),
