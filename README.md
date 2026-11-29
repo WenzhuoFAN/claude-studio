@@ -19,14 +19,14 @@
 
 ### macOS
 
-1. 从 [Releases](https://github.com/WenzhuoFAN/claude-studio/releases) 下载 `ClaudeStudio-<版本>-mac-universal.dmg`（Apple 芯片和 Intel 芯片的 Mac 都能用），打开后把「Claude 的工作室」拖进「应用程序」。
-2. **第一次打开**：安装包没有 Apple 开发者签名，直接双击会提示「无法验证开发者」或「已损坏」。任选一种方式放行（只需要一次）：
-   - 在「应用程序」里**右键（或按住 Control 点按）**应用 →「打开」→ 在弹窗里再点「打开」；
-   - 或者在「系统设置 → 隐私与安全性」底部点「仍要打开」；
-   - 如果提示「已损坏，无法打开」，在终端运行：
+1. 从 [Releases](https://github.com/WenzhuoFAN/claude-studio/releases) 下载 `ClaudeStudio-<版本>-mac-universal.dmg`（Apple 芯片和 Intel 芯片的 Mac 都能用），打开后把应用（ClaudeStudio）拖进「应用程序」。
+2. **第一次打开**：安装包没有 Apple 开发者签名，macOS 会弹出「未打开 "ClaudeStudio"：Apple 无法验证…」。点「完成」（不要点「移到废纸篓」），然后任选一种方式放行（只需要一次）：
+   - 打开「系统设置 → 隐私与安全性」，滚到最下面，在「已阻止 "ClaudeStudio"…」旁边点「仍要打开」，输入开机密码，再打开应用并点「打开」；
+   - 或者在「终端」运行下面这行，然后正常双击打开：
      ```
-     xattr -dr com.apple.quarantine "/Applications/Claude 的工作室.app"
+     xattr -dr com.apple.quarantine /Applications/ClaudeStudio.app
      ```
+   （macOS 15 起，「右键 → 打开」已经不能绕过这个提示。应用在「应用程序」里的文件名是 ClaudeStudio。）
 3. 需要的命令行工具和 Windows 一样：**Claude Code**（`claude`，已登录）、**Codex**（`npm i -g @openai/codex` 或 Codex 桌面版，已登录）、可选的 **DeepSeek Harness**（`dsh`）和 **Gemini CLI**。应用启动时会读取你的登录 shell（`~/.zshrc` 等）里的环境变量和 PATH，所以 `DEEPSEEK_API_KEY` / `GEMINI_API_KEY` 写在 `~/.zshrc` 里就行。找不到时可以用 `CLAUDE_PATH` / `CODEX_PATH` / `DSH_PATH` 指定位置。
 4. 数据保存在 `~/Library/Application Support/Claude 的工作室/`。
 5. 和 Windows 版的区别：

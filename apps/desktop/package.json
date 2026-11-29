@@ -119,7 +119,8 @@
       "gatekeeperAssess": false,
       "artifactName": "ClaudeStudio-${version}-mac-${arch}.${ext}",
       "extendInfo": {
-        "NSAppleEventsUsageDescription": "用于在终端或访达中打开项目文件夹。"
+        "NSAppleEventsUsageDescription": "用于在终端或访达中打开项目文件夹。",
+        "CFBundleDisplayName": "Claude 的工作室"
       }
     },
     "dmg": {
