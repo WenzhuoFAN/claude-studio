@@ -1,4 +1,5 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, powerSaveBlocker, shell } from "electron";
+import { resumeMessage } from "./resume";
 import { checkPath, cleanGrants } from "./grants";
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
@@ -87,6 +88,19 @@ const osUser = () => {
     return path.basename(os.homedir());
   }
 };
+/**
+ * While Claude is working, keep the computer from going to sleep on its own (a sleeping Mac / PC suspends
+ * the task and its network calls fail on wake). The display may still turn off. 设置 → 窗口 → 运行任务时不睡眠.
+ */
+let awakeId: number | null = null;
+function keepAwake(busy: boolean) {
+  const want = busy && loadSettings().keepAwake !== false;
+  if (want && awakeId === null) awakeId = powerSaveBlocker.start("prevent-app-suspension");
+  else if (!want && awakeId !== null) {
+    powerSaveBlocker.stop(awakeId);
+    awakeId = null;
+  }
+}
 /** Tell the window the 安装与登录 cards changed. */
 let setupTimer: NodeJS.Timeout | null = null;
 const pushSetup = () => {
@@ -559,6 +573,12 @@ function registerIpc() {
     else if (action === "retry") auth.retry(agent);
   });
   ipcMain.handle("createProject", (_e, name: string, folder: string) => projects.create(name, folder));
+  ipcMain.handle("resumeRun", (_e, id: string) => {
+    const m = runs.meta(id);
+    if (!m) throw new Error("没有这个对话");
+    if (!m.sessionId) throw new Error("这个对话还没有可继续的会话：请直接重新描述任务");
+    runs.send(id, resumeMessage(m, runs.events(id)));
+  });
   ipcMain.handle("renameProject", (_e, id: string, name: string) => projects.rename(id, name));
   ipcMain.handle("setProjectPermission", (_e, id: string, p: string) => {
     if (!PERMISSIONS.includes(p as Permission)) throw new Error("未知的权限模式");
@@ -883,7 +903,10 @@ app.whenReady().then(async () => {
   migrateLegacyRuns();
   runs.on("event", (id, ev) => win?.webContents.send("runEvent", id, ev));
   runs.on("runs", (list) => win?.webContents.send("runsChanged", list));
-  runs.on("activity", (a) => win?.webContents.send("activity", a));
+  runs.on("activity", (a) => {
+    win?.webContents.send("activity", a);
+    keepAwake((a.claude ?? 0) > 0);
+  });
   auth = new AuthManager();
   auth.findAgent = (id) => agents.get(id);
   auth.on("changed", (a) => {

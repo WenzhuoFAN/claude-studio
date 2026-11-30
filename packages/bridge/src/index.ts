@@ -159,6 +159,10 @@ server.registerTool(
         .max(10)
         .optional()
         .describe("Absolute paths of images (e.g. the user's attached screenshots) for Codex to see. Must be inside cwd or the conversation's attachments folder"),
+      resumeThreadId: z
+        .string()
+        .optional()
+        .describe("Continue an INTERRUPTED Codex delegation in its own thread (the id comes from the [中断后继续] message). task = what to do now, e.g. 'continue where you stopped and finish'. Falls back to a fresh run if the thread is gone."),
     },
   },
   (args) => track("Codex", async () => toolResult(await delegateToCodex(args))),
@@ -211,12 +215,16 @@ server.registerTool(
       mode: z.enum(["read-only", "workspace-write"]).optional().describe("Codex only"),
       model: z.string().optional().describe("Optional model override (if the agent supports {model})"),
       timeoutSec: z.number().int().positive().max(3600).optional(),
+      resumeId: z
+        .string()
+        .optional()
+        .describe("Continue an INTERRUPTED delegation in its own session: Codex thread id, or Gemini (Antigravity) conversation id, from the [中断后继续] message"),
     },
   },
-  ({ agentId, task, cwd, mode, model, timeoutSec }) =>
+  ({ agentId, task, cwd, mode, model, timeoutSec, resumeId }) =>
     track(agentId, async () => {
       const def = readAgents().find((a) => a.id === agentId);
-      if (agentId === "codex" || def?.builtin === "codex") return toolResult(await delegateToCodex({ task, cwd, mode: mode ?? "workspace-write", model, timeoutSec }));
+      if (agentId === "codex" || def?.builtin === "codex") return toolResult(await delegateToCodex({ task, cwd, mode: mode ?? "workspace-write", model, timeoutSec, resumeThreadId: resumeId }));
       if (agentId === "deepseek" || def?.builtin === "deepseek") return toolResult(await delegateToDeepseek({ task, cwd, timeoutSec, model }));
       if (!def) return toolError(`没有 id 为 ${agentId} 的智能体。可用：${readAgents().map((a) => a.id).join(", ")}`);
       if (!def.enabled) return toolError(`智能体 ${def.name} 已被用户停用`);
@@ -225,7 +233,7 @@ server.registerTool(
       if (def.type === "cli") {
         const wait = await ensureAgentLogin(def.id, def.name, () => cliHealthy(def), Number(process.env.MAO_LOGIN_WAIT_SEC ?? 600));
         if (wait) return toolError(wait);
-        return toolResult(await runCliAgent(def, task, dir, t, model));
+        return toolResult(await runCliAgent(def, task, dir, t, model, resumeId));
       }
       if (def.type === "openai") return toolResult(await runOpenAiAgent(def, task, dir, t, model));
       return toolError(`不支持的智能体类型：${def.type}`);

@@ -68,6 +68,7 @@ const api: MaoApi = {
   sendMessage: (id, text, attachments) => ipcRenderer.invoke("sendMessage", id, text, attachments),
   steerRun: (id, text, attachments, mode) => ipcRenderer.invoke("steerRun", id, text, attachments, mode),
   setRunOptions: (id, options) => ipcRenderer.invoke("setRunOptions", id, options),
+  resumeRun: (id) => ipcRenderer.invoke("resumeRun", id),
   setProjectPermission: (id, p) => ipcRenderer.invoke("setProjectPermission", id, p),
   setProjectRules: (id, rules, on) => ipcRenderer.invoke("setProjectRules", id, rules, on),
   setProjectBrowser: (id, on) => ipcRenderer.invoke("setProjectBrowser", id, on),

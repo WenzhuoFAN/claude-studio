@@ -525,7 +525,7 @@ function Sidebar(props: {
                     const waiting = r.status === "running" && bc?.status === "waiting";
                     const waitTitle = waiting && bc?.waitingFor ? (props.boards[p.id]?.conversations[bc.waitingFor.conversationId]?.title ?? "其他对话") : "";
                     return (
-                      <button key={r.id} className={"hist " + (r.id === selRunId ? "active" : "")} onClick={() => props.onSelectRun(r.id)} title={r.title}>
+                      <button key={r.id} className={"hist " + (r.id === selRunId ? "active" : "") + (r.status === "interrupted" ? " interrupted" : "")} onClick={() => props.onSelectRun(r.id)} title={r.title}>
                         <span className={"sdot " + (waiting ? "waiting" : r.status)} />
                         <span className="hist-main">
                           <span className="hist-title">{r.title}</span>
@@ -534,8 +534,22 @@ function Sidebar(props: {
                               <span className="waittext">⏸ 等待「{waitTitle}」</span>
                             ) : (
                               <>
-                                {timeLabel(r.startedAt)} · {STATUS_TEXT[r.status]}
+                                {timeLabel(r.startedAt)} · {r.status === "interrupted" ? "⏸ 已中断" : STATUS_TEXT[r.status]}
                                 {runTokens(r) ? ` · ${fmtTokens(runTokens(r))} tokens` : ""}
+                                {r.status === "interrupted" && r.sessionId && (
+                                  <span
+                                    className="hist-resume"
+                                    role="button"
+                                    title="继续上次的任务：从中断的地方接着做"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      props.onSelectRun(r.id);
+                                      mao.resumeRun(r.id).catch(() => {});
+                                    }}
+                                  >
+                                    继续
+                                  </span>
+                                )}
                               </>
                             )}
                           </span>
@@ -1035,6 +1049,36 @@ function ChatView(props: { events: RunEvent[]; running: boolean; meta: RunMeta |
           <span />
         </div>
       )}
+      {!props.running && props.meta.status === "interrupted" && <ResumeBar meta={props.meta} />}
+    </div>
+  );
+}
+
+/** An interrupted conversation (app quit / crash / restart): continue from where it stopped. */
+function ResumeBar({ meta }: { meta: RunMeta }) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  return (
+    <div className="resumebar">
+      <span>⏸ 这个对话上次在中途被中断了（应用被关闭、崩溃或电脑重启）。</span>
+      <button
+        className="btn small primary"
+        disabled={busy || !meta.sessionId}
+        title={meta.sessionId ? "让 Claude 先检查中断时做到哪了（被打断的委派、改了一半的文件），再从断点继续" : "这个对话还没有可继续的会话，请直接重新描述任务"}
+        onClick={async () => {
+          setBusy(true);
+          setErr("");
+          try {
+            await mao.resumeRun(meta.id);
+          } catch (e) {
+            setErr(cleanError(e));
+          }
+          setBusy(false);
+        }}
+      >
+        {busy ? "正在继续…" : "继续上次的任务"}
+      </button>
+      {err && <span className="small bad-text">{err}</span>}
     </div>
   );
 }

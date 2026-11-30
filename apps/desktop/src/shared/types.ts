@@ -29,6 +29,8 @@ export interface Settings {
   geminiRemoved?: boolean;
   /** Browser tools run without a visible window (default: a window you can watch). */
   browserHeadless?: boolean;
+  /** Keep the computer from sleeping while tasks run (default on). */
+  keepAwake?: boolean;
 }
 
 export type GeminiBackend = "agy" | "apikey";
@@ -391,6 +393,8 @@ export interface MaoApi {
   steerRun(runId: string, text: string, attachments: Attachment[] | undefined, mode: "steer" | "redirect"): Promise<void>;
   /** Change a conversation's model / effort options; used from its next message on. */
   setRunOptions(runId: string, options: RunOptions): Promise<void>;
+  /** 「继续上次的任务」: continue an interrupted conversation with a checkpoint message */
+  resumeRun(runId: string): Promise<void>;
   /** default permission for new conversations in a project */
   setProjectPermission(projectId: string, permission: Permission): Promise<void>;
   /** add (on) / remove 「本项目总是允许」 command rules */

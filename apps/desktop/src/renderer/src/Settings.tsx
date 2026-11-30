@@ -716,6 +716,10 @@ export function SettingsPage({ agents, quota, onClose }: { agents: AgentDef[]; q
           <section>
             <h3>窗口</h3>
             <label className="check">
+              <input type="checkbox" checked={s.keepAwake !== false} onChange={async (e) => setS(await mao.saveSettings({ keepAwake: e.target.checked }))} /> 运行任务时不让电脑自动睡眠
+            </label>
+            <div className="muted small">有任务在跑时阻止系统自动睡眠（屏幕仍会按设置关闭），任务全部结束后恢复。电脑睡眠会把任务挂起，醒来后常常因为网络中断而失败。合上笔记本盖子仍会睡眠。</div>
+            <label className="check">
               <input type="checkbox" checked={s.minimizeToTray !== false} onChange={async (e) => setS(await mao.saveSettings({ minimizeToTray: e.target.checked }))} /> {IS_MAC ? "关闭窗口时隐藏到菜单栏（任务继续运行）" : "关闭窗口时最小化到托盘"}
             </label>
             <div className="muted small">{IS_MAC ? "点窗口左上角的红色关闭按钮只是隐藏窗口，应用留在菜单栏和 Dock 里，正在运行的任务继续跑，完成或需要你处理时会弹出通知。点菜单栏图标或 Dock 图标打开窗口；按 ⌘Q 退出。关掉这一项后，关闭窗口就会退出应用。" : <>点窗口右上角的 × 只是隐藏到屏幕右下角的托盘，正在运行的任务继续跑，完成或需要你处理时会弹出 Windows 通知。单击托盘图标打开窗口；真正退出：右键托盘图标 →「退出」，或按 Ctrl+Q。关掉这一项后，× 会直接退出应用。</>}</div>
