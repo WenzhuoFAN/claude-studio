@@ -586,3 +586,9 @@ button.tnode:hover { border-color: var(--line2); background: #232837; }
 .sc-foot .btn.small { margin-left: 0; }
 .adv-paths { margin-top: 14px; }
 .adv-paths > summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+
+/* interrupted conversations: 继续上次的任务 */
+.resumebar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0; padding: 10px 14px; border: 1px solid var(--claude); border-radius: 10px; background: var(--bg2); }
+.hist.interrupted .hist-title { color: var(--claude); }
+.hist-resume { margin-left: 6px; padding: 0 7px; border-radius: 99px; border: 1px solid var(--claude); color: var(--claude); cursor: pointer; }
+.hist-resume:hover { background: var(--claude); color: #fff; }

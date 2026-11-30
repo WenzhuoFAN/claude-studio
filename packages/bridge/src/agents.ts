@@ -134,7 +134,12 @@ export async function delegateToCodex(a: Parameters<typeof delegateToCodexOnce>[
   });
   const pre = await ensureCodexLogin(LOGIN_WAIT_SEC);
   if (pre) return notRun(pre);
-  const r = await delegateToCodexOnce(a);
+  let r = await delegateToCodexOnce(a);
+  // An interrupted delegation continued in its own thread: if Codex no longer has that session, start fresh.
+  if (a.resumeThreadId && !r.ok && r.status !== "timeout" && r.status !== "cancelled" && !r.filesChanged.modified.length && !r.filesChanged.added.length && /session|thread|not found|no such|resume/i.test(r.errors.join("\n") + r.stderrTail)) {
+    const fresh = await delegateToCodexOnce({ ...a, resumeThreadId: undefined });
+    r = { ...fresh, errors: [`（原来的 Codex 线程 ${a.resumeThreadId} 无法继续，已重新开始）`, ...fresh.errors] };
+  }
   if (!r.ok && looksLikeAuthError(r.errors.join("\n") + "\n" + r.stderrTail) && !(await codexLoggedIn())) {
     const again = await ensureCodexLogin(LOGIN_WAIT_SEC);
     if (again) return { ...r, status: "auth_required", errors: [...r.errors, again] };
@@ -152,10 +157,14 @@ async function delegateToCodexOnce(a: {
   model?: string;
   reasoningEffort?: string;
   images?: string[];
+  /** continue an interrupted delegation in its own Codex thread (codex exec resume) */
+  resumeThreadId?: string;
 }): Promise<AgentResult> {
   const cwd = checkCwd(a.cwd);
   const codex = locateCodex();
-  const args = ["exec"];
+  if (a.resumeThreadId && !/^[\w-]{8,80}$/.test(a.resumeThreadId)) throw new Error(`invalid Codex thread id: ${a.resumeThreadId}`);
+  const resume = !!a.resumeThreadId;
+  const args = resume ? ["exec", "resume"] : ["exec"];
   // --image takes several values, so it goes first (the next "--json" ends the list).
   for (const img of a.images ?? []) args.push("--image", checkReadable(img, cwd));
   // 「完全权限」 conversation: an edit task runs without Codex's sandbox (network, files outside cwd)
@@ -163,11 +172,13 @@ async function delegateToCodexOnce(a: {
   // 「计划」 conversation: analysis only, so Codex never gets write access
   if (perm === "plan") a = { ...a, mode: "read-only", allowNetwork: false };
   const sandbox = a.mode === "workspace-write" && perm === "full" ? "danger-full-access" : a.mode;
-  args.push("--json", "--skip-git-repo-check", "-s", sandbox, "-C", cwd);
+  // `exec resume` has no -s / -C / --add-dir: the sandbox goes in as config, the folder is the process cwd
+  if (resume) args.push("--json", "--skip-git-repo-check", "-c", `sandbox_mode="${sandbox}"`);
+  else args.push("--json", "--skip-git-repo-check", "-s", sandbox, "-C", cwd);
   const att = attachDir();
-  if (att && a.mode === "workspace-write") args.push("--add-dir", att);
+  if (!resume && att && a.mode === "workspace-write") args.push("--add-dir", att);
   // Writable user paths become extra writable roots; read-only ones need nothing (Codex can read them).
-  if (a.mode === "workspace-write") for (const g of pathGrants()) if (g.write) args.push("--add-dir", grantDir(g));
+  if (!resume && a.mode === "workspace-write") for (const g of pathGrants()) if (g.write) args.push("--add-dir", grantDir(g));
   // workspace-write also makes %TEMP% writable: a read-only path inside it would be writable too, so drop that root then.
   if (a.mode === "workspace-write" && pathGrants().some((g) => !g.write && inTemp(g.path)))
     args.push("-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true", "-c", "sandbox_workspace_write.exclude_slash_tmp=true");
@@ -189,6 +200,7 @@ async function delegateToCodexOnce(a: {
     // npm's default cache (%LOCALAPPDATA%\npm-cache) is outside the sandbox; keep it in cwd.
     env.npm_config_cache = path.join(cwd, ".npm-cache");
   }
+  if (resume) args.push(a.resumeThreadId!);
   args.push("-");
   return runAgent({
     agent: "codex",
@@ -196,10 +208,10 @@ async function delegateToCodexOnce(a: {
     args,
     env,
     cwd,
-    task: WORKER_PREAMBLE + grantsNote() + a.task,
+    task: resume ? "[继续之前被中断的工作] " + a.task : WORKER_PREAMBLE + grantsNote() + a.task,
     timeoutSec: a.timeoutSec ?? DEFAULT_TIMEOUT_SEC,
     parser: new CodexParser(),
-    meta: { mode: a.mode, allowNetwork: !!a.allowNetwork, model: model ?? null, reasoningEffort: effort ?? null },
+    meta: { mode: a.mode, allowNetwork: !!a.allowNetwork, model: model ?? null, reasoningEffort: effort ?? null, ...(resume ? { resumeThreadId: a.resumeThreadId } : {}) },
   }).then((r) => ({ ...r, model: (model || "默认") + (effort ? ` · ${effort}` : "") }));
 }
 
