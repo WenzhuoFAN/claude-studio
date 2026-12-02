@@ -2,7 +2,8 @@ import { Component, Fragment, useEffect, useMemo, useRef, useState, type ReactNo
 import { marked } from "marked";
 import DOMPurify from "dompurify";
 import { PERMISSIONS } from "../../shared/types";
-import type { Permission, SetupInfo, Activity, AgentDef, Attachment, AuthInfo, Settings, StageResult, Board, CodexModel, EnvStatus, MaoApi, PathGrant, Project, Quota, RunEvent, RunMeta, RunOptions, PathCheck, SubQuota, UpdateStatus } from "../../shared/types";
+import { DEFAULT_GROUP_ID, leadChoices, projectGroups, resolveGroup } from "../../shared/groups";
+import type { Permission, SetupInfo, WorkGroup, Activity, AgentDef, Attachment, AuthInfo, Settings, StageResult, Board, CodexModel, EnvStatus, MaoApi, PathGrant, Project, Quota, RunEvent, RunMeta, RunOptions, PathCheck, SubQuota, UpdateStatus } from "../../shared/types";
 import { SettingsPage } from "./Settings";
 import { ACT_ICON, AGENT_ORDER, EFFORT_TEXT, deriveCards, deriveLead, fmtSec, fmtTokens, setRegistry, WHO, who, type Activity as WorkerAct, type Card } from "./derive";
 
@@ -894,6 +895,11 @@ function Attachments({ list, onRemove }: { list: Attachment[]; onRemove?: (a: At
 
 function ChatView(props: { events: RunEvent[]; running: boolean; meta: RunMeta | null; project: Project | null; welcome: Omit<WelcomeProps, "project">; authWait?: (id: string) => boolean }) {
   const items = useMemo(() => buildChat(props.events), [props.events]);
+  const lastExit = items.map((x) => x.type).lastIndexOf("exit");
+  const lastResultText = useMemo(() => {
+    const r = [...props.events].reverse().find((e) => e.k === "result");
+    return r && r.k === "result" ? r.text : "";
+  }, [props.events]);
   const now = useNow(props.running);
   const ref = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -928,9 +934,10 @@ function ChatView(props: { events: RunEvent[]; running: boolean; meta: RunMeta |
           case "text": {
             const t = stripVerdict(it.ev.text);
             return t ? (
-              <div key={i} className="msg claude">
-                <Avatar who="claude" size={30} />
+              <div key={i} className={"msg claude" + (it.ev.who ? " lead-" + it.ev.who : "")}>
+                <Avatar who={it.ev.who ?? "claude"} size={30} />
                 <div className="body">
+                  {it.ev.who && <div className="lead-label">{who(it.ev.who).name} · 主管</div>}
                   <Md text={t} />
                 </div>
               </div>
@@ -1021,7 +1028,7 @@ function ChatView(props: { events: RunEvent[]; running: boolean; meta: RunMeta |
           case "result":
             return (
               <div key={i} className={"resultbar " + (it.ev.ok ? "ok" : "bad")}>
-                {it.ev.ok ? "本轮完成" : "本轮出错"} · 用时 {fmtSec(it.ev.durationSec ?? 0)} · {it.ev.turns ?? 0} 轮{it.ev.tokens ? ` · Claude ${fmtTokens(it.ev.tokens)} tokens` : ""}
+                {it.ev.ok ? "本轮完成" : "本轮出错"} · 用时 {fmtSec(it.ev.durationSec ?? 0)} · {it.ev.turns ?? 0} 轮{it.ev.tokens ? ` · ${who(it.ev.who ?? "claude").name} ${fmtTokens(it.ev.tokens)} tokens` : ""}
               </div>
             );
           case "stderr":
@@ -1038,6 +1045,11 @@ function ChatView(props: { events: RunEvent[]; running: boolean; meta: RunMeta |
                   {it.ev.redirect ? "已打断这一轮，按你的新消息继续" : it.ev.stopped ? "已手动停止（整个进程树已结束）" : it.ev.code === null ? "claude 没能启动" : `claude 异常退出（代码 ${it.ev.code}）`}
                 </div>
                 {it.stderr.length > 0 && <pre className="exit-stderr">{it.stderr.join("\n")}</pre>}
+                {!props.running && i === lastExit && /usage limit|limit reached|hit your limit|rate.?limit|额度/i.test(it.stderr.join("\n") + lastResultText) && (
+                  <div className="resumebar">
+                    <span>看起来是主管的额度用完了。可以在右侧「工作组」里换一个由别人当主管的工作组（或新建一个），再发一句「继续」：新主管会收到之前的工作记录，先检查再接着做。</span>
+                  </div>
+                )}
               </div>
             );
         }
@@ -1267,7 +1279,7 @@ const jump = (id: string) => {
 };
 
 /** 项目 > 对话 > Claude > 委派（修复嵌套在原委派下）; other running conversations as sibling branches. */
-function DispatchTree(props: { project: Project | null; meta: RunMeta; cards: Card[]; running: boolean; board?: Board; runs: RunMeta[]; onOpenRun: (id: string) => void; now: number }) {
+function DispatchTree(props: { project: Project | null; meta: RunMeta; cards: Card[]; running: boolean; board?: Board; runs: RunMeta[]; onOpenRun: (id: string) => void; now: number; lead?: string }) {
   const { meta, cards } = props;
   const roots = cards.filter((c) => !c.parentId);
   const kids = (id: string) => cards.filter((c) => c.parentId === id);
@@ -1303,8 +1315,8 @@ function DispatchTree(props: { project: Project | null; meta: RunMeta; cards: Ca
               <ul>
                 <li>
                   <span className="tnode lead">
-                    <Avatar who="claude" size={18} />
-                    <span className="tlabel">Claude 主管</span>
+                    <Avatar who={props.lead ?? "claude"} size={18} />
+                    <span className="tlabel">{props.lead && props.lead !== "claude" ? who(props.lead).name : "Claude"} 主管</span>
                     <span className="tmeta">{roots.length ? `${cards.length} 次委派` : "无委派"}</span>
                   </span>
                   {roots.length > 0 && <ul>{roots.map((c) => node(c, 0))}</ul>}
@@ -1374,7 +1386,137 @@ function ProjectFeed({ meta, board, runs }: { meta: RunMeta; board?: Board; runs
   );
 }
 
-function Panel(props: { meta: RunMeta | null; project: Project | null; events: RunEvent[]; running: boolean; board?: Board; runs: RunMeta[]; quota: Quota; auth: AuthInfo | null; onOpenRun: (id: string) => void }) {
+/** 工作组 card (top of the right panel): which group leads this conversation; switch, create, edit. */
+function WorkGroupCard({ project, meta, agents, running }: { project: Project; meta: RunMeta | null; agents: AgentDef[]; running: boolean }) {
+  const groups = projectGroups(project, agents);
+  const curId = (meta ? meta.options?.groupId : project.groupId) || DEFAULT_GROUP_ID;
+  const cur = resolveGroup(project, curId, agents);
+  const [edit, setEdit] = useState<WorkGroup | null>(null);
+  const [err, setErr] = useState("");
+  const pick = async (id: string) => {
+    setErr("");
+    try {
+      if (meta) await mao.setRunOptions(meta.id, { ...DEFAULT_OPTS, ...meta.options, groupId: id });
+      else await mao.setProjectGroup(project.id, id);
+    } catch (e) {
+      setErr(cleanError(e));
+    }
+  };
+  const nameOf = (id: string) => (id === "claude" ? "Claude" : (agents.find((a) => a.id === id)?.name ?? id));
+  if (edit) return <WorkGroupEditor project={project} agents={agents} group={edit} onClose={() => setEdit(null)} onSaved={(g) => (setEdit(null), pick(g.id))} />;
+  return (
+    <div className="card wgcard">
+      <div className="wg-head">
+        <b>工作组</b>
+        <select value={groups.some((g) => g.id === curId) ? curId : DEFAULT_GROUP_ID} onChange={(e) => pick(e.target.value)} title={meta ? (running ? "改了从下一条消息开始生效" : "这个对话接下来由哪个工作组完成") : "这个项目的新对话用哪个工作组"}>
+          {groups.map((g) => (
+            <option key={g.id} value={g.id}>
+              {g.name.includes(nameOf(g.lead)) ? g.name : `${g.name}（${nameOf(g.lead)} 主管）`}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div className="wg-members">
+        <span className="wg-m lead" title="主管：规划、委派、审查">
+          <Avatar who={cur.lead} size={22} /> {nameOf(cur.lead)} <span className="tag">主管</span>
+        </span>
+        {cur.members.map((m) => (
+          <span key={m.id} className="wg-m" title={m.role}>
+            <Avatar who={m.id} size={22} /> {nameOf(m.id)} <span className="muted small">{m.role}</span>
+          </span>
+        ))}
+      </div>
+      <div className="row wg-actions">
+        <button className="linkbtn" onClick={() => setEdit({ id: "", name: "", lead: "codex", members: agents.filter((a) => a.enabled && a.id !== "codex").map((a) => ({ id: a.id, role: a.id === "deepseek" ? "测试 / 文档" : "实现" })) })}>
+          ＋ 新建工作组
+        </button>
+        {cur.id !== DEFAULT_GROUP_ID && (
+          <button className="linkbtn" onClick={() => setEdit(project.groups?.find((g) => g.id === cur.id) ?? cur)}>
+            编辑
+          </button>
+        )}
+        {meta && running && curId !== DEFAULT_GROUP_ID && <span className="muted small">从下一条消息开始生效</span>}
+      </div>
+      {err && <div className="small bad-text">{err}</div>}
+    </div>
+  );
+}
+
+function WorkGroupEditor({ project, agents, group, onClose, onSaved }: { project: Project; agents: AgentDef[]; group: WorkGroup; onClose: () => void; onSaved: (g: WorkGroup) => void }) {
+  const [g, setG] = useState<WorkGroup>(group);
+  const [err, setErr] = useState("");
+  const leads = leadChoices(agents);
+  const pool = agents.filter((a) => a.enabled && a.id !== g.lead);
+  const role = (id: string) => g.members.find((m) => m.id === id)?.role;
+  const toggle = (id: string, on: boolean) => setG({ ...g, members: on ? [...g.members.filter((m) => m.id !== id), { id, role: agents.find((a) => a.id === id)?.role?.slice(0, 20) || "实现" }] : g.members.filter((m) => m.id !== id) });
+  const setRole = (id: string, r: string) => setG({ ...g, members: g.members.map((m) => (m.id === id ? { ...m, role: r } : m)) });
+  const save = async () => {
+    setErr("");
+    try {
+      const saved = await mao.saveWorkGroup(project.id, { ...g, members: g.members.filter((m) => m.id !== g.lead) });
+      if (saved) onSaved(saved);
+    } catch (e) {
+      setErr(cleanError(e));
+    }
+  };
+  return (
+    <div className="card wgcard editing">
+      <div className="wg-head">
+        <b>{group.id ? "编辑工作组" : "新建工作组"}</b>
+      </div>
+      <label className="field">
+        <span>名字</span>
+        <input value={g.name} onChange={(e) => setG({ ...g, name: e.target.value })} placeholder="例如：Gemini 带队" />
+      </label>
+      <label className="field">
+        <span>主管（规划、委派、审查）</span>
+        <select value={g.lead} onChange={(e) => setG({ ...g, lead: e.target.value, members: g.members.filter((m) => m.id !== e.target.value) })}>
+          {leads.map((l) => (
+            <option key={l.id} value={l.id}>
+              {l.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <div className="field">
+        <span>成员和分工</span>
+        {pool.map((a) => (
+          <div key={a.id} className="wg-row">
+            <label className="check">
+              <input type="checkbox" checked={role(a.id) !== undefined} onChange={(e) => toggle(a.id, e.target.checked)} /> {a.name}
+            </label>
+            {role(a.id) !== undefined && <input className="wg-role" value={role(a.id)} onChange={(e) => setRole(a.id, e.target.value)} placeholder="分工，例如：实现" />}
+          </div>
+        ))}
+        {!pool.length && <span className="muted small">没有其他启用的智能体</span>}
+      </div>
+      {g.lead !== "claude" && <div className="muted small">{leads.find((l) => l.id === g.lead)?.name} 当主管时会拿到和 Claude 一样的委派和协作工具；中途换工作组时，新主管会收到之前的工作记录，先检查再继续。</div>}
+      <div className="row wg-actions">
+        <button className="btn small primary" onClick={save}>
+          保存并使用
+        </button>
+        <button className="btn small" onClick={onClose}>
+          取消
+        </button>
+        {group.id && group.id !== DEFAULT_GROUP_ID && (
+          <button
+            className="btn small"
+            onClick={async () => {
+              if (!confirm(`删除工作组「${group.name}」？用它的对话会回到默认工作组。`)) return;
+              await mao.saveWorkGroup(project.id, null, group.id).catch((e) => setErr(cleanError(e)));
+              onClose();
+            }}
+          >
+            删除
+          </button>
+        )}
+      </div>
+      {err && <div className="small bad-text">{err}</div>}
+    </div>
+  );
+}
+
+function Panel(props: { meta: RunMeta | null; project: Project | null; events: RunEvent[]; running: boolean; board?: Board; runs: RunMeta[]; quota: Quota; auth: AuthInfo | null; agents: AgentDef[]; onOpenRun: (id: string) => void }) {
   const now = useNow(props.running);
   const cards = useMemo(() => deriveCards(props.events), [props.events]);
   const lead = useMemo(() => deriveLead(props.events), [props.events]);
@@ -1404,7 +1546,9 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
   }
   const passed = Object.values(parts).reduce((a, p) => a + p.pass, 0);
   const rework = Object.values(parts).reduce((a, p) => a + p.fail, 0);
-  const claudeTokens = m?.tokens?.claude ?? 0;
+  // the lead of this conversation's work group (Claude, or Codex / Gemini)
+  const leadId = m && props.project ? resolveGroup(props.project, m.options?.groupId, props.agents).lead : "claude";
+  const claudeTokens = m?.tokens?.[leadId] ?? 0;
   const totalTokens = claudeTokens + Object.values(parts).reduce((a, p) => a + p.tok, 0);
   return (
     <aside className="panel">
@@ -1429,8 +1573,9 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
           </div>
         )}
       </div>
+      {props.project && <WorkGroupCard project={props.project} meta={m} agents={props.agents} running={props.running} />}
       {!m ? (
-        <div className="empty-small pad">开始对话后，这里会显示每个子任务由谁负责、实时进度和 Claude 的审查结论。</div>
+        <div className="empty-small pad">开始对话后，这里会显示每个子任务由谁负责、实时进度和主管的审查结论。</div>
       ) : (
         <div className="panel-body">
           <div className={"card overview" + (props.running ? " working" : "")}>
@@ -1455,18 +1600,18 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
               </div>
             </div>
             <div className="parts">
-              <div className={"part claude" + (props.running ? " busy" : "")}>
-                <Avatar who="claude" size={34} />
+              <div className={"part " + leadId + (props.running ? " busy" : "")} style={acc(leadId)}>
+                <Avatar who={leadId} size={34} />
                 <div className="part-main">
                   <div className="part-top">
-                    <b>Claude</b>
+                    <b>{who(leadId).name}</b>
                     <span className="card-role">主管</span>
                     <span className={"pill " + (props.running ? "running" : m.status === "done" ? "done" : "failed")}>{props.running ? "工作中" : STATUS_TEXT[m.status]}</span>
                   </div>
                   <div className="part-stats">
                     {claudeTokens ? `${fmtTokens(claudeTokens)} tokens` : "— tokens"} · 工具 {lead.tools} 次 · 审查 {passed}✓{rework ? ` ${rework}✗` : ""}
                   </div>
-                  <QuotaLine q={props.quota.claude} compact />
+                  {leadId === "claude" ? <QuotaLine q={props.quota.claude} compact /> : leadId === "codex" ? <QuotaLine q={props.quota.codex} compact /> : null}
                 </div>
               </div>
               {Object.keys(parts)
@@ -1522,7 +1667,7 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
           </div>
           <ProjectFeed meta={m} board={props.board} runs={props.runs} />
           {view === "tree" ? (
-            <DispatchTree project={props.project} meta={m} cards={cards} running={props.running} board={props.board} runs={props.runs} onOpenRun={props.onOpenRun} now={now} />
+            <DispatchTree lead={leadId} project={props.project} meta={m} cards={cards} running={props.running} board={props.board} runs={props.runs} onOpenRun={props.onOpenRun} now={now} />
           ) : (
             <>
               {cards.length === 0 && <div className="empty-small pad">{props.running ? "还没有委派，Claude 正在规划…" : "这个对话没有委派。"}</div>}
@@ -1971,7 +2116,7 @@ function AppInner() {
   const project = projects.find((p) => p.id === projectId) ?? null;
   const board = projectId ? boards[projectId] : undefined;
   const running = meta?.status === "running";
-  const isNew = !meta || !meta.sessionId;
+  const isNew = !meta;
   const othersRunning = runs.filter((r) => r.projectId && r.projectId === projectId && r.status === "running" && r.id !== meta?.id);
 
   const addStaged = (r: StageResult) => {
@@ -2045,7 +2190,7 @@ function AppInner() {
         await mao.sendMessage(meta!.id, text, att);
       } else if (isNew) {
         if (!project) throw new Error("请先在左侧选择或新建一个项目");
-        const m = await mao.startRun(text, project.id, { ...opts, permission: project.permission ?? "whitelist", browser: !!project.browser }, att);
+        const m = await mao.startRun(text, project.id, { ...opts, permission: project.permission ?? "whitelist", browser: !!project.browser, groupId: project.groupId }, att);
         setOptsState((o) => ({ ...o, paths: [] }));
         await selectRun(m.id);
       }
@@ -2080,13 +2225,17 @@ function AppInner() {
       </ConfirmModal>,
     );
 
+  const leadNow = project ? (() => {
+    const l = resolveGroup(project, (meta ? meta.options?.groupId : project.groupId) || undefined, agents).lead;
+    return l === "claude" ? " Claude " : ` ${agents.find((a) => a.id === l)?.name ?? l}（主管）`;
+  })() : " Claude ";
   const placeholder = !project
     ? "先在上面选一个项目，或新建一个"
     : isNew
       ? "描述你的任务，例如：用 TypeScript 写一个命令行待办事项工具，支持 add/list/done，并配上单元测试"
       : running
         ? `补充或纠正方向，Claude 做完当前这一步就会看到（${MOD}+Enter 引导）`
-        : "继续对 Claude 说（会接着这个对话的上下文）";
+        : `继续对${leadNow}说（会接着这个对话的上下文）`;
 
   return (
     <div className="app">
@@ -2214,7 +2363,7 @@ function AppInner() {
           </div>
         </div>
       </main>
-      <Panel meta={meta} project={project} events={events} running={running} board={board} runs={runs} quota={quota} auth={auth} onOpenRun={selectRun} />
+      <Panel meta={meta} project={project} events={events} running={running} board={board} runs={runs} quota={quota} auth={auth} agents={agents} onOpenRun={selectRun} />
       {modal}
       {showSettings && (
         <SettingsPage
