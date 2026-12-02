@@ -1508,7 +1508,7 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
                     </button>
                   </span>
                 ))}
-                {m.options.splitSmall && <span className="tag">拆小任务</span>}
+                {m.options.splitSmall && <span className="tag">拆分任务</span>}
                 <span className="tag">Codex 模型 {m.options.codexModel || "默认"}</span>
                 {m.options.codexEffort && <span className="tag">Codex 推理 {EFFORT_TEXT[m.options.codexEffort] ?? m.options.codexEffort}</span>}
                 {(m.options.paths ?? []).map((g) => (
@@ -1553,7 +1553,7 @@ function loadOpts(): RunOptions {
   }
 }
 
-/** Composer options as compact chips: [Claude Opus · 中] [Codex … · 高] [拆小 ✓], each opening a small popover.
+/** Composer options as compact chips: [Claude Opus · 中] [Codex … · 高] [☑ 拆分任务], each opening a small popover.
  *  On a narrow composer (container query) they collapse into one [⚙ 模型] chip with everything in one popover. */
 function OptionsChips({ opts, setOpts, models, midway }: { opts: RunOptions; setOpts: (o: RunOptions) => void; models: CodexModel[]; midway?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -1643,7 +1643,7 @@ function OptionsChips({ opts, setOpts, models, midway }: { opts: RunOptions; set
   const split = (
     <label className="check pop-check" title={SPLIT_TIP}>
       <input type="checkbox" checked={opts.splitSmall} onChange={(e) => setOpts({ ...opts, splitSmall: e.target.checked })} />
-      把任务拆小
+      拆分任务
     </label>
   );
   const perm: Permission = opts.permission ?? "whitelist";
@@ -1702,12 +1702,13 @@ function OptionsChips({ opts, setOpts, models, midway }: { opts: RunOptions; set
           <span className="chip-k">Codex</span> {xm}
           {xe && <span className="chip-d"> · {xe}</span>}
         </button>
-        <button className={"chip" + (opts.splitSmall ? " active" : "")} onClick={() => setOpts({ ...opts, splitSmall: !opts.splitSmall })} title={SPLIT_TIP}>
-          拆小 {opts.splitSmall ? "✓" : "✗"}
-        </button>
+        <label className={"chip chip-check" + (opts.splitSmall ? " active" : "")} title={SPLIT_TIP}>
+          <input type="checkbox" checked={opts.splitSmall} onChange={(e) => setOpts({ ...opts, splitSmall: e.target.checked })} />
+          拆分任务
+        </label>
       </div>
       <div className="chips-narrow">
-        <button className={"chip" + (open === "all" ? " open" : "")} onClick={() => toggle("all")} title={`Claude ${cm}${ce ? " · " + ce : ""}｜Codex ${xm}${xe ? " · " + xe : ""}｜拆小${opts.splitSmall ? "开" : "关"}${later}`}>
+        <button className={"chip" + (open === "all" ? " open" : "")} onClick={() => toggle("all")} title={`Claude ${cm}${ce ? " · " + ce : ""}｜Codex ${xm}${xe ? " · " + xe : ""}｜拆分任务${opts.splitSmall ? "开" : "关"}${later}`}>
           ⚙ 模型
         </button>
       </div>
@@ -1733,7 +1734,7 @@ const FULL_CONFIRM =
   "切换到「完全权限」？\n\n" +
   "Claude 将可以不经询问运行任何命令（和 Claude 桌面版的最高权限一样），用的是你这台电脑上的账号：可以删除或改动任何文件、使用 SSH 密钥、运行 docker / launchctl、推送代码等。Codex 的委派也不再有沙箱，Gemini（Antigravity）也能运行命令。\n\n" +
   "只在你信任这个任务时使用。它只对你选择的对话生效（中途切换从下一条消息开始），随时可以点「⚠ 完全权限」改回白名单。";
-const SPLIT_TIP = "把任务拆小：让 Claude 把 Codex 的工作拆成几分钟能完成的小单元，每个单元审查通过后再委派下一个";
+const SPLIT_TIP = "拆分任务：让 Claude 把 Codex 的工作拆成几分钟能完成的小单元，每个单元审查通过后再委派下一个";
 
 /** 「+」: attach files (copied) or hand paths to the agents in place. */
 function AddMenu(props: { disabled: boolean; onFiles: () => void; onPaths: (kind: "dir" | "file") => void; onTyped: (p: string) => void }) {

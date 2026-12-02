@@ -513,6 +513,8 @@ button.tnode:hover { border-color: var(--line2); background: #232837; }
 .chip .chip-d { color: var(--muted); }
 .chip.active { color: var(--claude); }
 .chip.perm { flex: none; }
+.chip-check { display: inline-flex; align-items: center; gap: 5px; }
+.chip-check input { margin: 0; accent-color: var(--claude); cursor: pointer; }
 .chip.danger { color: #fff; background: var(--bad); border-color: var(--bad); font-weight: 600; }
 .chip.danger:hover { border-color: #fff; }
 .tag.danger { color: #fff; background: var(--bad); border-color: var(--bad); }

@@ -700,7 +700,7 @@ export function SettingsPage({ agents, quota, onClose }: { agents: AgentDef[]; q
                 <input type="number" min={30} max={3600} value={s.loginWaitSec} onChange={(e) => upd({ loginWaitSec: Number(e.target.value) })} />
               </label>
               <label className="check">
-                <input type="checkbox" checked={s.splitSmall} onChange={(e) => upd({ splitSmall: e.target.checked })} /> 新对话默认「把任务拆小」
+                <input type="checkbox" checked={s.splitSmall} onChange={(e) => upd({ splitSmall: e.target.checked })} /> 新对话默认「拆分任务」
               </label>
             </div>
           )}
