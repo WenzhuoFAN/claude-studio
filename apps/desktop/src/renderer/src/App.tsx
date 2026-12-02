@@ -502,8 +502,8 @@ function Sidebar(props: {
                   {nRunning > 0 && <span className="proj-running" title={`${nRunning} 个对话运行中`}>{nRunning}</span>}
                 </button>
                 <span className="proj-actions">
-                  <button title="新对话" onClick={() => props.onNewConversation(p.id)}>
-                    ＋
+                  <button title="打开项目文件夹" onClick={() => mao.openPath(p.folder)}>
+                    📁
                   </button>
                   <button title="重命名" onClick={() => props.onRename(p)}>
                     ✎
@@ -512,15 +512,15 @@ function Sidebar(props: {
                     ✕
                   </button>
                 </span>
+                <button className="proj-new" title="新对话" aria-label="新对话" onClick={() => props.onNewConversation(p.id)}>
+                  <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M9.5 2.5h-6a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-6" />
+                    <path d="M12.3 1.9a1.3 1.3 0 0 1 1.8 1.8L8.5 9.3l-2.3.5.5-2.3z" />
+                  </svg>
+                </button>
               </div>
               {!isCollapsed && (
                 <div className="convs">
-                  <div className="proj-folder" title={p.folder}>
-                    📁 {p.folder}
-                  </div>
-                  <button className={"newconv" + (selNewPid === p.id ? " active" : "")} onClick={() => props.onNewConversation(p.id)}>
-                    ＋ 新对话
-                  </button>
                   {convs.map((r) => {
                     const bc = props.boards[p.id]?.conversations[r.id];
                     const waiting = r.status === "running" && bc?.status === "waiting";
