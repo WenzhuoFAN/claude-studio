@@ -1991,6 +1991,20 @@ function GrantChips({ list, onChange }: { list: PathGrant[]; onChange: (l: PathG
 }
 
 // ------------------------------------------------------------------ app
+/** Below this window width the right panel is hidden until opened. */
+const NARROW_PX = 1100;
+
+function SideIcon({ side, open }: { side: "left" | "right"; open: boolean }) {
+  const x = side === "left" ? 5.5 : 10.5;
+  return (
+    <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round">
+      <rect x="1.5" y="2.5" width="13" height="11" rx="2" />
+      <path d={`M${x} 2.5v11`} />
+      {open && <rect x={side === "left" ? 1.5 : x} y="2.5" width={side === "left" ? x - 1.5 : 14.5 - x} height="11" rx="2" fill="currentColor" opacity="0.25" stroke="none" />}
+    </svg>
+  );
+}
+
 function AppInner() {
   const [env, setEnv] = useState<EnvStatus | null>(null);
   const [runs, setRuns] = useState<RunMeta[]>([]);
@@ -2012,6 +2026,54 @@ function AppInner() {
   const [agents, setAgents] = useState<AgentDef[]>([]);
   const [, setRegVer] = useState(0);
   const [showSettings, setShowSettings] = useState(false);
+  // Collapsible side columns (remembered); on a narrow window the right panel starts hidden and opens on demand.
+  const remembered = (k: string) => {
+    try {
+      return localStorage.getItem(k) !== "0";
+    } catch {
+      return true;
+    }
+  };
+  const [leftOpen, setLeftOpen] = useState(() => remembered("leftOpen"));
+  const [rightOpen, setRightOpen] = useState(() => remembered("rightOpen"));
+  const [narrow, setNarrow] = useState(() => window.innerWidth < NARROW_PX);
+  const [rightPeek, setRightPeek] = useState(false);
+  useEffect(() => {
+    const r = () => setNarrow(window.innerWidth < NARROW_PX);
+    window.addEventListener("resize", r);
+    return () => window.removeEventListener("resize", r);
+  }, []);
+  const showRight = narrow ? rightPeek : rightOpen;
+  const keep = (k: string, v: boolean) => {
+    try {
+      localStorage.setItem(k, v ? "1" : "0");
+    } catch {
+      /* ignore */
+    }
+  };
+  const toggleLeft = () =>
+    setLeftOpen((o) => {
+      keep("leftOpen", !o);
+      return !o;
+    });
+  const toggleRight = () => {
+    if (narrow) return setRightPeek((o) => !o);
+    setRightOpen((o) => {
+      keep("rightOpen", !o);
+      return !o;
+    });
+  };
+  useEffect(() => {
+    // ⌘/Ctrl+B: left sidebar · ⌘/Ctrl+Shift+B: right panel
+    const k = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.key.toLowerCase() !== "b") return;
+      e.preventDefault();
+      if (e.shiftKey) toggleRight();
+      else toggleLeft();
+    };
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  });
   const loadAgents = async (list?: AgentDef[]) => {
     const l = list ?? (await mao.listAgents());
     setRegistry(l, await mao.agentAvatars(), BUILTIN_AVATARS);
@@ -2238,7 +2300,7 @@ function AppInner() {
         : `继续对${leadNow}说（会接着这个对话的上下文）`;
 
   return (
-    <div className="app">
+    <div className={"app" + (leftOpen ? "" : " left-closed") + (showRight ? "" : " right-closed")}>
       <Sidebar
         projects={projects}
         runs={runs}
@@ -2257,6 +2319,9 @@ function AppInner() {
       />
       <main className="center">
         <header className="topbar">
+          <button className="side-toggle" onClick={toggleLeft} title={`${leftOpen ? "收起" : "展开"}左侧栏（${MOD}+B）`} aria-label="左侧栏">
+            <SideIcon side="left" open={leftOpen} />
+          </button>
           <div className="top-title">
             {project && <span className="crumb">{project.name} ›</span>} {meta ? meta.title : project ? "新对话" : APP_NAME}
           </div>
@@ -2273,6 +2338,9 @@ function AppInner() {
               </button>
             </>
           )}
+          <button className={"side-toggle right" + (!showRight && running ? " busy" : "")} onClick={toggleRight} title={`${showRight ? "收起" : "展开"}右侧分工面板（${MOD}+Shift+B）${!showRight && running ? "：任务进行中" : ""}`} aria-label="右侧面板">
+            <SideIcon side="right" open={showRight} />
+          </button>
         </header>
         <EnvBanner
           env={env}
