@@ -23,6 +23,19 @@ const toolResult = (r: AgentResult) =>
   text(formatResult(r) + delegationConflicts(r.filesChanged) + takeUnread(), !r.ok);
 const toolError = (e: unknown) => text(`bridge error: ${e instanceof Error ? e.message : String(e)}`, true);
 
+/** 工作组 of this conversation (set by the desktop app): only its members may be delegated to. */
+const GROUP: { name?: string; lead?: string; members: { id: string; role: string }[] } | null = (() => {
+  try {
+    const g = JSON.parse(process.env.MAO_GROUP ?? "");
+    return g && Array.isArray(g.members) ? g : null;
+  } catch {
+    return null;
+  }
+})();
+const inGroup = (id: string) => !GROUP || GROUP.members.some((m) => m.id === id);
+const notInGroup = (id: string) =>
+  text(`bridge error: ${id} 不在这个对话的工作组「${GROUP?.name ?? ""}」里。可以委派的成员：${GROUP?.members.map((m) => `${m.id}（${m.role}）`).join("、") || "（没有）"}`, true);
+
 const guard = async (f: () => Promise<{ content: { type: "text"; text: string }[]; isError: boolean }> | { content: { type: "text"; text: string }[]; isError: boolean }) => {
   try {
     return await f();
@@ -165,7 +178,7 @@ server.registerTool(
         .describe("Continue an INTERRUPTED Codex delegation in its own thread (the id comes from the [中断后继续] message). task = what to do now, e.g. 'continue where you stopped and finish'. Falls back to a fresh run if the thread is gone."),
     },
   },
-  (args) => track("Codex", async () => toolResult(await delegateToCodex(args))),
+  (args) => (inGroup("codex") ? track("Codex", async () => toolResult(await delegateToCodex(args))) : notInGroup("codex")),
 );
 
 server.registerTool(
@@ -183,7 +196,7 @@ server.registerTool(
       model: z.string().optional().describe("DeepSeek model (deepseek-flash / deepseek-v4-pro). Omit to use the user's default"),
     },
   },
-  (args) => track("DeepSeek", async () => toolResult(await delegateToDeepseek(args))),
+  (args) => (inGroup("deepseek") ? track("DeepSeek", async () => toolResult(await delegateToDeepseek(args))) : notInGroup("deepseek")),
 );
 
 // ---------------------------------------------------------------- registry-driven agents
@@ -198,7 +211,18 @@ server.registerTool(
     description: "List every agent the user has registered (built-in Codex / DeepSeek plus any added later): id, name, strengths and abilities. Use the id with delegate_to_agent.",
     inputSchema: {},
   },
-  () => guard(() => text(readAgents().map(agentSummary).join("\n") || "（没有注册的智能体）")),
+  () =>
+    guard(() =>
+      text(
+        readAgents()
+          .filter((a) => inGroup(a.id))
+          .map((a) => {
+            const role = GROUP?.members.find((m) => m.id === a.id)?.role;
+            return agentSummary(role ? { ...a, role } : a);
+          })
+          .join("\n") || "（没有可委派的成员）",
+      ),
+    ),
 );
 
 server.registerTool(
@@ -222,7 +246,7 @@ server.registerTool(
     },
   },
   ({ agentId, task, cwd, mode, model, timeoutSec, resumeId }) =>
-    track(agentId, async () => {
+    !inGroup(agentId) ? notInGroup(agentId) : track(agentId, async () => {
       const def = readAgents().find((a) => a.id === agentId);
       if (agentId === "codex" || def?.builtin === "codex") return toolResult(await delegateToCodex({ task, cwd, mode: mode ?? "workspace-write", model, timeoutSec, resumeThreadId: resumeId }));
       if (agentId === "deepseek" || def?.builtin === "deepseek") return toolResult(await delegateToDeepseek({ task, cwd, timeoutSec, model }));

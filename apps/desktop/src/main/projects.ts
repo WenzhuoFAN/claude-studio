@@ -3,7 +3,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { EventEmitter } from "node:events";
-import type { Permission, Project } from "../shared/types";
+import type { Permission, Project, WorkGroup } from "../shared/types";
 import { DATA } from "./paths";
 const FILE = path.join(DATA, "projects.json");
 
@@ -75,6 +75,43 @@ export class ProjectStore extends EventEmitter {
     const p = this.get(id);
     if (!p) throw new Error("没有这个项目");
     p.permission = permission;
+    this.save();
+  }
+
+  /** Create / update a work group (by id), or delete one. */
+  saveGroup(id: string, g: WorkGroup | null, deleteId?: string): WorkGroup | null {
+    const p = this.get(id);
+    if (!p) throw new Error("没有这个项目");
+    const list = [...(p.groups ?? [])];
+    if (deleteId) {
+      p.groups = list.filter((x) => x.id !== deleteId);
+      if (p.groupId === deleteId) delete p.groupId;
+      this.save();
+      return null;
+    }
+    if (!g) return null;
+    const name = String(g.name ?? "").trim().slice(0, 40);
+    if (!name) throw new Error("请给工作组起个名字");
+    const lead = String(g.lead ?? "").trim();
+    if (!/^[a-z0-9][a-z0-9-]{0,40}$/.test(lead)) throw new Error("请选择主管");
+    const members = (Array.isArray(g.members) ? g.members : [])
+      .map((m) => ({ id: String(m?.id ?? ""), role: String(m?.role ?? "").trim().slice(0, 60) }))
+      .filter((m) => /^[a-z0-9][a-z0-9-]{0,40}$/.test(m.id) && m.id !== lead && m.id !== "claude");
+    const clean: WorkGroup = { id: g.id && g.id !== "default" ? g.id : "g" + Date.now().toString(36), name, lead, members };
+    const i = list.findIndex((x) => x.id === clean.id);
+    if (i >= 0) list[i] = clean;
+    else list.push(clean);
+    p.groups = list;
+    this.save();
+    return clean;
+  }
+
+  /** Work group for new conversations here. */
+  setGroup(id: string, groupId: string) {
+    const p = this.get(id);
+    if (!p) throw new Error("没有这个项目");
+    if (!groupId || groupId === "default") delete p.groupId;
+    else p.groupId = groupId;
     this.save();
   }
 

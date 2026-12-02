@@ -76,7 +76,8 @@ export type RunEventBody =
   /** A delegation was moved to the background so Claude could read a steering message (bridge id bg). */
   | { k: "delegate_detached"; id: string; bg: string }
   | { k: "init"; model: string; mcp: string; sessionId: string }
-  | { k: "text"; text: string }
+  /** who: the lead that wrote it when it is not Claude (a work group led by Codex / Gemini) */
+  | { k: "text"; text: string; who?: string }
   | { k: "tool"; id: string; name: string; summary: string; /** full command (Bash / PowerShell) */ cmd?: string }
   | { k: "tool_result"; id: string; isError: boolean; preview: string }
   | { k: "delegate"; id: string; who: Worker; task: string; mode?: string }
@@ -102,7 +103,7 @@ export type RunEventBody =
   /** Running token total of a worker (DeepSeek reports per step; Codex only at the end). */
   | { k: "worker_tokens"; id: string; tokens: number }
   | { k: "stderr"; text: string }
-  | { k: "result"; ok: boolean; costUsd?: number; durationSec?: number; turns?: number; text: string; outputTokens?: number; tokens?: number }
+  | { k: "result"; who?: string; ok: boolean; costUsd?: number; durationSec?: number; turns?: number; text: string; outputTokens?: number; tokens?: number }
   | { k: "exit"; code: number | null; stopped: boolean; /** stopped for 打断并改向 (the conversation continues) */ redirect?: boolean };
 
 export type RunEvent = RunEventBody & { seq: number; t: number /* epoch ms */ };
@@ -131,6 +132,19 @@ export interface RunOptions {
   allowOnce?: string[];
   /** Claude may operate a browser (Playwright tools) in this conversation */
   browser?: boolean;
+  /** work group this conversation runs under (Project.groups id; empty / "default" = Claude leads everyone) */
+  groupId?: string;
+}
+
+/**
+ * 工作组: who leads a conversation and which members it may delegate to, with their roles.
+ * lead: "claude", "codex" or the id of the Gemini (Antigravity) agent.
+ */
+export interface WorkGroup {
+  id: string;
+  name: string;
+  lead: string;
+  members: { id: string; role: string }[];
 }
 
 /**
@@ -196,6 +210,10 @@ export interface Project {
   allowRules?: string[];
   /** Browser on for new conversations in this project. */
   browser?: boolean;
+  /** custom work groups of this project */
+  groups?: WorkGroup[];
+  /** work group for new conversations (empty = the default group) */
+  groupId?: string;
   /** Created automatically to hold conversations from before projects existed. */
   legacy?: boolean;
 }
@@ -215,6 +233,10 @@ export interface RunMeta {
   /** tokens used in this conversation, per agent */
   tokens?: Record<string, number>;
   sessionId?: string;
+  /** sessions of non-Claude leads (Codex thread id / Antigravity conversation id), by lead */
+  leadSessions?: Record<string, string>;
+  /** per lead: the last event seq it has seen (what came after is handed over when it leads again) */
+  leadSeen?: Record<string, number>;
 }
 
 export interface QuotaWindow {
@@ -401,6 +423,10 @@ export interface MaoApi {
   setProjectRules(projectId: string, rules: string[], on: boolean): Promise<void>;
   /** browser on / off for new conversations in a project */
   setProjectBrowser(projectId: string, on: boolean): Promise<void>;
+  /** create / update (by id) a work group of a project, or delete deleteId */
+  saveWorkGroup(projectId: string, group: WorkGroup | null, deleteId?: string): Promise<WorkGroup | null>;
+  /** default work group for new conversations of a project */
+  setProjectGroup(projectId: string, groupId: string): Promise<void>;
   /** Copy files (by path) into the attachments staging folder. */
   stageFiles(paths: string[]): Promise<StageResult>;
   /** Save a pasted image / file that has no path (e.g. a screenshot) into staging. */

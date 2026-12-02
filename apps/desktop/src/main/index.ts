@@ -1,5 +1,6 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, powerSaveBlocker, shell } from "electron";
 import { resumeMessage } from "./resume";
+import { resolveGroup } from "../shared/groups";
 import { checkPath, cleanGrants } from "./grants";
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
@@ -38,7 +39,7 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync, readFileSync } from "node:fs";
 import os from "node:os";
 import { extractAnswer, fillArgs, type AgentDef } from "../../../../packages/bridge/src/registry";
-import type { AgentTestResult, GeminiBackend, Permission, Settings, SetupInfo } from "../shared/types";
+import type { AgentTestResult, GeminiBackend, Permission, Settings, SetupInfo, WorkGroup } from "../shared/types";
 import { PERMISSIONS } from "../shared/types";
 
 let win: BrowserWindow | null = null;
@@ -585,6 +586,8 @@ function registerIpc() {
     projects.setPermission(id, p as Permission);
   });
   ipcMain.handle("setProjectBrowser", (_e, id: string, on: boolean) => projects.setBrowser(id, !!on));
+  ipcMain.handle("saveWorkGroup", (_e, id: string, g: WorkGroup | null, del?: string) => projects.saveGroup(id, g, del ? String(del) : undefined));
+  ipcMain.handle("setProjectGroup", (_e, id: string, gid: string) => projects.setGroup(id, String(gid ?? "")));
   ipcMain.handle("setProjectRules", (_e, id: string, rules: unknown, on: boolean) => {
     const r = cleanRules(rules);
     if (r) projects.setAllowRules(id, r, !!on);
@@ -673,6 +676,7 @@ function cleanOptions(options?: Partial<RunOptions>): RunOptions {
     permission: PERMISSIONS.includes(options?.permission as Permission) ? (options!.permission as Permission) : "whitelist",
     allowOnce: cleanRules(options?.allowOnce),
     browser: !!options?.browser,
+    groupId: /^[\w-]{1,40}$/.test(String(options?.groupId ?? "")) ? String(options!.groupId) : undefined,
   };
   if (opts.claudeModel && !/^[\w.\-:\[\]]+$/.test(opts.claudeModel)) throw new Error(`Claude 模型名称无效：${opts.claudeModel}`);
   if (opts.claudeEffort && !/^[a-z]+$/.test(opts.claudeEffort)) throw new Error(`Claude 思考等级无效：${opts.claudeEffort}`);
@@ -781,6 +785,9 @@ function autorun() {
     splitSmall: process.env.MAO_AUTORUN_SPLIT === "1",
     codexModel: process.env.MAO_AUTORUN_CODEX_MODEL ?? "",
     codexEffort: process.env.MAO_AUTORUN_CODEX_EFFORT ?? "",
+    // MAO_AUTORUN_GROUP: a work group id of that project (tests of non-Claude leads)
+    ...(process.env.MAO_AUTORUN_GROUP ? { groupId: process.env.MAO_AUTORUN_GROUP } : {}),
+    ...(process.env.MAO_AUTORUN_PERMISSION ? { permission: process.env.MAO_AUTORUN_PERMISSION as any } : {}),
   });
   win.webContents.send("selectRun", meta.id);
   const shot = process.env.MAO_SCREENSHOT;
@@ -898,7 +905,7 @@ app.whenReady().then(async () => {
   agents = new AgentStore();
   const appSrv = await startAppServer(agents);
   agents.on("changed", (list) => win?.webContents.send("agentsChanged", list));
-  runs = new RunManager({ agents: () => agents.all(), settings: loadSettings, agentsFile: AGENTS_FILE, appUrl: appSrv.url, appToken: appSrv.token, projectRules: (pid) => projects.get(pid)?.allowRules ?? [] });
+  runs = new RunManager({ agents: () => agents.all(), settings: loadSettings, agentsFile: AGENTS_FILE, appUrl: appSrv.url, appToken: appSrv.token, projectRules: (pid) => projects.get(pid)?.allowRules ?? [], group: (m) => resolveGroup(m.projectId ? projects.get(m.projectId) : undefined, m.options?.groupId, agents.all()) });
   projects = new ProjectStore();
   migrateLegacyRuns();
   runs.on("event", (id, ev) => win?.webContents.send("runEvent", id, ev));

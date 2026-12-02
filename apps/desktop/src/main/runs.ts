@@ -1,11 +1,13 @@
 // Runs `claude -p --output-format stream-json` in a workdir, parses its stream into
 // normalized RunEvents, persists everything under logs/runs/<id>/ and notifies listeners.
 import { killTree, managedBrowserMcp } from "../../../../packages/bridge/src/locate";
-import { spawn, execFile, type ChildProcess } from "node:child_process";
+import { spawn, execFile, execFileSync, type ChildProcess } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { EventEmitter } from "node:events";
-import type { Activity, Attachment, RunEvent, RunEventBody, RunMeta, RunOptions, Worker } from "../shared/types";
+import type { Activity, Attachment, RunEvent, RunEventBody, RunMeta, RunOptions, WorkGroup, Worker } from "../shared/types";
+import { locateAgy, locateCodex } from "../../../../packages/bridge/src/locate";
+import { leadName } from "../shared/groups";
 import { adopt, runAttachDir } from "./attachments";
 import { claudeRule, cleanGrants, grantsPrompt } from "./grants";
 import { ALLOWED_TOOLS, BRIDGE, CLAUDE_MD, DATA, ROOT, RUNS, boardPath, locateClaude } from "./paths";
@@ -65,18 +67,26 @@ export interface RunContext {
   appToken: string;
   /** the project's 「本项目总是允许」 rules */
   projectRules?: (projectId: string) => string[];
+  /** the work group a conversation runs under */
+  group?: (meta: RunMeta) => WorkGroup;
 }
 
 /** Team roster for the lead, built from the registry at spawn time (so CLAUDE.md never needs editing). */
-function teamRoster(agents: AgentDef[], dshCommands: boolean): string {
-  const on = agents.filter((a) => a.enabled).map((a) => (a.builtin === "deepseek" && !dshCommands ? { ...a, canRun: false } : a));
+function teamRoster(agents: AgentDef[], dshCommands: boolean, group?: WorkGroup): string {
+  // in a work group: only its members, with the roles the user gave them there
+  const pick = (a: AgentDef) => (group ? group.members.some((m) => m.id === a.id) : true);
+  const role = (a: AgentDef) => group?.members.find((m) => m.id === a.id)?.role || a.role;
+  const on = agents
+    .filter((a) => a.enabled && pick(a))
+    .map((a) => ({ ...(a.builtin === "deepseek" && !dshCommands ? { ...a, canRun: false } : a), role: role(a) }));
   if (!on.length) return "";
   const lines = on.map((a) => {
     const how = a.builtin === "codex" ? "工具 delegate_to_codex（或 delegate_to_agent）" : a.builtin === "deepseek" ? "工具 delegate_to_deepseek（或 delegate_to_agent）" : `工具 delegate_to_agent，agentId="${a.id}"`;
     const can = a.type === "openai" ? "只返回文字/代码，不能改文件、不能运行命令（由你落地并验证）" : `${a.canEdit ? "能改文件" : "不能改文件"}、${a.canRun ? "能运行命令" : "不能运行命令"}`;
     return `- ${a.name}（id: ${a.id}）：${a.role || "通用"}；${can}；调用：${how}`;
   });
-  return `\n[团队成员] 下面是用户当前启用的执行者，按各自擅长分派（CLAUDE.md 里的分工规则同样适用于新增成员）：\n${lines.join("\n")}`;
+  const head = group && group.id !== "default" ? `[工作组「${group.name}」] 这个对话由用户指定的工作组完成，你只能委派给下面这些成员，按用户给的分工派活：` : "[团队成员] 下面是用户当前启用的执行者，按各自擅长分派（CLAUDE.md 里的分工规则同样适用于新增成员）：";
+  return `\n${head}\n${lines.join("\n")}`;
 }
 
 const GUI_RULES = `
@@ -233,8 +243,13 @@ interface SteerTurn {
   redirect: boolean;
 }
 
+/** name of the MCP server the bridge is registered as in agy while it leads a conversation */
+const AGY_MCP = "claude-studio";
+
 export class RunManager extends EventEmitter {
   private active = new Map<string, Active>();
+  /** Antigravity lead runs going on (the bridge stays registered in agy until the last one ends) */
+  private agyLeads = 0;
   /** per running conversation: how many delegations each worker is busy with */
   private busy = new Map<string, Record<string, number>>();
 
@@ -345,7 +360,7 @@ export class RunManager extends EventEmitter {
     mkdirSync(workdir, { recursive: true });
     const meta: RunMeta = { id, title: clip(task || `附件：${(attachments ?? []).map((a) => a.name).join("、")}`, 60), workdir, projectId, options, startedAt: Date.now(), status: "running" };
     this.saveMeta(meta);
-    this.spawnClaude(id, task, true, adopt(id, attachments));
+    this.turn(id, task, true, adopt(id, attachments));
     return meta;
   }
 
@@ -354,10 +369,9 @@ export class RunManager extends EventEmitter {
     const m = this.meta(id);
     if (!m) throw new Error("没有这个任务");
     if (this.active.has(id)) throw new Error("任务仍在运行，请等它结束或先停止");
-    if (!m.sessionId) throw new Error("这个任务没有可继续的会话");
     if (!text.trim() && !attachments?.length) throw new Error("消息不能为空");
     this.saveMeta({ ...m, status: "running", endedAt: undefined });
-    this.spawnClaude(id, text, false, adopt(id, attachments));
+    this.turn(id, text, false, adopt(id, attachments));
   }
 
   /** Options for the next turns of a conversation (model / effort switched mid-conversation). */
@@ -380,8 +394,7 @@ export class RunManager extends EventEmitter {
     const a = this.active.get(id);
     if (!a) {
       // It finished in the meantime: an ordinary follow-up.
-      if (m.sessionId) return this.send(id, text, attachments);
-      throw new Error("任务已经结束");
+      return this.send(id, text, attachments);
     }
     const files = adopt(id, attachments);
     const sid = newId();
@@ -440,7 +453,78 @@ export class RunManager extends EventEmitter {
     for (const id of this.active.keys()) this.stop(id);
   }
 
-  private spawnClaude(id: string, text: string, first: boolean, files: Attachment[] = [], steer?: SteerTurn) {
+  /** Environment of the bridge (MCP server) for a conversation: logs, board, permission, work group … */
+  private bridgeEnv(meta: RunMeta, runDir: string, attDir: string, grants: ReturnType<typeof cleanGrants>): Record<string, string> {
+    const g = this.ctx.group?.(meta);
+    const env: Record<string, string> = {
+      ELECTRON_RUN_AS_NODE: "1",
+      // 「程序路径」 overrides and the PATH they need (npm CLIs start with #!/usr/bin/env node)
+      ...(process.env.CODEX_PATH ? { CODEX_PATH: process.env.CODEX_PATH } : {}),
+      ...(process.env.DSH_PATH ? { DSH_PATH: process.env.DSH_PATH } : {}),
+      ...(process.platform !== "win32" && process.env.PATH ? { PATH: process.env.PATH } : {}),
+      ...(process.env.MAO_TOOLS_DIR ? { MAO_TOOLS_DIR: process.env.MAO_TOOLS_DIR } : {}),
+      MAO_LOG_DIR: runDir,
+      MAO_AUTH_DIR: process.env.MAO_AUTH_DIR ?? "",
+      ...(process.env.MAO_SIM_CODEX_LOGGED_OUT ? { MAO_SIM_CODEX_LOGGED_OUT: process.env.MAO_SIM_CODEX_LOGGED_OUT } : {}),
+      // test override (env) wins over the setting
+      MAO_LOGIN_WAIT_SEC: process.env.MAO_LOGIN_WAIT_SEC || String(this.ctx.settings().loginWaitSec),
+      ...(meta.projectId
+        ? { MAO_BOARD_PATH: boardPath(meta.projectId), MAO_PROJECT_DIR: meta.workdir, MAO_CONVERSATION_ID: meta.id }
+        : {}),
+      MAO_DEFAULT_TIMEOUT_SEC: String(this.ctx.settings().delegateTimeoutSec),
+      MAO_AGENTS_PATH: this.ctx.agentsFile,
+      MAO_APP_URL: this.ctx.appUrl,
+      MAO_APP_TOKEN: this.ctx.appToken,
+      ...(meta.options?.codexModel ? { MAO_CODEX_MODEL: meta.options.codexModel } : {}),
+      ...(meta.options?.codexEffort ? { MAO_CODEX_EFFORT: meta.options.codexEffort } : {}),
+      ...(existsSync(attDir) ? { MAO_ATTACH_DIR: attDir } : {}),
+      MAO_DSH_COMMANDS: this.ctx.settings().dshCommands === false ? "0" : "1",
+      MAO_PERMISSION: meta.options?.permission ?? "whitelist",
+      ...(grants.length ? { MAO_PATH_GRANTS: JSON.stringify(grants) } : {}),
+      // a custom work group: the bridge only delegates to its members
+      ...(g && g.id !== "default" ? { MAO_GROUP: JSON.stringify({ name: g.name, lead: g.lead, members: g.members }) } : {}),
+    };
+    return env;
+  }
+
+  /** One turn of a conversation, by the lead of its work group (Claude, or Codex / Gemini). */
+  private turn(id: string, text: string, first: boolean, files: Attachment[] = [], steer?: SteerTurn) {
+    const meta = this.meta(id)!;
+    const g = this.ctx.group?.(meta);
+    const lead = g?.lead ?? "claude";
+    if (lead !== "claude") return this.spawnLead(id, g!, text, first, files, steer);
+    // Claude leads again after another lead: it gets what happened meanwhile and reviews it first.
+    const pre = this.handoff(id, "claude");
+    this.spawnClaude(id, text, first || !meta.sessionId, files, steer, pre);
+  }
+
+  /** What other leads did since `lead` last led this conversation (empty when nothing). */
+  private handoff(id: string, lead: string): string {
+    const m = this.meta(id)!;
+    const seen = m.leadSeen?.[lead];
+    const evs = this.events(id);
+    const others = evs.filter((e) => e.seq > (seen ?? 0) && e.k === "text" && (e.who ?? "claude") !== lead);
+    if (!others.length) return "";
+    const byWho = [...new Set(others.map((e) => (e.k === "text" ? (e.who ?? "claude") : "")))];
+    const names = byWho.map((w) => leadName(w, this.ctx.agents())).join("、");
+    const users = evs.filter((e) => e.seq > (seen ?? 0) && e.k === "user").map((e) => (e.k === "user" ? e.text : ""));
+    let digest = others.map((e) => (e.k === "text" ? e.text.trim() : "")).join("\n---\n");
+    if (digest.length > 6000) digest = "…" + digest.slice(-6000);
+    const asked = users.length ? `用户在这期间说过：\n${users.map((u) => "- " + clip(u.replace(/\s+/g, " "), 300)).join("\n")}\n` : "";
+    const first = seen === undefined;
+    return (
+      `[工作组交接] ${first ? "这个对话之前" : "你上次之后"}由 ${names} 担任主管。${asked}它的工作记录（最后一部分）：\n${digest}\n\n` +
+      "请先检查它做过的改动（git status / git diff、读相关文件、跑测试），确认无误或修正后，再处理下面的消息。\n\n"
+    );
+  }
+
+  private markSeen(id: string, lead: string) {
+    const m = this.meta(id);
+    if (!m) return;
+    this.saveMeta({ ...m, leadSeen: { ...m.leadSeen, [lead]: this.seqs.get(id) ?? this.events(id).length } });
+  }
+
+  private spawnClaude(id: string, text: string, first: boolean, files: Attachment[] = [], steer?: SteerTurn, preamble = "") {
     const meta = this.meta(id)!;
     const claude = locateClaude();
     // Steering messages were shown when the user sent them; now they are delivered.
@@ -483,32 +567,7 @@ export class RunManager extends EventEmitter {
             // Run the bridge with Electron's own Node runtime: no separate Node install needed.
             command: process.execPath,
             args: [BRIDGE],
-            env: {
-              ELECTRON_RUN_AS_NODE: "1",
-              // 「程序路径」 overrides and the PATH they need (npm CLIs start with #!/usr/bin/env node)
-              ...(process.env.CODEX_PATH ? { CODEX_PATH: process.env.CODEX_PATH } : {}),
-              ...(process.env.DSH_PATH ? { DSH_PATH: process.env.DSH_PATH } : {}),
-              ...(process.platform !== "win32" && process.env.PATH ? { PATH: process.env.PATH } : {}),
-              ...(process.env.MAO_TOOLS_DIR ? { MAO_TOOLS_DIR: process.env.MAO_TOOLS_DIR } : {}),
-              MAO_LOG_DIR: runDir,
-              MAO_AUTH_DIR: process.env.MAO_AUTH_DIR ?? "",
-              ...(process.env.MAO_SIM_CODEX_LOGGED_OUT ? { MAO_SIM_CODEX_LOGGED_OUT: process.env.MAO_SIM_CODEX_LOGGED_OUT } : {}),
-              // test override (env) wins over the setting
-              MAO_LOGIN_WAIT_SEC: process.env.MAO_LOGIN_WAIT_SEC || String(this.ctx.settings().loginWaitSec),
-              ...(meta.projectId
-                ? { MAO_BOARD_PATH: boardPath(meta.projectId), MAO_PROJECT_DIR: meta.workdir, MAO_CONVERSATION_ID: meta.id }
-                : {}),
-              MAO_DEFAULT_TIMEOUT_SEC: String(this.ctx.settings().delegateTimeoutSec),
-              MAO_AGENTS_PATH: this.ctx.agentsFile,
-              MAO_APP_URL: this.ctx.appUrl,
-              MAO_APP_TOKEN: this.ctx.appToken,
-              ...(meta.options?.codexModel ? { MAO_CODEX_MODEL: meta.options.codexModel } : {}),
-              ...(meta.options?.codexEffort ? { MAO_CODEX_EFFORT: meta.options.codexEffort } : {}),
-              ...(existsSync(attDir) ? { MAO_ATTACH_DIR: attDir } : {}),
-              MAO_DSH_COMMANDS: this.ctx.settings().dshCommands === false ? "0" : "1",
-              MAO_PERMISSION: meta.options?.permission ?? "whitelist",
-              ...(grants.length ? { MAO_PATH_GRANTS: JSON.stringify(grants) } : {}),
-            },
+            env: this.bridgeEnv(meta, runDir, attDir, grants),
           },
           ...browserServer,
         },
@@ -543,7 +602,7 @@ export class RunManager extends EventEmitter {
     if (existsSync(attDir)) args.push("--add-dir", attDir);
 
     const inRepo = (path.resolve(meta.workdir) + path.sep).toLowerCase().startsWith((path.resolve(ROOT) + path.sep).toLowerCase());
-    let sys = GUI_RULES + STEER_RULES + teamRoster(this.ctx.agents(), st.dshCommands !== false);
+    let sys = GUI_RULES + STEER_RULES + teamRoster(this.ctx.agents(), st.dshCommands !== false, this.ctx.group?.(meta));
     if (st.dshCommands !== false) sys += "\n" + DSH_RULES;
     if (meta.projectId) sys += "\n" + COLLAB_RULES + `\n你的对话编号：${meta.id}`;
     if (meta.options?.splitSmall) sys += "\n" + SPLIT_RULE;
@@ -558,7 +617,7 @@ export class RunManager extends EventEmitter {
     if (!inRepo) sys = readFileSync(CLAUDE_MD, "utf8") + "\n" + sys;
     args.push("--append-system-prompt", sys);
 
-    const body = (steer ? (steer.redirect ? STEER_REDIRECT : STEER_QUEUED) : "") + (text.trim() || "（见附件）");
+    const body = preamble + (steer ? (steer.redirect ? STEER_REDIRECT : STEER_QUEUED) : "") + (text.trim() || "（见附件）");
     const prompt = first
       ? `${body}\n\n工作目录（所有文件都放在这里；委派时 cwd 一律用这个绝对路径）：${meta.workdir}\n请按 CLAUDE.md 的分工规则执行：先规划，再委派给 Codex / DeepSeek，逐个审查结果并运行测试，最后给出分工总结。`
       : body;
@@ -756,6 +815,7 @@ export class RunManager extends EventEmitter {
         if (/log ?in|auth|401|unauthori[sz]ed|oauth|expired/i.test(errText + lastResultText)) this.emit("claudeAuthSuspect", id);
       }
       this.saveMeta({ ...this.meta(id)!, status, endedAt: Date.now() });
+      this.markSeen(id, "claude");
       // A finished conversation must not keep blocking others: release whatever it still claims.
       updateBoard(meta, (c) => {
         c.status = status;
@@ -786,5 +846,268 @@ export class RunManager extends EventEmitter {
     });
     child.stdin!.on("error", () => {});
     child.stdin!.write(stdinText, "utf8");
+  }
+
+  /**
+   * A turn led by Codex or Gemini (Antigravity) instead of Claude (a custom 工作组). The lead gets the same
+   * bridge tools over MCP (delegate to the group's members, board, file claims, notes) and a lead brief.
+   * Codex: `codex exec --json` with the bridge as an MCP server in -c config, continued with `exec resume`.
+   * Antigravity: the bridge registered as MCP server "claude-studio" for the run (its env comes from agy's).
+   */
+  private spawnLead(id: string, g: WorkGroup, text: string, first: boolean, files: Attachment[] = [], steer?: SteerTurn) {
+    const meta = this.meta(id)!;
+    const agents = this.ctx.agents();
+    const def = agents.find((a) => a.id === g.lead);
+    const kind: "codex" | "agy" = g.lead === "codex" || def?.builtin === "codex" ? "codex" : "agy";
+    const name = leadName(g.lead, agents);
+    if (steer) for (const sid of steer.sids) this.push(id, { k: "steer_ack", sid });
+    else this.push(id, files.length ? { k: "user", text, attachments: files } : { k: "user", text });
+    const fail = (msg: string) => {
+      this.push(id, { k: "stderr", text: msg });
+      this.push(id, { k: "exit", code: null, stopped: false });
+      this.saveMeta({ ...this.meta(id)!, status: "failed", endedAt: Date.now() });
+    };
+    let exe = "";
+    try {
+      exe = kind === "codex" ? locateCodex() : (locateAgy() ?? "");
+    } catch {
+      /* not found */
+    }
+    if (!exe) return fail(`找不到 ${name} 的程序：工作组「${g.name}」的主管没法开始。请在 设置 → 智能体 → 安装与登录 里安装，或换一个工作组。`);
+
+    const runDir = this.dir(id);
+    const attDir = runAttachDir(id);
+    const grants = cleanGrants(meta.options?.paths);
+    mkdirSync(attDir, { recursive: true });
+    const perm = meta.options?.permission ?? "whitelist";
+    const env = this.bridgeEnv(meta, runDir, attDir, grants);
+    const st = this.ctx.settings();
+    const roster = teamRoster(agents, st.dshCommands !== false, g)
+      .replace(/delegate_to_codex（或 delegate_to_agent）/g, "delegate_to_agent（agentId=\"codex\"）")
+      .replace(/delegate_to_deepseek（或 delegate_to_agent）/g, "delegate_to_agent（agentId=\"deepseek\"）");
+    const tools = kind === "codex" ? "mao 这个 MCP 服务器" : "claude-studio 这个 MCP 服务器（用 call_mcp_tool 调用）";
+    const brief =
+      `[主管说明] 你是用户在「Claude 的工作室」里指定的工作组「${g.name}」的主管（不是执行者）。工作目录：${meta.workdir}\n` +
+      `- 你可以自己读代码、改文件、运行命令，也可以通过 ${tools} 的 delegate_to_agent 把边界清晰的子任务交给组员（task 必须自包含，cwd 用上面的绝对路径），用 list_agents 查看组员。只能委派给下面的组员。\n` +
+      `- 每个委派结果回来后要检查改动的文件、运行测试，有问题就返工或自己修；最后给出简短总结：谁做了什么、测试结果、改了哪些文件。\n` +
+      `- 同项目协作工具（project_status、claim_files、release_files、post_note、read_notes）也在这个服务器上：改文件前先 claim_files，结束前 release_files。\n` +
+      `- 权限：${perm === "full" ? "完全权限" : perm === "plan" ? "计划模式：只分析、给出计划，不改任何文件" : perm === "auto" ? "自动" : "白名单（不能随意运行命令，被拒绝时说明需要什么并结束本轮）"}。${grantsPrompt(grants) ? "\n" + grantsPrompt(grants) : ""}\n` +
+      `- 和用户沟通用中文。不要读取或打印密钥文件。` +
+      roster;
+    const handoff = first ? this.handoff(id, g.lead) : this.handoff(id, g.lead);
+    const attachNote = files.length ? `\n\n[附件] 用户随这条消息附带了这些文件：\n${files.map((f) => `- ${f.name}：${f.path}`).join("\n")}` : "";
+    const session = meta.leadSessions?.[g.lead];
+    const body = (session ? "" : brief + "\n\n") + handoff + (steer ? (steer.redirect ? STEER_REDIRECT : STEER_QUEUED) : "") + (text.trim() || "（见附件）") + attachNote;
+
+    let args: string[];
+    let childEnv: NodeJS.ProcessEnv = { ...process.env };
+    let stdin: string;
+    if (kind === "codex") {
+      const sandbox = perm === "plan" ? "read-only" : perm === "full" ? "danger-full-access" : "workspace-write";
+      const toml = (v: string) => JSON.stringify(v);
+      const mcp = [
+        "-c", `mcp_servers.mao.command=${toml(process.execPath)}`,
+        "-c", `mcp_servers.mao.args=[${toml(BRIDGE)}]`,
+        "-c", `mcp_servers.mao.env={${Object.entries(env).map(([k, v]) => `${k}=${toml(v)}`).join(",")}}`,
+        "-c", `mcp_servers.mao.default_tools_approval_mode="approve"`,
+        "-c", `mcp_servers.mao.tool_timeout_sec=${st.delegateTimeoutSec + st.loginWaitSec + 300}`,
+        "-c", `mcp_servers.mao.startup_timeout_sec=60`,
+      ];
+      const model = meta.options?.codexModel ? ["-m", meta.options.codexModel] : [];
+      const effort = meta.options?.codexEffort ? ["-c", `model_reasoning_effort="${meta.options.codexEffort}"`] : [];
+      args = session
+        ? ["exec", "resume", "--json", "--skip-git-repo-check", "-c", `sandbox_mode="${sandbox}"`, ...mcp, ...model, ...effort, session, "-"]
+        : ["exec", "--json", "--skip-git-repo-check", "-s", sandbox, "-C", meta.workdir, ...(existsSync(attDir) ? ["--add-dir", attDir] : []), ...mcp, ...model, ...effort, "-"];
+      stdin = body;
+    } else {
+      // agy has no per-run MCP config: register the bridge for the run; its env comes from agy's own
+      try {
+        execFileSync(exe, ["mcp", "add", "-e", "ELECTRON_RUN_AS_NODE=1", AGY_MCP, process.execPath, BRIDGE], { stdio: "ignore", windowsHide: true, timeout: 20000 });
+        this.agyLeads++;
+      } catch (e: any) {
+        return fail(`没能给 ${name} 接上工作室的工具：${e?.message ?? e}`);
+      }
+      childEnv = { ...childEnv, ...env };
+      delete childEnv.ELECTRON_RUN_AS_NODE;
+      const permArgs =
+        perm === "full" ? ["--dangerously-skip-permissions"] : ["--mode", perm === "plan" ? "plan" : "accept-edits", "--settings", JSON.stringify({ permissions: { allow: ["mcp(*)"] } })];
+      const model = def?.defaultModel ? ["--model", def.defaultModel] : [];
+      args = ["--output-format", "stream-json", "--input-format", "stream-json", ...permArgs, ...model, ...(session ? ["--conversation", session] : []), "-p="];
+      stdin = JSON.stringify({ event: "user", message: { content: body } }) + "\n";
+    }
+
+    const child = spawn(exe, args, { cwd: meta.workdir, env: childEnv, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+    const act: Active = { child, stopped: false, open: false, unacked: [], after: [], redirect: false };
+    this.active.set(id, act);
+    this.bump(id, null, 0);
+    updateBoard(meta, (c) => {
+      c.status = "running";
+      if (!c.goal) c.goal = clip(text, 240);
+      c.planStep = `${name} 主管：${clip(text, 80)}`;
+    });
+    const rawLog = path.join(runDir, `lead-${g.lead}.jsonl`);
+    const startedAt = Date.now();
+    let buf = "";
+    let ok = false;
+    let tokens = 0;
+    const delegations = new Map<string, Worker>();
+    const agyText = new Map<number, string>();
+    const say = (t: string) => {
+      if (!t.trim()) return;
+      this.push(id, { k: "text", text: t, who: g.lead });
+      const firstLine = t.split("\n").map((x) => x.replace(/^[#*\->\s]+/, "").trim()).find(Boolean) ?? "";
+      updateBoard(meta, (b) => (b.planStep = clip(firstLine, 120)));
+      for (const m of t.matchAll(/审查结论[:：][ \t]*(通过|需返工|不通过)[ \t]*[—\-–:：]?[ \t]*(.*)/g)) this.push(id, { k: "verdict", pass: m[1] === "通过", text: (m[2] ?? "").trim() });
+    };
+    const delegateStart = (tid: string, tool: string, input: any) => {
+      const who: Worker | null = tool.endsWith("delegate_to_codex") ? "codex" : tool.endsWith("delegate_to_deepseek") ? "deepseek" : tool.endsWith("delegate_to_agent") && input?.agentId ? String(input.agentId) : null;
+      if (!who) return false;
+      delegations.set(tid, who);
+      this.bump(id, who, +1);
+      this.push(id, { k: "delegate", id: tid, who, task: String(input?.task ?? ""), mode: input?.mode });
+      return true;
+    };
+    const delegateEnd = (tid: string, txt: string, isError: boolean) => {
+      const who = delegations.get(tid);
+      if (!who) return false;
+      delegations.delete(tid);
+      const r = parseDelegateResult(txt);
+      this.bump(id, who, -1);
+      const m = this.meta(id)!;
+      this.saveMeta({ ...m, tokens: { ...m.tokens, [who]: (m.tokens?.[who] ?? 0) + (r.tokens ?? 0) } });
+      this.emit("workerDone", who);
+      this.push(id, { k: "delegate_result", id: tid, who, ok: !isError && r.status === "completed", ...r });
+      return true;
+    };
+    const mcpText = (r: any) => (Array.isArray(r?.content) ? r.content.map((c: any) => c?.text ?? "").join("\n") : typeof r === "string" ? r : JSON.stringify(r ?? ""));
+
+    const onLine = (line: string) => {
+      if (!line.trim()) return;
+      appendFileSync(rawLog, line + "\n");
+      let ev: any;
+      try {
+        ev = JSON.parse(line);
+      } catch {
+        if (!/^\s*$/.test(line)) this.push(id, { k: "stderr", text: clip(line, 500) });
+        return;
+      }
+      if (kind === "codex") {
+        if (ev.type === "thread.started" && ev.thread_id) this.saveMeta({ ...this.meta(id)!, leadSessions: { ...this.meta(id)!.leadSessions, [g.lead]: ev.thread_id } });
+        const it = ev.item ?? {};
+        if (ev.type === "item.started" && it.type === "mcp_tool_call") delegateStart(it.id, String(it.tool ?? ""), it.arguments);
+        if (ev.type === "item.completed") {
+          if (it.type === "agent_message") say(String(it.text ?? ""));
+          else if (it.type === "command_execution") {
+            this.push(id, { k: "tool", id: it.id, name: "Bash", summary: clip(String(it.command ?? ""), 160), cmd: String(it.command ?? "") });
+            if (it.exit_code) this.push(id, { k: "tool_result", id: it.id, isError: true, preview: clip(`Exit code ${it.exit_code} ${it.aggregated_output ?? ""}`, 300) });
+          } else if (it.type === "file_change") {
+            this.push(id, { k: "tool", id: it.id, name: "Edit", summary: (it.changes ?? []).map((c: any) => c.path).join(", ") });
+          } else if (it.type === "mcp_tool_call") {
+            const txt = it.error ? String(it.error.message ?? it.error) : mcpText(it.result);
+            if (!delegateEnd(it.id, txt, !!it.error)) {
+              this.push(id, { k: "tool", id: it.id, name: `mcp__mao-bridge__${it.tool}`, summary: toolSummary(`mcp__mao-bridge__${it.tool}`, it.arguments) });
+              if (it.error) this.push(id, { k: "tool_result", id: it.id, isError: true, preview: clip(txt, 300) });
+            }
+          }
+        } else if (ev.type === "turn.completed") {
+          ok = true;
+          const u = ev.usage ?? {};
+          tokens += (u.input_tokens ?? 0) + (u.output_tokens ?? 0);
+        } else if (ev.type === "turn.failed" || ev.type === "error") {
+          this.push(id, { k: "stderr", text: clip(String(ev.error?.message ?? ev.message ?? "error"), 500) });
+        }
+      } else {
+        const su = ev.step_update;
+        if (ev.event === "init" && ev.conversation_id) this.saveMeta({ ...this.meta(id)!, leadSessions: { ...this.meta(id)!.leadSessions, [g.lead]: ev.conversation_id } });
+        if (su) {
+          if (su.conversation_id && !this.meta(id)!.leadSessions?.[g.lead])
+            this.saveMeta({ ...this.meta(id)!, leadSessions: { ...this.meta(id)!.leadSessions, [g.lead]: su.conversation_id } });
+          const sid = `agy-${su.step_index}`;
+          if (su.step_type === "agent_response") {
+            if (su.text_delta) agyText.set(su.step_index, (agyText.get(su.step_index) ?? "") + su.text_delta);
+            if (su.state === "DONE") {
+              say(agyText.get(su.step_index) ?? "");
+              agyText.delete(su.step_index);
+            }
+          } else if (su.step_type === "tool") {
+            const info = su.tool_info ?? {};
+            const p = info.parameters ?? {};
+            const isMcp = su.tool_name === "call_mcp_tool";
+            const tool = isMcp ? `mcp__mao-bridge__${p.ToolName ?? p.toolName ?? ""}` : String(su.tool_name ?? "");
+            const input = isMcp ? (p.Arguments ?? {}) : p;
+            if (su.state === "ACTIVE" && isMcp) delegateStart(sid, tool, input);
+            if (su.state === "DONE" || su.state === "ERROR") {
+              const resTxt = info.error ? String(info.error.message ?? "") : mcpText(info.result ?? info.output ?? "");
+              if (!(isMcp && delegateEnd(sid, resTxt, su.state === "ERROR"))) {
+                if (su.tool_name === "read_file" && /antigravity-cli[\\/]mcp/.test(String(p.Path ?? ""))) return; // reading a tool schema
+                const cmd = typeof p.CommandLine === "string" ? p.CommandLine : undefined;
+                this.push(id, { k: "tool", id: sid, name: cmd ? "Bash" : tool, summary: cmd ? clip(cmd, 160) : toolSummary(tool, { file_path: p.Path ?? p.TargetFile ?? p.AbsolutePath, ...input }), ...(cmd ? { cmd } : {}) });
+                if (su.state === "ERROR") this.push(id, { k: "tool_result", id: sid, isError: true, preview: clip(resTxt, 300) });
+              }
+            }
+          }
+        } else if (ev.event === "result") {
+          const r = ev.result ?? {};
+          ok = String(r.status ?? "").toUpperCase() === "SUCCESS";
+          tokens += r.usage?.total_tokens ?? 0;
+          if (r.conversation_id) this.saveMeta({ ...this.meta(id)!, leadSessions: { ...this.meta(id)!.leadSessions, [g.lead]: r.conversation_id } });
+          if (r.error) this.push(id, { k: "stderr", text: clip(String(r.error), 500) });
+          if (Array.isArray(r.denied_actions) && r.denied_actions.length) this.push(id, { k: "stderr", text: `${name} 被拒绝的操作（无界面模式不能弹窗确认）：${r.denied_actions.map((d: any) => d?.display_name ?? d?.action).join("、")}` });
+        }
+      }
+    };
+    child.stdout!.setEncoding("utf8");
+    child.stdout!.on("data", (d: string) => {
+      buf += d;
+      let i;
+      while ((i = buf.indexOf("\n")) >= 0) {
+        onLine(buf.slice(0, i));
+        buf = buf.slice(i + 1);
+      }
+    });
+    child.stderr!.setEncoding("utf8");
+    child.stderr!.on("data", (d: string) => appendFileSync(path.join(runDir, `lead-${g.lead}.stderr.log`), d));
+    child.on("error", (e) => this.push(id, { k: "stderr", text: `启动 ${name} 失败：${e.message}` }));
+    child.on("close", (code) => {
+      if (buf) onLine(buf);
+      if (kind === "agy" && --this.agyLeads <= 0) {
+        this.agyLeads = 0;
+        // the bridge must not stay registered for the user's own agy sessions / Gemini as a worker
+        execFile(exe, ["mcp", "remove", AGY_MCP], { windowsHide: true }, () => {});
+      }
+      for (const [tid] of delegations) delegateEnd(tid, "agent: ? status: cancelled duration: 0s", true);
+      this.active.delete(id);
+      this.busy.delete(id);
+      this.emit("activity", this.activity());
+      const m = this.meta(id)!;
+      this.saveMeta({ ...m, tokens: { ...m.tokens, [g.lead]: (m.tokens?.[g.lead] ?? 0) + tokens } });
+      this.push(id, { k: "result", who: g.lead, ok: ok && code === 0 && !act.stopped, text: "", tokens, durationSec: Math.round((Date.now() - startedAt) / 1000) });
+      this.push(id, { k: "exit", code, stopped: act.stopped, ...(act.redirect ? { redirect: true } : {}) });
+      const status = act.stopped ? "stopped" : code === 0 && ok ? "done" : "failed";
+      if (status === "failed") {
+        let errText = "";
+        try {
+          errText = readFileSync(path.join(runDir, `lead-${g.lead}.stderr.log`), "utf8").slice(-1500).trim();
+        } catch {
+          /* none */
+        }
+        if (errText) this.push(id, { k: "stderr", text: clip(errText, 800) });
+      }
+      this.saveMeta({ ...this.meta(id)!, status, endedAt: Date.now() });
+      this.markSeen(id, g.lead);
+      updateBoard(meta, (c) => {
+        c.status = status;
+        c.claims = [];
+        delete c.waitingFor;
+        c.planStep = status === "done" ? "已完成" : status === "stopped" ? "已停止" : "已失败";
+      });
+      const next = act.after.splice(0);
+      if (next.length && (!act.stopped || act.redirect)) {
+        this.saveMeta({ ...this.meta(id)!, status: "running", endedAt: undefined });
+        this.turn(id, next.map((n) => n.text.trim()).filter(Boolean).join("\n\n"), false, next.flatMap((n) => n.files), { sids: next.map((n) => n.sid), redirect: act.redirect });
+      }
+    });
+    child.stdin!.on("error", () => {});
+    child.stdin!.end(stdin, "utf8");
   }
 }
