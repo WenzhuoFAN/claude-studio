@@ -245,6 +245,9 @@ pre, code { font-family: "Cascadia Code", Consolas, monospace; font-size: 12.5px
 .proj-row:hover .proj-actions { display: flex; }
 .proj-actions button { background: none; border: 0; color: var(--muted); width: 22px; height: 22px; border-radius: 5px; font-size: 12px; }
 .proj-actions button:hover { background: #2a2f3d; color: var(--text); }
+/* 新对话: always there, quiet until hovered */
+.proj-new { flex: none; background: none; border: 0; color: var(--dim); width: 24px; height: 24px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; margin-right: 4px; }
+.proj-new:hover, .proj-row.active .proj-new { color: var(--claude); background: #2a2f3d; }
 .convs { padding-left: 14px; border-left: 1px solid var(--line); margin-left: 11px; display: flex; flex-direction: column; gap: 1px; }
 .proj-folder { font-size: 11px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; padding: 2px 8px; }
 .newconv { background: none; border: 1px dashed var(--line2); color: var(--muted); border-radius: 7px; padding: 4px 8px; text-align: left; font-size: 12.5px; margin: 2px 0 4px; }
