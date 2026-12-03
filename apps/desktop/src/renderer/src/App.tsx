@@ -52,6 +52,27 @@ export function Avatar({ who: id, size = 26 }: { who: Who; size?: number }) {
   return <img className={"avatar img " + id} src={src} alt={info.name} title={info.name} style={style} draggable={false} />;
 }
 
+/**
+ * Is the lead just waiting on delegated work (no model turn, no tokens) rather than working? True when a
+ * delegation is still out and the lead's last action was that delegation or a wait tool.
+ */
+export function leadWaiting(events: RunEvent[]): boolean {
+  let lastIsWait = false;
+  const open = new Set<string>();
+  for (const e of events) {
+    if (e.k === "user" && !e.steer) {
+      open.clear();
+      lastIsWait = false;
+    } else if (e.k === "delegate") {
+      open.add(e.id);
+      lastIsWait = true;
+    } else if (e.k === "delegate_result") open.delete(e.id);
+    else if (e.k === "tool") lastIsWait = /(^|__)(wait_delegation|wait_for_files)$/.test(e.name);
+    else if (e.k === "text") lastIsWait = false;
+  }
+  return open.size > 0 && lastIsWait;
+}
+
 /** 局部标注 on a reply: queued for the next message (sent = already sent, shown muted). */
 interface Annot {
   id: string;
@@ -1193,13 +1214,16 @@ function ChatView(props: { events: RunEvent[]; running: boolean; meta: RunMeta |
             );
         }
       })}
-      {props.running && (
-        <div className="typing">
-          <span />
-          <span />
-          <span />
-        </div>
-      )}
+      {props.running &&
+        (leadWaiting(props.events) ? (
+          <div className="waiting-lead" title="主管没有在思考，只是在等成员把委派的活做完：这段时间不消耗主管的 token">⏳ 主管在等成员完成委派（不消耗主管 token）</div>
+        ) : (
+          <div className="typing" title="主管正在思考或执行操作（消耗 token）">
+            <span />
+            <span />
+            <span />
+          </div>
+        ))}
       {!props.running && props.meta.status === "interrupted" && <ResumeBar meta={props.meta} />}
     </div>
   );
@@ -1745,7 +1769,13 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
                   <div className="part-top">
                     <b>{who(leadId).name}</b>
                     <span className="card-role">主管</span>
-                    <span className={"pill " + (props.running ? "running" : m.status === "done" ? "done" : "failed")}>{props.running ? "工作中" : STATUS_TEXT[m.status]}</span>
+                    {props.running && leadWaiting(props.events) ? (
+                      <span className="pill waiting" title="只在等委派结果，没有在思考：不消耗主管 token">等待中</span>
+                    ) : (
+                      <span className={"pill " + (props.running ? "running" : m.status === "done" ? "done" : "failed")} title={props.running ? "正在思考或执行操作：消耗主管 token" : undefined}>
+                        {props.running ? "工作中" : STATUS_TEXT[m.status]}
+                      </span>
+                    )}
                   </div>
                   <div className="part-stats">
                     {claudeTokens ? `${fmtTokens(claudeTokens)} tokens` : "— tokens"} · 工具 {lead.tools} 次 · 审查 {passed}✓{rework ? ` ${rework}✗` : ""}

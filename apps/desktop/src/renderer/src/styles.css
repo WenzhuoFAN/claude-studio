@@ -644,3 +644,7 @@ button.tnode:hover { border-color: var(--line2); background: #232837; }
 .annot-chip button:hover { color: var(--bad); }
 .toast { position: fixed; left: 50%; bottom: 120px; transform: translateX(-50%); z-index: 99; background: var(--bg3); border: 1px solid var(--line2); color: var(--text); padding: 6px 14px; border-radius: 8px; font-size: 13px; transition: opacity 0.4s; }
 .toast.out { opacity: 0; }
+
+/* lead waiting on delegations (no tokens) vs working */
+.pill.waiting { background: rgba(120, 150, 200, 0.18); color: #9db4dc; border-color: rgba(120, 150, 200, 0.4); }
+.waiting-lead { margin: 6px 0 10px 44px; font-size: 12.5px; color: #9db4dc; }
