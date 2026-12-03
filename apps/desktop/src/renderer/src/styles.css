@@ -619,3 +619,28 @@ button.tnode:hover { border-color: var(--line2); background: #232837; }
 .wg-role { flex: 1; min-width: 0; }
 .wgcard.editing .field { display: flex; flex-direction: column; gap: 4px; }
 .lead-label { font-size: 12px; color: var(--muted); margin-bottom: 2px; }
+
+/* replies: copy + 局部标注 */
+.msg.claude .body { position: relative; }
+.msg-tools { display: flex; gap: 6px; margin-top: 4px; opacity: 0; transition: opacity 0.15s; }
+.msg.claude:hover .msg-tools { opacity: 1; }
+.msg-tools button, .code-copy { background: var(--bg2); border: 1px solid var(--line2); color: var(--muted); border-radius: 6px; padding: 1px 8px; font: inherit; font-size: 11.5px; cursor: pointer; }
+.msg-tools button:hover, .code-copy:hover { color: var(--text); border-color: var(--claude); }
+.md pre { position: relative; }
+.code-copy { position: absolute; top: 6px; right: 6px; opacity: 0; transition: opacity 0.15s; }
+.md pre:hover .code-copy { opacity: 1; }
+.selmenu { position: fixed; z-index: 50; transform: translate(-50%, -100%); display: flex; gap: 4px; padding: 4px; background: var(--bg3); border: 1px solid var(--line2); border-radius: 8px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4); }
+.selmenu button { background: none; border: 0; color: var(--text); padding: 4px 10px; border-radius: 6px; font: inherit; font-size: 12.5px; cursor: pointer; }
+.selmenu button:hover { background: var(--claude); color: #fff; }
+.selmenu form { display: flex; gap: 4px; }
+.selmenu input { width: 240px; }
+::highlight(annot) { background-color: rgba(217, 119, 87, 0.35); }
+::highlight(annot-done) { background-color: rgba(150, 150, 150, 0.22); }
+.annot-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 6px; }
+.annot-chip { display: flex; align-items: center; gap: 6px; max-width: 100%; padding: 3px 4px 3px 10px; border: 1px solid var(--claude); border-radius: 8px; background: var(--bg2); font-size: 12px; }
+.annot-chip .aq { color: var(--claude); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 260px; }
+.annot-chip input { width: 200px; font-size: 12px; padding: 2px 6px; }
+.annot-chip button { background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 14px; }
+.annot-chip button:hover { color: var(--bad); }
+.toast { position: fixed; left: 50%; bottom: 120px; transform: translateX(-50%); z-index: 99; background: var(--bg3); border: 1px solid var(--line2); color: var(--text); padding: 6px 14px; border-radius: 8px; font-size: 13px; transition: opacity 0.4s; }
+.toast.out { opacity: 0; }

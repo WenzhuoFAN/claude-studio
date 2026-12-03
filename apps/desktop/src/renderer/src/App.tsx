@@ -2,6 +2,7 @@ import { Component, Fragment, useEffect, useMemo, useRef, useState, type ReactNo
 import { marked } from "marked";
 import DOMPurify from "dompurify";
 import { PERMISSIONS } from "../../shared/types";
+import { shown } from "./privacy";
 import { DEFAULT_GROUP_ID, leadChoices, projectGroups, resolveGroup } from "../../shared/groups";
 import type { Permission, SetupInfo, WorkGroup, Activity, AgentDef, Attachment, AuthInfo, Settings, StageResult, Board, CodexModel, EnvStatus, MaoApi, PathGrant, Project, Quota, RunEvent, RunMeta, RunOptions, PathCheck, SubQuota, UpdateStatus } from "../../shared/types";
 import { SettingsPage } from "./Settings";
@@ -51,8 +52,76 @@ export function Avatar({ who: id, size = 26 }: { who: Who; size?: number }) {
   return <img className={"avatar img " + id} src={src} alt={info.name} title={info.name} style={style} draggable={false} />;
 }
 
+/** 局部标注 on a reply: queued for the next message (sent = already sent, shown muted). */
+interface Annot {
+  id: string;
+  runId: string;
+  seq: number;
+  quote: string;
+  note: string;
+  sent?: boolean;
+}
+
+/** The DOM range of `quote` inside `root` (first match, across text nodes; whitespace-insensitive). */
+function findRange(root: Element, quote: string): Range | null {
+  const nodes: Text[] = [];
+  const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let n = w.nextNode(); n; n = w.nextNode()) nodes.push(n as Text);
+  // flatten without whitespace, remember where each char came from
+  const map: { n: Text; i: number }[] = [];
+  let flat = "";
+  for (const n of nodes)
+    for (let i = 0; i < n.data.length; i++)
+      if (!/\s/.test(n.data[i])) {
+        flat += n.data[i];
+        map.push({ n, i });
+      }
+  const q = quote.replace(/\s+/g, "");
+  const at = q ? flat.indexOf(q) : -1;
+  if (at < 0) return null;
+  const a = map[at];
+  const b = map[at + q.length - 1];
+  const r = document.createRange();
+  r.setStart(a.n, a.i);
+  r.setEnd(b.n, b.i + 1);
+  return r;
+}
+
+/** Copy to the clipboard as shown on screen (user-name paths redacted), with a short 「已复制」 toast. */
+async function copyText(t: string) {
+  try {
+    await navigator.clipboard.writeText(shown(t));
+    toast("已复制");
+  } catch {
+    toast("复制失败");
+  }
+}
+function toast(msg: string) {
+  const el = document.createElement("div");
+  el.className = "toast";
+  el.textContent = msg;
+  document.body.appendChild(el);
+  setTimeout(() => el.classList.add("out"), 1100);
+  setTimeout(() => el.remove(), 1500);
+}
+
 function Md({ text }: { text: string }) {
   const html = useMemo(() => DOMPurify.sanitize(marked.parse(text, { async: false, gfm: true, breaks: true }) as string), [text]);
+  const ref = useRef<HTMLDivElement>(null);
+  // a 「复制」 button on every code block
+  useEffect(() => {
+    for (const pre of Array.from(ref.current?.querySelectorAll("pre") ?? [])) {
+      if (pre.querySelector(".code-copy")) continue;
+      const b = document.createElement("button");
+      b.className = "code-copy";
+      b.textContent = "复制";
+      b.onclick = (e) => {
+        e.stopPropagation();
+        copyText(pre.querySelector("code")?.textContent ?? pre.textContent ?? "");
+      };
+      pre.appendChild(b);
+    }
+  }, [html]);
   // Links open in the system browser (the main process also blocks navigating this window away).
   const onClick = (e: React.MouseEvent) => {
     const a = (e.target as HTMLElement).closest("a");
@@ -61,7 +130,7 @@ function Md({ text }: { text: string }) {
     const href = a.getAttribute("href") ?? "";
     if (/^(https?|mailto):/i.test(href)) mao.openLink(href);
   };
-  return <div className="md" onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />;
+  return <div className="md" ref={ref} onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
 function useNow(active: boolean) {
@@ -893,7 +962,7 @@ function Attachments({ list, onRemove }: { list: Attachment[]; onRemove?: (a: At
   );
 }
 
-function ChatView(props: { events: RunEvent[]; running: boolean; meta: RunMeta | null; project: Project | null; welcome: Omit<WelcomeProps, "project">; authWait?: (id: string) => boolean }) {
+function ChatView(props: { events: RunEvent[]; running: boolean; meta: RunMeta | null; project: Project | null; welcome: Omit<WelcomeProps, "project">; authWait?: (id: string) => boolean; annots?: Annot[]; onAnnotate?: (a: { seq: number; quote: string; note: string }) => void }) {
   const items = useMemo(() => buildChat(props.events), [props.events]);
   const lastExit = items.map((x) => x.type).lastIndexOf("exit");
   const lastResultText = useMemo(() => {
@@ -915,10 +984,72 @@ function ChatView(props: { events: RunEvent[]; running: boolean; meta: RunMeta |
     if (el) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
   };
 
+  // 局部标注: select text in a reply → 复制 / 标注; annotations are highlighted in the reply
+  const [selMenu, setSelMenu] = useState<null | { x: number; y: number; quote: string; seq: number; noting: boolean }>(null);
+  const [note, setNote] = useState("");
+  const onMouseUp = () => {
+    setTimeout(() => {
+      const sel = window.getSelection();
+      const q = sel?.toString().trim() ?? "";
+      if (!sel || !q || sel.rangeCount === 0) return setSelMenu((m) => (m?.noting ? m : null));
+      const range = sel.getRangeAt(0);
+      const host = (range.commonAncestorContainer instanceof Element ? range.commonAncestorContainer : range.commonAncestorContainer.parentElement)?.closest(".msg.claude");
+      if (!host) return setSelMenu(null);
+      const r = range.getBoundingClientRect();
+      setNote("");
+      setSelMenu({ x: Math.min(r.left + r.width / 2, window.innerWidth - 160), y: Math.max(r.top - 8, 60), quote: q.slice(0, 2000), seq: Number((host as HTMLElement).dataset.seq), noting: false });
+    }, 0);
+  };
+  useEffect(() => {
+    const hl = (CSS as any).highlights as Map<string, any> | undefined;
+    const H = (window as any).Highlight;
+    if (!hl || !H) return;
+    const open: Range[] = [];
+    const done: Range[] = [];
+    for (const a of props.annots ?? []) {
+      const host = ref.current?.querySelector(`.msg.claude[data-seq="${a.seq}"] .md`);
+      const r = host && findRange(host, a.quote);
+      if (r) (a.sent ? done : open).push(r);
+    }
+    hl.set("annot", new H(...open));
+    hl.set("annot-done", new H(...done));
+  }, [props.annots, items]);
+
   if (!props.meta) return <Welcome {...props.welcome} project={props.project} />;
 
   return (
-    <div className="chat" ref={ref} onScroll={onScroll}>
+    <div className="chat" ref={ref} onScroll={onScroll} onMouseUp={onMouseUp}>
+      {selMenu && (
+        <div className="selmenu" style={{ left: selMenu.x, top: selMenu.y }} onMouseDown={(e) => e.stopPropagation()} onMouseUp={(e) => e.stopPropagation()}>
+          {!selMenu.noting ? (
+            <>
+              <button
+                onClick={() => {
+                  copyText(selMenu.quote);
+                  setSelMenu(null);
+                }}
+              >
+                复制
+              </button>
+              <button onClick={() => setSelMenu({ ...selMenu, noting: true })} disabled={!props.onAnnotate}>
+                标注
+              </button>
+            </>
+          ) : (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                props.onAnnotate?.({ seq: selMenu.seq, quote: selMenu.quote, note: note.trim() });
+                setSelMenu(null);
+                window.getSelection()?.removeAllRanges();
+              }}
+            >
+              <input autoFocus value={note} onChange={(e) => setNote(e.target.value)} placeholder="对这段的意见（回车添加）" onKeyDown={(e) => e.key === "Escape" && setSelMenu(null)} />
+              <button type="submit">添加</button>
+            </form>
+          )}
+        </div>
+      )}
       {items.map((it, i) => {
         switch (it.type) {
           case "user":
@@ -934,11 +1065,19 @@ function ChatView(props: { events: RunEvent[]; running: boolean; meta: RunMeta |
           case "text": {
             const t = stripVerdict(it.ev.text);
             return t ? (
-              <div key={i} className={"msg claude" + (it.ev.who ? " lead-" + it.ev.who : "")}>
+              <div key={i} className={"msg claude" + (it.ev.who ? " lead-" + it.ev.who : "")} data-seq={it.ev.seq}>
                 <Avatar who={it.ev.who ?? "claude"} size={30} />
                 <div className="body">
                   {it.ev.who && <div className="lead-label">{who(it.ev.who).name} · 主管</div>}
                   <Md text={t} />
+                  <div className="msg-tools">
+                    <button onClick={() => copyText(t)} title="复制这条回复（Markdown 原文）">
+                      复制
+                    </button>
+                    <button onClick={(e) => copyText((e.currentTarget.closest(".body")?.querySelector(".md") as HTMLElement | null)?.innerText ?? t)} title="复制为纯文本">
+                      复制纯文本
+                    </button>
+                  </div>
                 </div>
               </div>
             ) : null;
@@ -2013,6 +2152,24 @@ function AppInner() {
   const [sel, setSel] = useState<Selection>(null);
   const [events, setEvents] = useState<RunEvent[]>([]);
   const [draft, setDraft] = useState("");
+  // 局部标注 (remembered per conversation in this browser profile)
+  const [annots, setAnnotsState] = useState<Annot[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem("annots") ?? "[]");
+    } catch {
+      return [];
+    }
+  });
+  const setAnnots = (f: (l: Annot[]) => Annot[]) =>
+    setAnnotsState((l) => {
+      const n = f(l).slice(-500);
+      try {
+        localStorage.setItem("annots", JSON.stringify(n));
+      } catch {
+        /* ignore */
+      }
+      return n;
+    });
   const [att, setAtt] = useState<Attachment[]>([]);
   const [dragOver, setDragOver] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -2240,8 +2397,14 @@ function AppInner() {
   const lastDs = [...events].reverse().find((e) => e.k === "delegate_result" && e.who === "deepseek");
   const needGrant = !!lastDs && lastDs.k === "delegate_result" && /SANDBOX_ACL/.test(lastDs.error ?? "");
 
+  const hasAnnots = !!meta && annots.some((a) => a.runId === meta.id && !a.sent);
   const send = async (mode: "steer" | "redirect" = "steer") => {
-    const text = draft.trim();
+    // queued 局部标注 go first, as quotes, so the lead knows which part each comment is about
+    const pending = meta ? annots.filter((a) => a.runId === meta.id && !a.sent) : [];
+    const quoted = pending.length
+      ? `[对你回复的局部标注]\n${pending.map((a, i) => `${i + 1}. 「${a.quote.replace(/\s+/g, " ").slice(0, 600)}」${a.note ? `\n   → ${a.note}` : ""}`).join("\n")}\n\n`
+      : "";
+    const text = (quoted + draft.trim()).trim();
     if ((!text && !att.length) || busy) return;
     setError(null);
     setBusy(true);
@@ -2258,6 +2421,7 @@ function AppInner() {
       }
       setDraft("");
       setAtt([]);
+      if (pending.length) setAnnots((l) => l.map((a) => (pending.some((p) => p.id === a.id) ? { ...a, sent: true } : a)));
     } catch (e) {
       setError(cleanError(e));
     } finally {
@@ -2352,7 +2516,7 @@ function AppInner() {
         />
         <AuthBanner auth={auth} />
         <UpdateBanner />
-        <ChatView events={events} running={running} meta={meta} project={project} welcome={{ projects, onPick: newConversation, onNewProject: openNewProject }} authWait={(id) => !!auth?.[id] && auth[id].state !== "ok" && auth[id].state !== "missing" && auth[id].state !== "signed_out"} />
+        <ChatView events={events} running={running} meta={meta} project={project} annots={meta ? annots.filter((a) => a.runId === meta.id) : []} onAnnotate={meta ? (a) => setAnnots((l) => [...l, { ...a, id: Math.random().toString(36).slice(2), runId: meta.id }]) : undefined} welcome={{ projects, onPick: newConversation, onNewProject: openNewProject }} authWait={(id) => !!auth?.[id] && auth[id].state !== "ok" && auth[id].state !== "missing" && auth[id].state !== "signed_out"} />
         <div
           className={"composer" + (dragOver ? " drag" : "")}
           onDragOver={(e) => {
@@ -2383,6 +2547,22 @@ function AppInner() {
             </div>
           )}
           <GrantChips list={grants} onChange={setGrants} />
+          {meta && annots.some((a) => a.runId === meta.id && !a.sent) && (
+            <div className="annot-chips">
+              {annots
+                .filter((a) => a.runId === meta.id && !a.sent)
+                .map((a) => (
+                  <div key={a.id} className="annot-chip" title={a.quote}>
+                    <span className="aq">「{a.quote.length > 40 ? a.quote.slice(0, 40) + "…" : a.quote}」</span>
+                    <input value={a.note} placeholder="写点意见（可选）" onChange={(e) => setAnnots((l) => l.map((x) => (x.id === a.id ? { ...x, note: e.target.value } : x)))} />
+                    <button onClick={() => setAnnots((l) => l.filter((x) => x.id !== a.id))} aria-label="删除标注" title="删除这条标注">
+                      ×
+                    </button>
+                  </div>
+                ))}
+              <span className="muted small">会随下一条消息一起发送</span>
+            </div>
+          )}
           {att.length > 0 && <Attachments list={att} onRemove={(a) => setAtt((l) => l.filter((x) => x.path !== a.path))} />}
           <textarea
             value={draft}
@@ -2413,10 +2593,10 @@ function AppInner() {
             <span className="hint" title={`${MOD}+Enter 发送；可以 ${MOD}+V 粘贴或拖入图片和文件`}>{running ? `${MOD}+Enter 引导` : `${MOD}+Enter 发送`}</span>
             {running ? (
               <>
-                <button className="btn primary" onClick={() => send("steer")} disabled={(!draft.trim() && !att.length) || busy} title="不打断：Claude 做完当前这一步就会看到这条消息，并据此调整（正在运行的委派会先交还给 Claude 决定）">
+                <button className="btn primary" onClick={() => send("steer")} disabled={(!draft.trim() && !att.length && !hasAnnots) || busy} title="不打断：Claude 做完当前这一步就会看到这条消息，并据此调整（正在运行的委派会先交还给 Claude 决定）">
                   引导
                 </button>
-                <button className="btn" onClick={() => send("redirect")} disabled={(!draft.trim() && !att.length) || busy} title="立刻停止当前这一轮（保留对话上下文），然后按这条消息继续">
+                <button className="btn" onClick={() => send("redirect")} disabled={(!draft.trim() && !att.length && !hasAnnots) || busy} title="立刻停止当前这一轮（保留对话上下文），然后按这条消息继续">
                   打断并改向
                 </button>
                 <button className="btn danger" onClick={() => meta && mao.stopRun(meta.id)} title="停止任务">
@@ -2424,7 +2604,7 @@ function AppInner() {
                 </button>
               </>
             ) : (
-              <button className="btn primary" onClick={() => send()} disabled={(!draft.trim() && !att.length) || busy}>
+              <button className="btn primary" onClick={() => send()} disabled={(!draft.trim() && !att.length && !hasAnnots) || busy}>
                 {busy ? "启动中…" : isNew ? "开始" : "继续"}
               </button>
             )}
