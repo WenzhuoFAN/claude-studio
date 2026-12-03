@@ -1,5 +1,6 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, powerSaveBlocker, shell } from "electron";
 import { resumeMessage } from "./resume";
+import { memberState, noteDelegationError, noteDelegationOk, unavailable, type StatusSources } from "./memberstatus";
 import { resolveGroup } from "../shared/groups";
 import { checkPath, cleanGrants } from "./grants";
 import { execFile, execFileSync } from "node:child_process";
@@ -7,7 +8,7 @@ import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { readBoard } from "../../../../packages/bridge/src/board";
 import path from "node:path";
 import { redactText } from "../shared/redact";
-import { agyStatus, antigravityAgent, isAntigravity, openAgyLogin } from "./antigravity";
+import { agyCachedLogin, agyStatus, antigravityAgent, isAntigravity, openAgyLogin } from "./antigravity";
 import { deepseekKey, freshUserEnv, locateAgy, locateCodex, locateDsh, killTree, loginShellEnv, managedGemini, useManagedPath, which } from "../../../../packages/bridge/src/locate";
 import { applyKeys, keyInfo, setKey } from "./apikeys";
 import { ToolInstaller } from "./tools";
@@ -25,7 +26,7 @@ import { ProjectStore } from "./projects";
 import { QuotaTracker } from "./quota";
 import { AuthManager } from "./auth";
 import { AGENTS_FILE, AgentStore } from "./agents";
-import { callOpenAi, startAppServer } from "./appserver";
+import { callOpenAi, setStatusProvider, startAppServer } from "./appserver";
 import { loadSettings, saveSettings } from "./settings";
 import { Updater } from "./updater";
 import { applyAgentPaths, refreshAgentPaths, detectAgentPath, diagnostics, testAgentPath } from "./agentpaths";
@@ -905,7 +906,42 @@ app.whenReady().then(async () => {
   agents = new AgentStore();
   const appSrv = await startAppServer(agents);
   agents.on("changed", (list) => win?.webContents.send("agentsChanged", list));
-  runs = new RunManager({ agents: () => agents.all(), settings: loadSettings, agentsFile: AGENTS_FILE, appUrl: appSrv.url, appToken: appSrv.token, projectRules: (pid) => projects.get(pid)?.allowRules ?? [], group: (m) => resolveGroup(m.projectId ? projects.get(m.projectId) : undefined, m.options?.groupId, agents.all()) });
+  // live member availability (login / key / quota / usage limits reported by delegations), for the lead and the bridge
+  const statusSrc: StatusSources = {
+    auth: () => auth.info,
+    quota: () => quota.q,
+    installed: (id) => {
+      const a = agents.get(id);
+      if (id === "codex") return !!safe(locateCodex);
+      if (id === "deepseek") return !!safe(locateDsh);
+      if (a && isAntigravity(a)) return !!locateAgy();
+      return true;
+    },
+    hasKey: (id) => {
+      const k = keyInfo(id === "deepseek" ? "deepseek" : "gemini");
+      return k.stored || k.env || (id === "deepseek" && !!safe(deepseekKey));
+    },
+    agyLogin: () => {
+      agyStatus().catch(() => {}); // refreshes in the background when the cached answer is over a minute old
+      return agyCachedLogin();
+    },
+    isAgy: (id) => {
+      const a = agents.get(id);
+      return !!a && isAntigravity(a);
+    },
+  };
+  setStatusProvider(() => unavailable(agents.all().filter((a) => a.enabled).map((a) => a.id), statusSrc));
+  runs = new RunManager({
+    agents: () => agents.all(),
+    settings: loadSettings,
+    agentsFile: AGENTS_FILE,
+    appUrl: appSrv.url,
+    appToken: appSrv.token,
+    projectRules: (pid) => projects.get(pid)?.allowRules ?? [],
+    group: (m) => resolveGroup(m.projectId ? projects.get(m.projectId) : undefined, m.options?.groupId, agents.all()),
+    memberState: (id) => memberState(id, statusSrc),
+    onDelegateResult: (who, ok, text) => (ok ? noteDelegationOk(who) : noteDelegationError(who, text)),
+  });
   projects = new ProjectStore();
   migrateLegacyRuns();
   runs.on("event", (id, ev) => win?.webContents.send("runEvent", id, ev));
