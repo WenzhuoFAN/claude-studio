@@ -32,6 +32,29 @@ const GROUP: { name?: string; lead?: string; members: { id: string; role: string
     return null;
   }
 })();
+/**
+ * Ask the desktop app whether a member can take work now (logged in, key / balance, quota). An unavailable
+ * one is refused at once — no process started, no tokens spent — with the members that are available.
+ */
+async function unavailableReason(id: string): Promise<ToolOut | null> {
+  const url = process.env.MAO_APP_URL;
+  if (!url || !process.env.MAO_APP_TOKEN) return null;
+  try {
+    const r = await fetch(`${url}/status`, { headers: { authorization: `Bearer ${process.env.MAO_APP_TOKEN}` }, signal: AbortSignal.timeout(3000) });
+    const j: any = await r.json();
+    const un: Record<string, string> = j?.unavailable ?? {};
+    if (!un[id]) return null;
+    const ok = readAgents()
+      .filter((a) => a.enabled && a.id !== id && !un[a.id] && inGroup(a.id))
+      .map((a) => {
+        const r = String(GROUP?.members.find((m) => m.id === a.id)?.role ?? a.role ?? "");
+        return `${a.id}（${r.length > 16 ? r.slice(0, 16) + "…" : r}）`;
+      });
+    return text(`bridge error: ${id} 现在不可用：${un[id]}。这次委派没有执行。${ok.length ? `可以改派给：${ok.join("、")}，或者自己做。` : "没有其他可用成员，自己做或告诉用户。"}`, true);
+  } catch {
+    return null; // app not reachable: let the delegation try
+  }
+}
 const inGroup = (id: string) => !GROUP || GROUP.members.some((m) => m.id === id);
 const notInGroup = (id: string) =>
   text(`bridge error: ${id} 不在这个对话的工作组「${GROUP?.name ?? ""}」里。可以委派的成员：${GROUP?.members.map((m) => `${m.id}（${m.role}）`).join("、") || "（没有）"}`, true);
@@ -178,7 +201,7 @@ server.registerTool(
         .describe("Continue an INTERRUPTED Codex delegation in its own thread (the id comes from the [中断后继续] message). task = what to do now, e.g. 'continue where you stopped and finish'. Falls back to a fresh run if the thread is gone."),
     },
   },
-  (args) => (inGroup("codex") ? track("Codex", async () => toolResult(await delegateToCodex(args))) : notInGroup("codex")),
+  async (args) => (!inGroup("codex") ? notInGroup("codex") : ((await unavailableReason("codex")) ?? track("Codex", async () => toolResult(await delegateToCodex(args))))),
 );
 
 server.registerTool(
@@ -196,7 +219,7 @@ server.registerTool(
       model: z.string().optional().describe("DeepSeek model (deepseek-flash / deepseek-v4-pro). Omit to use the user's default"),
     },
   },
-  (args) => (inGroup("deepseek") ? track("DeepSeek", async () => toolResult(await delegateToDeepseek(args))) : notInGroup("deepseek")),
+  async (args) => (!inGroup("deepseek") ? notInGroup("deepseek") : ((await unavailableReason("deepseek")) ?? track("DeepSeek", async () => toolResult(await delegateToDeepseek(args))))),
 );
 
 // ---------------------------------------------------------------- registry-driven agents
@@ -245,8 +268,8 @@ server.registerTool(
         .describe("Continue an INTERRUPTED delegation in its own session: Codex thread id, or Gemini (Antigravity) conversation id, from the [中断后继续] message"),
     },
   },
-  ({ agentId, task, cwd, mode, model, timeoutSec, resumeId }) =>
-    !inGroup(agentId) ? notInGroup(agentId) : track(agentId, async () => {
+  async ({ agentId, task, cwd, mode, model, timeoutSec, resumeId }) =>
+    !inGroup(agentId) ? notInGroup(agentId) : ((await unavailableReason(agentId)) ?? track(agentId, async () => {
       const def = readAgents().find((a) => a.id === agentId);
       if (agentId === "codex" || def?.builtin === "codex") return toolResult(await delegateToCodex({ task, cwd, mode: mode ?? "workspace-write", model, timeoutSec, resumeThreadId: resumeId }));
       if (agentId === "deepseek" || def?.builtin === "deepseek") return toolResult(await delegateToDeepseek({ task, cwd, timeoutSec, model }));
@@ -261,7 +284,7 @@ server.registerTool(
       }
       if (def.type === "openai") return toolResult(await runOpenAiAgent(def, task, dir, t, model));
       return toolError(`不支持的智能体类型：${def.type}`);
-    }),
+    })),
 );
 
 if (collabEnabled()) {

@@ -102,6 +102,12 @@ export async function callOpenAi(def: AgentDef, key: string | null, task: string
     return { ok: false, text: "", error: timeout ? `超时（${timeoutSec}s）` : String(e?.cause?.message ?? e?.message ?? e).slice(0, 300), timeout, durationSec: dur() };
   }
 }
+/** members that cannot take work now (id → reason), set by the main process (memberstatus.ts) */
+let statusProvider: () => Record<string, string> = () => ({});
+export const setStatusProvider = (f: () => Record<string, string>) => {
+  statusProvider = f;
+};
+
 export function startAppServer(agents: AgentStore): Promise<{ url: string; token: string }> {
   const token = randomBytes(24).toString("hex");
   const server = http.createServer(async (req, res) => {
@@ -112,6 +118,8 @@ export function startAppServer(agents: AgentStore): Promise<{ url: string; token
     if (req.headers.authorization !== `Bearer ${token}`) return send(401, { ok: false, error: "unauthorized" });
     // The bridge asks once at startup for the API keys saved in Settings (never written to disk unencrypted).
     if (req.method === "GET" && req.url === "/env") return send(200, { ok: true, env: storedKeyEnv() });
+    // The bridge asks before each delegation: an unavailable member is refused at once (no tokens spent).
+    if (req.method === "GET" && req.url === "/status") return send(200, { ok: true, unavailable: statusProvider() });
     if (req.method !== "POST" || req.url !== "/agent/run") return send(404, { ok: false, error: "not found" });
     let raw = "";
     for await (const chunk of req) {

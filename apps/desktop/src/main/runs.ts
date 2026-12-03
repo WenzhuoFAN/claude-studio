@@ -69,10 +69,17 @@ export interface RunContext {
   projectRules?: (projectId: string) => string[];
   /** the work group a conversation runs under */
   group?: (meta: RunMeta) => WorkGroup;
+  /** live availability of a member (login, key, quota) for the roster */
+  memberState?: (id: string) => { ok: boolean; note: string };
+  /** a delegation finished: ok, or the error text (usage limits mark the member out) */
+  onDelegateResult?: (who: string, ok: boolean, text: string) => void;
 }
 
-/** Team roster for the lead, built from the registry at spawn time (so CLAUDE.md never needs editing). */
-function teamRoster(agents: AgentDef[], dshCommands: boolean, group?: WorkGroup, perm: string = "whitelist"): string {
+/**
+ * Team roster for the lead, built at spawn time from the registry, the work group, the permission and each
+ * member's live status (so CLAUDE.md never needs editing). Kept short: it is sent with every message.
+ */
+function teamRoster(agents: AgentDef[], dshCommands: boolean, group?: WorkGroup, perm: string = "whitelist", state?: (id: string) => { ok: boolean; note: string }): string {
   // in a work group: only its members, with the roles the user gave them there
   const pick = (a: AgentDef) => (group ? group.members.some((m) => m.id === a.id) : true);
   const role = (a: AgentDef) => group?.members.find((m) => m.id === a.id)?.role || a.role;
@@ -83,13 +90,18 @@ function teamRoster(agents: AgentDef[], dshCommands: boolean, group?: WorkGroup,
     .map((a) => (isAgyAgent(a) ? { ...a, canRun: perm === "full", canEdit: perm !== "plan" && a.canEdit } : a));
   if (!on.length) return "";
   const lines = on.map((a) => {
-    const how = a.builtin === "codex" ? "工具 delegate_to_codex（或 delegate_to_agent）" : a.builtin === "deepseek" ? "工具 delegate_to_deepseek（或 delegate_to_agent）" : `工具 delegate_to_agent，agentId="${a.id}"`;
-    const can = a.type === "openai" ? "只返回文字/代码，不能改文件、不能运行命令（由你落地并验证）" : `${a.canEdit ? "能改文件" : "不能改文件"}、${a.canRun ? "能运行命令" : "不能运行命令"}`;
-    const extra = isAgyAgent(a) ? "；擅长长上下文：通读整个项目、大文件和长文档，只读审查 / 找 bug / 第二意见；用用户的 Google 订阅额度，不占你和 Codex 的额度，只读任务优先派给它" : "";
-    return `- ${a.name}（id: ${a.id}）：${a.role || "通用"}${extra}；${can}；调用：${how}`;
+    const how = a.builtin === "codex" ? "delegate_to_codex" : a.builtin === "deepseek" ? "delegate_to_deepseek" : `delegate_to_agent agentId="${a.id}"`;
+    const can = a.type === "openai" ? "只回文字（由你落地）" : `改文件${a.canEdit ? "✓" : "✗"} 跑命令${a.canRun ? "✓" : "✗"}`;
+    const extra = isAgyAgent(a) ? "；长上下文通读、只读审查、第二意见，用 Google 订阅额度" : "";
+    const st = state?.(a.id);
+    const tail = st && !st.ok ? `｜⛔ 不可用：${st.note}` : st?.note ? `｜⚠ ${st.note}` : "";
+    return `- ${a.name}（${a.id}）${clip(a.role || "通用", 60)}${extra}｜${can}｜${how}${tail}`;
   });
-  const head = group && group.id !== "default" ? `[工作组「${group.name}」] 这个对话由用户指定的工作组完成，你只能委派给下面这些成员，按用户给的分工派活，用上所有合适的成员；某个成员超时或失败时换另一个合适的成员重试：` : "[团队成员] 下面是用户当前启用的执行者（以这份列表为准），按各自的分工和能力派活，用上所有合适的成员；某个成员超时或失败时换另一个合适的成员重试：";
-  return `\n${head}\n${lines.join("\n")}`;
+  const head = group && group.id !== "default" ? `[工作组「${group.name}」] 只能委派给这些成员，按用户给的分工派活。` : "[团队成员] 以这份列表为准，按分工派活。";
+  return (
+    `\n${head}用上所有合适的成员，只读评审 / 通读优先 Gemini；超时或失败就换人。` +
+    `标 ⛔ 的现在别派（委派会被直接拒绝），标 ⚠ 的只派必要的活。\n${lines.join("\n")}`
+  );
 }
 
 const GUI_RULES = `
@@ -605,7 +617,7 @@ export class RunManager extends EventEmitter {
     if (existsSync(attDir)) args.push("--add-dir", attDir);
 
     const inRepo = (path.resolve(meta.workdir) + path.sep).toLowerCase().startsWith((path.resolve(ROOT) + path.sep).toLowerCase());
-    let sys = GUI_RULES + STEER_RULES + teamRoster(this.ctx.agents(), st.dshCommands !== false, this.ctx.group?.(meta), meta.options?.permission);
+    let sys = GUI_RULES + STEER_RULES + teamRoster(this.ctx.agents(), st.dshCommands !== false, this.ctx.group?.(meta), meta.options?.permission, this.ctx.memberState);
     if (st.dshCommands !== false) sys += "\n" + DSH_RULES;
     if (meta.projectId) sys += "\n" + COLLAB_RULES + `\n你的对话编号：${meta.id}`;
     if (meta.options?.splitSmall) sys += "\n" + SPLIT_RULE;
@@ -672,6 +684,7 @@ export class RunManager extends EventEmitter {
       this.saveMeta({ ...m, tokens: { ...m.tokens, [who]: (m.tokens?.[who] ?? 0) + (r.tokens ?? 0) } });
       this.emit("workerDone", who);
       this.push(id, { k: "delegate_result", id: tid, who, ok: !isError && r.status === "completed", ...r });
+      this.ctx.onDelegateResult?.(who, !isError && r.status === "completed", `${r.error ?? ""}\n${r.status === "completed" ? "" : r.answer}`);
     };
 
     const onLine = (line: string) => {
@@ -885,9 +898,10 @@ export class RunManager extends EventEmitter {
     const perm = meta.options?.permission ?? "whitelist";
     const env = this.bridgeEnv(meta, runDir, attDir, grants);
     const st = this.ctx.settings();
-    const roster = teamRoster(agents, st.dshCommands !== false, g, perm)
-      .replace(/delegate_to_codex（或 delegate_to_agent）/g, "delegate_to_agent（agentId=\"codex\"）")
-      .replace(/delegate_to_deepseek（或 delegate_to_agent）/g, "delegate_to_agent（agentId=\"deepseek\"）");
+    const roster = teamRoster(agents, st.dshCommands !== false, g, perm, this.ctx.memberState)
+      // non-Claude leads use delegate_to_agent for everyone
+      .replace(/｜delegate_to_codex/g, '｜delegate_to_agent agentId="codex"')
+      .replace(/｜delegate_to_deepseek/g, '｜delegate_to_agent agentId="deepseek"');
     const tools = kind === "codex" ? "mao 这个 MCP 服务器" : "claude-studio 这个 MCP 服务器（用 call_mcp_tool 调用）";
     const brief =
       `[主管说明] 你是用户在「Claude 的工作室」里指定的工作组「${g.name}」的主管（不是执行者）。工作目录：${meta.workdir}\n` +
@@ -980,6 +994,7 @@ export class RunManager extends EventEmitter {
       this.saveMeta({ ...m, tokens: { ...m.tokens, [who]: (m.tokens?.[who] ?? 0) + (r.tokens ?? 0) } });
       this.emit("workerDone", who);
       this.push(id, { k: "delegate_result", id: tid, who, ok: !isError && r.status === "completed", ...r });
+      this.ctx.onDelegateResult?.(who, !isError && r.status === "completed", `${r.error ?? ""}\n${r.status === "completed" ? "" : r.answer}`);
       return true;
     };
     const mcpText = (r: any) => (Array.isArray(r?.content) ? r.content.map((c: any) => c?.text ?? "").join("\n") : typeof r === "string" ? r : JSON.stringify(r ?? ""));
