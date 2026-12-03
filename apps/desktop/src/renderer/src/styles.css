@@ -36,7 +36,12 @@ pre, code { font-family: "Cascadia Code", Consolas, monospace; font-size: 12.5px
 .side-toggle { flex: none; background: none; border: 0; color: var(--muted); width: 28px; height: 28px; border-radius: 7px; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; position: relative; }
 .side-toggle:hover { background: #2a2f3d; color: var(--text); }
 .side-toggle.right { margin-left: auto; }
-.side-toggle.busy::after { content: ""; position: absolute; top: 4px; right: 4px; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 2px var(--bg); }
+/* running: a neon-green frame with a soft glow and a sweeping highlight (no dot) */
+.side-toggle.busy { color: #5dffa3; box-shadow: 0 0 0 1.5px #39ff88, 0 0 8px rgba(57, 255, 136, 0.55); }
+.side-toggle.busy::after { content: ""; position: absolute; inset: -1.5px; border-radius: 8px; padding: 1.5px; background: conic-gradient(from var(--sweep, 0deg), transparent 0 70%, #c8ffe0 85%, transparent 100%); -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude; animation: sweep 2.2s linear infinite; pointer-events: none; }
+@property --sweep { syntax: "<angle>"; initial-value: 0deg; inherits: false; }
+@keyframes sweep { to { --sweep: 360deg; } }
+@media (prefers-reduced-motion: reduce) { .side-toggle.busy::after { animation: none; } }
 
 /* ---------- sidebar */
 .sidebar { background: var(--bg2); border-right: 1px solid var(--line); display: flex; flex-direction: column; padding: 16px 12px; gap: 10px; min-height: 0; }
