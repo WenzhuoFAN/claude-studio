@@ -907,6 +907,7 @@ export class RunManager extends EventEmitter {
       `[主管说明] 你是用户在「Claude 的工作室」里指定的工作组「${g.name}」的主管（不是执行者）。工作目录：${meta.workdir}\n` +
       `- 你可以自己读代码、改文件、运行命令，也可以通过 ${tools} 的 delegate_to_agent 把边界清晰的子任务交给组员（task 必须自包含，cwd 用上面的绝对路径），用 list_agents 查看组员。只能委派给下面的组员。\n` +
       `- 每个委派结果回来后要检查改动的文件、运行测试，有问题就返工或自己修；最后给出简短总结：谁做了什么、测试结果、改了哪些文件。\n` +
+      `- 委派出去之后就等结果（工具会等成员做完才返回）：没回来之前不要轮询、重复检查或自己去做同样的事，只做无关且必要的工作。\n` +
       `- 同项目协作工具（project_status、claim_files、release_files、post_note、read_notes）也在这个服务器上：改文件前先 claim_files，结束前 release_files。\n` +
       `- 权限：${perm === "full" ? "完全权限" : perm === "plan" ? "计划模式：只分析、给出计划，不改任何文件" : perm === "auto" ? "自动" : "白名单（不能随意运行命令，被拒绝时说明需要什么并结束本轮）"}。${grantsPrompt(grants) ? "\n" + grantsPrompt(grants) : ""}\n` +
       `- 和用户沟通用中文。不要读取或打印密钥文件。` +
