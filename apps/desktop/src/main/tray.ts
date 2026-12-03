@@ -41,25 +41,42 @@ export function showWindow() {
   w.focus();
 }
 
-/** The app icon with a small green dot (tasks running). */
+/**
+ * The app icon framed in neon green (tasks running): a rounded green border with a soft outer glow,
+ * instead of a dot — readable at menu-bar / taskbar size on light and dark bars.
+ */
 function withDot(img: NativeImage): NativeImage {
   const S = 32;
   const src = img.resize({ width: S, height: S, quality: "best" });
   const buf = Buffer.from(src.toBitmap()); // BGRA
-  const cx = S - 8,
-    cy = S - 8,
-    r = 7;
+  const R = 7; // corner radius of the frame
+  // distance from a pixel centre to the rounded-rect outline
+  const edge = (x: number, y: number) => {
+    const px = x + 0.5,
+      py = y + 0.5;
+    const cx = Math.min(Math.max(px, R), S - R),
+      cy = Math.min(Math.max(py, R), S - R);
+    const inCorner = (px < R || px > S - R) && (py < R || py > S - R);
+    const d = inCorner ? R - Math.hypot(px - cx, py - cy) : Math.min(px, py, S - px, S - py);
+    return d; // >0 inside, distance to the border
+  };
   for (let y = 0; y < S; y++)
     for (let x = 0; x < S; x++) {
-      const d = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
-      if (d > r) continue;
+      const d = edge(x, y);
       const i = (y * S + x) * 4;
-      const ring = d > r - 1.8;
-      // ring: dark outline so the dot reads on light and dark taskbars; inside: green (#3fb950)
-      buf[i] = ring ? 0x15 : 0x50;
-      buf[i + 1] = ring ? 0x11 : 0xb9;
-      buf[i + 2] = ring ? 0x0f : 0x3f;
-      buf[i + 3] = 0xff;
+      if (d < 0) {
+        buf[i + 3] = 0; // outside the rounded frame: transparent
+        continue;
+      }
+      // 2.2 px neon line (#39ff88) with a dark inner hairline, then a 2 px soft glow inside
+      let a = 0,
+        g: [number, number, number] = [0x88, 0xff, 0x39]; // BGR
+      if (d < 2.2) a = 1;
+      else if (d < 3) (g = [0x10, 0x14, 0x12]), (a = 0.9);
+      else if (d < 5) a = 0.35 * (1 - (d - 3) / 2);
+      if (!a) continue;
+      for (let c = 0; c < 3; c++) buf[i + c] = Math.round(buf[i + c] * (1 - a) + g[c] * a);
+      buf[i + 3] = Math.max(buf[i + 3], Math.round(255 * a));
     }
   return nativeImage.createFromBitmap(buf, { width: S, height: S });
 }
