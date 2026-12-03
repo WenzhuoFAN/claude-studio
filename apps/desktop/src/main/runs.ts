@@ -7,7 +7,7 @@ import path from "node:path";
 import { EventEmitter } from "node:events";
 import type { Activity, Attachment, RunEvent, RunEventBody, RunMeta, RunOptions, WorkGroup, Worker } from "../shared/types";
 import { locateAgy, locateCodex } from "../../../../packages/bridge/src/locate";
-import { leadName } from "../shared/groups";
+import { isAgyAgent, leadName } from "../shared/groups";
 import { adopt, runAttachDir } from "./attachments";
 import { claudeRule, cleanGrants, grantsPrompt } from "./grants";
 import { ALLOWED_TOOLS, BRIDGE, CLAUDE_MD, DATA, ROOT, RUNS, boardPath, locateClaude } from "./paths";
@@ -72,20 +72,23 @@ export interface RunContext {
 }
 
 /** Team roster for the lead, built from the registry at spawn time (so CLAUDE.md never needs editing). */
-function teamRoster(agents: AgentDef[], dshCommands: boolean, group?: WorkGroup): string {
+function teamRoster(agents: AgentDef[], dshCommands: boolean, group?: WorkGroup, perm: string = "whitelist"): string {
   // in a work group: only its members, with the roles the user gave them there
   const pick = (a: AgentDef) => (group ? group.members.some((m) => m.id === a.id) : true);
   const role = (a: AgentDef) => group?.members.find((m) => m.id === a.id)?.role || a.role;
   const on = agents
     .filter((a) => a.enabled && pick(a))
-    .map((a) => ({ ...(a.builtin === "deepseek" && !dshCommands ? { ...a, canRun: false } : a), role: role(a) }));
+    .map((a) => ({ ...(a.builtin === "deepseek" && !dshCommands ? { ...a, canRun: false } : a), role: role(a) }))
+    // abilities follow this conversation's permission: Gemini (Antigravity) may run commands only with 完全权限, none in 计划
+    .map((a) => (isAgyAgent(a) ? { ...a, canRun: perm === "full", canEdit: perm !== "plan" && a.canEdit } : a));
   if (!on.length) return "";
   const lines = on.map((a) => {
     const how = a.builtin === "codex" ? "工具 delegate_to_codex（或 delegate_to_agent）" : a.builtin === "deepseek" ? "工具 delegate_to_deepseek（或 delegate_to_agent）" : `工具 delegate_to_agent，agentId="${a.id}"`;
     const can = a.type === "openai" ? "只返回文字/代码，不能改文件、不能运行命令（由你落地并验证）" : `${a.canEdit ? "能改文件" : "不能改文件"}、${a.canRun ? "能运行命令" : "不能运行命令"}`;
-    return `- ${a.name}（id: ${a.id}）：${a.role || "通用"}；${can}；调用：${how}`;
+    const extra = isAgyAgent(a) ? "；擅长长上下文：通读整个项目、大文件和长文档，只读审查 / 找 bug / 第二意见；用用户的 Google 订阅额度，不占你和 Codex 的额度，只读任务优先派给它" : "";
+    return `- ${a.name}（id: ${a.id}）：${a.role || "通用"}${extra}；${can}；调用：${how}`;
   });
-  const head = group && group.id !== "default" ? `[工作组「${group.name}」] 这个对话由用户指定的工作组完成，你只能委派给下面这些成员，按用户给的分工派活：` : "[团队成员] 下面是用户当前启用的执行者，按各自擅长分派（CLAUDE.md 里的分工规则同样适用于新增成员）：";
+  const head = group && group.id !== "default" ? `[工作组「${group.name}」] 这个对话由用户指定的工作组完成，你只能委派给下面这些成员，按用户给的分工派活，用上所有合适的成员；某个成员超时或失败时换另一个合适的成员重试：` : "[团队成员] 下面是用户当前启用的执行者（以这份列表为准），按各自的分工和能力派活，用上所有合适的成员；某个成员超时或失败时换另一个合适的成员重试：";
   return `\n${head}\n${lines.join("\n")}`;
 }
 
@@ -602,7 +605,7 @@ export class RunManager extends EventEmitter {
     if (existsSync(attDir)) args.push("--add-dir", attDir);
 
     const inRepo = (path.resolve(meta.workdir) + path.sep).toLowerCase().startsWith((path.resolve(ROOT) + path.sep).toLowerCase());
-    let sys = GUI_RULES + STEER_RULES + teamRoster(this.ctx.agents(), st.dshCommands !== false, this.ctx.group?.(meta));
+    let sys = GUI_RULES + STEER_RULES + teamRoster(this.ctx.agents(), st.dshCommands !== false, this.ctx.group?.(meta), meta.options?.permission);
     if (st.dshCommands !== false) sys += "\n" + DSH_RULES;
     if (meta.projectId) sys += "\n" + COLLAB_RULES + `\n你的对话编号：${meta.id}`;
     if (meta.options?.splitSmall) sys += "\n" + SPLIT_RULE;
@@ -882,7 +885,7 @@ export class RunManager extends EventEmitter {
     const perm = meta.options?.permission ?? "whitelist";
     const env = this.bridgeEnv(meta, runDir, attDir, grants);
     const st = this.ctx.settings();
-    const roster = teamRoster(agents, st.dshCommands !== false, g)
+    const roster = teamRoster(agents, st.dshCommands !== false, g, perm)
       .replace(/delegate_to_codex（或 delegate_to_agent）/g, "delegate_to_agent（agentId=\"codex\"）")
       .replace(/delegate_to_deepseek（或 delegate_to_agent）/g, "delegate_to_agent（agentId=\"deepseek\"）");
     const tools = kind === "codex" ? "mao 这个 MCP 服务器" : "claude-studio 这个 MCP 服务器（用 call_mcp_tool 调用）";
