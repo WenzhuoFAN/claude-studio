@@ -949,7 +949,7 @@ export class RunManager extends EventEmitter {
       delete childEnv.ELECTRON_RUN_AS_NODE;
       const permArgs =
         perm === "full" ? ["--dangerously-skip-permissions"] : ["--mode", perm === "plan" ? "plan" : "accept-edits", "--settings", JSON.stringify({ permissions: { allow: ["mcp(*)"] } })];
-      const model = def?.defaultModel ? ["--model", def.defaultModel] : [];
+      const model = [...(def?.defaultModel ? ["--model", def.defaultModel] : []), ...(def?.defaultEffort ? ["--effort", def.defaultEffort] : [])];
       args = ["--output-format", "stream-json", "--input-format", "stream-json", ...permArgs, ...model, ...(session ? ["--conversation", session] : []), "-p="];
       stdin = JSON.stringify({ event: "user", message: { content: body } }) + "\n";
     }

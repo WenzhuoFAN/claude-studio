@@ -94,7 +94,7 @@ export function antigravityAgent(exe: string): AgentDef {
     cli: {
       exe,
       // -p= : the task comes on stdin as one stream-json message ("-p" alone would take the next flag as the prompt)
-      args: "--output-format stream-json --input-format stream-json --mode accept-edits --model {model} -p=",
+      args: "--output-format stream-json --input-format stream-json --mode accept-edits --model {model} --effort {effort} -p=",
       input: "stream-json",
       output: "jsonl",
       answerField: "result.response",

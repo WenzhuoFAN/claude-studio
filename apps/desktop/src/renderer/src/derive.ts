@@ -64,9 +64,9 @@ export function deriveCards(events: RunEvent[]): Card[] {
         const n = cards.filter((x) => x.parentId === root.id).length + 2;
         // 修复 = Claude's review rejected the work; 重试 = the previous attempt failed to run (timeout, login …)
         const rejectedByReview = !!(parent.verdict && !parent.verdict.pass) || saysFix;
-        label = `${who(ev.who).name} ${rejectedByReview ? "修复" : "重试"} #${n}`;
+        label = `${ev.who === "codex" ? "GPT" : who(ev.who).name} ${rejectedByReview ? "修复" : "重试"} #${n}`;
       } else {
-        label = `${who(ev.who).name} ${ev.who === "codex" ? "单元" : "任务"} ${sameWorker.filter((x) => !x.parentId).length + 1}`;
+        label = `${ev.who === "codex" ? "GPT" : who(ev.who).name} ${ev.who === "codex" ? "单元" : "任务"} ${sameWorker.filter((x) => !x.parentId).length + 1}`;
       }
       const c: Card = { id: ev.id, who: ev.who, task: ev.task, mode: ev.mode, status: "running", startedAt: ev.t, files: [], activity: [], label, parentId };
       cards.push(c);
@@ -138,7 +138,7 @@ export interface AgentInfo {
 /** Display info per agent id; filled from the registry by setRegistry(). */
 export const WHO: Record<string, AgentInfo> = {
   claude: { name: "Claude", role: "主管 · 规划 / 审查 / 测试", color: "#d97757" },
-  codex: { name: "Codex", role: "实现 / 重构", color: "#19c37d" },
+  codex: { name: "ChatGPT", role: "实现 / 重构", color: "#19c37d" },
   deepseek: { name: "DeepSeek", role: "测试 / 文档 / 评审", color: "#5b7cff" },
 };
 

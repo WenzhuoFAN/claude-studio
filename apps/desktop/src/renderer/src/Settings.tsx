@@ -375,7 +375,7 @@ export function AgentEditor({ initial, onClose }: { initial: AgentDef | null; on
                   <input value={d.cli!.healthCmd ?? ""} onChange={(e) => setCli({ healthCmd: e.target.value })} placeholder="例如：C:\path\agent.exe auth status" />
                 </label>
                 <label className="field">
-                  <span>登录命令（可选，检查不通过时自动运行，和 Codex 的自动登录一样）</span>
+                  <span>登录命令（可选，检查不通过时自动运行，和 ChatGPT（Codex）的自动登录一样）</span>
                   <input value={d.cli!.loginCmd ?? ""} onChange={(e) => setCli({ loginCmd: e.target.value })} placeholder="例如：C:\path\agent.exe login" />
                 </label>
               </div>
@@ -505,7 +505,7 @@ function AgentModelsSection(props: { s: Settings; saveSettings: (p: Partial<Sett
   return (
     <section>
       <h3>各智能体默认模型</h3>
-      <p className="muted small">每个成员默认用哪个模型、思考多深。Claude 和 Codex 在对话输入框下方还能按对话单独切换；其他成员都用这里的设置（Claude 委派时不会自己改模型，除非你在对话里要求）。</p>
+      <p className="muted small">每个成员默认用哪个模型、思考多深。Claude 和 ChatGPT 在对话输入框下方还能按对话单独切换；其他成员都用这里的设置（Claude 委派时不会自己改模型，除非你在对话里要求）。</p>
       <div className="amodels">
         <div className="amodel">
           <Avatar who="claude" size={30} />
@@ -516,13 +516,13 @@ function AgentModelsSection(props: { s: Settings; saveSettings: (p: Partial<Sett
         </div>
         <div className="amodel">
           <Avatar who="codex" size={30} />
-          <b>Codex</b>
+          <b>ChatGPT</b>
           <ModelPicker
             value={s.codexModel}
             options={codexModels.map((m) => ({ value: m.slug, label: m.name }))}
             onChange={(v) => done("codex", props.saveSettings({ codexModel: v, codexEffort: "" }))}
           />
-          <EffortPicker value={s.codexEffort} options={codexModel?.efforts ?? ["low", "medium", "high", "xhigh"]} onChange={(v) => done("codex", props.saveSettings({ codexEffort: v }))} title="Codex 推理强度" />
+          <EffortPicker value={s.codexEffort} options={codexModel?.efforts ?? ["low", "medium", "high", "xhigh"]} onChange={(v) => done("codex", props.saveSettings({ codexEffort: v }))} title="ChatGPT 推理强度" />
           {note("codex")}
         </div>
         {others.map((a) => {
@@ -552,7 +552,7 @@ function AgentModelsSection(props: { s: Settings; saveSettings: (p: Partial<Sett
               />
               <EffortPicker
                 value={effort}
-                options={isDs ? DSH_EFFORTS : isApi ? API_EFFORTS : ["low", "medium", "high"]}
+                options={isDs ? DSH_EFFORTS : isApi ? API_EFFORTS : /(^|[\\/])agy(\.exe)?$/i.test(a.cli?.exe ?? "") ? ["low", "medium", "high", "xhigh"] : ["low", "medium", "high"]}
                 disabled={!effortOk}
                 title={effortOk ? (isApi ? "作为 reasoning_effort 发给接口（接口不支持时可能报错）" : "思考等级") : "这个智能体不支持设置思考等级（参数模板里没有 {effort}）"}
                 onChange={(v) => done(a.id, mao.setAgentDefaults(a.id, null, v))}
@@ -735,7 +735,7 @@ export function SettingsPage({ agents, quota, onClose }: { agents: AgentDef[]; q
               <Avatar who="claude" size={22} /> Claude <QuotaLine q={quota.claude} />
             </div>
             <div>
-              <Avatar who="codex" size={22} /> Codex <QuotaLine q={quota.codex} />
+              <Avatar who="codex" size={22} /> ChatGPT <QuotaLine q={quota.codex} />
             </div>
             <div>
               <Avatar who="deepseek" size={22} /> DeepSeek <DeepseekBalance q={quota.deepseek} />

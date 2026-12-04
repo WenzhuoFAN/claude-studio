@@ -108,6 +108,9 @@ function findRange(root: Element, quote: string): Range | null {
   return r;
 }
 
+/** Compact name for cards and chips: ChatGPT → GPT. */
+const shortName = (id: string) => (id === "codex" ? "GPT" : who(id).name);
+
 /** Copy to the clipboard as shown on screen (user-name paths redacted), with a short 「已复制」 toast. */
 async function copyText(t: string) {
   try {
@@ -698,7 +701,7 @@ function EnvBanner({ env, onRefresh, onOpenPaths }: { env: EnvStatus | null; onR
   if (!env.codex)
     problems.push(
       <li key="x">
-        <b>Codex 未安装</b>（委派给 Codex 会失败）。{fix}。
+        <b>ChatGPT（Codex 命令行）未安装</b>（委派给 ChatGPT 会失败）。{fix}。
       </li>,
     );
   if (!env.dsh)
@@ -1145,7 +1148,7 @@ function ChatView(props: { events: RunEvent[]; running: boolean; meta: RunMeta |
                     {props.authWait?.(it.ev.who) && !it.last ? (
                       <span className="act error">⏸ 等待 {who(it.ev.who).name} 登录，登录后自动继续</span>
                     ) : false ? (
-                      <span className="act error">⏸ 等待 Codex 登录，登录后自动继续</span>
+                      <span className="act error">⏸ 等待 ChatGPT 登录，登录后自动继续</span>
                     ) : it.last ? (
                       <span className={"act " + it.last.kind}>
                         {ACT_ICON[it.last.kind]} {it.last.text}
@@ -1379,7 +1382,7 @@ function CardView({ c, now, quota, convRunning, authWait, projectId }: { c: Card
       {c.status === "running" && (
         <div className="live">
           <span className="spinner" />
-          <span className={"act " + (authWait ? "error" : (last?.kind ?? ""))}>{authWait ? "⏸ 等待 Codex 登录，登录后自动继续" : last ? `${ACT_ICON[last.kind]} ${last.text}` : "启动中…"}</span>
+          <span className={"act " + (authWait ? "error" : (last?.kind ?? ""))}>{authWait ? "⏸ 等待 ChatGPT 登录，登录后自动继续" : last ? `${ACT_ICON[last.kind]} ${last.text}` : "启动中…"}</span>
         </div>
       )}
       {c.error && <div className="card-error">{c.error.replace(/^[sS]*?SANDBOX_ACL: /, "")}</div>}
@@ -1753,7 +1756,7 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
               </div>
               <div>
                 <span>总用量</span>
-                <b title="Claude + Codex + DeepSeek 在这个对话里用的 tokens（Claude 含缓存读取，每轮结束后更新）">{totalTokens ? fmtTokens(totalTokens) : "—"}</b>
+                <b title="主管和各成员在这个对话里用的 tokens（Claude 含缓存读取，每轮结束后更新）">{totalTokens ? fmtTokens(totalTokens) : "—"}</b>
               </div>
               <div>
                 <span>审查</span>
@@ -1767,7 +1770,7 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
                 <Avatar who={leadId} size={34} />
                 <div className="part-main">
                   <div className="part-top">
-                    <b>{who(leadId).name}</b>
+                    <b>{shortName(leadId)}</b>
                     <span className="card-role">主管</span>
                     {props.running && leadWaiting(props.events) ? (
                       <span className="pill waiting" title="只在等委派结果，没有在思考：不消耗主管 token">等待中</span>
@@ -1792,7 +1795,7 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
                       <Avatar who={w} size={34} />
                       <div className="part-main">
                         <div className="part-top">
-                          <b>{who(w).name}</b>
+                          <b>{shortName(w)}</b>
                           <span className="card-role">{w === "codex" ? "实现" : w === "deepseek" ? "测试 / 文档" : who(w).textOnly ? "API" : "命令行"}</span>
                           <span className={"pill " + st}>{st === "running" ? "进行中" : st === "done" ? "完成" : "失败"}</span>
                         </div>
@@ -1808,8 +1811,10 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
             </div>
             {m.options && (
               <div className="summary-row">
-                {m.options.claudeModel !== undefined && <span className="tag">Claude 模型 {CLAUDE_MODEL_TEXT[m.options.claudeModel] ?? (m.options.claudeModel || "默认")}</span>}
-                {m.options.claudeEffort && <span className="tag">Claude 思考 {EFFORT_TEXT[m.options.claudeEffort] ?? m.options.claudeEffort}</span>}
+                <span className="tag" title="Claude 的模型 · 思考强度">
+                  Claude {m.options.claudeModel ? (CLAUDE_MODEL_TEXT[m.options.claudeModel] ?? m.options.claudeModel) : "默认"}
+                  {m.options.claudeEffort ? ` · ${EFFORT_TEXT[m.options.claudeEffort] ?? m.options.claudeEffort}` : ""}
+                </span>
                 {m.options.permission === "full" && <span className="tag danger" title="这个对话以「完全权限」运行：命令不再受白名单限制">⚠ 完全权限</span>}
                 {m.options.browser && m.options.permission !== "plan" && <span className="tag" title="这个对话里 Claude 可以操作浏览器">🌐 浏览器</span>}
                 {m.options.permission === "auto" && <span className="tag" title="自动模式：普通命令经安全检查后直接运行">权限 自动</span>}
@@ -1823,8 +1828,18 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
                   </span>
                 ))}
                 {m.options.splitSmall && <span className="tag">拆分任务</span>}
-                <span className="tag">Codex 模型 {m.options.codexModel || "默认"}</span>
-                {m.options.codexEffort && <span className="tag">Codex 推理 {EFFORT_TEXT[m.options.codexEffort] ?? m.options.codexEffort}</span>}
+                <span className="tag" title="ChatGPT（Codex 命令行）的模型 · 推理强度">
+                  GPT {m.options.codexModel || "默认"}
+                  {m.options.codexEffort ? ` · ${EFFORT_TEXT[m.options.codexEffort] ?? m.options.codexEffort}` : ""}
+                </span>
+                {props.agents
+                  .filter((a) => a.enabled && a.builtin !== "codex" && (a.defaultModel || a.defaultEffort) && (props.project ? resolveGroup(props.project, m.options?.groupId, props.agents).members.some((x) => x.id === a.id) : true))
+                  .map((a) => (
+                    <span key={a.id} className="tag" title={`${a.name} 的默认模型 · 推理强度（设置 → 各智能体默认模型）`}>
+                      {shortName(a.id)} {a.defaultModel || "默认"}
+                      {a.defaultEffort ? ` · ${EFFORT_TEXT[a.defaultEffort] ?? a.defaultEffort}` : ""}
+                    </span>
+                  ))}
                 {(m.options.paths ?? []).map((g) => (
                   <span key={g.path} className="tag" title={`${g.path}（所有智能体${g.write ? "可读写" : "只读"}）`}>
                     {g.kind === "dir" ? "📁" : "📄"} {g.path.length > 40 ? "…" + g.path.slice(-38) : g.path} · {g.write ? "可修改" : "只读"}
@@ -1867,7 +1882,7 @@ function loadOpts(): RunOptions {
   }
 }
 
-/** Composer options as compact chips: [Claude Opus · 中] [Codex … · 高] [☑ 拆分任务], each opening a small popover.
+/** Composer options as compact chips: [Claude Opus · 中] [GPT … · 高] [☑ 拆分任务], each opening a small popover.
  *  On a narrow composer (container query) they collapse into one [⚙ 模型] chip with everything in one popover. */
 function OptionsChips({ opts, setOpts, models, midway }: { opts: RunOptions; setOpts: (o: RunOptions) => void; models: CodexModel[]; midway?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -1929,11 +1944,11 @@ function OptionsChips({ opts, setOpts, models, midway }: { opts: RunOptions; set
   );
   const codex = (
     <div className="pop-group">
-      <div className="pop-title">Codex</div>
+      <div className="pop-title">ChatGPT（GPT）</div>
       <label className="sel">
         模型
         <select value={opts.codexModel} onChange={(e) => setOpts({ ...opts, codexModel: e.target.value, codexEffort: "" })}>
-          <option value="">默认（Codex 设置）</option>
+          <option value="">默认（Codex 命令行的设置）</option>
           {models.map((m) => (
             <option key={m.slug} value={m.slug} title={m.description}>
               {m.name}
@@ -2012,8 +2027,8 @@ function OptionsChips({ opts, setOpts, models, midway }: { opts: RunOptions; set
           <span className="chip-k">Claude</span> {cm}
           {ce && <span className="chip-d"> · {ce}</span>}
         </button>
-        <button className={"chip" + (open === "codex" ? " open" : "")} onClick={() => toggle("codex")} title={`Codex 的模型和推理强度${later}`}>
-          <span className="chip-k">Codex</span> {xm}
+        <button className={"chip" + (open === "codex" ? " open" : "")} onClick={() => toggle("codex")} title={`ChatGPT 的模型和推理强度${later}`}>
+          <span className="chip-k">GPT</span> {xm}
           {xe && <span className="chip-d"> · {xe}</span>}
         </button>
         <label className={"chip chip-check" + (opts.splitSmall ? " active" : "")} title={SPLIT_TIP}>
@@ -2022,7 +2037,7 @@ function OptionsChips({ opts, setOpts, models, midway }: { opts: RunOptions; set
         </label>
       </div>
       <div className="chips-narrow">
-        <button className={"chip" + (open === "all" ? " open" : "")} onClick={() => toggle("all")} title={`Claude ${cm}${ce ? " · " + ce : ""}｜Codex ${xm}${xe ? " · " + xe : ""}｜拆分任务${opts.splitSmall ? "开" : "关"}${later}`}>
+        <button className={"chip" + (open === "all" ? " open" : "")} onClick={() => toggle("all")} title={`Claude ${cm}${ce ? " · " + ce : ""}｜GPT ${xm}${xe ? " · " + xe : ""}｜拆分任务${opts.splitSmall ? "开" : "关"}${later}`}>
           ⚙ 模型
         </button>
       </div>
@@ -2041,14 +2056,14 @@ function OptionsChips({ opts, setOpts, models, midway }: { opts: RunOptions; set
 const PERM_INFO: Record<Permission, { name: string; tip: string }> = {
   whitelist: { name: "白名单", tip: "只自动运行少数安全命令（npm、node、git status…）；别的命令会在对话里问你「允许一次 / 本项目总是允许」" },
   auto: { name: "自动", tip: "Claude Code 的自动模式：普通命令经安全检查后直接运行，明显有风险的仍会被拒绝并问你" },
-  plan: { name: "计划", tip: "只读取和分析、给出计划，不改任何文件（Codex 只读）；确认后再切到别的模式执行" },
-  full: { name: "完全权限", tip: "和 Claude 桌面版的最高权限一样：任何命令都直接运行（docker、ssh、launchctl…），Codex 不再有沙箱" },
+  plan: { name: "计划", tip: "只读取和分析、给出计划，不改任何文件（ChatGPT 只读）；确认后再切到别的模式执行" },
+  full: { name: "完全权限", tip: "和 Claude 桌面版的最高权限一样：任何命令都直接运行（docker、ssh、launchctl…），ChatGPT 不再有沙箱" },
 };
 const FULL_CONFIRM =
   "切换到「完全权限」？\n\n" +
-  "Claude 将可以不经询问运行任何命令（和 Claude 桌面版的最高权限一样），用的是你这台电脑上的账号：可以删除或改动任何文件、使用 SSH 密钥、运行 docker / launchctl、推送代码等。Codex 的委派也不再有沙箱，Gemini（Antigravity）也能运行命令。\n\n" +
+  "Claude 将可以不经询问运行任何命令（和 Claude 桌面版的最高权限一样），用的是你这台电脑上的账号：可以删除或改动任何文件、使用 SSH 密钥、运行 docker / launchctl、推送代码等。ChatGPT 的委派也不再有沙箱，Gemini（Antigravity）也能运行命令。\n\n" +
   "只在你信任这个任务时使用。它只对你选择的对话生效（中途切换从下一条消息开始），随时可以点「⚠ 完全权限」改回白名单。";
-const SPLIT_TIP = "拆分任务：让 Claude 把 Codex 的工作拆成几分钟能完成的小单元，每个单元审查通过后再委派下一个";
+const SPLIT_TIP = "拆分任务：让主管把 ChatGPT 的工作拆成几分钟能完成的小单元，每个单元审查通过后再委派下一个";
 
 /** 「+」: attach files (copied) or hand paths to the agents in place. */
 function AddMenu(props: { disabled: boolean; onFiles: () => void; onPaths: (kind: "dir" | "file") => void; onTyped: (p: string) => void }) {
