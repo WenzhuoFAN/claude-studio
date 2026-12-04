@@ -8,6 +8,7 @@ import { EventEmitter } from "node:events";
 import type { Activity, Attachment, RunEvent, RunEventBody, RunMeta, RunOptions, WorkGroup, Worker } from "../shared/types";
 import { locateAgy, locateCodex } from "../../../../packages/bridge/src/locate";
 import { isAgyAgent, leadName } from "../shared/groups";
+import { resumeMessage } from "./resume";
 import { adopt, runAttachDir } from "./attachments";
 import { claudeRule, cleanGrants, grantsPrompt } from "./grants";
 import { ALLOWED_TOOLS, BRIDGE, CLAUDE_MD, DATA, ROOT, RUNS, boardPath, locateClaude } from "./paths";
@@ -73,6 +74,10 @@ export interface RunContext {
   memberState?: (id: string) => { ok: boolean; note: string };
   /** a delegation finished: ok, or the error text (usage limits mark the member out) */
   onDelegateResult?: (who: string, ok: boolean, text: string) => void;
+  /** 断点续传 on for this conversation's project */
+  autoFailover?: (meta: RunMeta) => boolean;
+  /** earliest time any of these members is expected back (usage-limit resets), if known */
+  earliestBack?: (ids: string[]) => number | undefined;
 }
 
 /**
@@ -503,14 +508,60 @@ export class RunManager extends EventEmitter {
   }
 
   /** One turn of a conversation, by the lead of its work group (Claude, or Codex / Gemini). */
-  private turn(id: string, text: string, first: boolean, files: Attachment[] = [], steer?: SteerTurn) {
-    const meta = this.meta(id)!;
-    const g = this.ctx.group?.(meta);
-    const lead = g?.lead ?? "claude";
-    if (lead !== "claude") return this.spawnLead(id, g!, text, first, files, steer);
+  private turn(id: string, text: string, first: boolean, files: Attachment[] = [], steer?: SteerTurn, silent = false) {
+    let meta = this.meta(id)!;
+    let g = this.ctx.group?.(meta) ?? { id: "default", name: "默认", lead: "claude", members: [] };
+    // 断点续传: another member leads while the group's lead is out; the lead takes back over once it is available
+    const ov = meta.leadOverride;
+    if (ov) {
+      const back = ov.from === g.lead && (this.ctx.memberState?.(ov.from)?.ok ?? true);
+      if (back || ov.from !== g.lead) {
+        this.saveMeta({ ...meta, leadOverride: undefined });
+        meta = this.meta(id)!;
+        if (back) this.push(id, { k: "stderr", text: `⚡ 断点续传：${leadName(g.lead, this.ctx.agents())} 已恢复，接回主管，先检查 ${leadName(ov.lead, this.ctx.agents())} 期间做的工作。` });
+      } else g = { ...g, lead: ov.lead, members: g.members.filter((m) => m.id !== ov.lead) };
+    }
+    if (g.lead !== "claude") return this.spawnLead(id, g, text, first, files, steer, silent);
     // Claude leads again after another lead: it gets what happened meanwhile and reviews it first.
     const pre = this.handoff(id, "claude");
-    this.spawnClaude(id, text, first || !meta.sessionId, files, steer, pre);
+    this.spawnClaude(id, text, first || !meta.sessionId, files, steer, pre, silent);
+  }
+
+  /**
+   * 断点续传 for the lead: its run stopped by itself (quota, login, crash) — not by the user. The next member of
+   * the group that can lead (and is available) takes over this conversation with the checkpoint; when no one
+   * can, the conversation waits and continues by itself at the earliest known reset.
+   */
+  private failover(id: string, lead: string, reason: string) {
+    const meta = this.meta(id);
+    if (!meta || !this.ctx.autoFailover?.(meta)) return;
+    const n = (meta.failovers ?? 0) + 1;
+    if (n > 5) return this.push(id, { k: "stderr", text: "⚡ 断点续传：这个任务已经自动交接 5 次了，先停下来，请你看一下。" });
+    const g = this.ctx.group?.(meta);
+    const agents = this.ctx.agents();
+    const leadable = (x: string) => x === "claude" || x === "codex" || isAgyAgent(agents.find((a) => a.id === x) ?? ({} as AgentDef));
+    const order = [g?.lead ?? "claude", ...(g?.members.map((m) => m.id) ?? agents.filter((a) => a.enabled).map((a) => a.id)), "claude"];
+    const failed = [...new Set([...(meta.failedLeads ?? []), lead])];
+    const next = [...new Set(order)].find((x) => !failed.includes(x) && leadable(x) && (agents.find((a) => a.id === x)?.enabled ?? x === "claude") && (this.ctx.memberState?.(x)?.ok ?? true));
+    const name = (x: string) => leadName(x, agents);
+    const why = reason.split("\n").find((l) => l.trim())?.trim().slice(0, 100) || "异常退出";
+    if (!next) {
+      const at = this.ctx.earliestBack?.(order);
+      const wait = at && at > Date.now() ? at - Date.now() : 0;
+      this.push(id, { k: "stderr", text: `⚡ 断点续传：${name(lead)} 停止（${why}），组里暂时没有能接手的成员${wait ? `，最早约 ${new Date(at!).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })} 恢复，到时自动继续` : "，请稍后点「继续」"}。` });
+      if (wait && wait < 12 * 3600_000)
+        setTimeout(() => {
+          const m = this.meta(id);
+          if (m && !this.active.has(id) && m.status !== "done" && m.status !== "stopped") {
+            this.saveMeta({ ...m, status: "running", endedAt: undefined, failovers: n });
+            this.turn(id, resumeMessage(m, this.events(id)), false, [], undefined, true);
+          }
+        }, wait + 60_000);
+      return;
+    }
+    this.push(id, { k: "stderr", text: `⚡ 断点续传：主管 ${name(lead)} 停止（${why}）→ 已自动交给 ${name(next)} 接手，继续完成任务。` });
+    this.saveMeta({ ...meta, status: "running", endedAt: undefined, failovers: n, failedLeads: failed, leadOverride: next === (g?.lead ?? "claude") ? undefined : { lead: next, from: g?.lead ?? "claude", reason: why, at: Date.now() } });
+    this.turn(id, `[断点续传] 主管 ${name(lead)} 中途停止了（${why}），现在由你接手这个对话，继续完成用户的任务，直到完成。\n` + resumeMessage(this.meta(id)!, this.events(id)), false, [], undefined, true);
   }
 
   /** What other leads did since `lead` last led this conversation (empty when nothing). */
@@ -539,12 +590,12 @@ export class RunManager extends EventEmitter {
     this.saveMeta({ ...m, leadSeen: { ...m.leadSeen, [lead]: this.seqs.get(id) ?? this.events(id).length } });
   }
 
-  private spawnClaude(id: string, text: string, first: boolean, files: Attachment[] = [], steer?: SteerTurn, preamble = "") {
+  private spawnClaude(id: string, text: string, first: boolean, files: Attachment[] = [], steer?: SteerTurn, preamble = "", silent = false) {
     const meta = this.meta(id)!;
     const claude = locateClaude();
     // Steering messages were shown when the user sent them; now they are delivered.
     if (steer) for (const sid of steer.sids) this.push(id, { k: "steer_ack", sid });
-    else this.push(id, files.length ? { k: "user", text, attachments: files } : { k: "user", text });
+    else if (!silent) this.push(id, files.length ? { k: "user", text, attachments: files } : { k: "user", text });
     if (!claude) {
       this.push(id, { k: "stderr", text: process.platform === "win32" ? "找不到 claude.exe。请确认 Claude Code 已安装，或在「设置 → 智能体 → 程序路径」里指定它的位置。" : "找不到 claude。请确认 Claude Code 已安装（终端里 which claude 能找到），或在「设置 → 智能体 → 程序路径」里指定它的位置。" });
       this.push(id, { k: "exit", code: null, stopped: false });
@@ -684,7 +735,7 @@ export class RunManager extends EventEmitter {
       this.saveMeta({ ...m, tokens: { ...m.tokens, [who]: (m.tokens?.[who] ?? 0) + (r.tokens ?? 0) } });
       this.emit("workerDone", who);
       this.push(id, { k: "delegate_result", id: tid, who, ok: !isError && r.status === "completed", ...r });
-      this.ctx.onDelegateResult?.(who, !isError && r.status === "completed", `${r.error ?? ""}\n${r.status === "completed" ? "" : r.answer}`);
+      this.ctx.onDelegateResult?.(who, !isError && r.status === "completed" && !r.answer.startsWith("⚡"), `${r.error ?? ""}\n${r.status === "completed" && !r.answer.startsWith("⚡") ? "" : r.answer}`);
     };
 
     const onLine = (line: string) => {
@@ -830,8 +881,19 @@ export class RunManager extends EventEmitter {
         }
         if (/log ?in|auth|401|unauthori[sz]ed|oauth|expired/i.test(errText + lastResultText)) this.emit("claudeAuthSuspect", id);
       }
-      this.saveMeta({ ...this.meta(id)!, status, endedAt: Date.now() });
+      this.saveMeta({ ...this.meta(id)!, status, endedAt: Date.now(), ...(status === "done" ? { failovers: 0, failedLeads: [] } : {}) });
       this.markSeen(id, "claude");
+      // stopped by itself (not by the user, no steering queued): 断点续传
+      if (status === "failed" && !act.redirect && !act.after.length && !act.unacked.some(Boolean)) {
+        let errText = lastResultText;
+        try {
+          errText += "\n" + readFileSync(path.join(runDir, "claude.stderr.log"), "utf8").slice(-1500);
+        } catch {
+          /* none */
+        }
+        this.ctx.onDelegateResult?.("claude", false, errText);
+        setTimeout(() => this.failover(id, "claude", errText), 500);
+      }
       // A finished conversation must not keep blocking others: release whatever it still claims.
       updateBoard(meta, (c) => {
         c.status = status;
@@ -870,14 +932,14 @@ export class RunManager extends EventEmitter {
    * Codex: `codex exec --json` with the bridge as an MCP server in -c config, continued with `exec resume`.
    * Antigravity: the bridge registered as MCP server "claude-studio" for the run (its env comes from agy's).
    */
-  private spawnLead(id: string, g: WorkGroup, text: string, first: boolean, files: Attachment[] = [], steer?: SteerTurn) {
+  private spawnLead(id: string, g: WorkGroup, text: string, first: boolean, files: Attachment[] = [], steer?: SteerTurn, silent = false) {
     const meta = this.meta(id)!;
     const agents = this.ctx.agents();
     const def = agents.find((a) => a.id === g.lead);
     const kind: "codex" | "agy" = g.lead === "codex" || def?.builtin === "codex" ? "codex" : "agy";
     const name = leadName(g.lead, agents);
     if (steer) for (const sid of steer.sids) this.push(id, { k: "steer_ack", sid });
-    else this.push(id, files.length ? { k: "user", text, attachments: files } : { k: "user", text });
+    else if (!silent) this.push(id, files.length ? { k: "user", text, attachments: files } : { k: "user", text });
     const fail = (msg: string) => {
       this.push(id, { k: "stderr", text: msg });
       this.push(id, { k: "exit", code: null, stopped: false });
@@ -1112,8 +1174,20 @@ export class RunManager extends EventEmitter {
         }
         if (errText) this.push(id, { k: "stderr", text: clip(errText, 800) });
       }
-      this.saveMeta({ ...this.meta(id)!, status, endedAt: Date.now() });
+      this.saveMeta({ ...this.meta(id)!, status, endedAt: Date.now(), ...(status === "done" ? { failovers: 0, failedLeads: [] } : {}) });
       this.markSeen(id, g.lead);
+      if (status === "failed" && !act.redirect && !act.after.length) {
+        let errText = "";
+        try {
+          errText = readFileSync(path.join(runDir, `lead-${g.lead}.stderr.log`), "utf8").slice(-1500);
+        } catch {
+          /* none */
+        }
+        const lastErr = [...this.events(id)].reverse().find((e) => e.k === "stderr");
+        errText = (lastErr && lastErr.k === "stderr" ? lastErr.text + "\n" : "") + errText;
+        this.ctx.onDelegateResult?.(g.lead, false, errText);
+        setTimeout(() => this.failover(id, g.lead, errText), 500);
+      }
       updateBoard(meta, (c) => {
         c.status = status;
         c.claims = [];

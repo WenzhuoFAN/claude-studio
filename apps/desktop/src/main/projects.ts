@@ -115,6 +115,14 @@ export class ProjectStore extends EventEmitter {
     this.save();
   }
 
+  /** 断点续传 on / off for this project. */
+  setFailover(id: string, on: boolean) {
+    const p = this.get(id);
+    if (!p) throw new Error("没有这个项目");
+    p.autoFailover = on;
+    this.save();
+  }
+
   /** Browser on / off for new conversations here. */
   setBrowser(id: string, on: boolean) {
     const p = this.get(id);

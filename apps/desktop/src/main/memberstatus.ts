@@ -48,6 +48,17 @@ export function noteDelegationError(who: string, text: string) {
   const until = resetFrom(text);
   limited.set(who, { until, reason: /balance|余额/i.test(text) ? "余额不足" : `额度用尽，约 ${hm(until)} 恢复` });
 }
+/** Earliest time one of these members is expected back from a usage limit (noted ones, Codex quota). */
+export function earliestBack(ids: string[], quota?: { codex?: { short?: { usedPercent: number; resetsAt: number }; weekly?: { usedPercent: number; resetsAt: number } } }): number | undefined {
+  const t: number[] = [];
+  for (const id of ids) {
+    const l = limited.get(id);
+    if (l && l.until > Date.now()) t.push(l.until);
+  }
+  for (const w of [quota?.codex?.short, quota?.codex?.weekly]) if (w && w.usedPercent >= 100 && w.resetsAt > Date.now()) t.push(w.resetsAt);
+  return t.length ? Math.min(...t) : undefined;
+}
+
 /** A delegation succeeded: whatever limit was noted is over. */
 export const noteDelegationOk = (who: string) => limited.delete(who);
 

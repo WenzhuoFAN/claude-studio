@@ -72,6 +72,7 @@ const api: MaoApi = {
   setProjectPermission: (id, p) => ipcRenderer.invoke("setProjectPermission", id, p),
   setProjectRules: (id, rules, on) => ipcRenderer.invoke("setProjectRules", id, rules, on),
   setProjectBrowser: (id, on) => ipcRenderer.invoke("setProjectBrowser", id, on),
+  setProjectFailover: (id, on) => ipcRenderer.invoke("setProjectFailover", id, on),
   saveWorkGroup: (id, g, del) => ipcRenderer.invoke("saveWorkGroup", id, g, del),
   setProjectGroup: (id, gid) => ipcRenderer.invoke("setProjectGroup", id, gid),
   stageFiles: (paths) => ipcRenderer.invoke("stageFiles", paths),

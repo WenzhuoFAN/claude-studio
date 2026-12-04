@@ -214,6 +214,8 @@ export interface Project {
   groups?: WorkGroup[];
   /** work group for new conversations (empty = the default group) */
   groupId?: string;
+  /** 断点续传: when a lead or member stops by itself, hand the work to another member (default on) */
+  autoFailover?: boolean;
   /** Created automatically to hold conversations from before projects existed. */
   legacy?: boolean;
 }
@@ -237,6 +239,12 @@ export interface RunMeta {
   leadSessions?: Record<string, string>;
   /** per lead: the last event seq it has seen (what came after is handed over when it leads again) */
   leadSeen?: Record<string, number>;
+  /** 断点续传: the lead that took over after the group's lead stopped by itself (until that lead is back) */
+  leadOverride?: { lead: string; from: string; reason: string; at: number };
+  /** automatic handovers so far in this conversation (capped) */
+  failovers?: number;
+  /** leads that stopped in the current chain of handovers (not tried again until the task is done) */
+  failedLeads?: string[];
 }
 
 export interface QuotaWindow {
@@ -423,6 +431,8 @@ export interface MaoApi {
   setProjectRules(projectId: string, rules: string[], on: boolean): Promise<void>;
   /** browser on / off for new conversations in a project */
   setProjectBrowser(projectId: string, on: boolean): Promise<void>;
+  /** 断点续传 on / off for a project */
+  setProjectFailover(projectId: string, on: boolean): Promise<void>;
   /** create / update (by id) a work group of a project, or delete deleteId */
   saveWorkGroup(projectId: string, group: WorkGroup | null, deleteId?: string): Promise<WorkGroup | null>;
   /** default work group for new conversations of a project */
