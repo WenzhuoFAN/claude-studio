@@ -216,6 +216,8 @@ export interface Project {
   groupId?: string;
   /** 断点续传: when a lead or member stops by itself, hand the work to another member (default on) */
   autoFailover?: boolean;
+  /** member order of the default work group here (who takes over first) */
+  memberOrder?: string[];
   /** Created automatically to hold conversations from before projects existed. */
   legacy?: boolean;
 }
@@ -433,6 +435,10 @@ export interface MaoApi {
   setProjectBrowser(projectId: string, on: boolean): Promise<void>;
   /** 断点续传 on / off for a project */
   setProjectFailover(projectId: string, on: boolean): Promise<void>;
+  /** member order of a project's default work group */
+  setProjectMemberOrder(projectId: string, ids: string[]): Promise<void>;
+  /** the models / efforts the CLIs use when the app sets none (e.g. ~/.codex/config.toml) */
+  toolDefaults(): Promise<{ codex?: { model?: string; effort?: string } }>;
   /** create / update (by id) a work group of a project, or delete deleteId */
   saveWorkGroup(projectId: string, group: WorkGroup | null, deleteId?: string): Promise<WorkGroup | null>;
   /** default work group for new conversations of a project */

@@ -590,6 +590,20 @@ function registerIpc() {
   });
   ipcMain.handle("setProjectBrowser", (_e, id: string, on: boolean) => projects.setBrowser(id, !!on));
   ipcMain.handle("setProjectFailover", (_e, id: string, on: boolean) => projects.setFailover(id, !!on));
+  ipcMain.handle("setProjectMemberOrder", (_e, id: string, ids: unknown) => projects.setMemberOrder(id, Array.isArray(ids) ? ids.map(String) : []));
+  // what Codex uses when the app passes no model / effort: its own config.toml (no secrets in these two keys)
+  ipcMain.handle("toolDefaults", () => {
+    const out: { codex?: { model?: string; effort?: string } } = {};
+    try {
+      const f = path.join(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), "config.toml");
+      const top = readFileSync(f, "utf8").split(/^\[/m)[0]; // top-level keys only (before the first [table])
+      const get = (k: string) => top.match(new RegExp(`^\\s*${k}\\s*=\\s*"([^"]*)"`, "m"))?.[1];
+      out.codex = { model: get("model"), effort: get("model_reasoning_effort") };
+    } catch {
+      /* no config */
+    }
+    return out;
+  });
   ipcMain.handle("saveWorkGroup", (_e, id: string, g: WorkGroup | null, del?: string) => projects.saveGroup(id, g, del ? String(del) : undefined));
   ipcMain.handle("setProjectGroup", (_e, id: string, gid: string) => projects.setGroup(id, String(gid ?? "")));
   ipcMain.handle("setProjectRules", (_e, id: string, rules: unknown, on: boolean) => {

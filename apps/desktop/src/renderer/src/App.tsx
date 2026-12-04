@@ -1558,6 +1558,15 @@ function WorkGroupCard({ project, meta, agents, running }: { project: Project; m
   const curId = (meta ? meta.options?.groupId : project.groupId) || DEFAULT_GROUP_ID;
   const cur = resolveGroup(project, curId, agents);
   const [edit, setEdit] = useState<WorkGroup | null>(null);
+  const [dragOver, setDragOver] = useState<number | null>(null);
+  // 断点续传 succession: the default group's order is kept per project, a custom group's in the group itself
+  const reorder = (list: WorkGroup["members"]) => {
+    const p =
+      cur.id === DEFAULT_GROUP_ID
+        ? mao.setProjectMemberOrder(project.id, list.map((m) => m.id))
+        : mao.saveWorkGroup(project.id, { ...(project.groups?.find((g) => g.id === cur.id) ?? cur), members: list });
+    p.catch((e) => setErr(cleanError(e)));
+  };
   const [err, setErr] = useState("");
   const pick = async (id: string) => {
     setErr("");
@@ -1586,8 +1595,35 @@ function WorkGroupCard({ project, meta, agents, running }: { project: Project; m
         <span className="wg-m lead" title="主管：规划、委派、审查">
           <Avatar who={cur.lead} size={22} /> {nameOf(cur.lead)} <span className="tag">主管</span>
         </span>
-        {cur.members.map((m) => (
-          <span key={m.id} className="wg-m" title={m.role}>
+        {cur.members.map((m, i) => (
+          <span
+            key={m.id}
+            className={"wg-m drag" + (dragOver === i ? " over" : "")}
+            title={`${m.role}｜拖动调整顺序：断点续传时按这个顺序接手`}
+            draggable
+            onDragStart={(e) => {
+              e.dataTransfer.setData("text/x-member", String(i));
+              e.dataTransfer.effectAllowed = "move";
+            }}
+            onDragOver={(e) => {
+              if (!e.dataTransfer.types.includes("text/x-member")) return;
+              e.preventDefault();
+              setDragOver(i);
+            }}
+            onDragLeave={() => setDragOver(null)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragOver(null);
+              const from = Number(e.dataTransfer.getData("text/x-member"));
+              if (Number.isNaN(from) || from === i) return;
+              const list = [...cur.members];
+              const [moved] = list.splice(from, 1);
+              list.splice(i, 0, moved);
+              reorder(list);
+            }}
+          >
+            <span className="grip" aria-hidden>⋮⋮</span>
+            <span className="wg-n">{i + 1}</span>
             <Avatar who={m.id} size={22} /> {nameOf(m.id)} <span className="muted small">{m.role}</span>
           </span>
         ))}
@@ -1717,6 +1753,10 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
   const rework = Object.values(parts).reduce((a, p) => a + p.fail, 0);
   // each member's model · effort in this task: what its runs reported, else the effective setting
   const grp = m && props.project ? resolveGroup(props.project, m.options?.groupId, props.agents) : null;
+  const [defaults, setDefaults] = useState<{ codex?: { model?: string; effort?: string } } | null>(null);
+  useEffect(() => {
+    mao.toolDefaults().then(setDefaults).catch(() => {});
+  }, []);
   const roleOf = (w: string) => grp?.members.find((x) => x.id === w)?.role || (w === "codex" ? "实现" : w === "deepseek" ? "测试 / 文档" : who(w).textOnly ? "API" : "成员");
   const modelLine = (w: string): string => {
     const eff = (e?: string) => (e ? (EFFORT_TEXT[e] ?? e) : "");
@@ -1728,8 +1768,12 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
     const used = [...props.events].reverse().find((e) => e.k === "delegate_result" && e.who === w && e.model && !e.answer.startsWith("⚡"));
     const usedModel = used && used.k === "delegate_result" ? used.model : undefined;
     if (w === "codex") {
-      if (usedModel && usedModel !== "默认") return usedModel.replace(/ · (\w+)$/, (_x, e) => ` · ${eff(e)}`);
-      return `${m?.options?.codexModel || "默认模型"} · ${eff(m?.options?.codexEffort) || "默认强度"}`;
+      // "默认" means Codex's own config (~/.codex/config.toml): show what that is
+      const dm = defaults?.codex?.model;
+      const de = defaults?.codex?.effort;
+      if (usedModel && !usedModel.startsWith("默认")) return usedModel.replace(/ · (\w+)$/, (_x, e) => ` · ${eff(e)}`);
+      const model = m?.options?.codexModel || (dm ? `${dm}（默认）` : "默认模型");
+      return `${model} · ${eff(m?.options?.codexEffort) || (de ? `${eff(de)}（默认）` : "默认强度")}`;
     }
     const a = props.agents.find((x) => x.id === w);
     if (!a) return "—";
