@@ -115,6 +115,14 @@ export class ProjectStore extends EventEmitter {
     this.save();
   }
 
+  /** Member order of the default work group here. */
+  setMemberOrder(id: string, ids: string[]) {
+    const p = this.get(id);
+    if (!p) throw new Error("没有这个项目");
+    p.memberOrder = ids.filter((x) => /^[a-z0-9][a-z0-9-]{0,40}$/.test(x)).slice(0, 50);
+    this.save();
+  }
+
   /** 断点续传 on / off for this project. */
   setFailover(id: string, on: boolean) {
     const p = this.get(id);

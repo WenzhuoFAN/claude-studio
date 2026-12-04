@@ -26,15 +26,23 @@ export function defaultGroup(agents: AgentDef[]): WorkGroup {
   };
 }
 
+/** The default group in this project's member order (who takes over first). */
+function projectDefault(p: Project | null | undefined, agents: AgentDef[]): WorkGroup {
+  const g = defaultGroup(agents);
+  const order = p?.memberOrder ?? [];
+  const rank = (id: string) => (order.includes(id) ? order.indexOf(id) : order.length + g.members.findIndex((m) => m.id === id));
+  return { ...g, members: [...g.members].sort((a, b) => rank(a.id) - rank(b.id)) };
+}
+
 /** All groups of a project (default first). */
 export function projectGroups(p: Project | null | undefined, agents: AgentDef[]): WorkGroup[] {
-  return [defaultGroup(agents), ...(p?.groups ?? [])];
+  return [projectDefault(p, agents), ...(p?.groups ?? [])];
 }
 
 /** The group a conversation runs under (falls back to the default one when it was deleted). */
 export function resolveGroup(p: Project | null | undefined, groupId: string | undefined, agents: AgentDef[]): WorkGroup {
   const g = groupId && groupId !== DEFAULT_GROUP_ID ? p?.groups?.find((x) => x.id === groupId) : undefined;
-  if (!g) return defaultGroup(agents);
+  if (!g) return projectDefault(p, agents);
   // members that were removed or switched off since are left out
   const on = new Set(agents.filter((a) => a.enabled).map((a) => a.id));
   return { ...g, members: g.members.filter((m) => on.has(m.id) && m.id !== g.lead) };
