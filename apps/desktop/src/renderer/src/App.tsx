@@ -1592,6 +1592,9 @@ function WorkGroupCard({ project, meta, agents, running }: { project: Project; m
           </span>
         ))}
       </div>
+      <label className="check small" title="主管或成员自己停下来（额度用尽、登录失效、崩溃、超时）时，自动把活交给组里其他可用的成员接着做，直到完成；你手动停止时不会接手">
+        <input type="checkbox" checked={project.autoFailover !== false} onChange={(e) => mao.setProjectFailover(project.id, e.target.checked).catch((er) => setErr(cleanError(er)))} /> 断点续传：有人停下时自动交给组里其他成员接着做
+      </label>
       <div className="row wg-actions">
         <button className="linkbtn" onClick={() => setEdit({ id: "", name: "", lead: "codex", members: agents.filter((a) => a.enabled && a.id !== "codex").map((a) => ({ id: a.id, role: a.id === "deepseek" ? "测试 / 文档" : "实现" })) })}>
           ＋ 新建工作组
@@ -1712,6 +1715,29 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
   }
   const passed = Object.values(parts).reduce((a, p) => a + p.pass, 0);
   const rework = Object.values(parts).reduce((a, p) => a + p.fail, 0);
+  // each member's model · effort in this task: what its runs reported, else the effective setting
+  const grp = m && props.project ? resolveGroup(props.project, m.options?.groupId, props.agents) : null;
+  const roleOf = (w: string) => grp?.members.find((x) => x.id === w)?.role || (w === "codex" ? "实现" : w === "deepseek" ? "测试 / 文档" : who(w).textOnly ? "API" : "成员");
+  const modelLine = (w: string): string => {
+    const eff = (e?: string) => (e ? (EFFORT_TEXT[e] ?? e) : "");
+    if (w === "claude") {
+      const model = lead.model || (m?.options?.claudeModel ? (CLAUDE_MODEL_TEXT[m.options.claudeModel] ?? m.options.claudeModel) : "默认");
+      return `${model} · ${eff(m?.options?.claudeEffort) || "默认强度"}`;
+    }
+    // (a result handed over to another member (⚡) reports that member's model, not this one's)
+    const used = [...props.events].reverse().find((e) => e.k === "delegate_result" && e.who === w && e.model && !e.answer.startsWith("⚡"));
+    const usedModel = used && used.k === "delegate_result" ? used.model : undefined;
+    if (w === "codex") {
+      if (usedModel && usedModel !== "默认") return usedModel.replace(/ · (\w+)$/, (_x, e) => ` · ${eff(e)}`);
+      return `${m?.options?.codexModel || "默认模型"} · ${eff(m?.options?.codexEffort) || "默认强度"}`;
+    }
+    const a = props.agents.find((x) => x.id === w);
+    if (!a) return "—";
+    if (a.type === "openai") return `${a.openai?.model || "—"} · ${eff(a.defaultEffort) || "—"}`;
+    const model = usedModel && usedModel !== "默认" ? usedModel : a.defaultModel || "默认模型";
+    const supports = a.builtin === "deepseek" || (a.cli?.args ?? "").includes("{effort}");
+    return `${model} · ${supports ? eff(a.defaultEffort) || "默认强度" : "—"}`;
+  };
   // the lead of this conversation's work group (Claude, or Codex / Gemini)
   const leadId = m && props.project ? resolveGroup(props.project, m.options?.groupId, props.agents).lead : "claude";
   const claudeTokens = m?.tokens?.[leadId] ?? 0;
@@ -1781,6 +1807,8 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
                     )}
                   </div>
                   <div className="part-stats">
+                    <span className="part-model" title="主管用的模型 · 思考 / 推理强度">{modelLine(leadId)}</span>
+                    <br />
                     {claudeTokens ? `${fmtTokens(claudeTokens)} tokens` : "— tokens"} · 工具 {lead.tools} 次 · 审查 {passed}✓{rework ? ` ${rework}✗` : ""}
                   </div>
                   {leadId === "claude" ? <QuotaLine q={props.quota.claude} compact /> : leadId === "codex" ? <QuotaLine q={props.quota.codex} compact /> : null}
@@ -1796,10 +1824,12 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
                       <div className="part-main">
                         <div className="part-top">
                           <b>{shortName(w)}</b>
-                          <span className="card-role">{w === "codex" ? "实现" : w === "deepseek" ? "测试 / 文档" : who(w).textOnly ? "API" : "命令行"}</span>
+                          <span className="card-role">{roleOf(w)}</span>
                           <span className={"pill " + st}>{st === "running" ? "进行中" : st === "done" ? "完成" : "失败"}</span>
                         </div>
                         <div className="part-stats">
+                          <span className="part-model" title="这个任务里用的模型 · 推理强度">{modelLine(w)}</span>
+                          <br />
                           委派 {p.n} 次{p.failed ? `（失败 ${p.failed}）` : ""} · {p.tok ? fmtTokens(p.tok) : "—"} tokens · {fmtSec(p.sec)}
                           {p.pass || p.fail ? ` · 审查 ${p.pass}✓${p.fail ? ` ${p.fail}✗` : ""}` : ""}
                         </div>

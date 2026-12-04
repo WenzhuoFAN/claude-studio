@@ -201,7 +201,10 @@ server.registerTool(
         .describe("Continue an INTERRUPTED Codex delegation in its own thread (the id comes from the [中断后继续] message). task = what to do now, e.g. 'continue where you stopped and finish'. Falls back to a fresh run if the thread is gone."),
     },
   },
-  async (args) => (!inGroup("codex") ? notInGroup("codex") : ((await unavailableReason("codex")) ?? track("Codex", async () => toolResult(await delegateToCodex(args))))),
+  async (args) => (!inGroup("codex") ? notInGroup("codex") : ((await unavailableReason("codex")) ?? track("Codex", async () => {
+          const r = await delegateWithFailover("codex", { ...args, resumeId: args.resumeThreadId });
+          return typeof r === "string" ? toolError(r) : toolResult(r);
+        }))),
 );
 
 server.registerTool(
@@ -219,7 +222,10 @@ server.registerTool(
       model: z.string().optional().describe("DeepSeek model (deepseek-flash / deepseek-v4-pro). Omit to use the user's default"),
     },
   },
-  async (args) => (!inGroup("deepseek") ? notInGroup("deepseek") : ((await unavailableReason("deepseek")) ?? track("DeepSeek", async () => toolResult(await delegateToDeepseek(args))))),
+  async (args) => (!inGroup("deepseek") ? notInGroup("deepseek") : ((await unavailableReason("deepseek")) ?? track("DeepSeek", async () => {
+          const r = await delegateWithFailover("deepseek", { ...args, mode: "workspace-write" });
+          return typeof r === "string" ? toolError(r) : toolResult(r);
+        }))),
 );
 
 // ---------------------------------------------------------------- registry-driven agents
@@ -248,6 +254,92 @@ server.registerTool(
     ),
 );
 
+/** Run one delegation on one member. An error message (string) when it could not start at all. */
+async function runMember(agentId: string, a: { task: string; cwd: string; mode?: "read-only" | "workspace-write"; model?: string; timeoutSec?: number; resumeId?: string; images?: string[]; allowNetwork?: boolean; reasoningEffort?: string }): Promise<AgentResult | string> {
+  const def = readAgents().find((x) => x.id === agentId);
+  if (agentId === "codex" || def?.builtin === "codex")
+    return delegateToCodex({ task: a.task, cwd: a.cwd, mode: a.mode ?? "workspace-write", model: a.model, timeoutSec: a.timeoutSec, resumeThreadId: a.resumeId, images: a.images, allowNetwork: a.allowNetwork, reasoningEffort: a.reasoningEffort as any });
+  if (agentId === "deepseek" || def?.builtin === "deepseek") return delegateToDeepseek({ task: a.task, cwd: a.cwd, timeoutSec: a.timeoutSec, model: a.model });
+  if (!def) return `没有 id 为 ${agentId} 的智能体。可用：${readAgents().map((x) => x.id).join(", ")}`;
+  if (!def.enabled) return `智能体 ${def.name} 已被用户停用`;
+  const dir = checkCwd(a.cwd);
+  const t = a.timeoutSec ?? DEFAULT_TIMEOUT_SEC;
+  if (def.type === "cli") {
+    const wait = await ensureAgentLogin(def.id, def.name, () => cliHealthy(def), Number(process.env.MAO_LOGIN_WAIT_SEC ?? 600));
+    if (wait) return wait;
+    return runCliAgent(def, a.task, dir, t, a.model, a.resumeId);
+  }
+  if (def.type === "openai") return runOpenAiAgent(def, a.task, dir, t, a.model);
+  return `不支持的智能体类型：${def.type}`;
+}
+
+/** The member stopped for a reason of its own (quota, login, crash, timeout) — not because the task was wrong. */
+function stoppedByItself(r: AgentResult | string): string | null {
+  if (typeof r === "string") return /停用|没有 id/.test(r) ? null : r.slice(0, 200);
+  if (r.ok || r.status === "cancelled") return null;
+  const why = [...r.errors, r.stderrTail].join("\n");
+  if (r.status === "auth_required" || r.status === "spawn_error" || r.status === "timeout") return `${r.status === "timeout" ? "超时" : r.status === "auth_required" ? "需要登录" : "没能启动"}${why ? "：" + why.slice(0, 160) : ""}`;
+  const m = why.match(/usage limit|limit reached|hit your (usage )?limit|rate.?limit|quota|insufficient (balance|quota)|余额不足|额度|unauthori[sz]ed|401|not logged in|login|ENOENT|ECONNRESET|network error|socket hang up|killed|signal|crash|panic|segmentation/i);
+  return m ? why.slice(0, 200) : null;
+}
+
+/**
+ * 断点续传 for a delegation: when the member stops by itself, the same task goes on to the next available
+ * member of the group (group order), with what the previous one changed and said, up to 3 handovers. The
+ * lead is not involved (no tokens) and sees one result, with the handover noted at the top.
+ */
+async function delegateWithFailover(first: string, a: Parameters<typeof runMember>[1]): Promise<AgentResult | string> {
+  const tried: string[] = [first];
+  const notes: string[] = [];
+  let r = await runMember(first, a);
+  if (process.env.MAO_FAILOVER === "0") return r;
+  for (let hop = 0; hop < 3; hop++) {
+    const why = stoppedByItself(r);
+    if (!why) break;
+    const next = await nextMember(tried, a.mode !== "read-only");
+    if (!next) {
+      notes.push(`${tried[tried.length - 1]} 中途停止（${why.split("\n")[0].slice(0, 80)}），组里没有其他可用的成员能接手。`);
+      break;
+    }
+    const prev = tried[tried.length - 1];
+    const done = typeof r === "string" ? [] : [...r.filesChanged.added.map((f) => "+ " + f), ...r.filesChanged.modified.map((f) => "~ " + f), ...r.filesChanged.deleted.map((f) => "- " + f)];
+    const partial = typeof r === "string" ? "" : r.finalAnswer.trim().slice(-1500);
+    const brief =
+      `[接手] 这个子任务原本交给 ${prev}，它中途停止了（${why.split("\n")[0].slice(0, 120)}）。` +
+      (done.length ? `它已经改动了这些文件（可能只做了一半）：${done.join("、")}。先检查这些文件的现状，在此基础上继续，不要从头重做。` : "它还没有改动任何文件。") +
+      (partial ? `\n它停止前最后的输出：\n${partial}` : "") +
+      `\n\n原任务：\n`;
+    notes.push(`${prev} 中途停止（${why.split("\n")[0].slice(0, 80)}）→ 已自动转交 ${next} 继续`);
+    tried.push(next);
+    r = await runMember(next, { ...a, task: brief + a.task, resumeId: undefined, model: undefined });
+  }
+  if (notes.length && typeof r !== "string") r = { ...r, finalAnswer: `⚡ 断点续传：${notes.join("；")}。\n\n${r.finalAnswer}` };
+  else if (notes.length && typeof r === "string") r = `${r}\n⚡ ${notes.join("；")}`;
+  return r;
+}
+
+/** Next member for a handover: group order, available now, not tried yet, able to edit files when the task does. */
+async function nextMember(tried: string[], needsEdit: boolean): Promise<string | null> {
+  let un: Record<string, string> = {};
+  try {
+    if (process.env.MAO_APP_URL && process.env.MAO_APP_TOKEN) {
+      const res = await fetch(`${process.env.MAO_APP_URL}/status`, { headers: { authorization: `Bearer ${process.env.MAO_APP_TOKEN}` }, signal: AbortSignal.timeout(3000) });
+      un = ((await res.json()) as any)?.unavailable ?? {};
+    }
+  } catch {
+    /* app not reachable: try anyway */
+  }
+  const agents = readAgents().filter((x) => x.enabled);
+  const order = GROUP ? GROUP.members.map((m) => m.id) : agents.map((x) => x.id);
+  for (const id of order) {
+    const def = agents.find((x) => x.id === id);
+    if (!def || tried.includes(id) || un[id]) continue;
+    if (needsEdit && (def.type === "openai" || def.canEdit === false)) continue;
+    return id;
+  }
+  return null;
+}
+
 server.registerTool(
   "delegate_to_agent",
   {
@@ -269,22 +361,13 @@ server.registerTool(
     },
   },
   async ({ agentId, task, cwd, mode, model, timeoutSec, resumeId }) =>
-    !inGroup(agentId) ? notInGroup(agentId) : ((await unavailableReason(agentId)) ?? track(agentId, async () => {
-      const def = readAgents().find((a) => a.id === agentId);
-      if (agentId === "codex" || def?.builtin === "codex") return toolResult(await delegateToCodex({ task, cwd, mode: mode ?? "workspace-write", model, timeoutSec, resumeThreadId: resumeId }));
-      if (agentId === "deepseek" || def?.builtin === "deepseek") return toolResult(await delegateToDeepseek({ task, cwd, timeoutSec, model }));
-      if (!def) return toolError(`没有 id 为 ${agentId} 的智能体。可用：${readAgents().map((a) => a.id).join(", ")}`);
-      if (!def.enabled) return toolError(`智能体 ${def.name} 已被用户停用`);
-      const dir = checkCwd(cwd);
-      const t = timeoutSec ?? DEFAULT_TIMEOUT_SEC;
-      if (def.type === "cli") {
-        const wait = await ensureAgentLogin(def.id, def.name, () => cliHealthy(def), Number(process.env.MAO_LOGIN_WAIT_SEC ?? 600));
-        if (wait) return toolError(wait);
-        return toolResult(await runCliAgent(def, task, dir, t, model, resumeId));
-      }
-      if (def.type === "openai") return toolResult(await runOpenAiAgent(def, task, dir, t, model));
-      return toolError(`不支持的智能体类型：${def.type}`);
-    })),
+    !inGroup(agentId)
+      ? notInGroup(agentId)
+      : ((await unavailableReason(agentId)) ??
+        track(agentId, async () => {
+          const r = await delegateWithFailover(agentId, { task, cwd, mode, model, timeoutSec, resumeId });
+          return typeof r === "string" ? toolError(r) : toolResult(r);
+        })),
 );
 
 if (collabEnabled()) {

@@ -1,6 +1,6 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, powerSaveBlocker, shell } from "electron";
 import { resumeMessage } from "./resume";
-import { memberState, noteDelegationError, noteDelegationOk, unavailable, type StatusSources } from "./memberstatus";
+import { earliestBack, memberState, noteDelegationError, noteDelegationOk, unavailable, type StatusSources } from "./memberstatus";
 import { resolveGroup } from "../shared/groups";
 import { checkPath, cleanGrants } from "./grants";
 import { execFile, execFileSync } from "node:child_process";
@@ -589,6 +589,7 @@ function registerIpc() {
     projects.setPermission(id, p as Permission);
   });
   ipcMain.handle("setProjectBrowser", (_e, id: string, on: boolean) => projects.setBrowser(id, !!on));
+  ipcMain.handle("setProjectFailover", (_e, id: string, on: boolean) => projects.setFailover(id, !!on));
   ipcMain.handle("saveWorkGroup", (_e, id: string, g: WorkGroup | null, del?: string) => projects.saveGroup(id, g, del ? String(del) : undefined));
   ipcMain.handle("setProjectGroup", (_e, id: string, gid: string) => projects.setGroup(id, String(gid ?? "")));
   ipcMain.handle("setProjectRules", (_e, id: string, rules: unknown, on: boolean) => {
@@ -943,6 +944,8 @@ app.whenReady().then(async () => {
     group: (m) => resolveGroup(m.projectId ? projects.get(m.projectId) : undefined, m.options?.groupId, agents.all()),
     memberState: (id) => memberState(id, statusSrc),
     onDelegateResult: (who, ok, text) => (ok ? noteDelegationOk(who) : noteDelegationError(who, text)),
+    autoFailover: (m) => (m.projectId ? projects.get(m.projectId)?.autoFailover !== false : true),
+    earliestBack: (ids) => earliestBack(ids, quota.q),
   });
   projects = new ProjectStore();
   migrateLegacyRuns();
