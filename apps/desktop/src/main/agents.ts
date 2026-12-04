@@ -15,7 +15,8 @@ export const AVATAR_DIR = path.join(DATA, "avatars");
 export const BUILTINS: AgentDef[] = [
   {
     id: "codex",
-    name: "Codex",
+    // shown as ChatGPT (it runs the Codex CLI with the user's ChatGPT account); the id stays "codex"
+    name: "ChatGPT",
     builtin: "codex",
     type: "builtin",
     color: "#19c37d",
@@ -98,6 +99,12 @@ export class AgentStore extends EventEmitter {
     for (const a of list)
       if (a.type === "cli" && a.cli?.args && /gemini/i.test(a.cli.args) && !a.cli.args.includes("{dirs}") && !/--include-directories/.test(a.cli.args))
         a.cli.args += " --include-directories {dirs}";
+    // 1.3.21: Codex is shown as ChatGPT; Gemini on Antigravity gets a reasoning level ({effort}).
+    for (const a of list) {
+      if (a.builtin === "codex" && a.name === "Codex") a.name = "ChatGPT";
+      if (a.type === "cli" && a.cli?.args && /(^|[\\/])agy(\.exe)?$/i.test(a.cli.exe) && !a.cli.args.includes("{effort}"))
+        a.cli.args = a.cli.args.replace(/(\s|^)-p=/, " --effort {effort} -p=").trim();
+    }
     // Built-ins first (Codex, DeepSeek), then the user's agents in the order they were added.
     const rank = (a: AgentDef) => (a.builtin ? BUILTINS.findIndex((b) => b.id === a.id) : 100);
     this.list = list.map((a, i) => ({ a, i })).sort((x, y) => rank(x.a) - rank(y.a) || x.i - y.i).map((x) => x.a);

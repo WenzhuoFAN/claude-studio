@@ -246,7 +246,9 @@ async function agentModels(id: string): Promise<{ models: string[]; error?: stri
   if (a.builtin === "deepseek") return { models: ["deepseek-flash", "deepseek-v4-pro"] };
   if (isAntigravity(a)) {
     const s = await agyStatus();
-    return s?.ok ? { models: s.models } : { models: [], error: "Antigravity 还没登录" };
+    // "gemini-4-neon-high" → "gemini-4-neon": the reasoning level is chosen separately (--effort)
+    const base = [...new Set((s?.models ?? []).map((m) => m.replace(/-(low|medium|high|xhigh|max)$/, "")))];
+    return s?.ok ? { models: base } : { models: [], error: "Antigravity 还没登录" };
   }
   if (a.type === "cli" && /gemini/i.test(`${a.id} ${a.name} ${a.cli?.args ?? ""}`))
     return { models: ["gemini-3-flash-preview", "gemini-3.8-flash", "gemini-3-pro-preview"] };

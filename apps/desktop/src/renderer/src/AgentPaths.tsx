@@ -8,7 +8,7 @@ const cleanError = (e: any) => String(e?.message ?? e).replace(/^Error invoking 
 
 const ROWS: { id: AgentPathId; name: string; ph: string }[] = [
   { id: "claude", name: "Claude Code", ph: IS_MAC ? "例如 ~/.local/bin/claude" : "例如 C:\\Users\\你\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe" },
-  { id: "codex", name: "Codex", ph: IS_MAC ? "例如 /opt/homebrew/bin/codex" : "例如 C:\\path\\to\\codex.exe" },
+  { id: "codex", name: "ChatGPT（Codex 命令行）", ph: IS_MAC ? "例如 /opt/homebrew/bin/codex" : "例如 C:\\path\\to\\codex.exe" },
   { id: "dsh", name: "DeepSeek（dsh）", ph: IS_MAC ? "例如 /usr/local/bin/dsh" : "例如 C:\\path\\to\\dsh.cmd" },
 ];
 

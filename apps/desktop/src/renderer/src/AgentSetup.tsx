@@ -11,7 +11,7 @@ const cleanError = (e: any) => String(e?.message ?? e).replace(/^Error invoking 
 
 const META: Record<SetupTool["id"], { name: string; desc: string; keyUrl?: string; keyName?: string; download?: string }> = {
   claude: { name: "Claude Code", desc: "主管：规划、委派、审查。需要 Claude 账号登录。" },
-  codex: { name: "Codex", desc: "实现与重构。需要 ChatGPT / OpenAI 账号登录。" },
+  codex: { name: "ChatGPT（Codex）", desc: "实现与重构，运行 OpenAI 的 Codex 命令行。需要 ChatGPT / OpenAI 账号登录。" },
   dsh: {
     name: "DeepSeek（dsh）",
     desc: "便宜的样板代码、测试、文档。需要 DeepSeek Harness 和 API Key。",
