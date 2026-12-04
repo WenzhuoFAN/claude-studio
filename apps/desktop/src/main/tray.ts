@@ -45,11 +45,11 @@ export function showWindow() {
  * The app icon framed in neon green (tasks running): a rounded green border with a soft outer glow,
  * instead of a dot — readable at menu-bar / taskbar size on light and dark bars.
  */
-function withDot(img: NativeImage): NativeImage {
-  const S = 32;
+function withDot(img: NativeImage, S = 32, scaleFactor = 1): NativeImage {
   const src = img.resize({ width: S, height: S, quality: "best" });
   const buf = Buffer.from(src.toBitmap()); // BGRA
-  const R = 7; // corner radius of the frame
+  const k = S / 32;
+  const R = 7 * k; // corner radius of the frame
   // distance from a pixel centre to the rounded-rect outline
   const edge = (x: number, y: number) => {
     const px = x + 0.5,
@@ -71,14 +71,14 @@ function withDot(img: NativeImage): NativeImage {
       // 2.2 px neon line (#39ff88) with a dark inner hairline, then a 2 px soft glow inside
       let a = 0,
         g: [number, number, number] = [0x88, 0xff, 0x39]; // BGR
-      if (d < 2.2) a = 1;
-      else if (d < 3) (g = [0x10, 0x14, 0x12]), (a = 0.9);
-      else if (d < 5) a = 0.35 * (1 - (d - 3) / 2);
+      if (d < 2.4 * k) a = 1;
+      else if (d < 3.2 * k) (g = [0x10, 0x14, 0x12]), (a = 0.9);
+      else if (d < 5.2 * k) a = 0.35 * (1 - (d - 3.2 * k) / (2 * k));
       if (!a) continue;
       for (let c = 0; c < 3; c++) buf[i + c] = Math.round(buf[i + c] * (1 - a) + g[c] * a);
       buf[i + 3] = Math.max(buf[i + 3], Math.round(255 * a));
     }
-  return nativeImage.createFromBitmap(buf, { width: S, height: S });
+  return nativeImage.createFromBitmap(buf, { width: S, height: S, scaleFactor });
 }
 
 export function setupTray(c: TrayCtx) {
@@ -86,8 +86,8 @@ export function setupTray(c: TrayCtx) {
   const png = nativeImage.createFromPath(iconFile("png"));
   base = process.platform === "win32" ? nativeImage.createFromPath(iconFile("ico")) : png.resize({ width: MAC ? 18 : 32, height: MAC ? 18 : 32, quality: "best" });
   if (base.isEmpty()) base = png;
-  busy = withDot(png);
-  if (MAC) busy = busy.resize({ width: 18, height: 18, quality: "best" });
+  // macOS menu bar: 18 pt drawn at 36 px (@2x), so the green frame stays crisp and clearly visible
+  busy = MAC ? withDot(png, 36, 2) : withDot(png);
   tray = new Tray(base);
   tray.on("click", () => {
     const w = ctx.win();
