@@ -1753,7 +1753,7 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
   const rework = Object.values(parts).reduce((a, p) => a + p.fail, 0);
   // each member's model · effort in this task: what its runs reported, else the effective setting
   const grp = m && props.project ? resolveGroup(props.project, m.options?.groupId, props.agents) : null;
-  const [defaults, setDefaults] = useState<{ codex?: { model?: string; effort?: string } } | null>(null);
+  const [defaults, setDefaults] = useState<{ codex?: { model?: string; effort?: string }; deepseek?: { model?: string } } | null>(null);
   useEffect(() => {
     mao.toolDefaults().then(setDefaults).catch(() => {});
   }, []);
@@ -1778,7 +1778,9 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
     const a = props.agents.find((x) => x.id === w);
     if (!a) return "—";
     if (a.type === "openai") return `${a.openai?.model || "—"} · ${eff(a.defaultEffort) || "—"}`;
-    const model = usedModel && usedModel !== "默认" ? usedModel : a.defaultModel || "默认模型";
+    // nothing chosen in the app: what the program itself uses
+    const own = a.builtin === "deepseek" && defaults?.deepseek?.model ? `${defaults.deepseek.model}（默认）` : /(^|[\\/])agy(\.exe)?$/i.test(a.cli?.exe ?? "") ? "自动选择（Antigravity 默认）" : "默认模型";
+    const model = usedModel && !usedModel.startsWith("默认") ? usedModel : a.defaultModel || own;
     const supports = a.builtin === "deepseek" || (a.cli?.args ?? "").includes("{effort}");
     return `${model} · ${supports ? eff(a.defaultEffort) || "默认强度" : "—"}`;
   };
