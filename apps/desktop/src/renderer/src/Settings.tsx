@@ -714,6 +714,18 @@ export function SettingsPage({ agents, quota, onClose }: { agents: AgentDef[]; q
 
         {s && (
           <section>
+            <h3>外观</h3>
+            <div className="seg" role="radiogroup" aria-label="外观">
+              {([
+                ["glass", "液态玻璃"],
+                ["classic", "经典"],
+              ] as const).map(([v, label]) => (
+                <button key={v} role="radio" aria-checked={(s.appearance ?? "glass") === v} className={(s.appearance ?? "glass") === v ? "on" : ""} onClick={async () => setS(await mao.saveSettings({ appearance: v }))}>
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div className="muted small">液态玻璃：圆润的半透明界面，Mac 上透出系统的毛玻璃材质（窗口按钮融进界面），Windows 11 上用 Mica。经典：不透明的深色界面。切换后重新打开应用生效。系统设置里开了「减少透明度」时会自动变成不透明。</div>
             <h3>窗口</h3>
             <label className="check">
               <input type="checkbox" checked={s.keepAwake !== false} onChange={async (e) => setS(await mao.saveSettings({ keepAwake: e.target.checked }))} /> 运行任务时不让电脑自动睡眠

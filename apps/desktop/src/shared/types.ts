@@ -19,6 +19,8 @@ export interface Settings {
   loginWaitSec: number;
   /** The window's X hides the app to the system tray (default on). */
   minimizeToTray: boolean;
+  /** 外观: liquid glass (translucent, rounded, system materials) or classic (opaque). Default glass. Takes effect after restart. */
+  appearance?: "glass" | "classic";
   /** The one-time 「已最小化到托盘」 notification was shown. */
   trayHintShown?: boolean;
   /** 「程序路径」: executable overrides; empty = find it automatically. */
@@ -438,7 +440,7 @@ export interface MaoApi {
   /** member order of a project's default work group */
   setProjectMemberOrder(projectId: string, ids: string[]): Promise<void>;
   /** the models / efforts the CLIs use when the app sets none (e.g. ~/.codex/config.toml) */
-  toolDefaults(): Promise<{ codex?: { model?: string; effort?: string } }>;
+  toolDefaults(): Promise<{ codex?: { model?: string; effort?: string }; deepseek?: { model?: string } }>;
   /** create / update (by id) a work group of a project, or delete deleteId */
   saveWorkGroup(projectId: string, group: WorkGroup | null, deleteId?: string): Promise<WorkGroup | null>;
   /** default work group for new conversations of a project */

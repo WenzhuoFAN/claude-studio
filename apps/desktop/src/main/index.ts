@@ -385,12 +385,24 @@ function buildBridge(): Promise<{ ok: boolean; output: string }> {
 }
 
 function createWindow() {
+  // 外观「液态玻璃」: macOS — native window material (vibrancy) under translucent layers, traffic lights inside the
+  // window; Windows 11 — Mica. 「经典」 or older systems: opaque as before.
+  const glass = loadSettings().appearance !== "classic";
+  const mac = process.platform === "darwin";
+  const material: Partial<Electron.BrowserWindowConstructorOptions> = !glass
+    ? {}
+    : mac
+      ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 18, y: 18 }, vibrancy: "under-window", visualEffectState: "active", backgroundColor: "#00000000" }
+      : process.platform === "win32"
+        ? { backgroundMaterial: "mica", backgroundColor: "#00000000" }
+        : {};
   win = new BrowserWindow({
     width: 1480,
     height: 920,
     minWidth: 1100,
     minHeight: 640,
     backgroundColor: "#0f1115",
+    ...material,
     title: APP_NAME,
     icon: path.join(app.getAppPath(), "build", process.platform === "win32" ? "icon.ico" : "icon.png"),
     autoHideMenuBar: true,
@@ -592,8 +604,19 @@ function registerIpc() {
   ipcMain.handle("setProjectFailover", (_e, id: string, on: boolean) => projects.setFailover(id, !!on));
   ipcMain.handle("setProjectMemberOrder", (_e, id: string, ids: unknown) => projects.setMemberOrder(id, Array.isArray(ids) ? ids.map(String) : []));
   // what Codex uses when the app passes no model / effort: its own config.toml (no secrets in these two keys)
+  // DeepSeek's configured model, read once in the background (dsh --dump-config; only that value is kept)
+  let dshDefault: string | undefined;
+  try {
+    const dsh = locateDsh();
+    execFile(dsh, ["--profile", "headless", "--dump-config"], { windowsHide: true, timeout: 30000, shell: /\.(cmd|bat)$/i.test(dsh) }, (_err, out) => {
+      const block = String(out ?? "").split(/\r?\n(?=- id:)/).find((b) => /^- id: agent-default-model\b/.test(b.trim()));
+      dshDefault = block?.match(/^\s*model:\s*['"]?([\w.:-]+)/m)?.[1] ?? (out ? "deepseek-flash" : undefined);
+    });
+  } catch {
+    /* no dsh */
+  }
   ipcMain.handle("toolDefaults", () => {
-    const out: { codex?: { model?: string; effort?: string } } = {};
+    const out: { codex?: { model?: string; effort?: string }; deepseek?: { model?: string } } = {};
     try {
       const f = path.join(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), "config.toml");
       const top = readFileSync(f, "utf8").split(/^\[/m)[0]; // top-level keys only (before the first [table])
@@ -602,6 +625,7 @@ function registerIpc() {
     } catch {
       /* no config */
     }
+    out.deepseek = { model: dshDefault };
     return out;
   });
   ipcMain.handle("saveWorkGroup", (_e, id: string, g: WorkGroup | null, del?: string) => projects.saveGroup(id, g, del ? String(del) : undefined));
