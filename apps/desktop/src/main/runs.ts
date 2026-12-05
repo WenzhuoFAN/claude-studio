@@ -394,6 +394,15 @@ export class RunManager extends EventEmitter {
     this.turn(id, text, false, adopt(id, attachments));
   }
 
+  /** Rename a conversation (its first instruction stays in the log). */
+  rename(id: string, title: string) {
+    const m = this.meta(id);
+    if (!m) throw new Error("没有这个对话");
+    const t = title.replace(/\s+/g, " ").trim().slice(0, 80);
+    if (!t) throw new Error("标题不能为空");
+    this.saveMeta({ ...m, title: t });
+  }
+
   /** Options for the next turns of a conversation (model / effort switched mid-conversation). */
   setOptions(id: string, options: RunOptions) {
     const m = this.meta(id);

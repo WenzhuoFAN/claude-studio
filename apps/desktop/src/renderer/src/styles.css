@@ -776,3 +776,10 @@ html.glass ::-webkit-scrollbar-track { background: transparent; }
   html.glass .center { background: var(--bg); }
   html.glass .optpop, html.glass .selmenu, html.glass .menu-pop, html.glass .addmenu, html.glass .modal, html.glass .toast { background: var(--bg3); backdrop-filter: none; }
 }
+
+/* conversation rename (sidebar) */
+.hist { position: relative; }
+.hist-edit { position: absolute; right: 6px; top: 6px; opacity: 0; color: var(--muted); font-size: 12px; padding: 0 4px; border-radius: 5px; cursor: pointer; }
+.hist:hover .hist-edit { opacity: 1; }
+.hist-edit:hover { color: var(--text); background: rgba(255, 255, 255, 0.08); }
+.hist-rename { width: 100%; font: inherit; font-size: 13px; padding: 2px 6px; border-radius: 6px; border: 1px solid var(--claude); background: var(--bg3); color: var(--text); }

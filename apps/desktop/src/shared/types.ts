@@ -427,6 +427,8 @@ export interface MaoApi {
   steerRun(runId: string, text: string, attachments: Attachment[] | undefined, mode: "steer" | "redirect"): Promise<void>;
   /** Change a conversation's model / effort options; used from its next message on. */
   setRunOptions(runId: string, options: RunOptions): Promise<void>;
+  /** rename a conversation */
+  renameRun(runId: string, title: string): Promise<void>;
   /** 「继续上次的任务」: continue an interrupted conversation with a checkpoint message */
   resumeRun(runId: string): Promise<void>;
   /** default permission for new conversations in a project */
