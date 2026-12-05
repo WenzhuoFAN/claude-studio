@@ -789,3 +789,12 @@ html.glass ::-webkit-scrollbar-track { background: transparent; }
 .wg-rules summary { cursor: pointer; }
 .wg-rules { display: flex; flex-wrap: wrap; gap: 4px; }
 .wg-rule { display: inline-flex; align-items: center; gap: 2px; margin: 4px 4px 0 0; padding: 1px 4px 1px 8px; border: 1px solid var(--line2); border-radius: 99px; font-size: 12px; }
+
+/* settings: back next to the title, content as wide as the window allows */
+.settings-head { justify-content: flex-start; gap: 14px; }
+.settings-head .btn.back { flex: none; }
+.settings-body { max-width: clamp(720px, 92vw, 1480px); padding-left: clamp(16px, 3vw, 40px); padding-right: clamp(16px, 3vw, 40px); }
+.settings .setup-grid { grid-template-columns: repeat(auto-fill, minmax(min(420px, 100%), 1fr)); }
+/* macOS glass: the traffic lights sit over the window's top-left corner */
+html.glass.mac .settings-head { padding-left: 88px; min-height: 52px; -webkit-app-region: drag; }
+html.glass.mac .settings-head button { -webkit-app-region: no-drag; }
