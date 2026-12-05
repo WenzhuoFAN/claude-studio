@@ -5,6 +5,7 @@ import { EFFORT_TEXT, who } from "./derive";
 import { Avatar, DeepseekBalance, IS_MAC, QuotaLine } from "./App";
 import { AgentPathsSection } from "./AgentPaths";
 import { AgentSetupSection } from "./AgentSetup";
+import { AvatarCrop } from "./AvatarCrop";
 import geminiAvatar from "./assets/avatars/gemini.png";
 import dafeiyuAvatar from "./assets/avatars/dafeiyu.png";
 
@@ -13,26 +14,6 @@ const cleanError = (e: any) => String(e?.message ?? e).replace(/^Error invoking 
 const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 
 /** Center-crop an image (data URL) to a 256×256 PNG; the UI shows it as a circle. */
-function cropToSquare(src: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => {
-      const s = Math.min(img.width, img.height);
-      // portraits: bias the crop towards the top (faces are usually there)
-      const sx = (img.width - s) / 2;
-      const sy = img.height > img.width ? Math.min((img.height - s) * 0.15, img.height - s) : (img.height - s) / 2;
-      const c = document.createElement("canvas");
-      c.width = c.height = 256;
-      const g = c.getContext("2d")!;
-      g.imageSmoothingQuality = "high";
-      g.drawImage(img, sx, sy, s, s, 0, 0, 256, 256);
-      resolve(c.toDataURL("image/png"));
-    };
-    img.onerror = () => reject(new Error("无法读取这张图片"));
-    img.src = src;
-  });
-}
-
 const PRESET_AVATARS: Record<string, string> = { gemini: geminiAvatar, dafeiyu: dafeiyuAvatar };
 
 /** Bundled image URL → PNG data URL (what setAgentAvatar expects). */
@@ -218,11 +199,20 @@ export function AgentEditor({ initial, onClose }: { initial: AgentDef | null; on
   const keyArg = () => (clearKey ? null : apiKey ? apiKey : undefined);
   const preview = avatar ?? (initial ? who(initial.id).avatar : undefined);
 
+  // the picked image (full size) goes into the crop step; re-cropping starts from it again when there is one
+  const [orig, setOrig] = useState<string | null>(null);
+  const [cropSrc, setCropSrc] = useState<string | null>(null);
   const pickAvatar = async () => {
     const src = await mao.pickImage();
     if (!src) return;
+    setOrig(src);
+    setCropSrc(src);
+  };
+  const recrop = async () => {
+    if (orig) return setCropSrc(orig);
+    if (!preview) return pickAvatar();
     try {
-      setAvatar(await cropToSquare(src));
+      setCropSrc(await toPngDataUrl(preview));
     } catch (e) {
       setErr(cleanError(e));
     }
@@ -255,7 +245,7 @@ export function AgentEditor({ initial, onClose }: { initial: AgentDef | null; on
         <h3>{initial ? `编辑智能体「${initial.name}」` : "添加智能体"}</h3>
         <div className="ae-grid">
           <div className="ae-avatar">
-            <div className="ae-circle" style={{ borderColor: d.color }}>
+            <div className="ae-circle clickable" style={{ borderColor: d.color }} onClick={recrop} title={preview ? "点击重新裁剪" : "选择头像"}>
               {preview ? <img src={preview} alt="" /> : <span style={{ background: d.color }}>{(d.name || "?").slice(0, 1).toUpperCase()}</span>}
             </div>
             <button className="btn small" onClick={pickAvatar}>
@@ -272,11 +262,11 @@ export function AgentEditor({ initial, onClose }: { initial: AgentDef | null; on
               <input value={d.name} onChange={(e) => set({ name: e.target.value })} placeholder="例如：本地大肥鱼" />
             </label>
             <label className="field">
-              <span>擅长 / 角色说明（Claude 会根据这段话决定派什么活给它）</span>
+              <span>擅长 / 角色说明（组长会根据这段话决定派什么活给它）</span>
               <textarea rows={3} value={d.role} onChange={(e) => set({ role: e.target.value })} placeholder="例如：免费的本地模型，适合写文档、注释、简单函数和第二意见评审；速度较慢" />
             </label>
             <label className="check">
-              <input type="checkbox" checked={d.enabled} onChange={(e) => set({ enabled: e.target.checked })} /> 启用（停用后 Claude 不会派活给它）
+              <input type="checkbox" checked={d.enabled} onChange={(e) => set({ enabled: e.target.checked })} /> 启用（停用后组长不会派活给它）
             </label>
           </div>
         </div>
@@ -412,6 +402,17 @@ export function AgentEditor({ initial, onClose }: { initial: AgentDef | null; on
           </button>
         </div>
       </div>
+      {cropSrc && (
+        <AvatarCrop
+          src={cropSrc}
+          color={d.color}
+          onCancel={() => setCropSrc(null)}
+          onDone={(png) => {
+            setAvatar(png);
+            setCropSrc(null);
+          }}
+        />
+      )}
     </div>
   );
 }
