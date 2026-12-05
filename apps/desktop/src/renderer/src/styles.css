@@ -783,3 +783,7 @@ html.glass ::-webkit-scrollbar-track { background: transparent; }
 .hist:hover .hist-edit { opacity: 1; }
 .hist-edit:hover { color: var(--text); background: rgba(255, 255, 255, 0.08); }
 .hist-rename { width: 100%; font: inherit; font-size: 13px; padding: 2px 6px; border-radius: 6px; border: 1px solid var(--claude); background: var(--bg3); color: var(--text); }
+
+.wg-rules summary { cursor: pointer; }
+.wg-rules { display: flex; flex-wrap: wrap; gap: 4px; }
+.wg-rule { display: inline-flex; align-items: center; gap: 2px; margin: 4px 4px 0 0; padding: 1px 4px 1px 8px; border: 1px solid var(--line2); border-radius: 99px; font-size: 12px; }
