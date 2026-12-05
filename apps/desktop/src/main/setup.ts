@@ -8,6 +8,8 @@ import type { AgentDef } from "../../../../packages/bridge/src/registry";
 import type { GeminiBackend, SetupInfo, SetupTool } from "../shared/types";
 import { agyCachedLogin, agyLoggingIn, agyStatus, isAntigravity } from "./antigravity";
 import { keyInfo } from "./apikeys";
+import { chromeCached, chromeInfo, chromeReady } from "./chrome";
+import { loadSettings } from "./settings";
 import type { AuthManager } from "./auth";
 import { runVersion } from "./agentpaths";
 import { TOOLS, locateClaude } from "./paths";
@@ -82,7 +84,14 @@ export async function setupInfo(
   ];
   // Browser tools (Playwright MCP + its Chromium), installed by the app only.
   const bm = safe(managedBrowserMcp) ?? null;
-  tools.push({ id: "browser", path: bm?.script ?? null, managed: !!bm, version: bm ? safe(() => "v" + JSON.parse(readFileSync(path.join(path.dirname(bm.script), "package.json"), "utf8")).version) ?? undefined : undefined });
+  const ch = await chromeInfo(withVersions);
+  tools.push({
+    id: "browser",
+    path: bm?.script ?? null,
+    managed: !!bm,
+    version: bm ? safe(() => "v" + JSON.parse(readFileSync(path.join(path.dirname(bm.script), "package.json"), "utf8")).version) ?? undefined : undefined,
+    chrome: { ...ch, mode: browserMode(ch) },
+  });
   // Gemini's other 连接方式: Antigravity CLI on the Google subscription.
   const agy = safe(locateAgy) ?? null;
   // `agy models` is a network call: run it on a full refresh, otherwise use the last answer
@@ -98,4 +107,13 @@ export async function setupInfo(
       }),
     );
   return { tools, jobs: ctx.installer.jobs, toolsDir: TOOLS, node: existsSync(TOOLS) ? await managedNodeVersion() : null };
+}
+
+/** 「我的 Chrome」 unless the user chose the app's own browser, or the Claude extension is not there. */
+export function browserMode(ch = chromeCachedOrNull()): "own" | "isolated" {
+  const m = loadSettings().browserMode;
+  return m ?? (chromeReady(ch) ? "own" : "isolated");
+}
+function chromeCachedOrNull() {
+  return chromeCached();
 }

@@ -12,7 +12,8 @@ import { agyCachedLogin, agyStatus, antigravityAgent, isAntigravity, openAgyLogi
 import { deepseekKey, freshUserEnv, locateAgy, locateCodex, locateDsh, killTree, loginShellEnv, managedGemini, useManagedPath, which } from "../../../../packages/bridge/src/locate";
 import { applyKeys, keyInfo, setKey } from "./apikeys";
 import { ToolInstaller } from "./tools";
-import { forgetVersions, setupInfo } from "./setup";
+import { browserMode, forgetVersions, setupInfo } from "./setup";
+import { chromeConnected, chromeInfo } from "./chrome";
 import type { Attachment, CodexModel, EnvStatus, RunOptions } from "../shared/types";
 import { cleanStaging, preview, stageBlob, stageFiles } from "./attachments";
 
@@ -492,6 +493,10 @@ function registerIpc() {
   ipcMain.handle("agentModels", (_e, id: string) => agentModels(id));
   ipcMain.handle("setAgentAvatar", (_e, id: string, png: string) => agents.setAvatar(id, png));
   ipcMain.handle("testAgent", (_e, def: AgentDef, apiKey?: string | null) => testAgent(def, apiKey));
+  ipcMain.handle("chromeCheck", async () => {
+    const c = locateClaude();
+    return c ? chromeConnected(c, os.homedir()) : null;
+  });
   ipcMain.handle("pickImage", async () => {
     const r = await dialog.showOpenDialog(win!, { title: "选择头像图片", properties: ["openFile"], filters: [{ name: "图片", extensions: ["png", "jpg", "jpeg", "webp", "gif", "bmp"] }] });
     if (r.canceled || !r.filePaths[0]) return null;
@@ -989,6 +994,7 @@ app.whenReady().then(async () => {
     onDelegateResult: (who, ok, text) => (ok ? noteDelegationOk(who) : noteDelegationError(who, text)),
     autoFailover: (m) => (m.projectId ? projects.get(m.projectId)?.autoFailover !== false : true),
     earliestBack: (ids) => earliestBack(ids, quota.q),
+    browserMode: () => browserMode(),
   });
   projects = new ProjectStore();
   migrateLegacyRuns();
@@ -1008,6 +1014,7 @@ app.whenReady().then(async () => {
   auth.checkAll();
   // startup: add Gemini to the team if its 连接方式 is already set up (signed in / key present)
   setupInfo(setupCtx(), false).then(autoJoinGemini).catch(() => {});
+  chromeInfo().catch(() => {});
   quota = new QuotaTracker();
   quota.on("changed", (q) => {
     win?.webContents.send("quota", q);

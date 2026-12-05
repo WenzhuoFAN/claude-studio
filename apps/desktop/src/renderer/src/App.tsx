@@ -177,6 +177,17 @@ const runTokens = (r: RunMeta) => Object.values(r.tokens ?? {}).reduce((a, b) =>
 
 const TOOL_LABEL: Record<string, string> = {
   browser_navigate: "🌐 打开网页",
+  tabs_context_mcp: "🌐 查看标签页",
+  tabs_create_mcp: "🌐 新标签页",
+  navigate: "🌐 打开网页",
+  read_page: "🌐 读取页面",
+  get_page_text: "🌐 读取文字",
+  find: "🌐 查找元素",
+  computer: "🌐 操作页面",
+  form_input: "🌐 填表",
+  javascript_tool: "🌐 运行脚本",
+  browser_batch: "🌐 连续操作",
+  list_connected_browsers: "🌐 查看已连接的浏览器",
   browser_navigate_back: "🌐 后退",
   browser_snapshot: "🌐 读取页面",
   browser_click: "🌐 点击",
@@ -2004,7 +2015,10 @@ function OptionsChips({ opts, setOpts, models, midway }: { opts: RunOptions; set
   const [open, setOpen] = useState<null | "claude" | "codex" | "all" | "perm">(null);
   const [browserReady, setBrowserReady] = useState<boolean | null>(null);
   useEffect(() => {
-    const f = (s: SetupInfo) => setBrowserReady(!!s.tools.find((t) => t.id === "browser")?.path);
+    const f = (s: SetupInfo) => {
+      const b = s.tools.find((t) => t.id === "browser");
+      setBrowserReady(b?.chrome?.mode === "own" ? !!b.chrome.extension : !!b?.path);
+    };
     mao.setupInfo(false).then(f).catch(() => {});
     return mao.onSetup(f);
   }, []);
