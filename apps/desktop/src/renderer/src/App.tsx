@@ -1673,6 +1673,19 @@ function WorkGroupCard({ project, meta, agents, running }: { project: Project; m
           </span>
         ))}
       </div>
+      {(project.allowRules?.length ?? 0) > 0 && (
+        <details className="wg-rules">
+          <summary className="small muted">本项目总是允许的命令（{project.allowRules!.length}）</summary>
+          {project.allowRules!.map((r) => (
+            <span key={r} className="wg-rule" title={r}>
+              {r.replace(/^(\w+)\((.*):\*\)$/, "$2")}
+              <button className="tag-x" onClick={() => mao.setProjectRules(project.id, [r], false).catch((e) => setErr(cleanError(e)))} aria-label="取消" title="不再总是允许">
+                ×
+              </button>
+            </span>
+          ))}
+        </details>
+      )}
       <div className="row wg-actions">
         <button className="linkbtn" onClick={() => setEdit({ id: "", name: "", lead: "codex", members: agents.filter((a) => a.enabled && a.id !== "codex").map((a) => ({ id: a.id, role: a.id === "deepseek" ? "测试 / 文档" : "实现" })) })}>
           ＋ 新建工作组
@@ -1927,24 +1940,6 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
                   );
                 })}
             </div>
-            {/* only actionable tags stay here: 「总是允许」 rules (× removes) and attached paths */}
-            {m.options && ((props.project?.allowRules?.length ?? 0) > 0 || (m.options.paths?.length ?? 0) > 0) && (
-              <div className="summary-row">
-                {props.project?.allowRules?.map((r) => (
-                  <span key={r} className="tag" title={`本项目总是允许：${r}（点 × 取消）`}>
-                    ✓ {r.replace(/^(\w+)\((.*):\*\)$/, "$2")}
-                    <button className="tag-x" onClick={() => props.project && mao.setProjectRules(props.project.id, [r], false)} aria-label="取消">
-                      ×
-                    </button>
-                  </span>
-                ))}
-                {(m.options.paths ?? []).map((g) => (
-                  <span key={g.path} className="tag" title={`${g.path}（所有智能体${g.write ? "可读写" : "只读"}）`}>
-                    {g.kind === "dir" ? "📁" : "📄"} {g.path.length > 40 ? "…" + g.path.slice(-38) : g.path} · {g.write ? "可修改" : "只读"}
-                  </span>
-                ))}
-              </div>
-            )}
           </div>
           <ProjectFeed meta={m} board={props.board} runs={props.runs} />
           {view === "tree" ? (
