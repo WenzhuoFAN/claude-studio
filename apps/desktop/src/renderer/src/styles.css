@@ -812,3 +812,20 @@ html.glass.mac .settings-head button { -webkit-app-region: no-drag; }
 
 /* 工作组: 副组长 tag */
 .tag.deputy { color: #c9b6ff; background: rgba(142, 108, 240, 0.16); }
+
+/* avatar crop */
+.ae-circle.clickable { cursor: pointer; }
+.ae-circle.clickable:hover { filter: brightness(1.08); }
+.crop-bg { z-index: 60; }
+.modal.crop { width: 560px; }
+.crop-body { display: flex; gap: 22px; align-items: center; }
+.crop-stage { position: relative; overflow: hidden; border-radius: 12px; background: #0b0d12; cursor: grab; touch-action: none; user-select: none; flex: none; }
+.crop-stage:active { cursor: grabbing; }
+.crop-stage img { position: absolute; left: 0; top: 0; max-width: none; transform-origin: 0 0; pointer-events: none; }
+.crop-mask { position: absolute; inset: 0; pointer-events: none; background: radial-gradient(circle at center, transparent calc(var(--r) - 0.5px), rgba(0, 0, 0, 0.6) calc(var(--r) + 0.5px)); }
+.crop-mask::after { content: ""; position: absolute; left: 50%; top: 50%; width: calc(var(--r) * 2); height: calc(var(--r) * 2); transform: translate(-50%, -50%); border-radius: 50%; box-shadow: 0 0 0 2px var(--ring), 0 0 0 1px rgba(255, 255, 255, 0.25) inset; }
+.crop-side { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.crop-prev { width: 96px; height: 96px; border-radius: 50%; border: 3px solid; background: #fff; }
+.crop-tip { max-width: 150px; text-align: center; }
+.crop-zoom { align-items: center; gap: 10px; }
+.crop-zoom input[type="range"] { flex: 1; }
