@@ -539,6 +539,7 @@ function Sidebar(props: {
   env: EnvStatus | null;
 }) {
   const { env } = props;
+  const [renaming, setRenaming] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => {
     try {
       return JSON.parse(localStorage.getItem("collapsed") ?? "{}");
@@ -621,8 +622,47 @@ function Sidebar(props: {
                     return (
                       <button key={r.id} className={"hist " + (r.id === selRunId ? "active" : "") + (r.status === "interrupted" ? " interrupted" : "")} onClick={() => props.onSelectRun(r.id)} title={r.title}>
                         <span className={"sdot " + (waiting ? "waiting" : r.status)} />
+                        <span
+                          className="hist-edit"
+                          role="button"
+                          title="重命名这个对话（也可以双击标题）"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setRenaming(r.id);
+                          }}
+                        >
+                          ✎
+                        </span>
                         <span className="hist-main">
-                          <span className="hist-title">{r.title}</span>
+                          {renaming === r.id ? (
+                            <input
+                              className="hist-rename"
+                              autoFocus
+                              defaultValue={r.title}
+                              onClick={(e) => e.stopPropagation()}
+                              onKeyDown={(e) => {
+                                e.stopPropagation();
+                                // Enter saves, Esc cancels (saving does not depend on the field losing focus)
+                                if (e.key === "Enter") {
+                                  e.preventDefault();
+                                  const t = (e.target as HTMLInputElement).value.trim();
+                                  setRenaming(null);
+                                  if (t && t !== r.title) mao.renameRun(r.id, t).catch(() => {});
+                                }
+                                if (e.key === "Escape") setRenaming(null);
+                              }}
+                              onKeyUp={(e) => e.preventDefault()}
+                              onBlur={(e) => {
+                                const t = e.target.value.trim();
+                                setRenaming((cur) => (cur === r.id ? null : cur));
+                                if (t && t !== r.title) mao.renameRun(r.id, t).catch(() => {});
+                              }}
+                            />
+                          ) : (
+                            <span className="hist-title" onDoubleClick={(e) => (e.stopPropagation(), setRenaming(r.id))}>
+                              {r.title}
+                            </span>
+                          )}
                           <span className="hist-meta">
                             {waiting ? (
                               <span className="waittext">⏸ 等待「{waitTitle}」</span>
@@ -1445,7 +1485,12 @@ const jump = (id: string) => {
 };
 
 /** 项目 > 对话 > Claude > 委派（修复嵌套在原委派下）; other running conversations as sibling branches. */
-function DispatchTree(props: { project: Project | null; meta: RunMeta; cards: Card[]; running: boolean; board?: Board; runs: RunMeta[]; onOpenRun: (id: string) => void; now: number; lead?: string }) {
+function DispatchTree(props: { project: Project | null; meta: RunMeta; cards: Card[]; running: boolean; board?: Board; runs: RunMeta[]; onOpenRun: (id: string) => void; now: number; lead?: string; events: RunEvent[] }) {
+  // the conversation's first instruction (its title may have been renamed)
+  const firstAsk = useMemo(() => {
+    const u = props.events.find((e) => e.k === "user" && !e.steer);
+    return (u && u.k === "user" ? u.text.replace(/\s+/g, " ").trim() : "") || props.meta.title;
+  }, [props.events, props.meta.title]);
   const { meta, cards } = props;
   const roots = cards.filter((c) => !c.parentId);
   const kids = (id: string) => cards.filter((c) => c.parentId === id);
@@ -1475,7 +1520,7 @@ function DispatchTree(props: { project: Project | null; meta: RunMeta; cards: Ca
           <ul>
             <li>
               <span className="tnode conv current">
-                💬 <span className="tlabel">{meta.title}</span>
+                💬 <span className="tlabel" title={firstAsk}>{firstAsk}</span>
                 <span className={"tdot " + (props.running ? "running" : meta.status === "done" ? "done" : "failed")} />
               </span>
               <ul>
@@ -1628,9 +1673,6 @@ function WorkGroupCard({ project, meta, agents, running }: { project: Project; m
           </span>
         ))}
       </div>
-      <label className="check small" title="主管或成员自己停下来（额度用尽、登录失效、崩溃、超时）时，自动把活交给组里其他可用的成员接着做，直到完成；你手动停止时不会接手">
-        <input type="checkbox" checked={project.autoFailover !== false} onChange={(e) => mao.setProjectFailover(project.id, e.target.checked).catch((er) => setErr(cleanError(er)))} /> 断点续传：有人停下时自动交给组里其他成员接着做
-      </label>
       <div className="row wg-actions">
         <button className="linkbtn" onClick={() => setEdit({ id: "", name: "", lead: "codex", members: agents.filter((a) => a.enabled && a.id !== "codex").map((a) => ({ id: a.id, role: a.id === "deepseek" ? "测试 / 文档" : "实现" })) })}>
           ＋ 新建工作组
@@ -1885,16 +1927,9 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
                   );
                 })}
             </div>
-            {m.options && (
+            {/* only actionable tags stay here: 「总是允许」 rules (× removes) and attached paths */}
+            {m.options && ((props.project?.allowRules?.length ?? 0) > 0 || (m.options.paths?.length ?? 0) > 0) && (
               <div className="summary-row">
-                <span className="tag" title="Claude 的模型 · 思考强度">
-                  Claude {m.options.claudeModel ? (CLAUDE_MODEL_TEXT[m.options.claudeModel] ?? m.options.claudeModel) : "默认"}
-                  {m.options.claudeEffort ? ` · ${EFFORT_TEXT[m.options.claudeEffort] ?? m.options.claudeEffort}` : ""}
-                </span>
-                {m.options.permission === "full" && <span className="tag danger" title="这个对话以「完全权限」运行：命令不再受白名单限制">⚠ 完全权限</span>}
-                {m.options.browser && m.options.permission !== "plan" && <span className="tag" title="这个对话里 Claude 可以操作浏览器">🌐 浏览器</span>}
-                {m.options.permission === "auto" && <span className="tag" title="自动模式：普通命令经安全检查后直接运行">权限 自动</span>}
-                {m.options.permission === "plan" && <span className="tag" title="计划模式：只分析，不改文件">权限 计划</span>}
                 {props.project?.allowRules?.map((r) => (
                   <span key={r} className="tag" title={`本项目总是允许：${r}（点 × 取消）`}>
                     ✓ {r.replace(/^(\w+)\((.*):\*\)$/, "$2")}
@@ -1903,19 +1938,6 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
                     </button>
                   </span>
                 ))}
-                {m.options.splitSmall && <span className="tag">拆分任务</span>}
-                <span className="tag" title="ChatGPT（Codex 命令行）的模型 · 推理强度">
-                  GPT {m.options.codexModel || "默认"}
-                  {m.options.codexEffort ? ` · ${EFFORT_TEXT[m.options.codexEffort] ?? m.options.codexEffort}` : ""}
-                </span>
-                {props.agents
-                  .filter((a) => a.enabled && a.builtin !== "codex" && (a.defaultModel || a.defaultEffort) && (props.project ? resolveGroup(props.project, m.options?.groupId, props.agents).members.some((x) => x.id === a.id) : true))
-                  .map((a) => (
-                    <span key={a.id} className="tag" title={`${a.name} 的默认模型 · 推理强度（设置 → 各智能体默认模型）`}>
-                      {shortName(a.id)} {a.defaultModel || "默认"}
-                      {a.defaultEffort ? ` · ${EFFORT_TEXT[a.defaultEffort] ?? a.defaultEffort}` : ""}
-                    </span>
-                  ))}
                 {(m.options.paths ?? []).map((g) => (
                   <span key={g.path} className="tag" title={`${g.path}（所有智能体${g.write ? "可读写" : "只读"}）`}>
                     {g.kind === "dir" ? "📁" : "📄"} {g.path.length > 40 ? "…" + g.path.slice(-38) : g.path} · {g.write ? "可修改" : "只读"}
@@ -1923,11 +1945,10 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
                 ))}
               </div>
             )}
-            {lead.model && <div className="muted small">Claude 模型 {lead.model} · {lead.mcp}</div>}
           </div>
           <ProjectFeed meta={m} board={props.board} runs={props.runs} />
           {view === "tree" ? (
-            <DispatchTree lead={leadId} project={props.project} meta={m} cards={cards} running={props.running} board={props.board} runs={props.runs} onOpenRun={props.onOpenRun} now={now} />
+            <DispatchTree lead={leadId} events={props.events} project={props.project} meta={m} cards={cards} running={props.running} board={props.board} runs={props.runs} onOpenRun={props.onOpenRun} now={now} />
           ) : (
             <>
               {cards.length === 0 && <div className="empty-small pad">{props.running ? "还没有委派，Claude 正在规划…" : "这个对话没有委派。"}</div>}
@@ -2711,6 +2732,12 @@ function AppInner() {
               onTyped={(p) => mao.checkPath(p.replace(/^["']|["']$/g, "")).then((c) => addGrants([c]))}
             />
             {project && <OptionsChips opts={shownOpts} setOpts={changeOpts} models={models} midway={!isNew} />}
+            {project && (
+              <label className="chip chip-check" title="主管或成员自己停下来（额度用尽、登录失效、崩溃、超时）时，自动把活交给工作组里其他可用的成员接着做，直到完成；你手动停止时不会接手。对这个项目的所有对话生效">
+                <input type="checkbox" checked={project.autoFailover !== false} onChange={(e) => mao.setProjectFailover(project.id, e.target.checked).catch((er) => setError(cleanError(er)))} />
+                断点续传
+              </label>
+            )}
             <span className="hint" title={`${MOD}+Enter 发送；可以 ${MOD}+V 粘贴或拖入图片和文件`}>{running ? `${MOD}+Enter 引导` : `${MOD}+Enter 发送`}</span>
             {running ? (
               <>
