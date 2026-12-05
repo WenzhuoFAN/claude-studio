@@ -671,7 +671,7 @@ html.glass {
   --g-center: rgba(14, 15, 20, 0.80);
   --g-panel: rgba(22, 24, 32, 0.50);
   --g-card: rgba(255, 255, 255, 0.055);
-  --g-card-strong: rgba(30, 33, 44, 0.72);
+  --g-card-strong: rgba(28, 31, 41, 0.94);
   --g-line: rgba(255, 255, 255, 0.085);
   --g-line-strong: rgba(255, 255, 255, 0.14);
   --g-hi: inset 0 1px 0 rgba(255, 255, 255, 0.07);
@@ -756,8 +756,10 @@ html.glass .optpop, html.glass .selmenu, html.glass .menu-pop, html.glass .addme
   backdrop-filter: blur(28px) saturate(170%);
   -webkit-backdrop-filter: blur(28px) saturate(170%);
 }
-html.glass .modal-bg { background: rgba(0, 0, 0, 0.32); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
-html.glass .settings { background: var(--g-center); }
+html.glass .modal-bg { background: rgba(0, 0, 0, 0.55); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+/* full pages over the chat (设置): nearly opaque + strong blur, so nothing behind shows through the text */
+html.glass .settings { background: rgba(15, 16, 21, 0.97); backdrop-filter: blur(40px) saturate(140%); -webkit-backdrop-filter: blur(40px) saturate(140%); }
+html.glass .settings .setup-card, html.glass .settings section, html.glass .settings .card, html.glass .settings .amodel { background: rgba(255, 255, 255, 0.045); }
 
 /* macOS-like segmented control (设置 → 外观) */
 .seg { display: inline-flex; padding: 3px; gap: 2px; border-radius: 10px; background: rgba(255, 255, 255, 0.06); border: 1px solid var(--line2); margin-bottom: 6px; }
