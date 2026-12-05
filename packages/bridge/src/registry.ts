@@ -171,7 +171,7 @@ export function extractAnswer(c: NonNullable<AgentDef["cli"]>, stdout: string): 
 }
 
 /** Run a registered CLI agent. Exit code 0 = success. */
-export async function runCliAgent(def: AgentDef, task: string, cwd: string, timeoutSec: number, model?: string, resumeId?: string): Promise<AgentResult> {
+export async function runCliAgent(def: AgentDef, task: string, cwd: string, timeoutSec: number, model?: string, resumeId?: string, readOnly = false): Promise<AgentResult> {
   const c = def.cli!;
   if (!c.exe) throw new Error(`智能体 ${def.name} 没有设置可执行文件`);
   const isScript = /\.(cmd|bat)$/i.test(c.exe);
@@ -188,11 +188,17 @@ export async function runCliAgent(def: AgentDef, task: string, cwd: string, time
   if (process.env.MAO_PERMISSION === "full" && agy) args.unshift("--dangerously-skip-permissions");
   // continue an interrupted Antigravity delegation in its own conversation
   if (agy && resumeId && /^[\w-]{8,80}$/.test(resumeId)) args.unshift("--conversation", resumeId);
-  // 「计划」 conversation: Antigravity only plans, no edits
-  if (process.env.MAO_PERMISSION === "plan" && agy) {
+  // Antigravity follows the conversation's permission like the lead: 计划 (or a read-only discussion) = plan,
+  // otherwise auto (edits and commands, checked by agy's own safety review; headless accept-edits would deny commands)
+  if (agy) {
+    const mode = process.env.MAO_PERMISSION === "plan" || readOnly ? "plan" : "auto";
     const i = args.indexOf("--mode");
-    if (i >= 0 && i + 1 < args.length) args[i + 1] = "plan";
-    else args.unshift("--mode", "plan");
+    if (i >= 0 && i + 1 < args.length) args[i + 1] = mode;
+    else args.unshift("--mode", mode);
+    if (readOnly) {
+      const k = args.indexOf("--dangerously-skip-permissions");
+      if (k >= 0) args.splice(k, 1);
+    }
   }
   const quote = (a: string) => (/[\s"&|<>^]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a);
   const { env, secrets } = freshUserEnv();

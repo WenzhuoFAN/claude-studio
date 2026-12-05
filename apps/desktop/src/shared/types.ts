@@ -145,7 +145,11 @@ export interface RunOptions {
 export interface WorkGroup {
   id: string;
   name: string;
+  /** 组长 */
   lead: string;
+  /** 副组长 (optional): the 组长 talks plans over with it, and it takes over first when the 组长 stops */
+  deputy?: string;
+  /** everyone else is a 组员; the role text is kept only for old saved groups */
   members: { id: string; role: string }[];
 }
 

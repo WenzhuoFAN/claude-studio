@@ -65,7 +65,7 @@ export function claimFiles(paths: string[], reason: string): string {
       out.push(`⚠ 冲突（这些文件已被其他对话占用，未授予）：`);
       for (const c of conflicts) out.push(`  - ${c.path} ← 对话 ${c.heldBy}「${c.title}」占用了 ${c.claim}（${c.reason}）`);
       out.push(
-        "请你作为主管判断优先级（紧急程度、依赖关系、谁先开始、对方进度），然后选一种：" +
+        "请你作为组长判断优先级（紧急程度、依赖关系、谁先开始、对方进度），然后选一种：" +
           "1) wait_for_files 排队等对方释放；2) 先做不冲突的部分；3) post_note 和对方协商/请求交接。" +
           "无论选哪种，都要用 post_note(kind=\"decision\") 记录你的决定和理由。",
       );

@@ -1,17 +1,17 @@
 # Claude 的工作室
 
-让 **Claude Code 当主管**，把一个开发任务拆开，分派给 **OpenAI Codex**、**DeepSeek Harness (dsh)** 以及你自己添加的其他智能体去做，然后由 Claude 审查代码、跑测试、返工，最后给出“谁做了什么”的总结。
+让 **Claude Code 当组长**，把一个开发任务拆开，分派给 **OpenAI Codex**、**DeepSeek Harness (dsh)** 以及你自己添加的其他智能体去做，然后由 Claude 审查代码、跑测试、返工，最后给出“谁做了什么”的总结。
 
 有两种用法：**桌面版**（推荐）和**命令行**。
 
-![Claude 的工作室：Claude 主管，Codex、DeepSeek 和本地模型分工](docs/screenshots/main.png)
+![Claude 的工作室：Claude 组长，Codex、DeepSeek 和本地模型分工](docs/screenshots/main.png)
 
 ## 安装（桌面版）
 
 1. 下载或自己构建安装包 `ClaudeStudio-Setup-<版本>.exe`（构建方法见文末「从源码构建」）。
 2. 双击安装。安装包是**按用户安装**的，不需要管理员权限；默认装到 `%LOCALAPPDATA%\Programs\ClaudeStudio`，会在开始菜单和桌面创建「Claude 的工作室」快捷方式。
 3. 需要这台电脑上已经有（都用各自官方的方式安装并登录）：
-   - **Claude Code**（`claude` 命令，已登录）——主管；
+   - **Claude Code**（`claude` 命令，已登录）——组长；
    - **Codex 桌面版**（已用 ChatGPT 登录）——应用会自动找到里面的 `codex.exe`；
    - **DeepSeek Harness**（可选）+ 用户环境变量 `DEEPSEEK_API_KEY`。
    找不到时左上角对应的头像会变灰，鼠标悬停能看到原因；也可以用环境变量 `CLAUDE_PATH` / `CODEX_PATH` / `DSH_PATH` 指定位置。
@@ -55,9 +55,9 @@ powershell -ExecutionPolicy Bypass -File .\scripts\start-desktop.ps1
   - 任务结束后，可以在输入框里继续对 Claude 说话，会接着原来的上下文。
   - 运行中可以点「■ 停止」，会结束整棵进程树（claude、bridge、codex/dsh）。
 - **右栏「分工面板」**：顶部写着「项目 › 对话」，可在「卡片」和「树状图」之间切换。
-  - Claude 主管卡：总耗时、本次用量（tokens）、审查通过数、Claude 周额度、各成员 token 合计、本次选项。
+  - Claude 组长卡：总耗时、本次用量（tokens）、审查通过数、Claude 周额度、各成员 token 合计、本次选项。
   - 每次委派一张卡（Codex 单元 1、DeepSeek 任务 1、Codex 修复 #2…）：状态、实时耗时、Tokens、改动文件、过程记录、Claude 的审查结论；Codex 卡显示 Codex 额度，DeepSeek 卡显示账户余额。
-  - 树状图：项目 › 对话 › Claude 主管 › 各次委派（返工的委派嵌套在原委派下面）；同一项目里其他正在运行的对话显示成并列分支。点节点会跳到对应卡片和对话里的位置。
+  - 树状图：项目 › 对话 › Claude 组长 › 各次委派（返工的委派嵌套在原委派下面）；同一项目里其他正在运行的对话显示成并列分支。点节点会跳到对应卡片和对话里的位置。
   - 「项目动态」：同项目其他对话在做什么、占用了哪些文件、留言和 Claude 的优先级判定。
 
 ### 同一项目的多个对话
@@ -100,7 +100,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\start-desktop.ps1
 
 | 选项 | 作用 |
 |---|---|
-| Claude 模型 | 主管 Claude 用的模型（`--model`：Opus / Sonnet / Fable / Haiku）；默认值来自 设置 → 默认设置 |
+| Claude 模型 | 组长 Claude 用的模型（`--model`：Opus / Sonnet / Fable / Haiku）；默认值来自 设置 → 默认设置 |
 | Claude 思考 | Claude 的思考等级（`--effort`：低 … 最高）；默认值来自设置 |
 | 把任务拆小 | 让 Claude 把 Codex 的工作拆成几分钟能完成的小单元，每个单元审查通过后再委派下一个 |
 | Codex 模型 | 列表来自 `codex debug models`；「默认」= 用 Codex 自己的设置 |
@@ -175,7 +175,7 @@ DeepSeek 现在可以跑构建 / 测试等命令（设置 → DeepSeek 执行命
 
 ```
 你 ──任务──> 桌面版 / scripts/run-task.ps1
-               │  claude -p（主管：规划 / 审查 / 测试 / 总结）
+               │  claude -p（组长：规划 / 审查 / 测试 / 总结）
                │      │ MCP（stdio）
                ▼      ▼
          packages/bridge  ── delegate_to_codex ──>  codex exec --json -s <模式> -C <目录> -
@@ -250,7 +250,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\run-task.ps1 "你的任务"
 | 文件 | 内容 |
 |---|---|
 | `<时间>_codex.jsonl` / `<时间>_deepseek.jsonl` | 每次委派一个文件：调用参数、对方的全部事件、stderr、最终结果（改动文件、耗时、token） |
-| `<时间>_claude.jsonl` | Claude 主管的完整 stream-json 记录 |
+| `<时间>_claude.jsonl` | Claude 组长的完整 stream-json 记录 |
 | `<时间>_claude-summary.md` | 最终总结（含 Claude 侧耗时和费用） |
 | `mcp.runtime.json` | 脚本自动生成的 MCP 配置 |
 
@@ -266,7 +266,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\run-task.ps1 "你的任务"
 
 ```
 claude-studio/
-├─ CLAUDE.md              分工规则（给主管 Claude 看）
+├─ CLAUDE.md              分工规则（给组长 Claude 看）
 ├─ .mcp.json              在本目录直接运行 claude 时注册 bridge
 ├─ packages/bridge/       MCP bridge（TypeScript）
 │  └─ src/  index.ts（MCP 服务器）agents.ts（Codex/dsh 调用与解析）registry.ts（自定义智能体）
@@ -337,18 +337,20 @@ claude-studio/
 
 ### 工作组
 
-右侧面板顶部的「工作组」卡片决定这个对话由谁当主管、可以委派给谁：
+右侧面板顶部的「工作组」卡片决定这个对话由谁当组长、可以委派给谁：
 
-- **默认**：Claude 主管，Codex 实现，DeepSeek 测试 / 文档，Gemini 审查 / 长上下文（和以前一样）。
-- **＋ 新建工作组**：起个名字，选主管（Claude、Codex 或 Gemini / Antigravity），勾选成员并写上分工（例如 Gemini 主管、Codex 实现）。工作组保存在项目里。
-- 新对话用项目当前选中的工作组；已经开始的对话也可以中途切换（从下一条消息开始生效）。新主管会收到之前的工作记录，先检查再继续——比如 Claude 额度用完时，换成 Codex 或 Gemini 带队的工作组接着做，额度恢复后再换回来。
-- Codex / Gemini 当主管时拿到和 Claude 一样的工具（委派给组员、项目看板、文件占用、留言），遵守同样的权限模式；委派只能交给本组成员（在工具层面强制）。对话里主管的发言会标出名字和头像。
+- 职位只有三种：**组长**（规划、分工、审查）、**副组长**（可选；组长接到不简单的任务时，分工前先用 `consult_deputy` 和它简短讨论一次，再由组长拍板，任务链里显示成「组长·副组长 讨论」；组长停下时副组长第一个接手）、**组员**（其他所有人，组长按各自擅长和在线状态分工）。
+- **默认**：Claude 组长，Gemini 副组长，其他成员都是组员。
+- **权限**：除 DeepSeek 外，组员和组长权限一样——在对话的权限模式下都能改文件、运行命令（计划模式下都只读；Gemini 用 Antigravity 的 auto 模式跑命令）。**DeepSeek 的改动要审查**：委派前应用会记下项目文件，DeepSeek 做完后把它的改动收成一个变更集（带 diff 和审查编号）并把项目恢复原样；组长（或组长请另一位组员）审查后调用 `review_changes` 批准才写入，拒绝就丢弃。批准时只写入审查期间没被别人改过的文件，冲突会列出来。同一时间有别的成员也在改文件时，没法把改动分开，改动会留在项目里等审查，拒绝时再把 DeepSeek 改过的文件恢复。
+- **＋ 新建工作组**：起个名字，选组长（Claude、Codex 或 Gemini / Antigravity）和副组长（ChatGPT 或 Gemini，可不设），勾选组员。工作组保存在项目里。
+- 新对话用项目当前选中的工作组；已经开始的对话也可以中途切换（从下一条消息开始生效）。新组长会收到之前的工作记录，先检查再继续——比如 Claude 额度用完时，换成 Codex 或 Gemini 带队的工作组接着做，额度恢复后再换回来。
+- Codex / Gemini 当组长时拿到和 Claude 一样的工具（委派给组员、项目看板、文件占用、留言），遵守同样的权限模式；委派只能交给本组成员（在工具层面强制）。对话里组长的发言会标出名字和头像。
 
 ### 断点续传（自动交接）
 
 工作组卡片上的「断点续传」默认打开：
-- 成员中途自己停下（额度用尽、登录失效、崩溃、超时）时，同一个子任务自动转交组里下一位可用的成员，带上它已经改动的文件和最后的输出，在此基础上继续；委派卡片顶部会写明「⚡ 断点续传：A 中途停止 → 已自动转交 B」。这一步在工具层完成，不耗主管 token。
-- 主管自己停下时，组里下一位能当主管的成员（Claude / ChatGPT / Gemini）带着断点信息接手这个对话，直到任务完成；原来的主管恢复后，下一步自动接回并先检查期间的工作。
+- 成员中途自己停下（额度用尽、登录失效、崩溃、超时）时，同一个子任务自动转交组里下一位可用的成员，带上它已经改动的文件和最后的输出，在此基础上继续；委派卡片顶部会写明「⚡ 断点续传：A 中途停止 → 已自动转交 B」。这一步在工具层完成，不耗组长 token。
+- 组长自己停下时，组里下一位能当组长的成员（Claude / ChatGPT / Gemini）带着断点信息接手这个对话，直到任务完成；原来的组长恢复后，下一步自动接回并先检查期间的工作。
 - 全员都不可用时，对话等到最早的恢复时间自动继续。你手动停止（■ / 打断并改向）不会触发；同一个任务最多自动交接 5 次。
 
 ### 任务中断后继续

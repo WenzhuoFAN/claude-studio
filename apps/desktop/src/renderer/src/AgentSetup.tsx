@@ -10,7 +10,7 @@ const mao = (window as unknown as { mao: MaoApi }).mao;
 const cleanError = (e: any) => String(e?.message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
 
 const META: Record<SetupTool["id"], { name: string; desc: string; keyUrl?: string; keyName?: string; download?: string }> = {
-  claude: { name: "Claude Code", desc: "主管：规划、委派、审查。需要 Claude 账号登录。" },
+  claude: { name: "Claude Code", desc: "组长：规划、委派、审查。需要 Claude 账号登录。" },
   codex: { name: "ChatGPT（Codex）", desc: "实现与重构，运行 OpenAI 的 Codex 命令行。需要 ChatGPT / OpenAI 账号登录。" },
   dsh: {
     name: "DeepSeek（dsh）",

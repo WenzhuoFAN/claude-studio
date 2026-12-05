@@ -632,7 +632,7 @@ export function SettingsPage({ agents, quota, onClose }: { agents: AgentDef[]; q
               ＋ 添加智能体
             </button>
           </div>
-          <p className="muted small">Claude 是主管，下面是它可以派活的成员。新增的成员会自动出现在 Claude 的团队名单里（按「擅长」说明分派），不需要改任何代码。</p>
+          <p className="muted small">Claude 是组长，下面是它可以派活的成员。新增的成员会自动出现在 Claude 的团队名单里（按「擅长」说明分派），不需要改任何代码。</p>
           <AgentSetupSection />
           <Presets agents={agents} />
 
