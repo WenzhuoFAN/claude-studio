@@ -575,6 +575,14 @@ function AgentModelsSection(props: { s: Settings; saveSettings: (p: Partial<Sett
 
 // ------------------------------------------------------------------ settings page
 export function SettingsPage({ agents, quota, onClose }: { agents: AgentDef[]; quota: Quota; onClose: () => void }) {
+  // Esc closes the settings page (unless a dialog inside it is open)
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !document.querySelector(".modal-bg")) onClose();
+    };
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  }, [onClose]);
   const [s, setS] = useState<Settings | null>(null);
   const [saved, setSaved] = useState(false);
   const [info, setInfo] = useState<AppInfo | null>(null);
@@ -607,10 +615,11 @@ export function SettingsPage({ agents, quota, onClose }: { agents: AgentDef[]; q
   return (
     <div className="settings">
       <div className="settings-head">
-        <h2>设置</h2>
-        <button className="btn" onClick={onClose}>
+        {/* back sits right next to the title (not at the far edge) */}
+        <button className="btn back" onClick={onClose} title="返回（Esc）">
           ← 返回
         </button>
+        <h2>设置</h2>
       </div>
       <div className="settings-body">
         <section>
