@@ -4,6 +4,7 @@
 // The lead gets it in the roster every message; the bridge asks it before each delegation (/status) and
 // refuses one to an unavailable member at once, so no tokens or time go into a call that cannot work.
 import type { AuthInfo, Quota } from "../shared/types";
+import { CODEX_FRESH_MS } from "./quota";
 
 export interface MemberState {
   /** false = do not delegate to it now */
@@ -55,9 +56,13 @@ export function earliestBack(ids: string[], quota?: { codex?: { short?: { usedPe
     const l = limited.get(id);
     if (l && l.until > Date.now()) t.push(l.until);
   }
-  for (const w of [quota?.codex?.short, quota?.codex?.weekly]) if (w && w.usedPercent >= 100 && w.resetsAt > Date.now()) t.push(w.resetsAt);
+  const fresh = quota?.codex && Date.now() - ((quota.codex as any).at ?? 0) < CODEX_FRESH_MS ? quota.codex : undefined;
+  for (const w of [fresh?.short, fresh?.weekly]) if (w && w.usedPercent >= 100 && w.resetsAt > Date.now()) t.push(w.resetsAt);
   return t.length ? Math.min(...t) : undefined;
 }
+
+/** Another account signed in / a fresh reading shows room: forget the limit noted for this member. */
+export const clearLimit = (who: string) => limited.delete(who);
 
 /** A delegation succeeded: whatever limit was noted is over. */
 export const noteDelegationOk = (who: string) => limited.delete(who);
@@ -83,7 +88,9 @@ export function memberState(id: string, src: StatusSources): MemberState {
   if (id === "codex") {
     const a = src.auth().codex;
     if (a && a.state !== "ok") return { ok: false, note: "未登录" };
-    const q = src.quota().codex;
+    // only a fresh reading counts (an old one may belong to another account or a window that has reset)
+    const raw = src.quota().codex;
+    const q = raw && Date.now() - raw.at < CODEX_FRESH_MS ? raw : undefined;
     for (const [w, label] of [
       [q?.short, q?.shortLabel ?? "短期"],
       [q?.weekly, "每周"],

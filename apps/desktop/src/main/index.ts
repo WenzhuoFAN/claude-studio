@@ -1,6 +1,6 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, powerSaveBlocker, shell } from "electron";
 import { resumeMessage } from "./resume";
-import { earliestBack, memberState, noteDelegationError, noteDelegationOk, unavailable, type StatusSources } from "./memberstatus";
+import { clearLimit, earliestBack, memberState, noteDelegationError, noteDelegationOk, unavailable, type StatusSources } from "./memberstatus";
 import { resolveGroup } from "../shared/groups";
 import { checkPath, cleanGrants } from "./grants";
 import { execFile, execFileSync } from "node:child_process";
@@ -951,7 +951,11 @@ app.whenReady().then(async () => {
   // live member availability (login / key / quota / usage limits reported by delegations), for the lead and the bridge
   const statusSrc: StatusSources = {
     auth: () => auth.info,
-    quota: () => quota.q,
+    quota: () => {
+      // asked before every lead turn and delegation: keep Codex's numbers recent (read again in the background)
+      quota.refreshCodexIfStale(2 * 60 * 1000);
+      return quota.q;
+    },
     installed: (id) => {
       const a = agents.get(id);
       if (id === "codex") return !!safe(locateCodex);
@@ -1005,7 +1009,13 @@ app.whenReady().then(async () => {
   // startup: add Gemini to the team if its 连接方式 is already set up (signed in / key present)
   setupInfo(setupCtx(), false).then(autoJoinGemini).catch(() => {});
   quota = new QuotaTracker();
-  quota.on("changed", (q) => win?.webContents.send("quota", q));
+  quota.on("changed", (q) => {
+    win?.webContents.send("quota", q);
+    // a fresh reading with room left ends a usage limit noted from a failed delegation
+    const c = q.codex;
+    if (c && Date.now() - c.at < 60_000 && [c.short, c.weekly].every((w) => !w || w.usedPercent < 100 || w.resetsAt <= Date.now())) clearLimit("codex");
+  });
+  quota.watchCodexAccount(() => clearLimit("codex"));
   runs.on("claudeQuota", (info) => quota.fromClaudeEvent(info));
   runs.on("workerDone", (who: string) => (who === "codex" ? quota.refreshCodex() : quota.refreshDeepseek()));
   quota.seedClaudeFromLogs(runs.list().slice(0, 10).map((r) => path.join(runs.runDir(r.id), "claude.jsonl")));

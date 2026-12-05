@@ -4,6 +4,7 @@
 //  - DeepSeek: GET https://api.deepseek.com/user/balance (official API, Bearer DEEPSEEK_API_KEY; key never logged)
 // Last known values are cached in <repo>/data/quota.json so they show right after startup.
 import { spawn } from "node:child_process";
+import os from "node:os";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 
 const statMtime = (f: string) => {
@@ -20,6 +21,10 @@ import { deepseekKey, locateCodex } from "../../../../packages/bridge/src/locate
 import { DATA } from "./paths";
 
 const FILE = path.join(DATA, "quota.json");
+/** Codex's sign-in file: only its modification time is looked at (a new login = another account maybe). */
+const codexAuthFile = () => path.join(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), "auth.json");
+/** A Codex reading older than this is not trusted for "used up" (the account may have changed, the window reset). */
+export const CODEX_FRESH_MS = 15 * 60 * 1000;
 
 export class QuotaTracker extends EventEmitter {
   q: Quota = {};
@@ -32,6 +37,31 @@ export class QuotaTracker extends EventEmitter {
     } catch {
       this.q = {};
     }
+    // a reading from another (or no longer) signed-in account is dropped
+    if (this.q.codex && this.q.codex.acct !== statMtime(codexAuthFile())) delete this.q.codex;
+    this.codexAcct = statMtime(codexAuthFile());
+  }
+
+  private codexAcct = 0;
+  /**
+   * Every 20 s: was Codex signed in again (another ChatGPT account)? Then the old numbers go at once and
+   * fresh ones are read; `onSwitch` lets the member status forget a usage limit noted for the old account.
+   */
+  watchCodexAccount(onSwitch: () => void) {
+    setInterval(() => {
+      const m = statMtime(codexAuthFile());
+      if (m === this.codexAcct) return;
+      this.codexAcct = m;
+      delete this.q.codex;
+      this.changed();
+      onSwitch();
+      this.refreshCodex();
+    }, 20_000).unref?.();
+  }
+
+  /** Read Codex's limits again when the last reading is older than `maxAgeMs` (in the background). */
+  refreshCodexIfStale(maxAgeMs: number) {
+    if (Date.now() - (this.q.codex?.at ?? 0) > maxAgeMs) this.refreshCodex().catch(() => {});
   }
 
   private changed() {
@@ -134,7 +164,13 @@ export class QuotaTracker extends EventEmitter {
                 shortLabel: short?.windowMins ? (short.windowMins % 60 === 0 ? `${short.windowMins / 60} 小时` : `${short.windowMins} 分钟`) : "短周期",
                 plan: rl.planType ?? undefined,
                 at: Date.now(),
+                acct: statMtime(codexAuthFile()),
               };
+              this.changed();
+            }
+            else if (m.error) {
+              // not signed in / no limits for this account: show nothing rather than an old account's numbers
+              delete this.q.codex;
               this.changed();
             }
             done();

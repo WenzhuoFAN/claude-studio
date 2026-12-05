@@ -270,6 +270,8 @@ export interface SubQuota {
   plan?: string;
   /** when this was read (epoch ms) */
   at: number;
+  /** Codex: mtime of ~/.codex/auth.json when read — a different value means another account signed in */
+  acct?: number;
 }
 
 export interface Quota {

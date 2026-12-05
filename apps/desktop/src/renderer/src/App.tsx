@@ -1931,6 +1931,14 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
                 </div>
               </div>
               {Object.keys(parts)
+                // same order as the work group (drag-reordered there → here too)
+                .sort((a, b) => {
+                  const r = (w: string) => {
+                    const i = grp?.members.findIndex((x) => x.id === w) ?? -1;
+                    return i < 0 ? 999 : i;
+                  };
+                  return r(a) - r(b);
+                })
                 .map((w) => {
                   const p = parts[w];
                   const st = p.running ? "running" : p.failed === p.n ? "failed" : "done";
