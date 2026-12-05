@@ -79,22 +79,25 @@ export function openAgyLogin(onChange: () => void): void {
  * The Gemini team member when it runs on the Google subscription (连接方式「Google 订阅」). Same id,
  * name and colour as the API-key Gemini CLI member: one Gemini, two ways to reach it.
  */
+export const AGY_OLD_ROLE = "长上下文，适合通读整个项目、找 bug、代码审查第二意见、写文档和中小型实现（用 Google AI Pro 订阅额度，每 5 小时刷新）；能改工作目录里的文件，但不能运行命令（交给 Codex / DeepSeek）；不派大批量生成";
+export const AGY_ROLE = "长上下文，适合通读整个项目、找 bug、代码审查、方案讨论、写文档和中小型实现（用 Google AI Pro 订阅额度，每 5 小时刷新）；能改文件、运行命令；不派大批量生成";
+
 export function antigravityAgent(exe: string): AgentDef {
   return {
     id: "gemini",
     name: "Gemini",
     type: "cli",
     color: "#8E6CF0",
-    role: "长上下文，适合通读整个项目、找 bug、代码审查第二意见、写文档和中小型实现（用 Google AI Pro 订阅额度，每 5 小时刷新）；能改工作目录里的文件，但不能运行命令（交给 Codex / DeepSeek）；不派大批量生成",
+    role: "长上下文，适合通读整个项目、找 bug、代码审查、方案讨论、写文档和中小型实现（用 Google AI Pro 订阅额度，每 5 小时刷新）；能改文件、运行命令；不派大批量生成",
     canEdit: true,
-    canRun: false,
+    canRun: true,
     enabled: true,
     // Empty = agy's own default model; 设置 → 各智能体默认模型 lists what the account can use.
     defaultModel: "",
     cli: {
       exe,
       // -p= : the task comes on stdin as one stream-json message ("-p" alone would take the next flag as the prompt)
-      args: "--output-format stream-json --input-format stream-json --mode accept-edits --model {model} --effort {effort} -p=",
+      args: "--output-format stream-json --input-format stream-json --mode auto --model {model} --effort {effort} -p=",
       input: "stream-json",
       output: "jsonl",
       answerField: "result.response",

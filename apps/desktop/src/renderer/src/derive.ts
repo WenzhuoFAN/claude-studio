@@ -52,13 +52,15 @@ export function deriveCards(events: RunEvent[]): Card[] {
     if (ev.k === "delegate") {
       // A re-send for fixes: same worker, after an earlier card of theirs was rejected or failed,
       // or the task itself says it is a fix.
-      const sameWorker = cards.filter((x) => x.who === ev.who);
+      const sameWorker = cards.filter((x) => x.who === ev.who && x.mode !== "discuss");
       const rejected = [...sameWorker].reverse().find((x) => (x.verdict && !x.verdict.pass) || x.status === "failed");
       const saysFix = /\b(fix|fixes|rework|revise)\b|修复|返工|修改上次|修正/i.test(ev.task.slice(0, 400));
       const parent = rejected ?? (saysFix ? sameWorker[sameWorker.length - 1] : undefined);
       let label: string;
       let parentId: string | undefined;
-      if (parent && !cards.some((x) => x.parentId === parent.id && x.status === "running")) {
+      if (ev.mode === "discuss") {
+        label = "组长·副组长 讨论";
+      } else if (parent && !cards.some((x) => x.parentId === parent.id && x.status === "running")) {
         const root = parent.parentId ? (byId.get(parent.parentId) ?? parent) : parent;
         parentId = root.id;
         const n = cards.filter((x) => x.parentId === root.id).length + 2;
@@ -96,7 +98,7 @@ export function deriveCards(events: RunEvent[]): Card[] {
     } else if (ev.k === "verdict") {
       // Attach to the most recent finished card that has no verdict yet.
       for (let i = cards.length - 1; i >= 0; i--) {
-        if (cards[i].status !== "running" && !cards[i].verdict) {
+        if (cards[i].status !== "running" && !cards[i].verdict && cards[i].mode !== "discuss") {
           cards[i].verdict = { pass: ev.pass, text: ev.text };
           break;
         }
@@ -137,7 +139,7 @@ export interface AgentInfo {
 
 /** Display info per agent id; filled from the registry by setRegistry(). */
 export const WHO: Record<string, AgentInfo> = {
-  claude: { name: "Claude", role: "主管 · 规划 / 审查 / 测试", color: "#d97757" },
+  claude: { name: "Claude", role: "组长 · 规划 / 审查 / 测试", color: "#d97757" },
   codex: { name: "ChatGPT", role: "实现 / 重构", color: "#19c37d" },
   deepseek: { name: "DeepSeek", role: "测试 / 文档 / 评审", color: "#5b7cff" },
 };

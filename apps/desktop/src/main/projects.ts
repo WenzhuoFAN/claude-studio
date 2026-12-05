@@ -20,6 +20,12 @@ export class ProjectStore extends EventEmitter {
     if (existsSync(FILE)) {
       try {
         this.all = JSON.parse(readFileSync(FILE, "utf8"));
+        // 1.3.31: 主管 → 组长; every member other than the 副组长 is a 组员
+        for (const p of this.all)
+          for (const g of p.groups ?? []) {
+            g.name = g.name.replace(/主管/g, "组长");
+            g.members = g.members.map((m) => ({ id: m.id, role: m.id === g.deputy ? "副组长" : "组员" }));
+          }
       } catch {
         // keep a copy of the unreadable file instead of overwriting it silently
         renameSync(FILE, FILE + ".broken-" + Date.now());
@@ -93,11 +99,12 @@ export class ProjectStore extends EventEmitter {
     const name = String(g.name ?? "").trim().slice(0, 40);
     if (!name) throw new Error("请给工作组起个名字");
     const lead = String(g.lead ?? "").trim();
-    if (!/^[a-z0-9][a-z0-9-]{0,40}$/.test(lead)) throw new Error("请选择主管");
+    if (!/^[a-z0-9][a-z0-9-]{0,40}$/.test(lead)) throw new Error("请选择组长");
     const members = (Array.isArray(g.members) ? g.members : [])
       .map((m) => ({ id: String(m?.id ?? ""), role: String(m?.role ?? "").trim().slice(0, 60) }))
       .filter((m) => /^[a-z0-9][a-z0-9-]{0,40}$/.test(m.id) && m.id !== lead && m.id !== "claude");
-    const clean: WorkGroup = { id: g.id && g.id !== "default" ? g.id : "g" + Date.now().toString(36), name, lead, members };
+    const deputy = typeof g.deputy === "string" && members.some((m) => m.id === g.deputy) ? g.deputy : undefined;
+    const clean: WorkGroup = { id: g.id && g.id !== "default" ? g.id : "g" + Date.now().toString(36), name, lead, ...(deputy ? { deputy } : {}), members: members.map((m) => ({ id: m.id, role: m.id === deputy ? "副组长" : "组员" })) };
     const i = list.findIndex((x) => x.id === clean.id);
     if (i >= 0) list[i] = clean;
     else list.push(clean);

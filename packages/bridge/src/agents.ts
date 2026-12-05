@@ -195,7 +195,8 @@ async function delegateToCodexOnce(a: {
   }
   // The workspace-write sandbox has no network by default (so `npm install` fails inside Codex).
   const env = { ...process.env };
-  if (a.allowNetwork && a.mode === "workspace-write") {
+  // same reach as the lead: network on unless the lead turned it off for this task
+  if ((a.allowNetwork ?? true) && a.mode === "workspace-write") {
     args.push("-c", "sandbox_workspace_write.network_access=true");
     // npm's default cache (%LOCALAPPDATA%\npm-cache) is outside the sandbox; keep it in cwd.
     env.npm_config_cache = path.join(cwd, ".npm-cache");

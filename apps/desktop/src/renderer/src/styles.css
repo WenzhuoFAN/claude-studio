@@ -809,3 +809,6 @@ html.glass.mac .settings-head button { -webkit-app-region: no-drag; }
 /* default-model rows: model select takes the room, effort select stays compact */
 .amodel { grid-template-columns: 30px minmax(70px, 110px) minmax(160px, 1fr) 110px minmax(0, auto); }
 .settings .seg { align-self: flex-start; }
+
+/* 工作组: 副组长 tag */
+.tag.deputy { color: #c9b6ff; background: rgba(142, 108, 240, 0.16); }

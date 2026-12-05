@@ -11,6 +11,7 @@ import { claimFiles, collabEnabled, delegationConflicts, postNote, projectStatus
 import { cancellers, delegationScope, preCancelled, type AgentResult } from "./runner.js";
 import { readFileSync } from "node:fs";
 import { useManagedPath } from "./locate.js";
+import { otherEnded, otherStarted, pruneStore, review, stageAfter, stageBefore } from "./review.js";
 import path from "node:path";
 
 const server = new McpServer({ name: "mao-bridge", version: "0.3.0" });
@@ -24,7 +25,7 @@ const toolResult = (r: AgentResult) =>
 const toolError = (e: unknown) => text(`bridge error: ${e instanceof Error ? e.message : String(e)}`, true);
 
 /** 工作组 of this conversation (set by the desktop app): only its members may be delegated to. */
-const GROUP: { name?: string; lead?: string; members: { id: string; role: string }[] } | null = (() => {
+const GROUP: { name?: string; lead?: string; deputy?: string; members: { id: string; role: string }[] } | null = (() => {
   try {
     const g = JSON.parse(process.env.MAO_GROUP ?? "");
     return g && Array.isArray(g.members) ? g : null;
@@ -186,7 +187,7 @@ server.registerTool(
       task: z.string().min(1).describe("Complete, self-contained instructions for Codex"),
       cwd: z.string().describe("Absolute path of the working directory Codex operates in"),
       mode: z.enum(["read-only", "workspace-write"]).describe("read-only for analysis/review, workspace-write to allow edits inside cwd"),
-      allowNetwork: z.boolean().optional().describe("workspace-write only: allow network inside Codex's sandbox (e.g. for npm install). Default false"),
+      allowNetwork: z.boolean().optional().describe("workspace-write only: allow network inside Codex's sandbox (e.g. for npm install). Default true (same reach as the lead); pass false to keep a task offline"),
       model: z.string().optional().describe("Codex model slug. Omit to use the user's configured default"),
       reasoningEffort: z.enum(["minimal", "low", "medium", "high", "xhigh", "max", "ultra"]).optional().describe("Codex reasoning effort. Omit for the default"),
       timeoutSec: z.number().int().positive().max(3600).optional().describe("Kill after this many seconds (default 900)"),
@@ -257,9 +258,29 @@ server.registerTool(
 /** Run one delegation on one member. An error message (string) when it could not start at all. */
 async function runMember(agentId: string, a: { task: string; cwd: string; mode?: "read-only" | "workspace-write"; model?: string; timeoutSec?: number; resumeId?: string; images?: string[]; allowNetwork?: boolean; reasoningEffort?: string }): Promise<AgentResult | string> {
   const def = readAgents().find((x) => x.id === agentId);
+  if (agentId === "deepseek" || def?.builtin === "deepseek") {
+    // DeepSeek's edits wait for the lead's review (see review.ts)
+    const stage = stageBefore(path.resolve(a.cwd));
+    let r: AgentResult | undefined;
+    try {
+      r = await delegateToDeepseek({ task: a.task, cwd: a.cwd, timeoutSec: a.timeoutSec, model: a.model });
+    } finally {
+      const note = stageAfter(stage);
+      if (r && note) r = { ...r, finalAnswer: r.finalAnswer + note };
+    }
+    return r;
+  }
+  otherStarted();
+  try {
+    return await runOther(agentId, def, a);
+  } finally {
+    otherEnded();
+  }
+}
+
+async function runOther(agentId: string, def: AgentDef | undefined, a: Parameters<typeof runMember>[1]): Promise<AgentResult | string> {
   if (agentId === "codex" || def?.builtin === "codex")
     return delegateToCodex({ task: a.task, cwd: a.cwd, mode: a.mode ?? "workspace-write", model: a.model, timeoutSec: a.timeoutSec, resumeThreadId: a.resumeId, images: a.images, allowNetwork: a.allowNetwork, reasoningEffort: a.reasoningEffort as any });
-  if (agentId === "deepseek" || def?.builtin === "deepseek") return delegateToDeepseek({ task: a.task, cwd: a.cwd, timeoutSec: a.timeoutSec, model: a.model });
   if (!def) return `没有 id 为 ${agentId} 的智能体。可用：${readAgents().map((x) => x.id).join(", ")}`;
   if (!def.enabled) return `智能体 ${def.name} 已被用户停用`;
   const dir = checkCwd(a.cwd);
@@ -267,7 +288,7 @@ async function runMember(agentId: string, a: { task: string; cwd: string; mode?:
   if (def.type === "cli") {
     const wait = await ensureAgentLogin(def.id, def.name, () => cliHealthy(def), Number(process.env.MAO_LOGIN_WAIT_SEC ?? 600));
     if (wait) return wait;
-    return runCliAgent(def, a.task, dir, t, a.model, a.resumeId);
+    return runCliAgent(def, a.task, dir, t, a.model, a.resumeId, a.mode === "read-only");
   }
   if (def.type === "openai") return runOpenAiAgent(def, a.task, dir, t, a.model);
   return `不支持的智能体类型：${def.type}`;
@@ -302,7 +323,8 @@ async function delegateWithFailover(first: string, a: Parameters<typeof runMembe
       break;
     }
     const prev = tried[tried.length - 1];
-    const done = typeof r === "string" ? [] : [...r.filesChanged.added.map((f) => "+ " + f), ...r.filesChanged.modified.map((f) => "~ " + f), ...r.filesChanged.deleted.map((f) => "- " + f)];
+    const staged = typeof r !== "string" && r.finalAnswer.includes("改动已暂存");
+    const done = typeof r === "string" || staged ? [] : [...r.filesChanged.added.map((f) => "+ " + f), ...r.filesChanged.modified.map((f) => "~ " + f), ...r.filesChanged.deleted.map((f) => "- " + f)];
     const partial = typeof r === "string" ? "" : r.finalAnswer.trim().slice(-1500);
     const brief =
       `[接手] 这个子任务原本交给 ${prev}，它中途停止了（${why.split("\n")[0].slice(0, 120)}）。` +
@@ -369,6 +391,52 @@ server.registerTool(
           return typeof r === "string" ? toolError(r) : toolResult(r);
         })),
 );
+
+server.registerTool(
+  "review_changes",
+  {
+    title: "Review DeepSeek changes",
+    description:
+      "Decide on DeepSeek's changes (DeepSeek's edits wait for review; its delegation result shows a review id like r1 and the diff). " +
+      "approve = write them into the project folder (only files nobody changed since; conflicts are reported), reject = drop them. " +
+      "files: only these paths (relative, as listed); omit for all. You may ask another member to review the diff first.",
+    inputSchema: {
+      id: z.string().describe('Review id, e.g. "r1"'),
+      decision: z.enum(["approve", "reject"]),
+      files: z.array(z.string()).optional(),
+      note: z.string().optional().describe("Short reason, shown to the user"),
+    },
+  },
+  ({ id, decision, files }) => guard(() => text(review(id, decision, files))),
+);
+
+// 副组长: the group's deputy. The 组长 talks a non-trivial task over with it before splitting the work.
+const DEPUTY = process.env.MAO_DEPUTY && process.env.MAO_DEPUTY !== (process.env.MAO_LEAD ?? "claude") ? process.env.MAO_DEPUTY : "";
+if (DEPUTY) {
+  server.registerTool(
+    "consult_deputy",
+    {
+      title: "Consult deputy",
+      description:
+        `Talk the plan over with the group's 副组长 (${DEPUTY}) before splitting a non-trivial task: it reads the project (read-only, changes nothing) and answers briefly. ` +
+        "Give the goal, your plan and the questions you want its view on. Then decide together and say what you decided. Skip for trivial tasks.",
+      inputSchema: {
+        topic: z.string().min(1).describe("Goal, your plan, open questions — self-contained"),
+        cwd: z.string().describe("Absolute path of the project folder"),
+      },
+    },
+    async ({ topic, cwd }) =>
+      (await unavailableReason(DEPUTY)) ??
+      track(DEPUTY, async () => {
+        const task =
+          "[组长·副组长讨论] 你是这个工作组的副组长。组长在分工之前想听听你的意见：请阅读需要的代码，然后用中文简短回答（300 字以内）：" +
+          "你同意的部分、风险或遗漏、更好的做法、建议的分工。只读讨论：不要修改任何文件，也不要运行任何命令（命令会被拒绝并中断讨论）；看代码只用读文件、列目录、搜索这类工具。\n\n" +
+          topic;
+        const r = await runMember(DEPUTY, { task, cwd, mode: "read-only", timeoutSec: 600 });
+        return typeof r === "string" ? toolError(r) : toolResult(r);
+      }),
+  );
+}
 
 if (collabEnabled()) {
   server.registerTool(
@@ -441,6 +509,7 @@ if (collabEnabled()) {
 
 // Desktop app: API keys saved in Settings (DEEPSEEK_API_KEY / GEMINI_API_KEY) and the app-managed tools on PATH.
 useManagedPath();
+pruneStore();
 if (process.env.MAO_APP_URL && process.env.MAO_APP_TOKEN) {
   try {
     const r = await fetch(`${process.env.MAO_APP_URL}/env`, { headers: { authorization: `Bearer ${process.env.MAO_APP_TOKEN}` }, signal: AbortSignal.timeout(5000) });

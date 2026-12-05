@@ -1,3 +1,4 @@
+import { AGY_OLD_ROLE, AGY_ROLE, isAntigravity } from "./antigravity";
 // Agent registry for the app: <userData>/data/agents.json (read by the bridge too),
 // avatars in <userData>/data/avatars/<id>.png, API keys encrypted with Electron safeStorage (DPAPI on Windows)
 // in <userData>/data/secrets.json. Keys are never written in plain text, sent to the renderer, or logged.
@@ -85,6 +86,13 @@ export class AgentStore extends EventEmitter {
       ds.canRun = true;
       if (ds.role === "更便宜：样板代码、单元测试、文档、第二意见代码评审（本机上不能运行命令）") ds.role = BUILTINS[1].role;
     }
+    // 1.3.31: Gemini on Antigravity runs commands like the 组长 (agy --mode auto)
+    for (const a of list)
+      if (isAntigravity(a)) {
+        a.canRun = true;
+        if (a.role === AGY_OLD_ROLE) a.role = AGY_ROLE;
+        if (a.cli?.args) a.cli.args = a.cli.args.replace("--mode accept-edits", "--mode auto");
+      }
     // 1.1.3: a model hard-coded in a CLI agent's args ("-m gemini-3-flash-preview") becomes its default model,
     // so it can be changed in 设置 → 各智能体默认模型.
     for (const a of list) {
@@ -138,7 +146,7 @@ export class AgentStore extends EventEmitter {
       id = (name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "agent") + "-" + Math.random().toString(36).slice(2, 6);
     }
     if (!/^[a-z0-9][a-z0-9-]{0,40}$/.test(id)) throw new Error("id 只能用小写字母、数字和 -");
-    if (id === "claude") throw new Error("claude 是主管的保留 id");
+    if (id === "claude") throw new Error("claude 是组长的保留 id");
     const old = this.get(id);
     if (old?.builtin) {
       // Built-ins: only presentation / description / enable can change.
