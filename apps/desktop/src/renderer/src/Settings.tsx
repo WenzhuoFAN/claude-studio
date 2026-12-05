@@ -96,7 +96,7 @@ function DshCommandsSection({ on, onChange }: { on: boolean; onChange: (v: boole
     load();
   }, []);
   return (
-    <section>
+    <section className="s-half s-dsh">
       <h3>DeepSeek 执行命令</h3>
       <label className="check">
         <input type="checkbox" checked={on} onChange={(e) => onChange(e.target.checked)} /> 允许 DeepSeek 执行命令（受 Claude 监管）
@@ -503,7 +503,7 @@ function AgentModelsSection(props: { s: Settings; saveSettings: (p: Partial<Sett
   const note = (id: string) => (msg?.id === id ? <span className={"small " + (msg.ok ? "ok-text" : "bad-text")}>{msg.text}</span> : null);
 
   return (
-    <section>
+    <section className="s-half s-models">
       <h3>各智能体默认模型</h3>
       <p className="muted small">每个成员默认用哪个模型、思考多深。Claude 和 ChatGPT 在对话输入框下方还能按对话单独切换；其他成员都用这里的设置（Claude 委派时不会自己改模型，除非你在对话里要求）。</p>
       <div className="amodels">
@@ -622,7 +622,7 @@ export function SettingsPage({ agents, quota, onClose }: { agents: AgentDef[]; q
         <h2>设置</h2>
       </div>
       <div className="settings-body">
-        <section>
+        <section className="s-full">
           <div className="sec-head">
             <h3>智能体</h3>
             <button className="btn primary small" onClick={() => setEditing("new")}>
@@ -696,7 +696,7 @@ export function SettingsPage({ agents, quota, onClose }: { agents: AgentDef[]; q
 
         {s && <AgentModelsSection s={s} saveSettings={saveNow} agents={agents} codexModels={models} />}
 
-        <section>
+        <section className="s-half s-defaults">
           <h3>默认设置</h3>
           {s && (
             <div className="form-grid">
@@ -722,7 +722,7 @@ export function SettingsPage({ agents, quota, onClose }: { agents: AgentDef[]; q
         </section>
 
         {s && (
-          <section>
+          <section className="s-half s-look">
             <h3>外观</h3>
             <div className="seg" role="radiogroup" aria-label="外观">
               {([
@@ -749,7 +749,7 @@ export function SettingsPage({ agents, quota, onClose }: { agents: AgentDef[]; q
 
         {s && <DshCommandsSection on={s.dshCommands !== false} onChange={async (v) => setS(await mao.saveSettings({ dshCommands: v }))} />}
 
-        <section>
+        <section className="s-half s-quota">
           <h3>额度与余额</h3>
           <div className="quota-table">
             <div>
@@ -767,7 +767,7 @@ export function SettingsPage({ agents, quota, onClose }: { agents: AgentDef[]; q
           </div>
         </section>
 
-        <section>
+        <section className="s-half s-data">
           <h3>数据与日志</h3>
           {info && (
             <div className="paths">
@@ -788,7 +788,7 @@ export function SettingsPage({ agents, quota, onClose }: { agents: AgentDef[]; q
           )}
         </section>
 
-        <section>
+        <section className="s-half s-about">
           <h3>关于</h3>
           {info && (
             <p className="muted small">
