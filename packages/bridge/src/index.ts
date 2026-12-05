@@ -399,7 +399,7 @@ server.registerTool(
     description:
       "Decide on DeepSeek's changes (DeepSeek's edits wait for review; its delegation result shows a review id like r1 and the diff). " +
       "approve = write them into the project folder (only files nobody changed since; conflicts are reported), reject = drop them. " +
-      "files: only these paths (relative, as listed); omit for all. You may ask another member to review the diff first.",
+      "files: only these paths (relative, as listed); omit for all. Only the 组长 decides, optionally after showing the diff to the 副组长 (consult_deputy); never give DeepSeek's diff to other members to review.",
     inputSchema: {
       id: z.string().describe('Review id, e.g. "r1"'),
       decision: z.enum(["approve", "reject"]),
@@ -419,7 +419,8 @@ if (DEPUTY) {
       title: "Consult deputy",
       description:
         `Talk the plan over with the group's 副组长 (${DEPUTY}) before splitting a non-trivial task: it reads the project (read-only, changes nothing) and answers briefly. ` +
-        "Give the goal, your plan and the questions you want its view on. Then decide together and say what you decided. Skip for trivial tasks.",
+        "Give the goal, your plan and the questions you want its view on. Then decide together and say what you decided. Skip for trivial tasks. " +
+        "Also the only other reviewer allowed for DeepSeek's staged changes: put the diff in the topic and ask whether to approve.",
       inputSchema: {
         topic: z.string().min(1).describe("Goal, your plan, open questions — self-contained"),
         cwd: z.string().describe("Absolute path of the project folder"),
@@ -429,8 +430,8 @@ if (DEPUTY) {
       (await unavailableReason(DEPUTY)) ??
       track(DEPUTY, async () => {
         const task =
-          "[组长·副组长讨论] 你是这个工作组的副组长。组长在分工之前想听听你的意见：请阅读需要的代码，然后用中文简短回答（300 字以内）：" +
-          "你同意的部分、风险或遗漏、更好的做法、建议的分工。只读讨论：不要修改任何文件，也不要运行任何命令（命令会被拒绝并中断讨论）；看代码只用读文件、列目录、搜索这类工具。\n\n" +
+          "[组长·副组长讨论] 你是这个工作组的副组长。组长想听听你的意见（分工前的方案讨论，或审查 DeepSeek 的改动）：请阅读需要的代码，然后用中文简短回答（300 字以内）：" +
+          "方案讨论 → 你同意的部分、风险或遗漏、更好的做法、建议的分工；审查改动 → 能不能批准、要拒绝哪些文件和原因。只读讨论：不要修改任何文件，也不要运行任何命令（命令会被拒绝并中断讨论）；看代码只用读文件、列目录、搜索这类工具。\n\n" +
           topic;
         const r = await runMember(DEPUTY, { task, cwd, mode: "read-only", timeoutSec: 600 });
         return typeof r === "string" ? toolError(r) : toolResult(r);

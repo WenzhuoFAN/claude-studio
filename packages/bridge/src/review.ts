@@ -153,7 +153,7 @@ export function stageAfter(s: Stage): string {
       : "这次委派期间还有别的成员在改文件，没法把它们分开，所以改动已经在项目里；拒绝时会把 DeepSeek 改过的文件恢复原样。") +
     `\n${list}\n----- diff -----\n${diffText(s.root, changes)}\n----- end diff -----\n` +
     `审查后调用 review_changes({ id: "${id}", decision: "approve" 或 "reject", files?: [只批准/拒绝其中一部分], note: "原因" })。` +
-    `可以自己审，也可以把 diff 交给另一位成员审查后再决定。本轮结束前必须对每个审查编号做出决定；没决定的${staged ? "暂存改动会被丢弃" : "改动会保留在项目里"}。`
+    `只能由组长或副组长审查：组长自己审，需要第二意见时用 consult_deputy 把 diff 给副组长看；不要交给其他组员审。本轮结束前必须对每个审查编号做出决定；没决定的${staged ? "暂存改动会被丢弃" : "改动会保留在项目里"}。`
   );
 }
 

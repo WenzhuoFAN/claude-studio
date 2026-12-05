@@ -19,14 +19,16 @@ const META: Record<SetupTool["id"], { name: string; desc: string; keyUrl?: strin
     keyName: "DEEPSEEK_API_KEY",
     download: "https://deepseek.com/harness/en/",
   },
-  browser: { name: "浏览器", desc: "让 Claude 操作网页（打开、点击、填表、读内容、截图）。用应用自己的独立浏览器，不碰你的 Chrome；装好后在输入框下方打开「🌐 浏览器」。" },
+  browser: { name: "浏览器", desc: "让 Claude 操作网页（打开、点击、填表、读内容、截图）。在输入框下方打开「🌐 浏览器」后生效。" },
   gemini: { name: "Gemini", desc: "长上下文通读、审查第二意见（可选）。用 Gemini CLI，需要 Google AI Studio 的 API Key。", keyUrl: "https://aistudio.google.com/apikey", keyName: "GEMINI_API_KEY" },
 };
 
 const AGY_DESC = "长上下文通读、审查第二意见（可选）。用 Antigravity CLI 和 Google AI Pro / Ultra 订阅额度，Google 账号登录，不需要 API Key。";
 
-type Phase = { label: "未安装" | "安装中" | "未登录" | "登录中" | "缺少 Key" | "就绪"; cls: "off" | "busy" | "warn" | "ok" };
+type Phase = { label: "未安装" | "安装中" | "未登录" | "登录中" | "缺少 Key" | "未连接" | "就绪"; cls: "off" | "busy" | "warn" | "ok" };
+const ownChrome = (t: SetupTool) => t.id === "browser" && t.chrome?.mode === "own";
 function phase(t: SetupTool, job: InstallJob | undefined, isAgy: boolean): Phase {
+  if (ownChrome(t)) return t.chrome!.host || t.chrome!.extension ? { label: "就绪", cls: "ok" } : { label: "未连接", cls: "warn" };
   if (job?.running) return { label: "安装中", cls: "busy" };
   if (!t.path) return { label: "未安装", cls: "off" };
   if (t.id === "browser") return { label: "就绪", cls: "ok" };
@@ -118,6 +120,69 @@ function BrowserOpts() {
   );
 }
 
+/** Browser: the user's own Chrome (Claude in Chrome) or the app's own browser. */
+function BrowserModeSwitch({ t, onRecheck }: { t: SetupTool; onRecheck: () => void }) {
+  const c = t.chrome;
+  if (!c) return null;
+  const pick = async (m: "own" | "isolated") => {
+    await mao.saveSettings({ browserMode: m });
+    onRecheck();
+  };
+  const ready = c.host || c.extension;
+  const [conn, setConn] = useState<string>("");
+  return (
+    <div className="bmode">
+      <div className="seg small" role="radiogroup" aria-label="用哪个浏览器">
+        <button role="radio" aria-checked={c.mode === "own"} className={c.mode === "own" ? "on" : ""} onClick={() => pick("own")}>
+          我的 Chrome{ready ? "（推荐）" : ""}
+        </button>
+        <button role="radio" aria-checked={c.mode === "isolated"} className={c.mode === "isolated" ? "on" : ""} onClick={() => pick("isolated")}>
+          独立浏览器
+        </button>
+      </div>
+      {c.mode === "own" ? (
+        <>
+          <div className="muted small">
+            Claude 直接在你已经打开的 Chrome 里操作：用你准备好的窗口和标签页，沿用你的登录状态（和 Claude 桌面版的 Claude in Chrome 一样）。只有 Claude 当组长时可用；ChatGPT / Gemini 当组长时用独立浏览器。
+          </div>
+          <div className="small">
+            {c.host ? "✓ 这台电脑上已经设置过 Claude in Chrome" : c.extension ? "✓ 已安装 Claude 扩展（首次使用时自动完成连接）" : "✗ 还没找到 Claude in Chrome"}
+            {conn && <span className="muted"> · {conn}</span>}
+          </div>
+          {!ready && (
+            <div className="muted small">
+              一次性设置：在 Chrome 里安装「Claude」扩展并登录你的 Claude 账号；然后在任意一个对话里打开「🌐 浏览器」发一次任务，Claude Code 会自动完成连接。做完点「重新检测」。
+            </div>
+          )}
+          <div className="row sc-actions">
+            {!ready && (
+              <button className="btn small primary" onClick={() => mao.openExternal("https://claude.ai/chrome")}>
+                安装 Claude 扩展 ↗
+              </button>
+            )}
+            <button
+              className="btn small"
+              disabled={conn === "检测中…"}
+              onClick={async () => {
+                setConn("检测中…");
+                const n = await mao.chromeCheck().catch(() => null);
+                setConn(n === null ? "没检测出来：请确认 Chrome 开着、Claude 扩展已登录" : n > 0 ? `已连接 ${n} 个 Chrome` : "Chrome 没有连上：打开 Chrome，确认 Claude 扩展已开启并登录同一个 Claude 账号");
+              }}
+            >
+              检测连接
+            </button>
+            <button className="btn small" onClick={onRecheck}>
+              重新检测
+            </button>
+          </div>
+        </>
+      ) : (
+        <div className="muted small">用应用自己的独立浏览器（Chromium），不碰你的 Chrome；登录状态单独保存。需要先一键安装。</div>
+      )}
+    </div>
+  );
+}
+
 /** Gemini's 连接方式 switch: Google subscription (Antigravity CLI) / API key (Gemini CLI). */
 function BackendSwitch({ t, onErr }: { t: SetupTool; onErr: (e: string | null) => void }) {
   const pick = (b: "agy" | "apikey") => {
@@ -171,14 +236,15 @@ function Card({ t: raw, jobs, onRecheck }: { t: SetupTool; jobs: SetupInfo["jobs
       </div>
       <div className="muted small">{m.desc}</div>
       {t.id === "gemini" && !job?.running && <BackendSwitch t={raw} onErr={setErr} />}
-      {t.path && !job?.running && (
+      {t.id === "browser" && <BrowserModeSwitch t={t} onRecheck={onRecheck} />}
+      {t.path && !job?.running && !ownChrome(t) && (
         <div className="small sc-path" title={t.path}>
           {t.managed && <span className="tag">应用安装</span>} {t.version ? <span>{t.version} · </span> : null}
           <span className="muted">{shortPath(t.path)}</span>
         </div>
       )}
 
-      {job?.running ? (
+      {ownChrome(t) ? null : job?.running ? (
         <div className="sc-job">
           <div className="small">{job.step}</div>
           <div className="sc-bar">

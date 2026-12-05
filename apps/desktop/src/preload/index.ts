@@ -43,6 +43,7 @@ const api: MaoApi = {
   onUpdate: (cb) => on("update", cb),
   onTrayNew: (cb) => on("trayNew", cb),
   pickImage: () => ipcRenderer.invoke("pickImage"),
+  chromeCheck: () => ipcRenderer.invoke("chromeCheck"),
   pickExecutable: () => ipcRenderer.invoke("pickExecutable"),
   detectAgentPath: (id) => ipcRenderer.invoke("detectAgentPath", id),
   testAgentPath: (id, p) => ipcRenderer.invoke("testAgentPath", id, p),

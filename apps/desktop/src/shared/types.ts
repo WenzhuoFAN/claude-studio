@@ -31,6 +31,8 @@ export interface Settings {
   geminiRemoved?: boolean;
   /** Browser tools run without a visible window (default: a window you can watch). */
   browserHeadless?: boolean;
+  /** own = the user's Chrome via Claude in Chrome (claude --chrome); isolated = the app's own browser. Unset: own when the extension is found */
+  browserMode?: "own" | "isolated";
   /** Keep the computer from sleeping while tasks run (default on). */
   keepAwake?: boolean;
 }
@@ -343,6 +345,8 @@ export interface SetupTool {
   agy?: { path: string | null; managed: boolean; version?: string; loggedIn?: boolean; loggingIn: boolean };
   /** --version, when known */
   version?: string;
+  /** browser: the user's Chrome with the Claude extension (for 「我的 Chrome」), and the mode in effect */
+  chrome?: { host: boolean; extension: boolean; mode: "own" | "isolated" };
 }
 
 export interface SetupInfo {
@@ -441,6 +445,8 @@ export interface MaoApi {
   setProjectPermission(projectId: string, permission: Permission): Promise<void>;
   /** add (on) / remove 「本项目总是允许」 command rules */
   setProjectRules(projectId: string, rules: string[], on: boolean): Promise<void>;
+  /** 「我的 Chrome」: how many Chrome windows Claude in Chrome reaches now (null = could not tell) */
+  chromeCheck(): Promise<number | null>;
   /** browser on / off for new conversations in a project */
   setProjectBrowser(projectId: string, on: boolean): Promise<void>;
   /** 断点续传 on / off for a project */
