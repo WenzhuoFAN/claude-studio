@@ -799,15 +799,13 @@ html.glass ::-webkit-scrollbar-track { background: transparent; }
 html.glass.mac .settings-head { padding-left: 88px; min-height: 52px; -webkit-app-region: drag; }
 html.glass.mac .settings-head button { -webkit-app-region: no-drag; }
 
-/* settings: two columns when there is room (≥ ~1180 px of content), one otherwise */
-@media (min-width: 1280px) {
-  .settings-body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
-  .settings-body > .s-full, .settings-body > :not(section) { grid-column: 1 / -1; }
-  .settings-body > .s-models { order: 1; } .settings-body > .s-defaults { order: 2; }
-  .settings-body > .s-quota { order: 3; } .settings-body > .s-data { order: 4; }
-  .settings-body > .s-look { order: 5; } .settings-body > .s-about { order: 6; } .settings-body > .s-dsh { order: 7; }
-  .settings-body > .s-full { order: 0; }
-}
+/* settings: half-width cards; two packed columns when there is room (layout in masonry.ts) */
+.s-grid { display: flex; flex-direction: column; gap: 22px; }
+.s-grid.masonry { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: 1px; column-gap: 22px; row-gap: 0; }
+.s-grid.masonry > * { min-height: 0; }
+/* 数据与日志: label above the path so the path gets the full width */
+.path-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: 4px; }
+.path-row > span { grid-column: 1 / -1; }
 /* default-model rows: model select takes the room, effort select stays compact */
 .amodel { grid-template-columns: 30px minmax(70px, 110px) minmax(160px, 1fr) 110px minmax(0, auto); }
 .settings .seg { align-self: flex-start; }

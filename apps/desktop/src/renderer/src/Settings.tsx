@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useMasonry } from "./masonry";
 import type { AgentDef, AgentTestResult, AppInfo, CodexModel, MaoApi, Project, Quota, Settings, UpdateStatus } from "../../shared/types";
 import { EFFORT_TEXT, who } from "./derive";
 import { Avatar, DeepseekBalance, IS_MAC, QuotaLine } from "./App";
@@ -612,6 +613,8 @@ export function SettingsPage({ agents, quota, onClose }: { agents: AgentDef[]; q
     setS((x) => (x ? { ...x, ...p } : next));
   };
 
+  const gridRef = useRef<HTMLDivElement>(null);
+  useMasonry(gridRef);
   return (
     <div className="settings">
       <div className="settings-head">
@@ -694,6 +697,7 @@ export function SettingsPage({ agents, quota, onClose }: { agents: AgentDef[]; q
           )}
         </section>
 
+        <div className="s-grid" ref={gridRef}>
         {s && <AgentModelsSection s={s} saveSettings={saveNow} agents={agents} codexModels={models} />}
 
         <section className="s-half s-defaults">
@@ -798,6 +802,7 @@ export function SettingsPage({ agents, quota, onClose }: { agents: AgentDef[]; q
           <UpdateRow />
           <p className="muted small">安装版每次启动和之后每 4 小时会到 GitHub 检查新版本，后台下载好后提示重启。只更新程序本身；项目、对话、智能体和设置留在各自的电脑上。</p>
         </section>
+        </div>
       </div>
       {editing && <AgentEditor initial={editing === "new" ? null : editing} onClose={() => setEditing(null)} />}
     </div>
