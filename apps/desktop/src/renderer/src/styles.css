@@ -798,3 +798,16 @@ html.glass ::-webkit-scrollbar-track { background: transparent; }
 /* macOS glass: the traffic lights sit over the window's top-left corner */
 html.glass.mac .settings-head { padding-left: 88px; min-height: 52px; -webkit-app-region: drag; }
 html.glass.mac .settings-head button { -webkit-app-region: no-drag; }
+
+/* settings: two columns when there is room (≥ ~1180 px of content), one otherwise */
+@media (min-width: 1280px) {
+  .settings-body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+  .settings-body > .s-full, .settings-body > :not(section) { grid-column: 1 / -1; }
+  .settings-body > .s-models { order: 1; } .settings-body > .s-defaults { order: 2; }
+  .settings-body > .s-quota { order: 3; } .settings-body > .s-data { order: 4; }
+  .settings-body > .s-look { order: 5; } .settings-body > .s-about { order: 6; } .settings-body > .s-dsh { order: 7; }
+  .settings-body > .s-full { order: 0; }
+}
+/* default-model rows: model select takes the room, effort select stays compact */
+.amodel { grid-template-columns: 30px minmax(70px, 110px) minmax(160px, 1fr) 110px minmax(0, auto); }
+.settings .seg { align-self: flex-start; }
