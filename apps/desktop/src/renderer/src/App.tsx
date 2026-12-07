@@ -6,7 +6,7 @@ import { shown } from "./privacy";
 import { DEFAULT_GROUP_ID, deputyChoices, leadChoices, projectGroups, resolveGroup } from "../../shared/groups";
 import type { Permission, SetupInfo, WorkGroup, Activity, AgentDef, Attachment, AuthInfo, Settings, StageResult, Board, CodexModel, EnvStatus, MaoApi, PathGrant, Project, Quota, RunEvent, RunMeta, RunOptions, PathCheck, SubQuota, UpdateStatus } from "../../shared/types";
 import { SettingsPage } from "./Settings";
-import { ACT_ICON, AGENT_ORDER, EFFORT_TEXT, deriveCards, deriveLead, fmtSec, fmtTokens, setRegistry, WHO, who, type Activity as WorkerAct, type Card } from "./derive";
+import { ACT_ICON, AGENT_ORDER, EFFORT_TEXT, isAgyWho, deriveCards, deriveLead, fmtSec, fmtTokens, setRegistry, WHO, who, type Activity as WorkerAct, type Card } from "./derive";
 
 /** Short role labels for the built-ins (the registry text is longer, used in tooltips). */
 const WHO_SHORT: Record<string, string> = { claude: "组长 · 规划 / 审查 / 测试", codex: "组员", deepseek: "组员 · 改动需审查" };
@@ -451,6 +451,7 @@ function quotaTip(w: Who, q: Quota): string {
   };
   if (w === "claude") return fmt(q.claude);
   if (w === "codex") return fmt(q.codex);
+  if (isAgyWho(w)) return fmt(q.gemini);
   if (w !== "deepseek") return "";
   const d = q.deepseek;
   return d?.balances.length ? `\n余额：${d.balances.map((b) => `${b.total} ${b.currency}`).join(" / ")}` : "\n余额：未读取";
@@ -1326,8 +1327,8 @@ export function QuotaLine({ q, compact }: { q?: SubQuota; compact?: boolean }) {
   if (!q || (!q.weekly && !q.short)) return <span className="quota muted">额度：订阅（暂无数据）</span>;
   const cls = (p?: number) => (p === undefined ? "" : p >= 90 ? "hot" : p >= 70 ? "warm" : "");
   const tip = [
-    q.weekly ? `每周额度已用 ${q.weekly.usedPercent}%，${resetLabel(q.weekly.resetsAt)} 重置` : "",
-    q.short ? `${q.shortLabel}额度已用 ${q.short.usedPercent}%，${resetLabel(q.short.resetsAt)} 重置` : "",
+    q.weekly ? `每周额度已用 ${q.weekly.usedPercent}%${q.weekly.resetsAt ? `，${resetLabel(q.weekly.resetsAt)} 重置` : ""}` : "",
+    q.short ? `${q.shortLabel}额度已用 ${q.short.usedPercent}%${q.short.resetsAt ? `，${resetLabel(q.short.resetsAt)} 重置` : ""}` : "",
     q.plan ? `套餐：${q.plan}` : "",
     `更新于 ${resetLabel(q.at)}`,
   ]
@@ -1345,7 +1346,7 @@ export function QuotaLine({ q, compact }: { q?: SubQuota; compact?: boolean }) {
           {compact ? q.shortLabel.replace(" 小时", "h") : q.shortLabel} <b>{q.short.usedPercent}%</b>
         </span>
       )}
-      {!compact && q.weekly && <span className="qreset">周额度 {resetLabel(q.weekly.resetsAt)} 重置</span>}
+      {!compact && q.weekly && q.weekly.resetsAt > 0 && <span className="qreset">周额度 {resetLabel(q.weekly.resetsAt)} 重置</span>}
     </span>
   );
 }
@@ -1429,7 +1430,7 @@ function CardView({ c, now, quota, convRunning, authWait, projectId }: { c: Card
           <b>{c.status === "running" ? "—" : c.files.length}</b>
         </div>
       </div>
-      <div className="quota-row">{c.who === "codex" ? <QuotaLine q={quota.codex} /> : c.who === "deepseek" ? <DeepseekBalance q={quota.deepseek} /> : who(c.who).textOnly ? <span className="quota muted">API 文本型：结果由 Claude 落地</span> : null}</div>
+      <div className="quota-row">{c.who === "codex" ? <QuotaLine q={quota.codex} /> : c.who === "deepseek" ? <DeepseekBalance q={quota.deepseek} /> : isAgyWho(c.who) ? <QuotaLine q={quota.gemini} /> : who(c.who).textOnly ? <span className="quota muted">API 文本型：结果由 Claude 落地</span> : null}</div>
       {c.status === "running" && (
         <div className="live">
           <span className="spinner" />
@@ -1938,7 +1939,7 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
                     <br />
                     {claudeTokens ? `${fmtTokens(claudeTokens)} tokens` : "— tokens"} · 工具 {lead.tools} 次 · 审查 {passed}✓{rework ? ` ${rework}✗` : ""}
                   </div>
-                  {leadId === "claude" ? <QuotaLine q={props.quota.claude} compact /> : leadId === "codex" ? <QuotaLine q={props.quota.codex} compact /> : null}
+                  {leadId === "claude" ? <QuotaLine q={props.quota.claude} compact /> : leadId === "codex" ? <QuotaLine q={props.quota.codex} compact /> : isAgyWho(leadId) ? <QuotaLine q={props.quota.gemini} compact /> : null}
                 </div>
               </div>
               {Object.keys(parts)
@@ -1968,7 +1969,7 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
                           委派 {p.n} 次{p.failed ? `（失败 ${p.failed}）` : ""} · {p.tok ? fmtTokens(p.tok) : "—"} tokens · {fmtSec(p.sec)}
                           {p.pass || p.fail ? ` · 审查 ${p.pass}✓${p.fail ? ` ${p.fail}✗` : ""}` : ""}
                         </div>
-                        {w === "codex" ? <QuotaLine q={props.quota.codex} compact /> : w === "deepseek" ? <DeepseekBalance q={props.quota.deepseek} /> : null}
+                        {w === "codex" ? <QuotaLine q={props.quota.codex} compact /> : w === "deepseek" ? <DeepseekBalance q={props.quota.deepseek} /> : isAgyWho(w) ? <QuotaLine q={props.quota.gemini} compact /> : null}
                       </div>
                     </div>
                   );

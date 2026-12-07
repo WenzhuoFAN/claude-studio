@@ -390,7 +390,8 @@ Gemini 和 ChatGPT、DeepSeek 一样是**内置智能体**：不能删除，接�
 - **安装**：设置 → 智能体 → 安装与登录 → **Gemini** 卡片上点「一键安装」：应用按官方安装脚本的方式从 Google 的发布服务器下载、做 SHA-512 校验，装进应用自己的工具文件夹（`<应用数据>/tools/agy/`），不改 PATH，不需要管理员权限，之后它会自己更新。应用优先用自己的这份；没有时再用 Google 安装脚本装的 `~/.local/bin/agy`（Windows：`%LOCALAPPDATA%\agy\bin\agy.exe`）或 PATH 里的 `agy`。已经有自己装的 agy 时，卡片上有「装到应用里」。
 - **登录**：点「登录」会打开一个终端窗口，回车选 Google OAuth → 浏览器里登录 → 把网页给的授权码粘贴回终端。登录状态用 `agy models` 判断，应用不读任何令牌文件。
 - 委派时运行 `agy --output-format stream-json --input-format stream-json --mode auto --model {model} --effort {effort} -p=`，任务以一条 stream-json 消息从 stdin 传入；能改文件、运行命令（计划模式和组长·副组长讨论时用 `--mode plan`，只读）。
-- 「各智能体默认模型」列出 `agy models` 返回的、这个账号能用的模型；留空用 agy 自己的默认。剩余额度只能在终端里的 `/usage` 看（卡片上的「打开 Antigravity 终端」）。
+- 「各智能体默认模型」列出 `agy models` 返回的、这个账号能用的模型；留空用 agy 自己的默认。
+- **额度**：用 `agy usage --json` 读取（Gemini 模型共用的 5 小时额度和每周额度），显示在 Gemini 卡片、设置 →「额度与余额」和分工面板上；启动时、每 10 分钟、每次 Gemini 委派结束后和登录后都会重新读取。只信 15 分钟内的读数：用尽时 Gemini 暂时不接活，到重置时间后恢复。
 
 ## 自动更新（多台电脑）
 

@@ -135,6 +135,8 @@ export interface AgentInfo {
   avatar?: string;
   /** API (text-only) agent */
   textOnly?: boolean;
+  /** runs Antigravity CLI (Gemini): its quota is the Google subscription's */
+  agy?: boolean;
 }
 
 /** Display info per agent id; filled from the registry by setRegistry(). */
@@ -148,6 +150,8 @@ export function who(id: string): AgentInfo {
   return WHO[id] ?? { name: id, role: "", color: "#9aa4b2" };
 }
 
+export const isAgyWho = (id: string) => !!WHO[id]?.agy;
+
 /** Registry order (enabled agents), used for presence avatars. */
 export let AGENT_ORDER: string[] = ["codex", "deepseek"];
 
@@ -160,6 +164,7 @@ export function setRegistry(list: AgentDef[], avatars: Record<string, string>, b
       color: a.color || "#9aa4b2",
       avatar: avatars[a.id] ?? builtinAvatars[a.id],
       textOnly: a.type === "openai",
+      agy: a.builtin === "gemini" || (a.type === "cli" && /(^|[\\/])agy(\.exe)?$/i.test(a.cli?.exe ?? "")),
     };
   }
   AGENT_ORDER = list.filter((a) => a.enabled).map((a) => a.id);

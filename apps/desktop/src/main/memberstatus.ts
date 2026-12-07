@@ -3,7 +3,7 @@
 // CLI is started for it — plus what delegations report (a usage limit marks a member out until its reset).
 // The lead gets it in the roster every message; the bridge asks it before each delegation (/status) and
 // refuses one to an unavailable member at once, so no tokens or time go into a call that cannot work.
-import type { AuthInfo, Quota } from "../shared/types";
+import type { AuthInfo, Quota, SubQuota } from "../shared/types";
 import { CODEX_FRESH_MS } from "./quota";
 
 export interface MemberState {
@@ -56,8 +56,10 @@ export function earliestBack(ids: string[], quota?: { codex?: { short?: { usedPe
     const l = limited.get(id);
     if (l && l.until > Date.now()) t.push(l.until);
   }
-  const fresh = quota?.codex && Date.now() - ((quota.codex as any).at ?? 0) < CODEX_FRESH_MS ? quota.codex : undefined;
-  for (const w of [fresh?.short, fresh?.weekly]) if (w && w.usedPercent >= 100 && w.resetsAt > Date.now()) t.push(w.resetsAt);
+  for (const sub of [quota?.codex, (quota as any)?.gemini]) {
+    const fresh = sub && Date.now() - ((sub as any).at ?? 0) < CODEX_FRESH_MS ? sub : undefined;
+    for (const w of [fresh?.short, fresh?.weekly]) if (w && w.usedPercent >= 100 && w.resetsAt > Date.now()) t.push(w.resetsAt);
+  }
   return t.length ? Math.min(...t) : undefined;
 }
 
@@ -79,6 +81,21 @@ export interface StatusSources {
   isAgy: (id: string) => boolean;
 }
 
+/** Subscription windows → used up / tight. Only a fresh reading counts (an old one may belong to another account or a window that has reset). */
+function subState(raw: SubQuota | undefined): MemberState {
+  const q = raw && Date.now() - raw.at < CODEX_FRESH_MS ? raw : undefined;
+  for (const [w, label] of [
+    [q?.short, q?.shortLabel ?? "短期"],
+    [q?.weekly, "每周"],
+  ] as const) {
+    if (!w || typeof w !== "object") continue;
+    if (w.usedPercent >= 100 && w.resetsAt > Date.now()) return { ok: false, note: `${label}额度用尽，${hm(w.resetsAt)} 恢复` };
+  }
+  const hot = [q?.short, q?.weekly].filter((w) => w && w.usedPercent >= 85 && w.resetsAt > Date.now());
+  if (hot.length) return { ok: true, note: `额度紧张（已用 ${Math.max(...hot.map((w) => w!.usedPercent))}%），只派必要的活` };
+  return { ok: true, note: "" };
+}
+
 /** Status of one member (ids as in the agent registry). */
 export function memberState(id: string, src: StatusSources): MemberState {
   const lim = limited.get(id);
@@ -88,19 +105,7 @@ export function memberState(id: string, src: StatusSources): MemberState {
   if (id === "codex") {
     const a = src.auth().codex;
     if (a && a.state !== "ok") return { ok: false, note: "未登录" };
-    // only a fresh reading counts (an old one may belong to another account or a window that has reset)
-    const raw = src.quota().codex;
-    const q = raw && Date.now() - raw.at < CODEX_FRESH_MS ? raw : undefined;
-    for (const [w, label] of [
-      [q?.short, q?.shortLabel ?? "短期"],
-      [q?.weekly, "每周"],
-    ] as const) {
-      if (!w || typeof w !== "object") continue;
-      if (w.usedPercent >= 100 && w.resetsAt > Date.now()) return { ok: false, note: `${label}额度用尽，${hm(w.resetsAt)} 恢复` };
-    }
-    const hot = [q?.short, q?.weekly].filter((w) => w && w.usedPercent >= 85 && w.resetsAt > Date.now());
-    if (hot.length) return { ok: true, note: `额度紧张（已用 ${Math.max(...hot.map((w) => w!.usedPercent))}%），只派必要的活` };
-    return { ok: true, note: "" };
+    return subState(src.quota().codex);
   }
   if (id === "deepseek") {
     if (!src.hasKey("deepseek")) return { ok: false, note: "缺 API Key" };
@@ -111,7 +116,7 @@ export function memberState(id: string, src: StatusSources): MemberState {
   if (src.isAgy(id)) {
     const l = src.agyLogin();
     if (l === false) return { ok: false, note: "未登录 Google 账号" };
-    return { ok: true, note: "" };
+    return subState(src.quota().gemini);
   }
   return { ok: true, note: "" };
 }
