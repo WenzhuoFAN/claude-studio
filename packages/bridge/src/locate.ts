@@ -412,17 +412,29 @@ export function managedGemini(): { node: string; script: string } | undefined {
   return existsSync(script) ? { node, script } : undefined;
 }
 
-/**
- * Where Google's own installer puts Antigravity CLI (`agy`): ~/.local/bin/agy, Windows
- * %LOCALAPPDATA%\agy\bin\agy.exe. The app installs it to the same place so `agy` keeps
- * self-updating and works in the user's own terminal too.
- */
-export function agyInstallPath(): string {
+/** Where Google's own installer puts Antigravity CLI (`agy`): ~/.local/bin/agy, Windows %LOCALAPPDATA%\agy\bin\agy.exe. */
+export function agyUserPath(): string {
   return WIN ? path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), "AppData", "Local"), "agy", "bin", "agy.exe") : path.join(os.homedir(), ".local", "bin", "agy");
 }
-/** Antigravity CLI: the standard install location first, then PATH. */
+/**
+ * Where the app installs Antigravity CLI: <userData>/tools/agy/agy(.exe) (no PATH or shell-profile changes).
+ * Outside the desktop app (no tools folder): the user location.
+ */
+export function agyInstallPath(): string {
+  const t = toolsDir();
+  return t ? path.join(t, "agy", WIN ? "agy.exe" : "agy") : agyUserPath();
+}
+/** The copy the app installed, if there is one. */
+export function managedAgy(): string | undefined {
+  const t = toolsDir();
+  const p = t ? agyInstallPath() : "";
+  return p && existsSync(p) ? p : undefined;
+}
+/** Antigravity CLI: the app's own copy first, then Google's install location, then PATH. */
 export function locateAgy(): string | undefined {
-  const std = agyInstallPath();
+  const m = managedAgy();
+  if (m) return m;
+  const std = agyUserPath();
   if (existsSync(std)) return std;
   return WIN ? which("agy.exe")[0] : findUnix("agy");
 }

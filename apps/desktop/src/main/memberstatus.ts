@@ -113,7 +113,6 @@ export function memberState(id: string, src: StatusSources): MemberState {
     if (l === false) return { ok: false, note: "未登录 Google 账号" };
     return { ok: true, note: "" };
   }
-  if (id === "gemini" && !src.hasKey("gemini")) return { ok: false, note: "缺 API Key" };
   return { ok: true, note: "" };
 }
 

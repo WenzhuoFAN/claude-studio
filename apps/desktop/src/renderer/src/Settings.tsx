@@ -537,9 +537,6 @@ function AgentModelsSection(props: { s: Settings; saveSettings: (p: Partial<Sett
           const model = isApi ? (a.openai?.model ?? "") : (a.defaultModel ?? "");
           const effort = a.defaultEffort ?? "";
           const opts = [...new Set([...(l?.models ?? []), ...(isApi && model ? [model] : [])])].map((m) => ({ value: m }));
-          // Gemini on the Google subscription (Antigravity CLI) has its own model list and no API-key quota note
-          const agy = /(^|[\\/])agy(\.exe)?$/i.test(a.cli?.exe ?? "");
-          const gemini = !agy && /gemini/i.test(`${a.id} ${a.name} ${args}`);
           return (
             <div key={a.id} className={"amodel" + (a.enabled ? "" : " off")}>
               <Avatar who={a.id} size={30} />
@@ -560,9 +557,7 @@ function AgentModelsSection(props: { s: Settings; saveSettings: (p: Partial<Sett
                 onChange={(v) => done(a.id, mao.setAgentDefaults(a.id, null, v))}
               />
               {note(a.id) ??
-                (gemini ? (
-                  <span className="muted small">Pro 没有免费额度，默认用 Flash</span>
-                ) : l?.error ? (
+                (l?.error ? (
                   <span className="muted small" title={l.error}>
                     读取模型列表失败，可自定义
                   </span>

@@ -25,10 +25,6 @@ export interface Settings {
   trayHintShown?: boolean;
   /** 「程序路径」: executable overrides; empty = find it automatically. */
   agentPaths?: Partial<Record<AgentPathId, string>>;
-  /** How the Gemini member is reached: Google subscription (Antigravity CLI) or API key (Gemini CLI). Unset = pick automatically. */
-  geminiBackend?: GeminiBackend;
-  /** The user removed Gemini from the team: it is not added back automatically. */
-  geminiRemoved?: boolean;
   /** Browser tools run without a visible window (default: a window you can watch). */
   browserHeadless?: boolean;
   /** own = the user's Chrome via Claude in Chrome (claude --chrome); isolated = the app's own browser. Unset: own when the extension is found */
@@ -36,8 +32,6 @@ export interface Settings {
   /** Keep the computer from sleeping while tasks run (default on). */
   keepAwake?: boolean;
 }
-
-export type GeminiBackend = "agy" | "apikey";
 
 export type AgentPathId = "claude" | "codex" | "dsh";
 
@@ -336,13 +330,10 @@ export interface SetupTool {
   managed: boolean;
   /** login state (claude / codex) */
   auth?: AuthStatus;
-  /** API key (deepseek via dsh, gemini): stored in the app / found in the environment */
+  /** API key (deepseek via dsh): stored in the app / found in the environment */
   key?: { stored: boolean; env: boolean };
-  /** gemini / agy: already in the team (agents list) */
-  inTeam?: boolean;
-  /** gemini: which 连接方式 is active, and the Antigravity CLI side of it */
-  backend?: GeminiBackend;
-  agy?: { path: string | null; managed: boolean; version?: string; loggedIn?: boolean; loggingIn: boolean };
+  /** gemini (Antigravity CLI): Google sign-in state */
+  agy?: { loggedIn?: boolean; loggingIn: boolean };
   /** --version, when known */
   version?: string;
   /** browser: the user's Chrome with the Claude extension (for 「我的 Chrome」), and the mode in effect */
@@ -366,11 +357,7 @@ export interface MaoApi {
   /** "login" | "relogin" | "logout" for claude / codex */
   loginAction(id: "claude" | "codex", action: "login" | "relogin" | "logout"): Promise<void>;
   /** store (or with "" remove) an API key; the value never comes back */
-  setApiKey(id: "deepseek" | "gemini", key: string): Promise<void>;
-  /** add the Gemini CLI agent to the team */
-  addGemini(): Promise<AgentDef>;
-  /** switch the Gemini member between Google subscription (agy) and API key (Gemini CLI) */
-  setGeminiBackend(b: GeminiBackend): Promise<void>;
+  setApiKey(id: "deepseek", key: string): Promise<void>;
   /** open agy in a terminal window for the Google sign-in (the page shows a code to paste there) */
   agyLogin(): Promise<void>;
   openExternal(url: string): Promise<void>;

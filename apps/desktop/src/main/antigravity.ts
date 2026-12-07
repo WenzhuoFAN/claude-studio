@@ -108,4 +108,4 @@ export function antigravityAgent(exe: string): AgentDef {
 }
 
 /** A CLI agent that runs Antigravity CLI (by its program name). */
-export const isAntigravity = (a: AgentDef) => a.type === "cli" && /(^|[\\/])agy(\.exe)?$/i.test(a.cli?.exe ?? "");
+export const isAntigravity = (a: AgentDef) => a.builtin === "gemini" || (a.type === "cli" && /(^|[\\/])agy(\.exe)?$/i.test(a.cli?.exe ?? ""));

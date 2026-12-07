@@ -9,7 +9,7 @@ export const MEMBER_ROLE = "组员";
 export const DEPUTY_ROLE = "副组长";
 
 /** Agents that can lead: Claude, Codex, or a Gemini agent that runs Antigravity CLI. */
-export const isAgyAgent = (a: AgentDef) => a.type === "cli" && /(^|[\\/])agy(\.exe)?$/i.test(a.cli?.exe ?? "");
+export const isAgyAgent = (a: AgentDef) => a.builtin === "gemini" || (a.type === "cli" && /(^|[\\/])agy(\.exe)?$/i.test(a.cli?.exe ?? ""));
 export function leadChoices(agents: AgentDef[]): { id: string; name: string }[] {
   return [
     { id: "claude", name: "Claude" },

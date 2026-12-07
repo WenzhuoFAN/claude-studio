@@ -9,7 +9,7 @@ import { readBoard } from "../../../../packages/bridge/src/board";
 import path from "node:path";
 import { redactText } from "../shared/redact";
 import { agyCachedLogin, agyStatus, antigravityAgent, isAntigravity, openAgyLogin } from "./antigravity";
-import { deepseekKey, freshUserEnv, locateAgy, locateCodex, locateDsh, killTree, loginShellEnv, managedGemini, useManagedPath, which } from "../../../../packages/bridge/src/locate";
+import { deepseekKey, freshUserEnv, locateAgy, locateCodex, locateDsh, killTree, loginShellEnv, useManagedPath, which } from "../../../../packages/bridge/src/locate";
 import { applyKeys, keyInfo, setKey } from "./apikeys";
 import { ToolInstaller } from "./tools";
 import { browserMode, forgetVersions, setupInfo } from "./setup";
@@ -41,7 +41,7 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync, readFileSync } from "node:fs";
 import os from "node:os";
 import { extractAnswer, fillArgs, type AgentDef } from "../../../../packages/bridge/src/registry";
-import type { AgentTestResult, GeminiBackend, Permission, Settings, SetupInfo, WorkGroup } from "../shared/types";
+import type { AgentTestResult, Permission, Settings, SetupInfo, WorkGroup } from "../shared/types";
 import { PERMISSIONS } from "../shared/types";
 
 let win: BrowserWindow | null = null;
@@ -51,39 +51,7 @@ let quota: QuotaTracker;
 let auth: AuthManager;
 let agents: AgentStore;
 let installer: ToolInstaller;
-const setupCtx = () => ({ auth, installer, agents: () => agents.all(), gemini: locateGemini, backend: geminiBackend });
-/** The Gemini member in the team (either 连接方式), if any. */
-const geminiMember = () => agents.all().find((a) => a.type === "cli" && (isAntigravity(a) || /gemini/i.test(`${a.id} ${a.name} ${a.cli?.args ?? ""}`)));
-/**
- * Gemini's 连接方式: the member in the team decides; else the saved choice; else Google subscription when
- * Antigravity CLI is installed or no Gemini API key is set up (Gemini CLI no longer takes Google login).
- */
-function geminiBackend(): GeminiBackend {
-  const m = geminiMember();
-  if (m) return isAntigravity(m) ? "agy" : "apikey";
-  const saved = loadSettings().geminiBackend;
-  if (saved) return saved;
-  const k = keyInfo("gemini");
-  return locateAgy() || !(k.stored || k.env) ? "agy" : "apikey";
-}
-/**
- * Gemini joins the team by itself once its 连接方式 works (subscription: agy signed in; API key: Gemini CLI +
- * key), so it shows up top-left without hunting for 「＋ 加入团队」. Not again after the user removed it.
- */
-function autoJoinGemini(s: SetupInfo) {
-  const g = s.tools.find((t) => t.id === "gemini");
-  if (!g || g.inTeam || geminiMember() || loadSettings().geminiRemoved) return;
-  const ready = g.backend === "agy" ? !!g.agy?.path && g.agy.loggedIn === true : !!g.path && !!(g.key?.stored || g.key?.env);
-  if (!ready) return;
-  const p = agentPresets().find((x) => x.key === "gemini");
-  if (!p?.def) return;
-  try {
-    agents.upsert(p.def);
-    pushSetup();
-  } catch {
-    /* keep the card's 「＋ 加入团队」 */
-  }
-}
+const setupCtx = () => ({ auth, installer, agents: () => agents.all() });
 const osUser = () => {
   try {
     return os.userInfo().username;
@@ -111,7 +79,7 @@ const pushSetup = () => {
   if (setupTimer) return;
   setupTimer = setTimeout(() => {
     setupTimer = null;
-    if (win && !win.isDestroyed()) setupInfo(setupCtx(), false).then((s) => (autoJoinGemini(s), win?.webContents.send("setup", s))).catch(() => {});
+    if (win && !win.isDestroyed()) setupInfo(setupCtx(), false).then((s) => (agents.refreshGemini(), win?.webContents.send("setup", s))).catch(() => {});
   }, 300);
 };
 /** A program was installed / a key changed: look again everywhere. */
@@ -139,7 +107,7 @@ function envStatus(): EnvStatus {
     deepseekKey: !!safe(deepseekKey), // only a boolean ever leaves this function
     bridgeBuilt: existsSync(BRIDGE),
     root: ROOT,
-    agents: Object.fromEntries((agents?.all() ?? []).filter((a) => !a.builtin).map((a) => [a.id, agentUnavailable(a)])),
+    agents: Object.fromEntries((agents?.all() ?? []).filter((a) => a.type !== "builtin").map((a) => [a.id, agentUnavailable(a)])),
   };
 }
 
@@ -149,7 +117,7 @@ function agentUnavailable(a: AgentDef): string {
   if (a.type === "cli") {
     const exe = a.cli?.exe ?? "";
     if (!exe) return "没有设置可执行文件";
-    if (/[\\/]/.test(exe) && !existsSync(exe)) return "找不到可执行文件";
+    if (/[\\/]/.test(exe) && !existsSync(exe)) return a.builtin === "gemini" ? "Antigravity CLI 未安装" : "找不到可执行文件";
     return "";
   }
   if (a.type === "openai") return a.openai?.baseUrl ? "" : "没有设置接口地址";
@@ -208,38 +176,6 @@ async function testAgent(def: AgentDef, apiKey?: string | null): Promise<AgentTe
   return { ok: true, text: "内置智能体：请用环境检查和一次真实委派来验证。", durationSec: 0 };
 }
 
-/** Find Gemini CLI's node entry script (npm global install): returns node.exe + bundle/gemini.js, or null. */
-function locateGemini(): { node: string; script: string } | null {
-  const managed = managedGemini(); // installed by the app (Settings → 智能体 → 安装)
-  if (managed) return managed;
-  if (process.platform !== "win32") {
-    // npm global bin/gemini is a symlink to …/@google/gemini-cli/bundle/gemini.js
-    for (const g of which("gemini")) {
-      try {
-        const script = realpathSync(g);
-        if (/\.js$/.test(script)) return { node: which("node")[0] ?? "node", script };
-      } catch {
-        /* broken link */
-      }
-    }
-    return null;
-  }
-  const dirs: string[] = [];
-  try {
-    for (const p of execFileSync("where.exe", ["gemini.cmd"], { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }).split(/\r?\n/)) if (p.trim()) dirs.push(path.dirname(p.trim()));
-  } catch {
-    /* not on PATH */
-  }
-  dirs.push(process.env.NVM_SYMLINK ?? "", "C:\\nvm4w\\nodejs", path.join(process.env.APPDATA ?? "", "npm"));
-  for (const d of dirs) {
-    if (!d) continue;
-    const script = path.join(d, "node_modules", "@google", "gemini-cli", "bundle", "gemini.js");
-    const node = existsSync(path.join(d, "node.exe")) ? path.join(d, "node.exe") : "node.exe";
-    if (existsSync(script)) return { node, script };
-  }
-  return null;
-}
-
 /** Model choices for 设置 → 各智能体默认模型. API agents are asked (GET /models, with the stored key). */
 async function agentModels(id: string): Promise<{ models: string[]; error?: string }> {
   const a = agents.get(id);
@@ -251,8 +187,6 @@ async function agentModels(id: string): Promise<{ models: string[]; error?: stri
     const base = [...new Set((s?.models ?? []).map((m) => m.replace(/-(low|medium|high|xhigh|max)$/, "")))];
     return s?.ok ? { models: base } : { models: [], error: "Antigravity 还没登录" };
   }
-  if (a.type === "cli" && /gemini/i.test(`${a.id} ${a.name} ${a.cli?.args ?? ""}`))
-    return { models: ["gemini-3-flash-preview", "gemini-3.8-flash", "gemini-3-pro-preview"] };
   if (a.type === "openai" && a.openai?.baseUrl) {
     try {
       const key = agents.secret(a.id);
@@ -270,49 +204,8 @@ async function agentModels(id: string): Promise<{ models: string[]; error?: stri
 
 /** Ready-made agent definitions for 设置 →「从模板添加」. The avatar is a bundled image (renderer side). */
 function agentPresets(): { key: string; label: string; note: string; def: AgentDef | null }[] {
-  const g = locateGemini();
-  const agy = locateAgy();
-  if (geminiBackend() === "agy")
-    return [
-      {
-        key: "gemini",
-        label: "Gemini（Google 订阅，Antigravity CLI）",
-        note: agy ? "用 Google AI Pro 账号登录（设置 → 智能体 → 安装与登录 → Gemini → 登录）" : "没找到 Antigravity CLI：在 设置 → 智能体 → 安装与登录 → Gemini 里一键安装",
-        def: agy ? antigravityAgent(agy) : null,
-      },
-      ...otherPresets(),
-    ];
-  return [
-    {
-      key: "gemini",
-      label: "Gemini CLI",
-      note: g ? "需要用户环境变量 GEMINI_API_KEY（Google AI Studio 申请）" : "没找到 Gemini CLI：先运行 npm install -g @google/gemini-cli",
-      def: g
-        ? {
-            id: "gemini",
-            name: "Gemini",
-            type: "cli",
-            color: "#8E6CF0",
-            role: "长上下文，适合通读整个项目、找 bug、代码审查第二意见、写文档；免费额度有限，不派大批量生成",
-            canEdit: true,
-            canRun: false,
-            enabled: true,
-            // Pro has no free quota on the Gemini API: default to Flash.
-            defaultModel: "gemini-3-flash-preview",
-            cli: {
-              exe: g.node,
-              args: `"${g.script}" -m {model} -p " " -o stream-json --approval-mode auto_edit --skip-trust --include-directories {dirs}`,
-              input: "stdin",
-              output: "jsonl",
-              answerField: "content",
-              healthCmd: `"${g.node}" -e "process.exit(process.env.GEMINI_API_KEY ? 0 : 1)"`,
-              loginCmd: process.platform === "win32" ? "explorer.exe https://aistudio.google.com/apikey" : "/usr/bin/open https://aistudio.google.com/apikey",
-            },
-          }
-        : null,
-    },
-    ...otherPresets(),
-  ];
+  // Gemini is built in (设置 → 智能体 → 安装与登录 → Gemini), not a template
+  return otherPresets();
 }
 
 function otherPresets(): { key: string; label: string; note: string; def: AgentDef | null }[] {
@@ -483,12 +376,7 @@ function registerIpc() {
   ipcMain.handle("checkUpdate", () => updater.check());
   ipcMain.handle("installUpdate", () => (updater.status.state === "available" ? updater.install() : requestQuit(true)));
   ipcMain.handle("saveAgent", (_e, def: AgentDef, apiKey?: string | null) => agents.upsert(def, apiKey));
-  ipcMain.handle("removeAgent", (_e, id: string) => {
-    const a = agents.get(id);
-    agents.remove(id);
-    // the user took Gemini out of the team: do not add it back automatically
-    if (a && geminiMember() === undefined && (isAntigravity(a) || (a.type === "cli" && /gemini/i.test(`${a.id} ${a.name} ${a.cli?.args ?? ""}`)))) saveSettings({ geminiRemoved: true });
-  });
+  ipcMain.handle("removeAgent", (_e, id: string) => agents.remove(id));
   ipcMain.handle("setAgentDefaults", (_e, id: string, model?: string | null, effort?: string | null) => agents.setDefaults(id, model == null ? null : String(model), effort == null ? null : String(effort)));
   ipcMain.handle("agentModels", (_e, id: string) => agentModels(id));
   ipcMain.handle("setAgentAvatar", (_e, id: string, png: string) => agents.setAvatar(id, png));
@@ -511,11 +399,11 @@ function registerIpc() {
   });
   ipcMain.handle("setupInfo", async (_e, v?: boolean) => {
     const s = await setupInfo(setupCtx(), !!v);
-    autoJoinGemini(s);
+    agents.refreshGemini();
     return s;
   });
   ipcMain.handle("installTool", async (_e, id: string) => {
-    if (!["claude", "codex", "gemini", "agy", "browser", "node"].includes(id)) throw new Error("这个程序不能自动安装");
+    if (!["claude", "codex", "agy", "browser", "node"].includes(id)) throw new Error("这个程序不能自动安装");
     const ok = await installer.install(id as any);
     envChangedAll();
     return ok;
@@ -528,34 +416,13 @@ function registerIpc() {
     pushSetup();
   });
   ipcMain.handle("setApiKey", (_e, id: string, key: string) => {
-    if (id !== "deepseek" && id !== "gemini") throw new Error("未知的 Key");
+    if (id !== "deepseek") throw new Error("未知的 Key");
     setKey(id, String(key ?? ""));
     if (id === "deepseek") quota.refreshDeepseek();
     win?.webContents.send("envChanged");
     pushSetup();
   });
-  ipcMain.handle("setGeminiBackend", (_e, b: string) => {
-    if (b !== "agy" && b !== "apikey") throw new Error("未知的连接方式");
-    saveSettings({ geminiBackend: b });
-    const m = geminiMember();
-    if (m && (isAntigravity(m) ? "agy" : "apikey") !== b) {
-      // Same member, other program: keep id / name / avatar / on-off; models differ, so back to its default.
-      const p = agentPresets().find((x) => x.key === "gemini");
-      if (!p?.def) throw new Error(b === "agy" ? "没有找到 Antigravity CLI，请先一键安装" : "没有找到 Gemini CLI，请先一键安装");
-      agents.upsert({ ...p.def, id: m.id, name: m.name, color: m.color, enabled: m.enabled, avatar: m.avatar });
-    }
-    pushSetup();
-  });
   ipcMain.handle("agyLogin", () => openAgyLogin(pushSetup));
-  ipcMain.handle("addGemini", async () => {
-    saveSettings({ geminiRemoved: false });
-    const p = agentPresets().find((x) => x.key === "gemini");
-    if (!p?.def) throw new Error("没有找到 Gemini CLI，请先安装");
-    const existing = agents.all().find((a) => a.id === p.def!.id || a.name === p.def!.name);
-    const saved = agents.upsert({ ...p.def, id: existing?.id ?? p.def.id });
-    pushSetup();
-    return saved;
-  });
   ipcMain.handle("openLink", (_e, url: string) => {
     const u = String(url ?? "");
     if (/^(https?:\/\/|mailto:)\S+$/i.test(u)) shell.openExternal(u);
@@ -969,8 +836,9 @@ app.whenReady().then(async () => {
       return true;
     },
     hasKey: (id) => {
-      const k = keyInfo(id === "deepseek" ? "deepseek" : "gemini");
-      return k.stored || k.env || (id === "deepseek" && !!safe(deepseekKey));
+      if (id !== "deepseek") return true;
+      const k = keyInfo("deepseek");
+      return k.stored || k.env || !!safe(deepseekKey);
     },
     agyLogin: () => {
       agyStatus().catch(() => {}); // refreshes in the background when the cached answer is over a minute old
@@ -1012,8 +880,6 @@ app.whenReady().then(async () => {
   });
   runs.on("claudeAuthSuspect", () => auth.claudeMaybeLoggedOut());
   auth.checkAll();
-  // startup: add Gemini to the team if its 连接方式 is already set up (signed in / key present)
-  setupInfo(setupCtx(), false).then(autoJoinGemini).catch(() => {});
   chromeInfo().catch(() => {});
   quota = new QuotaTracker();
   quota.on("changed", (q) => {

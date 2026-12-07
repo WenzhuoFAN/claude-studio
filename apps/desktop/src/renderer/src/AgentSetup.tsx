@@ -4,7 +4,6 @@ import { useEffect, useState } from "react";
 import type { InstallJob, MaoApi, SetupInfo, SetupTool } from "../../shared/types";
 import { Avatar, IS_MAC } from "./App";
 import geminiAvatar from "./assets/avatars/gemini.png";
-import { toPngDataUrl } from "./Settings";
 
 const mao = (window as unknown as { mao: MaoApi }).mao;
 const cleanError = (e: any) => String(e?.message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
@@ -20,10 +19,8 @@ const META: Record<SetupTool["id"], { name: string; desc: string; keyUrl?: strin
     download: "https://deepseek.com/harness/en/",
   },
   browser: { name: "浏览器", desc: "让 Claude 操作网页（打开、点击、填表、读内容、截图）。在输入框下方打开「🌐 浏览器」后生效。" },
-  gemini: { name: "Gemini", desc: "长上下文通读、审查第二意见（可选）。用 Gemini CLI，需要 Google AI Studio 的 API Key。", keyUrl: "https://aistudio.google.com/apikey", keyName: "GEMINI_API_KEY" },
+  gemini: { name: "Gemini（Antigravity）", desc: "长上下文通读、审查、方案讨论（内置）。用 Antigravity CLI 和 Google AI Pro / Ultra 订阅额度，Google 账号登录，不需要 API Key。" },
 };
-
-const AGY_DESC = "长上下文通读、审查第二意见（可选）。用 Antigravity CLI 和 Google AI Pro / Ultra 订阅额度，Google 账号登录，不需要 API Key。";
 
 type Phase = { label: "未安装" | "安装中" | "未登录" | "登录中" | "缺少 Key" | "未连接" | "就绪"; cls: "off" | "busy" | "warn" | "ok" };
 const ownChrome = (t: SetupTool) => t.id === "browser" && t.chrome?.mode === "own";
@@ -52,7 +49,7 @@ function shortPath(p: string) {
 
 function KeyBox({ t }: { t: SetupTool }) {
   const m = META[t.id];
-  const id = t.id === "dsh" ? "deepseek" : "gemini";
+  const id = "deepseek" as const;
   const [v, setV] = useState("");
   const [msg, setMsg] = useState<string | null>(null);
   const save = async (key: string) => {
@@ -183,32 +180,13 @@ function BrowserModeSwitch({ t, onRecheck }: { t: SetupTool; onRecheck: () => vo
   );
 }
 
-/** Gemini's 连接方式 switch: Google subscription (Antigravity CLI) / API key (Gemini CLI). */
-function BackendSwitch({ t, onErr }: { t: SetupTool; onErr: (e: string | null) => void }) {
-  const pick = (b: "agy" | "apikey") => {
-    onErr(null);
-    if (b !== t.backend) mao.setGeminiBackend(b).catch((e) => onErr(cleanError(e)));
-  };
-  return (
-    <div className="row sc-actions">
-      <span className="small muted">连接方式</span>
-      <button className={"btn small" + (t.backend === "agy" ? " primary" : "")} onClick={() => pick("agy")} title="Antigravity CLI：用 Google AI Pro / Ultra 订阅，Google 账号登录">
-        Google 订阅（Antigravity）
-      </button>
-      <button className={"btn small" + (t.backend === "apikey" ? " primary" : "")} onClick={() => pick("apikey")} title="Gemini CLI：用 Google AI Studio 的 API Key">
-        API Key（Gemini CLI）
-      </button>
-    </div>
-  );
-}
-
 function Card({ t: raw, jobs, onRecheck }: { t: SetupTool; jobs: SetupInfo["jobs"]; onRecheck: () => void }) {
-  // Gemini on the Google subscription: the card shows Antigravity CLI's program, install job and login.
-  const isAgy = raw.id === "gemini" && raw.backend === "agy";
-  const t: SetupTool = isAgy ? { ...raw, path: raw.agy?.path ?? null, managed: !!raw.agy?.managed, version: raw.agy?.version } : raw;
+  // Gemini (built in): Antigravity CLI's program, install job and Google sign-in.
+  const t = raw;
+  const isAgy = t.id === "gemini";
   const tool = isAgy ? "agy" : t.id;
   const job = jobs[tool];
-  const m = isAgy ? { ...META.gemini, desc: AGY_DESC } : META[t.id];
+  const m = META[t.id];
   const ph = phase(t, job, isAgy);
   const [showLog, setShowLog] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -235,7 +213,6 @@ function Card({ t: raw, jobs, onRecheck }: { t: SetupTool; jobs: SetupInfo["jobs
         </div>
       </div>
       <div className="muted small">{m.desc}</div>
-      {t.id === "gemini" && !job?.running && <BackendSwitch t={raw} onErr={setErr} />}
       {t.id === "browser" && <BrowserModeSwitch t={t} onRecheck={onRecheck} />}
       {t.path && !job?.running && !ownChrome(t) && (
         <div className="small sc-path" title={t.path}>
@@ -289,19 +266,14 @@ function Card({ t: raw, jobs, onRecheck }: { t: SetupTool; jobs: SetupInfo["jobs
                   : "会打开一个终端窗口：选 Google OAuth → 浏览器登录 → 把授权码粘贴回终端"}
               </span>
             </>
-          ) : !t.inTeam ? (
-            <>
-              <button className="btn small" onClick={() => act(async () => {
-                    const a = await mao.addGemini();
-                    await mao.setAgentAvatar(a.id, await toPngDataUrl(geminiAvatar)).catch(() => {});
-                  })}>
-                ＋ 加入团队
-              </button>
-              <span className="small muted">加入后 Claude 才会把任务派给 Gemini</span>
-            </>
           ) : (
             <button className="btn small" onClick={() => act(() => mao.agyLogin())} title="在终端里查看额度（/usage）、换账号或修改设置">
               打开 Antigravity 终端
+            </button>
+          )}
+          {!t.managed && (
+            <button className="btn small" onClick={() => act(() => mao.installTool("agy"))} title="下载一份 Antigravity CLI 装进应用自己的工具文件夹，以后优先用它（不改 PATH，你原来的那份不动）">
+              装到应用里
             </button>
           )}
           <button className="btn small" onClick={onRecheck}>
@@ -344,20 +316,7 @@ function Card({ t: raw, jobs, onRecheck }: { t: SetupTool; jobs: SetupInfo["jobs
           )}
         </div>
       ) : (
-        <>
-          <KeyBox t={t} />
-          {t.id === "gemini" && !t.inTeam && (
-            <div className="row sc-actions">
-              <button className="btn small" onClick={() => act(async () => {
-                    const a = await mao.addGemini();
-                    await mao.setAgentAvatar(a.id, await toPngDataUrl(geminiAvatar)).catch(() => {});
-                  })}>
-                ＋ 加入团队
-              </button>
-              <span className="small muted">加入后 Claude 才会把任务派给 Gemini</span>
-            </div>
-          )}
-        </>
+        <KeyBox t={t} />
       )}
 
       {!job?.running && job && job.ok === false && (
@@ -385,8 +344,7 @@ export function AgentSetupSection() {
       ...n,
       tools: n.tools.map((t) => {
         const o = old?.tools.find((x) => x.id === t.id);
-        const r = t.version === undefined && o?.path === t.path ? { ...t, version: o?.version } : t;
-        return r.agy && r.agy.version === undefined && o?.agy?.path === r.agy.path ? { ...r, agy: { ...r.agy, version: o.agy.version } } : r;
+        return t.version === undefined && o?.path === t.path ? { ...t, version: o?.version } : t;
       }),
     }));
   const load = () => mao.setupInfo(true).then(setInfo);

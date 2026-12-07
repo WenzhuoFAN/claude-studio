@@ -1,4 +1,5 @@
-import { AGY_OLD_ROLE, AGY_ROLE, isAntigravity } from "./antigravity";
+import { AGY_OLD_ROLE, AGY_ROLE, antigravityAgent, isAntigravity } from "./antigravity";
+import { agyInstallPath, locateAgy } from "../../../../packages/bridge/src/locate";
 // Agent registry for the app: <userData>/data/agents.json (read by the bridge too),
 // avatars in <userData>/data/avatars/<id>.png, API keys encrypted with Electron safeStorage (DPAPI on Windows)
 // in <userData>/data/secrets.json. Keys are never written in plain text, sent to the renderer, or logged.
@@ -37,7 +38,16 @@ export const BUILTINS: AgentDef[] = [
     canRun: true,
     enabled: true,
   },
+  geminiBuiltin(),
 ];
+
+/**
+ * Built-in Gemini: Antigravity CLI on the user's Google subscription. Stays type "cli" (the bridge runs it like
+ * any CLI agent); its program is looked up again on every load and run (the app's copy first, then ~/.local/bin/agy).
+ */
+export function geminiBuiltin(): AgentDef {
+  return { ...antigravityAgent(locateAgy() ?? agyInstallPath()), builtin: "gemini" };
+}
 
 const writeJson = (f: string, v: unknown) => {
   const tmp = f + ".tmp";
@@ -78,8 +88,33 @@ export class AgentStore extends EventEmitter {
       list = [];
     }
     // Built-ins always exist (editable, not deletable); keep the user's edits.
+    // 1.3.35: Gemini is built in (Antigravity CLI only; the API-key Gemini CLI way is gone). A Gemini the user
+    // added before (either way) becomes the built-in one, keeping its name, colour, avatar, description and on/off.
+    const g = list.find((a) => a.id === "gemini");
+    if (g && g.builtin !== "gemini") {
+      const wasAgy = isAntigravity(g);
+      const b = geminiBuiltin();
+      Object.assign(g, {
+        ...b,
+        name: g.name || b.name,
+        color: g.color || b.color,
+        avatar: g.avatar,
+        enabled: g.enabled !== false,
+        role: wasAgy && g.role && g.role !== AGY_OLD_ROLE ? g.role : b.role,
+        // Gemini CLI model names do not exist on Antigravity
+        defaultModel: wasAgy ? g.defaultModel ?? "" : "",
+        defaultEffort: wasAgy ? g.defaultEffort : undefined,
+        openai: undefined,
+      });
+    }
     for (const b of BUILTINS) if (!list.some((a) => a.id === b.id)) list.push({ ...b });
-    for (const a of list) if (a.builtin) a.type = "builtin";
+    for (const a of list) if (a.builtin && a.builtin !== "gemini") a.type = "builtin";
+    // built-in Gemini: fixed connection (program found again, args / parser from the app)
+    for (const a of list)
+      if (a.builtin === "gemini") {
+        const b = geminiBuiltin();
+        Object.assign(a, { type: "cli", cli: b.cli, canEdit: true, canRun: true });
+      }
     // 1.1.1: DeepSeek runs commands now (sandboxed, supervised). Update the old default description.
     const ds = list.find((a) => a.builtin === "deepseek");
     if (ds) {
@@ -113,7 +148,7 @@ export class AgentStore extends EventEmitter {
       if (a.type === "cli" && a.cli?.args && /(^|[\\/])agy(\.exe)?$/i.test(a.cli.exe) && !a.cli.args.includes("{effort}"))
         a.cli.args = a.cli.args.replace(/(\s|^)-p=/, " --effort {effort} -p=").trim();
     }
-    // Built-ins first (Codex, DeepSeek), then the user's agents in the order they were added.
+    // Built-ins first (ChatGPT, DeepSeek, Gemini), then the user's agents in the order they were added.
     const rank = (a: AgentDef) => (a.builtin ? BUILTINS.findIndex((b) => b.id === a.id) : 100);
     this.list = list.map((a, i) => ({ a, i })).sort((x, y) => rank(x.a) - rank(y.a) || x.i - y.i).map((x) => x.a);
     return true;
@@ -128,6 +163,15 @@ export class AgentStore extends EventEmitter {
       /* ignore */
     }
     if (emit) this.emit("changed", this.all());
+  }
+
+  /** Antigravity CLI was installed / moved: point the built-in Gemini at the copy in use now. */
+  refreshGemini() {
+    const a = this.list.find((x) => x.builtin === "gemini");
+    const b = geminiBuiltin();
+    if (!a || a.cli?.exe === b.cli!.exe) return;
+    a.cli = b.cli;
+    this.save();
   }
 
   all(): AgentDef[] {

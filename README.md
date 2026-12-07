@@ -27,7 +27,7 @@
      xattr -dr com.apple.quarantine /Applications/ClaudeStudio.app
      ```
    （macOS 15 起，「右键 → 打开」已经不能绕过这个提示。应用在「应用程序」里的文件名是 ClaudeStudio。）
-3. 需要的命令行工具和 Windows 一样：**Claude Code**（`claude`，已登录）、**Codex**（`npm i -g @openai/codex` 或 Codex 桌面版，已登录）、可选的 **DeepSeek Harness**（`dsh`）和 **Gemini CLI**。应用启动时会读取你的登录 shell（`~/.zshrc` 等）里的环境变量和 PATH，所以 `DEEPSEEK_API_KEY` / `GEMINI_API_KEY` 写在 `~/.zshrc` 里就行。找不到时可以用 `CLAUDE_PATH` / `CODEX_PATH` / `DSH_PATH` 指定位置。
+3. 需要的命令行工具和 Windows 一样：**Claude Code**（`claude`，已登录）、**Codex**（`npm i -g @openai/codex` 或 Codex 桌面版，已登录）、可选的 **DeepSeek Harness**（`dsh`）和 **Antigravity CLI**（Gemini，可在应用里一键安装）。应用启动时会读取你的登录 shell（`~/.zshrc` 等）里的环境变量和 PATH，所以 `DEEPSEEK_API_KEY` 写在 `~/.zshrc` 里就行。找不到时可以用 `CLAUDE_PATH` / `CODEX_PATH` / `DSH_PATH` 指定位置。
 4. 数据保存在 `~/Library/Application Support/Claude 的工作室/`。
 5. 和 Windows 版的区别：
    - 点窗口左上角的红色关闭按钮只是隐藏窗口，应用留在**菜单栏**（右上角的小图标）和 Dock 里，任务继续跑；点菜单栏图标或 Dock 图标打开窗口，**⌘Q** 退出。快捷键里的 Ctrl 换成 ⌘（例如 ⌘+Enter 发送）。
@@ -123,7 +123,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\start-desktop.ps1
   - **Claude**：用权限规则放行读取（`Read(路径/**)`）；只读路径同时加上 Edit / Write 的禁止规则，改动会被 Claude Code 直接拒绝。Claude 每一轮都会被告知这些路径和读写模式。
   - **Codex**：本来就能读工作区以外的文件；可修改的路径通过 `--add-dir` 加成可写目录，只读路径在它的沙箱里写不进去（只读路径在 %TEMP% 里时，会关掉沙箱对临时目录的默认写权限）。
   - **DeepSeek**：可修改的路径通过 dsh 的 `--add-dir` 放进沙箱（如果它报 `SANDBOX_ACL`，需要用卡片上的「授予 DeepSeek 沙箱权限」按钮，应用不会悄悄改权限）；只读路径写入会被沙箱拒绝（只读路径在 %TEMP% 里时，DeepSeek 改用自己的临时目录）。
-  - **Gemini CLI**：通过 `--include-directories` 传入（参数模板里的 `{dirs}`）。注意：Gemini 对只读路径只有提示约束，没有硬性拦截（它的 --include-directories 不区分读写），Claude 也被告知不要让它改只读路径。
+  - **自定义的命令行智能体**：可以在参数模板里用 `{dirs}`（附加路径所在的文件夹，逗号分隔）传入。
   - **API 智能体**（如本地大肥鱼）：不能直接读文件，由 Claude 把需要的内容写进任务。
 - 安全：太宽的路径（磁盘根目录、C:\Windows、Program Files、ProgramData、用户主目录、AppData）添加前会提醒；存放凭据的文件夹（.ssh、.gnupg、.aws、.azure、.kube、.docker、.claude、.codex、.dsh、.gemini、浏览器配置、Windows 凭据等，以及本应用的数据文件夹）会直接拒绝。
 
@@ -383,26 +383,14 @@ Claude 可以操作网页：打开、点击、输入、填表、读页面内容�
 3. 用的是应用自己的独立浏览器配置（数据文件夹里的 `browser-profile`），不碰你自己的 Chrome；需要登录的网站在它打开的窗口里自己登录一次，以后的对话会保留登录状态。默认显示浏览器窗口，可以在卡片上改成「后台运行」。
 4. 浏览器操作会显示在对话的工具行里（🌐 打开网页 / 点击 / 输入…），分工面板显示「🌐 浏览器」。Claude 被要求：不替你输入密码，付款、下单、发布、删除、发消息之前先问你。
 
-### Gemini 的两种连接方式
+### Gemini（内置，Antigravity）
 
-设置 → 智能体 → 安装与登录 → **Gemini** 卡片上有「连接方式」开关，团队里始终只有一个 Gemini（同一个头像和名字），切换后 Claude 的委派会自动改走对应的程序：
+Gemini 和 ChatGPT、DeepSeek 一样是**内置智能体**：不能删除，接入方式固定，只能改名称、头像、颜色、说明和启用状态。它只走 Google 订阅（Google AI Pro / Ultra）上的 **Antigravity CLI**（`agy`），不再支持 API Key（Gemini CLI）方式；旧版本里存的 Gemini API Key 会在升级后自动删除（不读取、不显示），之前自己添加的 Gemini 会并入内置的那个，头像、名字、颜色、启用状态和工作组里的职位都保留。
 
-- **Google 订阅（Antigravity）**（推荐，Google AI Pro / Ultra）：Gemini CLI 从 2026-06-18 起不再接受 Google 账号登录，订阅用户改用 Google 的 **Antigravity CLI**（`agy`）。卡片上点「一键安装」：应用按官方安装脚本的方式从 Google 的发布服务器下载、做 SHA-512 校验，装到 `~/.local/bin/agy`（Windows：`%LOCALAPPDATA%\agy\bin\agy.exe`），不需要管理员权限，之后它会自己更新。再点「登录」：会打开一个终端窗口，回车选 Google OAuth → 浏览器里登录 → 把网页给的授权码粘贴回终端（第一次还会问是否允许 Google 收集交互数据，按自己意愿选）。登录状态用 `agy models` 判断，应用不读任何令牌文件。
-  - 委派时运行 `agy --output-format stream-json --input-format stream-json --mode accept-edits --model {model} -p=`，任务以一条 stream-json 消息从 stdin 传入。能改工作目录里的文件；无界面模式下运行命令会被拒绝（结果里会列出被拒绝的操作）。
-  - 「各智能体默认模型」列出 `agy models` 返回的、这个账号能用的模型；留空用 agy 自己的默认。剩余额度只能在终端里的 `/usage` 看（卡片上的「打开 Antigravity 终端」）。
-- **API Key（Gemini CLI）**：原来的方式，见下面的示例。
-
-示例：Google 的 Gemini CLI（命令行程序，能直接改项目里的文件）
-1. 安装：`npm install -g @google/gemini-cli`。
-2. 在 [Google AI Studio](https://aistudio.google.com/apikey) 申请 API Key，设成用户环境变量 `GEMINI_API_KEY`。用 Google 账号登录的方式已不再支持命令行客户端。环境变量设好后不用重启应用：命令行智能体每次启动时都会读取最新的用户环境变量，日志里会把 Key 打码。
-3. 最省事：设置 → 智能体 →「从模板添加：＋ Gemini CLI」，应用会自动找到安装位置并填好下面这些（头像一起配好）。想手动添加的话这样填（路径以 nvm4w 为例，按自己的 Node 安装位置改）：
-   - 可执行文件：`C:\nvm4w\nodejs\node.exe`
-   - 参数：`C:\nvm4w\nodejs\node_modules\@google\gemini-cli\bundle\gemini.js -m gemini-3-flash-preview -p " " -o stream-json --approval-mode auto_edit --skip-trust`
-   - 任务通过 stdin 传入，输出选 JSONL，回答字段填 `content`（分段输出会自动拼接，token 用量从最后的 `result.stats` 读取）
-   - 能改文件：是；能运行命令：否。`auto_edit` 只自动批准改文件，命令一律不执行。
-   - 健康检查：`C:\nvm4w\nodejs\node.exe -e "process.exit(process.env.GEMINI_API_KEY ? 0 : 1)"`
-   - 登录命令：`explorer.exe https://aistudio.google.com/apikey`（打开申请 Key 的页面）
-4. 固定用 flash 模型（`-m gemini-3-flash-preview`）：默认的 auto 会选 pro 模型，免费额度里 pro 的每日配额是 0。
+- **安装**：设置 → 智能体 → 安装与登录 → **Gemini** 卡片上点「一键安装」：应用按官方安装脚本的方式从 Google 的发布服务器下载、做 SHA-512 校验，装进应用自己的工具文件夹（`<应用数据>/tools/agy/`），不改 PATH，不需要管理员权限，之后它会自己更新。应用优先用自己的这份；没有时再用 Google 安装脚本装的 `~/.local/bin/agy`（Windows：`%LOCALAPPDATA%\agy\bin\agy.exe`）或 PATH 里的 `agy`。已经有自己装的 agy 时，卡片上有「装到应用里」。
+- **登录**：点「登录」会打开一个终端窗口，回车选 Google OAuth → 浏览器里登录 → 把网页给的授权码粘贴回终端。登录状态用 `agy models` 判断，应用不读任何令牌文件。
+- 委派时运行 `agy --output-format stream-json --input-format stream-json --mode auto --model {model} --effort {effort} -p=`，任务以一条 stream-json 消息从 stdin 传入；能改文件、运行命令（计划模式和组长·副组长讨论时用 `--mode plan`，只读）。
+- 「各智能体默认模型」列出 `agy models` 返回的、这个账号能用的模型；留空用 agy 自己的默认。剩余额度只能在终端里的 `/usage` 看（卡片上的「打开 Antigravity 终端」）。
 
 ## 自动更新（多台电脑）
 
@@ -412,7 +400,7 @@ Claude 可以操作网页：打开、点击、输入、填表、读页面内容�
 安装版（1.1.0 起）每次启动和之后每 4 小时，会到本仓库的 [Releases](https://github.com/WenzhuoFAN/claude-studio/releases) 检查新版本，后台下载好后在窗口顶部提示「新版本已下载」：点「立即重启」马上更新；点「稍后」的话，下次退出应用时（右键托盘图标 →「退出」，或 Ctrl+Q）自动安装；应用常驻托盘时，也可以随时右键托盘图标选「重启并更新」。设置 → 关于 里也有「检查更新」。
 
 - 1.1.0 之前的版本没有自动更新，需要从 Releases 手动下载安装一次，之后就会自己更新。
-- 只更新程序本身。项目、对话记录、智能体和设置都保存在各自电脑的 `%APPDATA%\Claude 的工作室` 里，不会同步。在新电脑上添加 Gemini 或本地大肥鱼，用设置里的「从模板添加」；Gemini 还需要在那台电脑上安装 Gemini CLI 并设置 `GEMINI_API_KEY`。
+- 只更新程序本身。项目、对话记录、智能体和设置都保存在各自电脑的 `%APPDATA%\Claude 的工作室` 里，不会同步。Gemini 是内置的，在那台电脑上一键安装并登录 Antigravity 即可；本地大肥鱼用设置里的「从模板添加」。
 - 安装包没有代码签名，所以更新时不校验发布者签名（`verifyUpdateCodeSignature: false`），只校验 `latest.yml` 里的 SHA-512。
 - 发布新版本（维护者）：Windows 上 `.\scripts\release.ps1 patch`，Mac / Linux 上 `scripts/release.sh patch`（也可以是 `minor` / `1.2.0`，第二个参数是发布说明）。脚本只改版本号、提交并推送到 main，然后启动 GitHub Actions 的 `release` 工作流（`.github/workflows/release.yml`）：Windows 机器打 NSIS 安装包（`windows.yml`，检查 `latest.yml` 的版本和 sha512，做启动冒烟测试），macOS 机器打 universal `.dmg` / `.zip`（`mac.yml`，冒烟测试 + 自更新测试），两边都通过后才建 Release `v<版本>`，一起上传安装包、`latest.yml`、`latest-mac.yml`、`.blockmap`、`.dmg`、`.zip`（约 15–25 分钟）。所以在哪台电脑上发布都一样。GitHub 登录由 `gh` 自己处理，脚本不读取也不保存 token。
 
