@@ -3,10 +3,10 @@
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { agyInstallPath, managedBrowserMcp, deepseekKey, freshUserEnv, locateAgy, locateCodex, locateDsh, managedClaude, managedCodex, managedModules, managedNode } from "../../../../packages/bridge/src/locate";
+import { managedAgy, managedBrowserMcp, deepseekKey, locateAgy, locateCodex, locateDsh, managedClaude, managedCodex, managedNode } from "../../../../packages/bridge/src/locate";
 import type { AgentDef } from "../../../../packages/bridge/src/registry";
-import type { GeminiBackend, SetupInfo, SetupTool } from "../shared/types";
-import { agyCachedLogin, agyLoggingIn, agyStatus, isAntigravity } from "./antigravity";
+import type { SetupInfo, SetupTool } from "../shared/types";
+import { agyCachedLogin, agyLoggingIn, agyStatus } from "./antigravity";
 import { keyInfo } from "./apikeys";
 import { chromeCached, chromeInfo, chromeReady } from "./chrome";
 import { loadSettings } from "./settings";
@@ -22,7 +22,6 @@ const safe = <T>(f: () => T): T | null => {
     return null;
   }
 };
-const isGemini = (a: AgentDef) => a.type === "cli" && (isAntigravity(a) || /gemini/i.test(`${a.id} ${a.name} ${a.cli?.args ?? ""}`));
 
 /** Version strings, per program path (a --version run can take seconds). */
 const versions = new Map<string, string>();
@@ -35,15 +34,6 @@ async function versionOf(exe: string | null): Promise<string | undefined> {
   return text;
 }
 export const forgetVersions = () => versions.clear();
-
-function pkgVersion(script: string): string | undefined {
-  // …/@google/gemini-cli/bundle/gemini.js → …/@google/gemini-cli/package.json
-  try {
-    return "v" + JSON.parse(readFileSync(path.join(path.dirname(path.dirname(script)), "package.json"), "utf8")).version;
-  } catch {
-    return undefined;
-  }
-}
 
 let nodeVersion: { exe: string; v: string } | null = null;
 function managedNodeVersion(): Promise<string | null> {
@@ -60,27 +50,21 @@ function managedNodeVersion(): Promise<string | null> {
 }
 
 export async function setupInfo(
-  ctx: { auth: AuthManager; installer: ToolInstaller; agents: () => AgentDef[]; gemini: () => { node: string; script: string } | null; backend: () => GeminiBackend },
+  ctx: { auth: AuthManager; installer: ToolInstaller; agents: () => AgentDef[] },
   withVersions: boolean,
 ): Promise<SetupInfo> {
   const claude = locateClaude();
   const codex = safe(locateCodex);
   const dsh = safe(locateDsh);
-  const g = ctx.gemini();
   const ds = keyInfo("deepseek");
-  const gk = keyInfo("gemini");
+  // Gemini (built in) = Antigravity CLI on the Google subscription: the app's own copy, else ~/.local/bin/agy
+  const agy = safe(locateAgy) ?? null;
   const tools: SetupTool[] = [
     { id: "claude", path: claude, managed: !!claude && claude === managedClaude(), auth: ctx.auth.info.claude },
     { id: "codex", path: codex, managed: !!codex && codex === managedCodex(), auth: ctx.auth.info.codex },
     // Windows: a DEEPSEEK_API_KEY set in the user environment after the app started is found too.
     { id: "dsh", path: dsh, managed: false, key: { stored: ds.stored, env: ds.env || (!ds.stored && !!safe(deepseekKey)) } },
-    {
-      id: "gemini",
-      path: g?.script ?? null,
-      managed: !!g && !!managedModules() && g.script.startsWith(managedModules()),
-      key: { stored: gk.stored, env: gk.env || (!gk.stored && !!freshUserEnv().env.GEMINI_API_KEY) },
-      inTeam: ctx.agents().some(isGemini),
-    },
+    { id: "gemini", path: agy, managed: !!agy && agy === safe(managedAgy) },
   ];
   // Browser tools (Playwright MCP + its Chromium), installed by the app only.
   const bm = safe(managedBrowserMcp) ?? null;
@@ -92,18 +76,15 @@ export async function setupInfo(
     version: bm ? safe(() => "v" + JSON.parse(readFileSync(path.join(path.dirname(bm.script), "package.json"), "utf8")).version) ?? undefined : undefined,
     chrome: { ...ch, mode: browserMode(ch) },
   });
-  // Gemini's other 连接方式: Antigravity CLI on the Google subscription.
-  const agy = safe(locateAgy) ?? null;
   // `agy models` is a network call: run it on a full refresh, otherwise use the last answer
   const loggedIn = agy ? (withVersions || agyCachedLogin() === undefined ? (await agyStatus(withVersions))?.ok : agyCachedLogin()) : undefined;
   const gem = tools.find((t) => t.id === "gemini")!;
-  gem.backend = ctx.backend();
-  gem.agy = { path: agy, managed: !!agy && agy === agyInstallPath(), loggedIn, loggingIn: agyLoggingIn(), version: withVersions && agy ? await versionOf(agy) : undefined };
+  gem.agy = { loggedIn, loggingIn: agyLoggingIn() };
   if (withVersions)
     await Promise.all(
       tools.map(async (t) => {
         if (t.id === "browser") return;
-        t.version = t.id === "gemini" ? (t.path ? pkgVersion(t.path) : undefined) : await versionOf(t.path);
+        t.version = await versionOf(t.path);
       }),
     );
   return { tools, jobs: ctx.installer.jobs, toolsDir: TOOLS, node: existsSync(TOOLS) ? await managedNodeVersion() : null };

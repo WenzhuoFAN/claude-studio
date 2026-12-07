@@ -1,5 +1,5 @@
 // Agent registry (agents.json, maintained by the desktop app) and generic adapters.
-//   builtin  -> codex / deepseek (existing code paths)
+//   builtin  -> codex / deepseek (existing code paths); gemini is built in too but runs as a cli agent (Antigravity CLI)
 //   cli      -> any command-line agent: args template with {task} {cwd} {model}, task via stdin or arg
 //               (or stdin as one stream-json message, Antigravity CLI's --input-format stream-json),
 //               output plain text or JSONL (answerField = dotted path of the final answer)
@@ -8,14 +8,15 @@
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { freshUserEnv } from "./locate.js";
+import { freshUserEnv, locateAgy } from "./locate.js";
 import { runAgent, type AgentResult, type Parser, type Usage } from "./runner.js";
 import { grantDir, grantsNote, pathGrants } from "./agents.js";
 
 export interface AgentDef {
   id: string;
   name: string;
-  builtin?: "codex" | "deepseek";
+  /** built-in member (not deletable). "gemini" keeps type "cli": Antigravity CLI, its program found at run time */
+  builtin?: "codex" | "deepseek" | "gemini";
   type: "builtin" | "cli" | "openai";
   color: string;
   role: string;
@@ -172,7 +173,13 @@ export function extractAnswer(c: NonNullable<AgentDef["cli"]>, stdout: string): 
 
 /** Run a registered CLI agent. Exit code 0 = success. */
 export async function runCliAgent(def: AgentDef, task: string, cwd: string, timeoutSec: number, model?: string, resumeId?: string, readOnly = false): Promise<AgentResult> {
-  const c = def.cli!;
+  let c = def.cli!;
+  // built-in Gemini: the app's own Antigravity CLI, else the user's (it may have been installed after agents.json was written)
+  if (def.builtin === "gemini") {
+    const exe = locateAgy();
+    if (!exe) throw new Error("没有找到 Antigravity CLI：在 设置 → 智能体 → 安装与登录 → Gemini 里一键安装");
+    c = { ...c, exe };
+  }
   if (!c.exe) throw new Error(`智能体 ${def.name} 没有设置可执行文件`);
   const isScript = /\.(cmd|bat)$/i.test(c.exe);
   if (isScript && c.input === "arg") throw new Error(`${def.name}: .cmd/.bat 程序只支持通过 stdin 传任务（避免命令行注入）`);

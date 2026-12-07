@@ -170,7 +170,7 @@ export class ToolInstaller extends EventEmitter {
 
   /**
    * Antigravity CLI, the way Google's install.sh / install.ps1 do it: platform manifest → download →
-   * SHA-512 check → ~/.local/bin/agy (Windows %LOCALAPPDATA%\agy\bin\agy.exe). It updates itself later.
+   * SHA-512 check → <tools>/agy/agy(.exe), the app's own copy (found before ~/.local/bin/agy). It updates itself later.
    * Unlike the official script it does not run `agy install` (that edits the shell profile / PATH).
    */
   private async installAgy() {
