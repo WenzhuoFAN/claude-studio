@@ -1,9 +1,10 @@
 // Subscription quota (Claude, Codex) and DeepSeek balance. Sources:
 //  - Claude:   `rate_limit_event` lines in `claude -p --output-format stream-json` (five_hour / seven_day utilization)
 //  - Codex:    `codex app-server` JSON-RPC `account/rateLimits/read` (primary = short window, secondary = weekly)
+//  - Gemini:   `agy usage --json` (Antigravity CLI; "Gemini Models" group: 5-hour and weekly remaining fraction)
 //  - DeepSeek: GET https://api.deepseek.com/user/balance (official API, Bearer DEEPSEEK_API_KEY; key never logged)
 // Last known values are cached in <repo>/data/quota.json so they show right after startup.
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import os from "node:os";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 
@@ -17,7 +18,7 @@ const statMtime = (f: string) => {
 import path from "node:path";
 import { EventEmitter } from "node:events";
 import type { Quota, QuotaWindow } from "../shared/types";
-import { deepseekKey, locateCodex } from "../../../../packages/bridge/src/locate";
+import { deepseekKey, locateAgy, locateCodex } from "../../../../packages/bridge/src/locate";
 import { DATA } from "./paths";
 
 const FILE = path.join(DATA, "quota.json");
@@ -181,6 +182,29 @@ export class QuotaTracker extends EventEmitter {
     });
   }
 
+  private geminiBusy = false;
+  /** Read Gemini's limits again when the last reading is older than `maxAgeMs` (in the background). */
+  refreshGeminiIfStale(maxAgeMs: number) {
+    if (Date.now() - (this.q.gemini?.at ?? 0) > maxAgeMs) this.refreshGemini().catch(() => {});
+  }
+  /** Ask Antigravity CLI for the signed-in Google account's quota (`agy usage --json`; no files are read). */
+  refreshGemini(): Promise<void> {
+    if (this.geminiBusy || process.env.MAO_DEMO_MODE === "1") return Promise.resolve();
+    const exe = locateAgy();
+    if (!exe) return Promise.resolve();
+    this.geminiBusy = true;
+    return new Promise((resolve) =>
+      execFile(exe, ["usage", "--json"], { windowsHide: true, timeout: 30_000, encoding: "utf8", maxBuffer: 1 << 20 }, (err, out) => {
+        this.geminiBusy = false;
+        const q = err ? null : parseAgyUsage(String(out));
+        if (q) this.q.gemini = q;
+        else delete this.q.gemini; // signed out / failed: no numbers rather than old ones
+        this.changed();
+        resolve();
+      }),
+    );
+  }
+
   async refreshDeepseek(): Promise<void> {
     if (process.env.MAO_DEMO_MODE === "1") return; // screenshots: never show the account balance
     const key = deepseekKey();
@@ -201,5 +225,27 @@ export class QuotaTracker extends EventEmitter {
       this.q.deepseek = { ...(this.q.deepseek ?? { balances: [] }), error: String(e?.message ?? e).slice(0, 120), at: Date.now() };
     }
     this.changed();
+  }
+}
+
+/** `agy usage --json` → the "Gemini Models" group as 5-hour / weekly windows (used % = 1 − remaining). */
+export function parseAgyUsage(out: string): Quota["gemini"] | null {
+  try {
+    const j = JSON.parse(out.trim().split(/\r?\n/).filter((l) => l.startsWith("{")).pop() ?? "");
+    if (j.status && j.status !== "SUCCESS") return null;
+    const groups: any[] = j.command?.data?.groups ?? [];
+    const g = groups.find((x) => /gemini/i.test(x?.name ?? "") || (x?.buckets ?? []).some((b: any) => /^gemini-/.test(b?.id ?? "")));
+    if (!g) return null;
+    const win = (w: string): QuotaWindow | undefined => {
+      const b = (g.buckets ?? []).find((x: any) => x?.window === w || x?.id === `gemini-${w}`);
+      if (!b || typeof b.remaining_fraction !== "number") return undefined;
+      const t = Date.parse(b.reset_time ?? "");
+      return { usedPercent: Math.max(0, Math.round((1 - b.remaining_fraction) * 1000) / 10), resetsAt: t > 946684800000 ? t : 0 };
+    };
+    const short = win("5h");
+    const weekly = win("weekly");
+    return short || weekly ? { short, weekly, shortLabel: "5 小时", at: Date.now() } : null;
+  } catch {
+    return null;
   }
 }

@@ -629,7 +629,7 @@ export function SettingsPage({ agents, quota, onClose }: { agents: AgentDef[]; q
             </button>
           </div>
           <p className="muted small">Claude 是组长，下面是它可以派活的成员。新增的成员会自动出现在 Claude 的团队名单里（按「擅长」说明分派），不需要改任何代码。</p>
-          <AgentSetupSection />
+          <AgentSetupSection quota={quota} />
           <Presets agents={agents} />
 
           <div className="agent-list">
@@ -758,10 +758,15 @@ export function SettingsPage({ agents, quota, onClose }: { agents: AgentDef[]; q
             <div>
               <Avatar who="codex" size={22} /> ChatGPT <QuotaLine q={quota.codex} />
             </div>
+            {agents.some((x) => x.builtin === "gemini") && (
+              <div>
+                <Avatar who="gemini" size={22} /> {agents.find((x) => x.builtin === "gemini")!.name} <QuotaLine q={quota.gemini} />
+              </div>
+            )}
             <div>
               <Avatar who="deepseek" size={22} /> DeepSeek <DeepseekBalance q={quota.deepseek} />
               <button className="btn small" onClick={() => mao.refreshBalance()}>
-                刷新余额
+                刷新
               </button>
             </div>
           </div>

@@ -422,7 +422,8 @@ function registerIpc() {
     win?.webContents.send("envChanged");
     pushSetup();
   });
-  ipcMain.handle("agyLogin", () => openAgyLogin(pushSetup));
+  // signing in (maybe as another Google account): read Gemini's quota again
+  ipcMain.handle("agyLogin", () => openAgyLogin(() => (pushSetup(), quota.refreshGeminiIfStale(20_000))));
   ipcMain.handle("openLink", (_e, url: string) => {
     const u = String(url ?? "");
     if (/^(https?:\/\/|mailto:)\S+$/i.test(u)) shell.openExternal(u);
@@ -450,7 +451,7 @@ function registerIpc() {
     return text;
   });
   ipcMain.handle("appInfo", () => ({ version: app.getVersion(), packaged: PACKAGED, userDir: USER_DIR, dataDir: DATA, runsDir: RUNS, resDir: PACKAGED ? process.resourcesPath : ROOT, electron: process.versions.electron, home: os.homedir(), user: osUser() }));
-  ipcMain.handle("refreshBalance", () => quota.refreshDeepseek());
+  ipcMain.handle("refreshBalance", () => Promise.all([quota.refreshDeepseek(), quota.refreshGemini()]));
   ipcMain.handle("getBoard", (_e, pid: string) => readBoard(boardPath(pid)));
   ipcMain.handle("getActivity", () => runs.activity());
   ipcMain.handle("getQuota", () => quota.q);
@@ -826,6 +827,7 @@ app.whenReady().then(async () => {
     quota: () => {
       // asked before every lead turn and delegation: keep Codex's numbers recent (read again in the background)
       quota.refreshCodexIfStale(2 * 60 * 1000);
+      quota.refreshGeminiIfStale(2 * 60 * 1000);
       return quota.q;
     },
     installed: (id) => {
@@ -887,14 +889,23 @@ app.whenReady().then(async () => {
     // a fresh reading with room left ends a usage limit noted from a failed delegation
     const c = q.codex;
     if (c && Date.now() - c.at < 60_000 && [c.short, c.weekly].every((w) => !w || w.usedPercent < 100 || w.resetsAt <= Date.now())) clearLimit("codex");
+    const g = q.gemini;
+    if (g && Date.now() - g.at < 60_000 && [g.short, g.weekly].every((w) => !w || w.usedPercent < 100 || w.resetsAt <= Date.now()))
+      for (const a of agents.all()) if (isAntigravity(a)) clearLimit(a.id);
   });
   quota.watchCodexAccount(() => clearLimit("codex"));
   runs.on("claudeQuota", (info) => quota.fromClaudeEvent(info));
-  runs.on("workerDone", (who: string) => (who === "codex" ? quota.refreshCodex() : quota.refreshDeepseek()));
+  runs.on("workerDone", (who: string) => {
+    const a = agents.get(who);
+    if (who === "codex") quota.refreshCodex();
+    else if (who === "deepseek") quota.refreshDeepseek();
+    else if (a && isAntigravity(a)) quota.refreshGemini();
+  });
   quota.seedClaudeFromLogs(runs.list().slice(0, 10).map((r) => path.join(runs.runDir(r.id), "claude.jsonl")));
   quota.refreshCodex();
   quota.refreshDeepseek();
-  setInterval(() => quota.refreshCodex(), 10 * 60 * 1000);
+  quota.refreshGemini();
+  setInterval(() => (quota.refreshCodex(), quota.refreshGemini()), 10 * 60 * 1000);
   projects.on("changed", (list) => win?.webContents.send("projectsChanged", list));
   watchBoards();
   updater = new Updater();

@@ -1,8 +1,8 @@
 // Settings → 智能体 → 安装与登录: one card per command-line agent with its state
 // (未安装 / 安装中 / 未登录 / 就绪) and the buttons to get there without a terminal.
 import { useEffect, useState } from "react";
-import type { InstallJob, MaoApi, SetupInfo, SetupTool } from "../../shared/types";
-import { Avatar, IS_MAC } from "./App";
+import type { InstallJob, MaoApi, Quota, SetupInfo, SetupTool } from "../../shared/types";
+import { Avatar, IS_MAC, QuotaLine } from "./App";
 import geminiAvatar from "./assets/avatars/gemini.png";
 
 const mao = (window as unknown as { mao: MaoApi }).mao;
@@ -180,7 +180,7 @@ function BrowserModeSwitch({ t, onRecheck }: { t: SetupTool; onRecheck: () => vo
   );
 }
 
-function Card({ t: raw, jobs, onRecheck }: { t: SetupTool; jobs: SetupInfo["jobs"]; onRecheck: () => void }) {
+function Card({ t: raw, jobs, onRecheck, quota }: { t: SetupTool; jobs: SetupInfo["jobs"]; onRecheck: () => void; quota?: Quota }) {
   // Gemini (built in): Antigravity CLI's program, install job and Google sign-in.
   const t = raw;
   const isAgy = t.id === "gemini";
@@ -214,6 +214,11 @@ function Card({ t: raw, jobs, onRecheck }: { t: SetupTool; jobs: SetupInfo["jobs
       </div>
       <div className="muted small">{m.desc}</div>
       {t.id === "browser" && <BrowserModeSwitch t={t} onRecheck={onRecheck} />}
+      {isAgy && t.path && t.agy?.loggedIn && !job?.running && (
+        <div className="small sc-quota" title="Antigravity 的额度（agy usage）：Gemini 模型共用 5 小时和每周额度">
+          <span className="muted">额度</span> <QuotaLine q={quota?.gemini} />
+        </div>
+      )}
       {t.path && !job?.running && !ownChrome(t) && (
         <div className="small sc-path" title={t.path}>
           {t.managed && <span className="tag">应用安装</span>} {t.version ? <span>{t.version} · </span> : null}
@@ -334,7 +339,7 @@ function Card({ t: raw, jobs, onRecheck }: { t: SetupTool; jobs: SetupInfo["jobs
   );
 }
 
-export function AgentSetupSection() {
+export function AgentSetupSection({ quota }: { quota?: Quota } = {}) {
   const [info, setInfo] = useState<SetupInfo | null>(null);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState("");
@@ -367,7 +372,7 @@ export function AgentSetupSection() {
       </p>
       <div className="setup-grid">
         {info.tools.map((t) => (
-          <Card key={t.id} t={t} jobs={info.jobs} onRecheck={recheck} />
+          <Card key={t.id} t={t} jobs={info.jobs} onRecheck={recheck} quota={quota} />
         ))}
       </div>
       <div className="row sc-foot">

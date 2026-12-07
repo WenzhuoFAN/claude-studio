@@ -273,6 +273,8 @@ export interface SubQuota {
 export interface Quota {
   claude?: SubQuota;
   codex?: SubQuota;
+  /** Gemini on Antigravity (`agy usage --json`, the "Gemini Models" group) */
+  gemini?: SubQuota;
   deepseek?: { available?: boolean; balances: { currency: string; total: string }[]; error?: string; at: number };
 }
 
