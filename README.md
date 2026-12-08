@@ -383,6 +383,16 @@ Claude 可以操作网页：打开、点击、输入、填表、读页面内容�
 3. 用的是应用自己的独立浏览器配置（数据文件夹里的 `browser-profile`），不碰你自己的 Chrome；需要登录的网站在它打开的窗口里自己登录一次，以后的对话会保留登录状态。默认显示浏览器窗口，可以在卡片上改成「后台运行」。
 4. 浏览器操作会显示在对话的工具行里（🌐 打开网页 / 点击 / 输入…），分工面板显示「🌐 浏览器」。Claude 被要求：不替你输入密码，付款、下单、发布、删除、发消息之前先问你。
 
+### 铁律
+
+设置 →「铁律」：所有智能体（组长、副组长、组员，不管是 Claude、ChatGPT、Gemini、DeepSeek 还是自己添加的）都必须遵守，优先于其他说明。发给智能体的是英文（各家模型读得最稳），它们对你说话仍然用中文。
+
+- **内置一条（默认开）**：禁止任何智能体未经允许在提交的代码 Co-Authors 中 @ 自己或其他非提交账号。除了写进提示词，还在技术上拦住：
+  - Claude 组长启动时用 `--settings` 关掉 Claude Code 自带的 Co-Authored-By 和 PR 里的 “Generated with” 署名；
+  - 应用启动的智能体进程（组长和组员）里的 git 会通过环境变量 `GIT_CONFIG_COUNT` 把 `core.hooksPath` 指向应用自己的钩子文件夹（`<应用数据>/data/git-hooks`）。每个钩子先运行仓库自己的钩子（仓库的 `core.hooksPath`，例如 husky，或 `.git/hooks`），`prepare-commit-msg` 和 `commit-msg` 再删掉 AI 署名行（指向 Claude / Anthropic、ChatGPT / OpenAI / Codex、Gemini / Antigravity、DeepSeek、Copilot 等的 Co-authored-by，以及 “Generated with …”）。`--no-verify` 也拦得住（`prepare-commit-msg` 不受它影响）。提交者本人邮箱的 Co-authored-by 会保留，其他真人署名由提示词里的规则管。
+  - 不改任何仓库、全局或系统的 git 配置；你自己在终端里提交不受影响。确实需要 AI 署名时，在对话里明确说，并临时关掉这一条。
+- **自己加的铁律**：可以添加、编辑、删除，原样发给每个智能体（中文英文都行）。
+
 ### Gemini（内置，Antigravity）
 
 Gemini 和 ChatGPT、DeepSeek 一样是**内置智能体**：不能删除，接入方式固定，只能改名称、头像、颜色、说明和启用状态。它只走 Google 订阅（Google AI Pro / Ultra）上的 **Antigravity CLI**（`agy`），不再支持 API Key（Gemini CLI）方式；旧版本里存的 Gemini API Key 会在升级后自动删除（不读取、不显示），之前自己添加的 Gemini 会并入内置的那个，头像、名字、颜色、启用状态和工作组里的职位都保留。

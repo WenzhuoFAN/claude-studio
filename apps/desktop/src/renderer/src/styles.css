@@ -829,3 +829,9 @@ html.glass.mac .settings-head button { -webkit-app-region: no-drag; }
 .crop-tip { max-width: 150px; text-align: center; }
 .crop-zoom { align-items: center; gap: 10px; }
 .crop-zoom input[type="range"] { flex: 1; }
+
+/* 设置 → 铁律 */
+.s-rules .rules-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.s-rules .rule-row { align-items: flex-start; gap: 8px; }
+.s-rules .rule-text { flex: 1; white-space: pre-wrap; line-height: 1.5; padding-top: 3px; }
+.s-rules textarea { flex: 1; min-width: 0; resize: vertical; font: inherit; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line, #3a3a3a); background: transparent; color: inherit; }

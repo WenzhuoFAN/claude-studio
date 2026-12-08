@@ -7,6 +7,8 @@ import path from "node:path";
 import type { AgentDef } from "../../../../packages/bridge/src/registry";
 import type { AgentStore } from "./agents";
 import { storedKeyEnv } from "./apikeys";
+import { hardRulesPrompt } from "../shared/hardrules";
+import { loadSettings } from "./settings";
 
 export interface OpenAiResult {
   ok: boolean;
@@ -21,7 +23,8 @@ export interface OpenAiResult {
 const SYSTEM = (def: AgentDef) =>
   `你是「${def.name}」，在一个由 Claude 担任组长的多智能体团队里接受委派。你的擅长：${def.role || "通用"}。\n` +
   "你看不到项目文件，也不能运行命令或修改文件：只根据任务里给出的信息作答。" +
-  "如果需要写代码，请给出完整文件内容，每个文件用 ```语言 标注，并在代码块前写明文件路径。最后用一两句话说明你做了什么。";
+  "如果需要写代码，请给出完整文件内容，每个文件用 ```语言 标注，并在代码块前写明文件路径。最后用一两句话说明你做了什么。" +
+  hardRulesPrompt(loadSettings());
 
 /**
  * One chat-completions call, streamed (slow local models would otherwise hit fetch's 300 s

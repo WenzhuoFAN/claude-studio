@@ -6,6 +6,7 @@ import { Avatar, DeepseekBalance, IS_MAC, QuotaLine } from "./App";
 import { AgentPathsSection } from "./AgentPaths";
 import { AgentSetupSection } from "./AgentSetup";
 import { AvatarCrop } from "./AvatarCrop";
+import { NO_COAUTHOR_LABEL } from "../../shared/hardrules";
 import geminiAvatar from "./assets/avatars/gemini.png";
 import dafeiyuAvatar from "./assets/avatars/dafeiyu.png";
 
@@ -64,6 +65,58 @@ function Presets({ agents }: { agents: AgentDef[] }) {
 
 /** 设置 → 关于: update state and a 「检查更新」 button. */
 /** 设置 → DeepSeek 执行命令: the switch, what the supervisor does, and per-project sandbox access. */
+/** 铁律: rules every agent must follow (lead, deputy, members), whatever program runs it. */
+function HardRulesSection({ s, onSave }: { s: Settings; onSave: (h: NonNullable<Settings["hardRules"]>) => void }) {
+  const h = s.hardRules ?? {};
+  const custom = h.custom ?? [];
+  const [draft, setDraft] = useState("");
+  const [edit, setEdit] = useState<{ i: number; v: string } | null>(null);
+  const save = (p: Partial<NonNullable<Settings["hardRules"]>>) => onSave({ ...h, ...p });
+  return (
+    <section className="s-half s-rules">
+      <h3>铁律</h3>
+      <div className="muted small">所有智能体（组长、副组长、组员，不管用哪个程序）都必须遵守，优先于其他任何说明。发给智能体的是英文版，对你说话仍然用中文。</div>
+      <label className="check">
+        <input type="checkbox" checked={h.noCoAuthor !== false} onChange={(e) => save({ noCoAuthor: e.target.checked })} /> {NO_COAUTHOR_LABEL}
+      </label>
+      <div className="muted small policy">
+        除了写进提示词，还会在技术上拦住：Claude Code 自带的 Co-Authored-By / “Generated with” 署名关闭；智能体运行的 git 提交会经过应用的提交钩子，去掉 AI 署名行（Claude、ChatGPT/Codex、Gemini、DeepSeek、Copilot 等）。你仓库自己的钩子照常运行，不改任何仓库或全局 git 配置。确实需要署名时，在对话里明确说，并临时关掉这一条。
+      </div>
+      <div className="rules-list">
+        {custom.map((r, i) =>
+          edit?.i === i ? (
+            <div key={i} className="row rule-row">
+              <textarea value={edit.v} onChange={(e) => setEdit({ i, v: e.target.value })} rows={2} autoFocus />
+              <button className="btn small primary" disabled={!edit.v.trim()} onClick={() => (save({ custom: custom.map((x, k) => (k === i ? edit.v.trim() : x)) }), setEdit(null))}>
+                保存
+              </button>
+              <button className="btn small" onClick={() => setEdit(null)}>
+                取消
+              </button>
+            </div>
+          ) : (
+            <div key={i} className="row rule-row">
+              <span className="rule-text">{i + 1}. {r}</span>
+              <button className="btn small" onClick={() => setEdit({ i, v: r })}>
+                编辑
+              </button>
+              <button className="btn small" onClick={() => confirm("删除这条铁律？") && save({ custom: custom.filter((_, k) => k !== i) })}>
+                删除
+              </button>
+            </div>
+          ),
+        )}
+        <div className="row rule-row">
+          <textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={2} placeholder="自己加一条铁律（中文英文都行），例如：不要修改 migrations 目录里的文件" />
+          <button className="btn small primary" disabled={!draft.trim()} onClick={() => (save({ custom: [...custom, draft.trim()] }), setDraft(""))}>
+            添加
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function DshCommandsSection({ on, onChange }: { on: boolean; onChange: (v: boolean) => void }) {
   const [rows, setRows] = useState<{ p: Project; ok: boolean | null; msg?: string }[]>([]);
   const load = async () => {
@@ -747,6 +800,7 @@ export function SettingsPage({ agents, quota, onClose }: { agents: AgentDef[]; q
           </section>
         )}
 
+        {s && <HardRulesSection s={s} onSave={async (h) => setS(await mao.saveSettings({ hardRules: h }))} />}
         {s && <DshCommandsSection on={s.dshCommands !== false} onChange={async (v) => setS(await mao.saveSettings({ dshCommands: v }))} />}
 
         <section className="s-half s-quota">

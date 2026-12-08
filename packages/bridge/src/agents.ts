@@ -70,6 +70,9 @@ export function checkReadable(p: string, cwd: string): string {
 
 // Workers may auto-load CLAUDE.md / AGENTS.md from parent dirs (dsh does), which describe the
 // *lead's* job. Tell them plainly that they are the worker.
+/** 铁律 from the app (Settings → 铁律), already formatted; "" when none. Comes first in every delegated task. */
+export const hardRulesNote = () => (process.env.MAO_HARD_RULES ? process.env.MAO_HARD_RULES.trim() + "\n\n" : "");
+
 const WORKER_PREAMBLE =
   "[Role] You are a worker engineer. A lead engineer delegated the subtask below to you. " +
   "Do it yourself, directly, in the current working directory. Do not delegate, do not plan for other agents, " +
@@ -209,7 +212,7 @@ async function delegateToCodexOnce(a: {
     args,
     env,
     cwd,
-    task: resume ? "[继续之前被中断的工作] " + a.task : WORKER_PREAMBLE + grantsNote() + a.task,
+    task: hardRulesNote() + (resume ? "[继续之前被中断的工作] " + a.task : WORKER_PREAMBLE + grantsNote() + a.task),
     timeoutSec: a.timeoutSec ?? DEFAULT_TIMEOUT_SEC,
     parser: new CodexParser(),
     meta: { mode: a.mode, allowNetwork: !!a.allowNetwork, model: model ?? null, reasoningEffort: effort ?? null, ...(resume ? { resumeThreadId: a.resumeThreadId } : {}) },
@@ -397,7 +400,7 @@ export async function delegateToDeepseek(a: { task: string; cwd: string; timeout
     windowsVerbatimArguments: isCmd,
     cwd,
     env,
-    task: WORKER_PREAMBLE + grantsNote() + (process.env.MAO_DSH_COMMANDS !== "0" ? DSH_COMMAND_RULES : DSH_NO_COMMANDS) + a.task,
+    task: hardRulesNote() + WORKER_PREAMBLE + grantsNote() + (process.env.MAO_DSH_COMMANDS !== "0" ? DSH_COMMAND_RULES : DSH_NO_COMMANDS) + a.task,
     timeoutSec: a.timeoutSec ?? DEFAULT_TIMEOUT_SEC,
     parser: new DshParser(cwd, [...(att ? [att] : []), ...pathGrants().filter((g) => g.write).map(grantDir)], process.env.MAO_DSH_COMMANDS !== "0"),
     secrets: key ? [key] : [],
