@@ -32,6 +32,11 @@ export function saveSettings(s: Partial<Settings>): Settings {
   const next: Settings = { ...cur, ...s };
   next.delegateTimeoutSec = Math.min(3600, Math.max(60, Math.round(Number(next.delegateTimeoutSec) || 900)));
   next.loginWaitSec = Math.min(3600, Math.max(30, Math.round(Number(next.loginWaitSec) || 600)));
+  if (next.hardRules)
+    next.hardRules = {
+      noCoAuthor: next.hardRules.noCoAuthor !== false,
+      custom: (Array.isArray(next.hardRules.custom) ? next.hardRules.custom : []).map((r) => String(r).trim().slice(0, 2000)).filter(Boolean).slice(0, 30),
+    };
   writeFileSync(FILE, JSON.stringify(next, null, 2));
   return next;
 }

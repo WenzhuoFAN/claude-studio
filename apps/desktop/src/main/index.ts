@@ -14,6 +14,7 @@ import { applyKeys, keyInfo, setKey } from "./apikeys";
 import { ToolInstaller } from "./tools";
 import { browserMode, forgetVersions, setupInfo } from "./setup";
 import { chromeConnected, chromeInfo } from "./chrome";
+import { installGitHooks } from "./attribution";
 import type { Attachment, CodexModel, EnvStatus, RunOptions } from "../shared/types";
 import { cleanStaging, preview, stageBlob, stageFiles } from "./attachments";
 
@@ -883,6 +884,11 @@ app.whenReady().then(async () => {
   runs.on("claudeAuthSuspect", () => auth.claudeMaybeLoggedOut());
   auth.checkAll();
   chromeInfo().catch(() => {});
+  try {
+    installGitHooks(); // 铁律「不擅自署名」 for the agents' git commits
+  } catch {
+    /* the prompt rule still applies */
+  }
   quota = new QuotaTracker();
   quota.on("changed", (q) => {
     win?.webContents.send("quota", q);

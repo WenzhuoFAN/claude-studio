@@ -10,7 +10,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { freshUserEnv, locateAgy } from "./locate.js";
 import { runAgent, type AgentResult, type Parser, type Usage } from "./runner.js";
-import { grantDir, grantsNote, pathGrants } from "./agents.js";
+import { grantDir, grantsNote, hardRulesNote, pathGrants } from "./agents.js";
 
 export interface AgentDef {
   id: string;
@@ -186,7 +186,7 @@ export async function runCliAgent(def: AgentDef, task: string, cwd: string, time
   const useModel = model || def.defaultModel || "";
   // {dirs}: the folders of the paths the user attached (comma-separated, e.g. Gemini's --include-directories)
   const dirs = [...new Set(pathGrants().map(grantDir))].join(",");
-  task = grantsNote() + task;
+  task = hardRulesNote() + grantsNote() + task;
   const args = fillArgs(c.args ?? "", { cwd, task: c.input === "arg" ? task : "", model: useModel, effort: def.defaultEffort || "", dirs });
   const stdin = c.input === "stdin" ? task : c.input === "stream-json" ? JSON.stringify({ event: "user", message: { content: task } }) + "\n" : "";
   if (c.input === "arg" && !(c.args ?? "").includes("{task}")) args.push(task);

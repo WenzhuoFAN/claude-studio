@@ -16,6 +16,8 @@ import { WorkerTail } from "./workers";
 import { withBoard, type ConvState } from "../../../../packages/bridge/src/board";
 import type { AgentDef } from "../../../../packages/bridge/src/registry";
 import type { Settings } from "../shared/types";
+import { hardRulesPrompt } from "../shared/hardrules";
+import { CLAUDE_NO_ATTRIBUTION, attributionGitEnv } from "./attribution";
 
 /** Update this conversation's entry on its project board (best effort). */
 function updateBoard(meta: RunMeta, patch: (c: ConvState) => void) {
@@ -537,6 +539,9 @@ export class RunManager extends EventEmitter {
       // a custom work group: the bridge only delegates to its members
       ...(g && g.id !== "default" ? { MAO_GROUP: JSON.stringify({ name: g.name, lead: g.lead, deputy: g.deputy, members: g.members }) } : {}),
       MAO_LEAD: g?.lead ?? "claude",
+      // 铁律: prepended to every delegated task; git hooks drop AI attribution in the members' commits too
+      ...(hardRulesPrompt(this.ctx.settings()) ? { MAO_HARD_RULES: hardRulesPrompt(this.ctx.settings()).trim() } : {}),
+      ...attributionGitEnv(this.ctx.settings().hardRules?.noCoAuthor !== false),
       ...(g?.deputy ? { MAO_DEPUTY: g.deputy } : {}),
     };
     return env;
@@ -725,8 +730,11 @@ export class RunManager extends EventEmitter {
     if (meta.options?.codexModel || meta.options?.codexEffort)
       sys += `\n[Codex 设置] 用户已为 Codex 选定模型 ${meta.options.codexModel || "默认"}、推理强度 ${meta.options.codexEffort || "默认"}；调用 delegate_to_codex 时不要传 model / reasoningEffort 参数。`;
     if (existsSync(attDir)) sys += "\n" + ATTACH_RULES + `\n本对话的附件文件夹：${attDir}`;
+    sys += hardRulesPrompt(st);
     if (!inRepo) sys = readFileSync(CLAUDE_MD, "utf8") + "\n" + sys;
     args.push("--append-system-prompt", sys);
+    // 铁律「不擅自署名」: Claude Code's own Co-Authored-By / "Generated with" off as well
+    if (st.hardRules?.noCoAuthor !== false) args.push("--settings", JSON.stringify(CLAUDE_NO_ATTRIBUTION));
 
     const body = preamble + (steer ? (steer.redirect ? STEER_REDIRECT : STEER_QUEUED) : "") + (text.trim() || "（见附件）");
     const prompt = first
@@ -736,7 +744,7 @@ export class RunManager extends EventEmitter {
 
     const child = spawn(claude, args, {
       cwd: meta.workdir,
-      env: { ...process.env, MCP_TOOL_TIMEOUT: String((this.ctx.settings().delegateTimeoutSec + this.ctx.settings().loginWaitSec + 120) * 1000), MCP_TIMEOUT: "60000" },
+      env: { ...process.env, ...attributionGitEnv(this.ctx.settings().hardRules?.noCoAuthor !== false), MCP_TOOL_TIMEOUT: String((this.ctx.settings().delegateTimeoutSec + this.ctx.settings().loginWaitSec + 120) * 1000), MCP_TIMEOUT: "60000" },
       windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -1022,6 +1030,7 @@ export class RunManager extends EventEmitter {
       `- 同项目协作工具（project_status、claim_files、release_files、post_note、read_notes）也在这个服务器上：改文件前先 claim_files，结束前 release_files。\n` +
       `- 权限：${perm === "full" ? "完全权限" : perm === "plan" ? "计划模式：只分析、给出计划，不改任何文件" : perm === "auto" ? "自动" : "白名单（不能随意运行命令，被拒绝时说明需要什么并结束本轮）"}。${grantsPrompt(grants) ? "\n" + grantsPrompt(grants) : ""}\n` +
       `- 和用户沟通用中文。不要读取或打印密钥文件。` +
+      hardRulesPrompt(st) +
       teamRules(g.deputy ? leadName(g.deputy, agents) : undefined, g.deputy ? (this.ctx.memberState?.(g.deputy)?.ok ?? true) : false, perm).replace(/consult_deputy/g, `${tools} 的 consult_deputy`).replace(/review_changes/g, `${tools} 的 review_changes`) +
       roster;
     const handoff = first ? this.handoff(id, g.lead) : this.handoff(id, g.lead);
@@ -1030,7 +1039,7 @@ export class RunManager extends EventEmitter {
     const body = (session ? "" : brief + "\n\n") + handoff + (steer ? (steer.redirect ? STEER_REDIRECT : STEER_QUEUED) : "") + (text.trim() || "（见附件）") + attachNote;
 
     let args: string[];
-    let childEnv: NodeJS.ProcessEnv = { ...process.env };
+    let childEnv: NodeJS.ProcessEnv = { ...process.env, ...attributionGitEnv(st.hardRules?.noCoAuthor !== false) };
     let stdin: string;
     if (kind === "codex") {
       const sandbox = perm === "plan" ? "read-only" : perm === "full" ? "danger-full-access" : "workspace-write";

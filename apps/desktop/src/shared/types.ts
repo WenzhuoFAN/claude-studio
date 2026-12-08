@@ -29,6 +29,8 @@ export interface Settings {
   browserHeadless?: boolean;
   /** own = the user's Chrome via Claude in Chrome (claude --chrome); isolated = the app's own browser. Unset: own when the extension is found */
   browserMode?: "own" | "isolated";
+  /** 铁律: rules for every agent. noCoAuthor (default on): no AI / other-account attribution in commits and PRs; custom: the user's own rules. */
+  hardRules?: { noCoAuthor?: boolean; custom?: string[] };
   /** Keep the computer from sleeping while tasks run (default on). */
   keepAwake?: boolean;
 }
