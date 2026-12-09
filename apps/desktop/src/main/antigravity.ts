@@ -23,7 +23,9 @@ function agyModelsRun(exe: string): Promise<{ ok: boolean; models: string[] }> {
 }
 
 let cache: { exe: string; at: number; ok: boolean; models: string[] } | null = null;
-const TTL = 60_000;
+// Windows: every agy run can flash a Windows Terminal window (agy starts helper processes of its own, which our
+// hidden-window flags don't reach), so the login check is repeated far less often there.
+const TTL = process.platform === "win32" ? 30 * 60_000 : 60_000;
 
 /** Signed in? `fresh` asks agy again; otherwise a result up to a minute old is used. */
 export async function agyStatus(fresh = false): Promise<{ ok: boolean; models: string[] } | null> {

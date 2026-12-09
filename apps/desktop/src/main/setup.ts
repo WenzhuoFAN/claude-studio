@@ -78,7 +78,7 @@ export async function setupInfo(
   });
   // `agy models` is a network call: run it on a full refresh, otherwise use the last answer
   // the quick pass (settings page opening) never waits for it: the full pass right after fills it in
-  const loggedIn = agy ? (withVersions ? (await agyStatus(true))?.ok : agyCachedLogin()) : undefined;
+  const loggedIn = agy ? (withVersions ? (await agyStatus(process.platform !== "win32"))?.ok : agyCachedLogin()) : undefined;
   const gem = tools.find((t) => t.id === "gemini")!;
   gem.agy = { loggedIn, loggingIn: agyLoggingIn() };
   if (withVersions)
