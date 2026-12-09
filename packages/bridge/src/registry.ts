@@ -146,7 +146,7 @@ class GenericParser implements Parser {
     const r = ev?.event === "result" ? ev.result : undefined;
     if (r && typeof r === "object") {
       if (r.status && String(r.status).toUpperCase() !== "SUCCESS") this.failed = true;
-      if (r.error) this.errs.push(String(r.error));
+      if (r.error) this.errs.push(String(r.error.message ?? r.error));
       if (Array.isArray(r.denied_actions) && r.denied_actions.length)
         this.errs.push(`被拒绝的操作（无界面模式不能弹窗确认）：${r.denied_actions.map((d: any) => d?.display_name ?? d?.action ?? "?").join("、")}`);
     }
@@ -179,8 +179,12 @@ export function extractAnswer(c: NonNullable<AgentDef["cli"]>, stdout: string): 
   return p.finalAnswer() || stdout.trim();
 }
 
+export function isAgyAgent(def: AgentDef): boolean {
+  return def.builtin === "gemini" || /(^|[\\/])agy(\.(exe|cmd|bat))?$/i.test(def.cli?.exe ?? "");
+}
+
 /** Run a registered CLI agent. Exit code 0 = success. */
-export async function runCliAgent(def: AgentDef, task: string, cwd: string, timeoutSec: number, model?: string, resumeId?: string, readOnly = false): Promise<AgentResult> {
+export async function runCliAgent(def: AgentDef, task: string, cwd: string, timeoutSec: number, model?: string, resumeId?: string, readOnly = false, autoResume = false): Promise<AgentResult> {
   let c = def.cli!;
   // built-in Gemini: the app's own Antigravity CLI, else the user's (it may have been installed after agents.json was written)
   if (def.builtin === "gemini") {
@@ -194,41 +198,51 @@ export async function runCliAgent(def: AgentDef, task: string, cwd: string, time
   const useModel = model || def.defaultModel || "";
   // {dirs}: the folders of the paths the user attached (comma-separated, e.g. Gemini's --include-directories)
   const dirs = [...new Set(pathGrants().map(grantDir))].join(",");
-  task = hardRulesNote() + grantsNote() + task;
-  const args = fillArgs(c.args ?? "", { cwd, task: c.input === "arg" ? task : "", model: useModel, effort: def.defaultEffort || "", dirs });
-  const stdin = c.input === "stdin" ? task : c.input === "stream-json" ? JSON.stringify({ event: "user", message: { content: task } }) + "\n" : "";
-  if (c.input === "arg" && !(c.args ?? "").includes("{task}")) args.push(task);
-  // 「完全权限」 conversation: Antigravity CLI may run commands too (headless mode denies them otherwise)
-  const agy = /(^|[\\/])agy(\.exe)?$/i.test(c.exe);
-  if (process.env.MAO_PERMISSION === "full" && agy) args.unshift("--dangerously-skip-permissions");
-  // continue an interrupted Antigravity delegation in its own conversation
-  if (agy && resumeId && /^[\w-]{8,80}$/.test(resumeId)) args.unshift("--conversation", resumeId);
-  // Antigravity follows the conversation's permission like the lead: 计划 (or a read-only discussion) = plan,
-  // otherwise auto (edits and commands, checked by agy's own safety review; headless accept-edits would deny commands)
-  if (agy) {
-    const mode = process.env.MAO_PERMISSION === "plan" || readOnly ? "plan" : "auto";
-    const i = args.indexOf("--mode");
-    if (i >= 0 && i + 1 < args.length) args[i + 1] = mode;
-    else args.unshift("--mode", mode);
-    if (readOnly) {
-      const k = args.indexOf("--dangerously-skip-permissions");
-      if (k >= 0) args.splice(k, 1);
-    }
-  }
+  const agy = isAgyAgent(def);
+  const conversationId = agy && resumeId && /^[\w-]{8,80}$/.test(resumeId) ? resumeId : undefined;
   const quote = (a: string) => (/[\s"&|<>^]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a);
-  const { env, secrets } = freshUserEnv();
-  return runAgent({
-    env,
-    secrets,
-    agent: def.id,
-    command: isScript ? (process.env.ComSpec ?? "cmd.exe") : c.exe,
-    args: isScript ? ["/d", "/s", "/c", `""${c.exe}" ${args.map(quote).join(" ")}"`] : args,
-    windowsVerbatimArguments: isScript,
-    cwd,
-    task: stdin,
-    timeoutSec,
-    parser: new GenericParser(c.output, c.answerField),
-  }).then((r) => ({ ...r, model: (c.args ?? "").includes("{model}") ? useModel || "默认" : undefined }));
+  const run = async (conversation?: string): Promise<AgentResult> => {
+    const prefix = conversation && autoResume ? "[继续同一会话：下面是新的子任务]\n" : "";
+    const prompt = hardRulesNote() + grantsNote() + prefix + task;
+    const args = fillArgs(c.args ?? "", { cwd, task: c.input === "arg" ? prompt : "", model: useModel, effort: def.defaultEffort || "", dirs });
+    const stdin = c.input === "stdin" ? prompt : c.input === "stream-json" ? JSON.stringify({ event: "user", message: { content: prompt } }) + "\n" : "";
+    if (c.input === "arg" && !(c.args ?? "").includes("{task}")) args.push(prompt);
+    // Antigravity follows the conversation's permission like the lead: 计划 (or a read-only discussion) = plan,
+    // otherwise auto (edits and commands, checked by agy's own safety review; headless accept-edits would deny commands)
+    if (agy) {
+      if (process.env.MAO_PERMISSION === "full") args.unshift("--dangerously-skip-permissions");
+      if (conversation) args.unshift("--conversation", conversation);
+      const mode = process.env.MAO_PERMISSION === "plan" || readOnly ? "plan" : "auto";
+      const i = args.indexOf("--mode");
+      if (i >= 0 && i + 1 < args.length) args[i + 1] = mode;
+      else args.unshift("--mode", mode);
+      if (readOnly) {
+        const k = args.indexOf("--dangerously-skip-permissions");
+        if (k >= 0) args.splice(k, 1);
+      }
+    }
+    const { env, secrets } = freshUserEnv();
+    const r = await runAgent({
+      env,
+      secrets,
+      agent: def.id,
+      command: isScript ? (process.env.ComSpec ?? "cmd.exe") : c.exe,
+      args: isScript ? ["/d", "/s", "/c", `""${c.exe}" ${args.map(quote).join(" ")}"`] : args,
+      windowsVerbatimArguments: isScript,
+      cwd,
+      task: stdin,
+      timeoutSec,
+      parser: new GenericParser(c.output, c.answerField),
+    });
+    return { ...r, model: (c.args ?? "").includes("{model}") ? useModel || "默认" : undefined, sessionId: r.sessionId ?? conversation, resumed: !!conversation };
+  };
+  const r = await run(conversationId);
+  const changes = r.filesChanged;
+  if (conversationId && !r.ok && r.status !== "timeout" && r.status !== "cancelled" && !changes.added.length && !changes.modified.length && !changes.deleted.length && /conversation|not found|no such|resume|invalid/i.test([...r.errors, r.stderrTail].join("\n"))) {
+    const fresh = await run();
+    return { ...fresh, errors: ["（原来的会话无法继续，已重新开始）", ...fresh.errors] };
+  }
+  return r;
 }
 
 /** Health / login check of a CLI agent: exit code 0 = ok. No command configured = ok. */
@@ -273,6 +287,7 @@ export async function runOpenAiAgent(def: AgentDef, task: string, cwd: string, t
       finalAnswer: String(j.text ?? ""),
       durationSec: Math.round((Date.now() - started) / 100) / 10,
       usage: j.usage,
+      contextTokens: j.usage?.inputTokens,
       model: String(j.model ?? model ?? def.openai?.model ?? ""),
       errors: j.error ? [String(j.error)] : [],
       logFile: String(j.logFile ?? ""),

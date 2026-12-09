@@ -24,6 +24,8 @@ export interface Card {
   label: string;
   /** model the agent used */
   model?: string;
+  /** true when the member continued its previous session in this conversation */
+  resumed?: boolean;
   /** set when this delegation re-sends an earlier one for fixes */
   parentId?: string;
 }
@@ -94,6 +96,7 @@ export function deriveCards(events: RunEvent[]): Card[] {
         error: ev.error,
         answer: ev.answer,
         model: ev.model,
+        resumed: ev.resumed,
       });
     } else if (ev.k === "verdict") {
       // Attach to the most recent finished card that has no verdict yet.

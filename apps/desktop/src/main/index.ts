@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { readBoard } from "../../../../packages/bridge/src/board";
 import path from "node:path";
 import { redactText } from "../shared/redact";
-import { agyCachedLogin, agyStatus, antigravityAgent, isAntigravity, openAgyLogin, forgetAgyStatus } from "./antigravity";
+import { agyCachedLogin, agyModels, agyStatus, antigravityAgent, isAntigravity, openAgyLogin, forgetAgyStatus } from "./antigravity";
 import { deepseekKey, freshUserEnv, locateAgy, locateCodex, locateDsh, killTree, loginShellEnv, useManagedPath, which } from "../../../../packages/bridge/src/locate";
 import { applyKeys, keyInfo, setKey } from "./apikeys";
 import { ToolInstaller } from "./tools";
@@ -184,7 +184,7 @@ async function agentModels(id: string): Promise<{ models: string[]; error?: stri
   if (!a) return { models: [] };
   if (a.builtin === "deepseek") return { models: ["deepseek-flash", "deepseek-v4-pro"] };
   if (isAntigravity(a)) {
-    const s = await agyStatus();
+    const s = await agyModels();
     // "gemini-4-neon-high" → "gemini-4-neon": the reasoning level is chosen separately (--effort)
     const base = [...new Set((s?.models ?? []).map((m) => m.replace(/-(low|medium|high|xhigh|max)$/, "")))];
     return s?.ok ? { models: base } : { models: [], error: "Antigravity 还没登录" };
@@ -426,7 +426,11 @@ function registerIpc() {
     pushSetup();
   });
   // signing in (maybe as another Google account): read Gemini's quota again
-  ipcMain.handle("agyLogin", () => openAgyLogin(() => (pushSetup(), quota.refreshGeminiIfStale(20_000))));
+  ipcMain.handle("agyLogin", () => openAgyLogin((signedIn) => {
+    pushSetup();
+    if (signedIn) quota.refreshGemini();
+    else quota.refreshGeminiIfStale(20_000);
+  }));
   ipcMain.handle("openLink", (_e, url: string) => {
     const u = String(url ?? "");
     if (/^(https?:\/\/|mailto:)\S+$/i.test(u)) shell.openExternal(u);
@@ -852,7 +856,8 @@ app.whenReady().then(async () => {
       return k.stored || k.env || !!safe(deepseekKey);
     },
     agyLogin: () => {
-      agyStatus().catch(() => {}); // refreshes in the background when the cached answer is over a minute old
+      // Let this member-state read start any due quota refresh before the login-only probe.
+      queueMicrotask(() => agyStatus().catch(() => {}));
       return agyCachedLogin();
     },
     isAgy: (id) => {

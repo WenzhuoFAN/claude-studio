@@ -5,10 +5,11 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { DEFAULT_TIMEOUT_SEC, checkCwd, delegateToCodex, delegateToDeepseek, formatResult } from "./agents.js";
-import { cliHealthy, readAgents, runCliAgent, runOpenAiAgent, type AgentDef } from "./registry.js";
+import { cliHealthy, isAgyAgent, readAgents, runCliAgent, runOpenAiAgent, type AgentDef } from "./registry.js";
 import { ensureAgentLogin } from "./auth.js";
 import { claimFiles, collabEnabled, delegationConflicts, postNote, projectStatus, readNotes, releaseFiles, takeUnread, waitForFiles } from "./collab.js";
 import { cancellers, delegationScope, preCancelled, type AgentResult } from "./runner.js";
+import { markBusy, markIdle, pickSession, saveSession } from "./sessions.js";
 import { readFileSync } from "node:fs";
 import { useManagedPath } from "./locate.js";
 import { otherEnded, otherStarted, pruneStore, review, stageAfter, stageBefore } from "./review.js";
@@ -191,6 +192,7 @@ server.registerTool(
       model: z.string().optional().describe("Codex model slug. Omit to use the user's configured default"),
       reasoningEffort: z.enum(["minimal", "low", "medium", "high", "xhigh", "max", "ultra"]).optional().describe("Codex reasoning effort. Omit for the default"),
       timeoutSec: z.number().int().positive().max(3600).optional().describe("Kill after this many seconds (default 900)"),
+      fresh: z.boolean().optional().describe("Start a new member session instead of continuing this member's previous one in this conversation (use when the task is unrelated to the previous one)"),
       images: z
         .array(z.string())
         .max(10)
@@ -256,7 +258,7 @@ server.registerTool(
 );
 
 /** Run one delegation on one member. An error message (string) when it could not start at all. */
-async function runMember(agentId: string, a: { task: string; cwd: string; mode?: "read-only" | "workspace-write"; model?: string; timeoutSec?: number; resumeId?: string; images?: string[]; allowNetwork?: boolean; reasoningEffort?: string }): Promise<AgentResult | string> {
+async function runMember(agentId: string, a: { task: string; cwd: string; mode?: "read-only" | "workspace-write"; model?: string; timeoutSec?: number; resumeId?: string; fresh?: boolean; images?: string[]; allowNetwork?: boolean; reasoningEffort?: string }): Promise<AgentResult | string> {
   const def = readAgents().find((x) => x.id === agentId);
   if (agentId === "deepseek" || def?.builtin === "deepseek") {
     // DeepSeek's edits wait for the lead's review (see review.ts)
@@ -270,17 +272,28 @@ async function runMember(agentId: string, a: { task: string; cwd: string; mode?:
     }
     return r;
   }
+  const codex = agentId === "codex" || def?.builtin === "codex";
+  const key = codex || (def?.type === "cli" && isAgyAgent(def)) ? {
+    cwd: a.cwd,
+    mode: a.mode ?? "workspace-write",
+    model: a.model || (codex ? process.env.MAO_CODEX_MODEL : def?.defaultModel) || "",
+  } : undefined;
+  const autoResumeId = key && a.resumeId === undefined && !a.fresh ? pickSession(agentId, key) : undefined;
   otherStarted();
+  if (key) markBusy(agentId);
   try {
-    return await runOther(agentId, def, a);
+    const r = await runOther(agentId, def, { ...a, resumeId: a.resumeId ?? autoResumeId }, !!autoResumeId);
+    if (key && typeof r !== "string") saveSession(agentId, key, r);
+    return r;
   } finally {
+    if (key) markIdle(agentId);
     otherEnded();
   }
 }
 
-async function runOther(agentId: string, def: AgentDef | undefined, a: Parameters<typeof runMember>[1]): Promise<AgentResult | string> {
+async function runOther(agentId: string, def: AgentDef | undefined, a: Parameters<typeof runMember>[1], autoResume: boolean): Promise<AgentResult | string> {
   if (agentId === "codex" || def?.builtin === "codex")
-    return delegateToCodex({ task: a.task, cwd: a.cwd, mode: a.mode ?? "workspace-write", model: a.model, timeoutSec: a.timeoutSec, resumeThreadId: a.resumeId, images: a.images, allowNetwork: a.allowNetwork, reasoningEffort: a.reasoningEffort as any });
+    return delegateToCodex({ task: a.task, cwd: a.cwd, mode: a.mode ?? "workspace-write", model: a.model, timeoutSec: a.timeoutSec, resumeThreadId: a.resumeId, autoResume, images: a.images, allowNetwork: a.allowNetwork, reasoningEffort: a.reasoningEffort });
   if (!def) return `没有 id 为 ${agentId} 的智能体。可用：${readAgents().map((x) => x.id).join(", ")}`;
   if (!def.enabled) return `智能体 ${def.name} 已被用户停用`;
   const dir = checkCwd(a.cwd);
@@ -288,7 +301,7 @@ async function runOther(agentId: string, def: AgentDef | undefined, a: Parameter
   if (def.type === "cli") {
     const wait = await ensureAgentLogin(def.id, def.name, () => cliHealthy(def), Number(process.env.MAO_LOGIN_WAIT_SEC ?? 600));
     if (wait) return wait;
-    return runCliAgent(def, a.task, dir, t, a.model, a.resumeId, a.mode === "read-only");
+    return runCliAgent(def, a.task, dir, t, a.model, a.resumeId, a.mode === "read-only", autoResume);
   }
   if (def.type === "openai") return runOpenAiAgent(def, a.task, dir, t, a.model);
   return `不支持的智能体类型：${def.type}`;
@@ -333,7 +346,7 @@ async function delegateWithFailover(first: string, a: Parameters<typeof runMembe
       `\n\n原任务：\n`;
     notes.push(`${prev} 中途停止（${why.split("\n")[0].slice(0, 80)}）→ 已自动转交 ${next} 继续`);
     tried.push(next);
-    r = await runMember(next, { ...a, task: brief + a.task, resumeId: undefined, model: undefined });
+    r = await runMember(next, { ...a, task: brief + a.task, resumeId: undefined, fresh: true, model: undefined });
   }
   if (notes.length && typeof r !== "string") r = { ...r, finalAnswer: `⚡ 断点续传：${notes.join("；")}。\n\n${r.finalAnswer}` };
   else if (notes.length && typeof r === "string") r = `${r}\n⚡ ${notes.join("；")}`;
@@ -373,21 +386,22 @@ server.registerTool(
       agentId: z.string().describe("Agent id from list_agents"),
       task: z.string().min(1).describe("Complete, self-contained instructions"),
       cwd: z.string().describe("Absolute path of the working directory"),
-      mode: z.enum(["read-only", "workspace-write"]).optional().describe("Codex only"),
+      mode: z.enum(["read-only", "workspace-write"]).optional().describe("For Codex and Antigravity: read-only for analysis or review, workspace-write to allow edits"),
       model: z.string().optional().describe("Optional model override (if the agent supports {model})"),
       timeoutSec: z.number().int().positive().max(3600).optional(),
+      fresh: z.boolean().optional().describe("Start a new member session instead of continuing this member's previous one in this conversation (use when the task is unrelated to the previous one)"),
       resumeId: z
         .string()
         .optional()
         .describe("Continue an INTERRUPTED delegation in its own session: Codex thread id, or Gemini (Antigravity) conversation id, from the [中断后继续] message"),
     },
   },
-  async ({ agentId, task, cwd, mode, model, timeoutSec, resumeId }) =>
+  async ({ agentId, ...args }) =>
     !inGroup(agentId)
       ? notInGroup(agentId)
       : ((await unavailableReason(agentId)) ??
         track(agentId, async () => {
-          const r = await delegateWithFailover(agentId, { task, cwd, mode, model, timeoutSec, resumeId });
+          const r = await delegateWithFailover(agentId, args);
           return typeof r === "string" ? toolError(r) : toolResult(r);
         })),
 );
@@ -433,7 +447,7 @@ if (DEPUTY) {
           "[组长·副组长讨论] 你是这个工作组的副组长。组长想听听你的意见（分工前的方案讨论，或审查 DeepSeek 的改动）：请阅读需要的代码，然后用中文简短回答（300 字以内）：" +
           "方案讨论 → 你同意的部分、风险或遗漏、更好的做法、建议的分工；审查改动 → 能不能批准、要拒绝哪些文件和原因。只读讨论：不要修改任何文件，也不要运行任何命令（命令会被拒绝并中断讨论）；看代码只用读文件、列目录、搜索这类工具。\n\n" +
           topic;
-        const r = await runMember(DEPUTY, { task, cwd, mode: "read-only", timeoutSec: 600 });
+        const r = await runMember(DEPUTY, { task, cwd, mode: "read-only", timeoutSec: 600, fresh: true });
         return typeof r === "string" ? toolError(r) : toolResult(r);
       }),
   );
