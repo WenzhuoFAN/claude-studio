@@ -118,17 +118,40 @@ const GUI_RULES = `
 审查结论：通过
 或
 审查结论：需返工 — <一句话原因>
-界面会把这一行显示在对应的分工卡片上。
+界面会把这一行显示在对应的分工卡片上。`;
 
+const CMD_RULES = `
 [命令规则] 你在 dontAsk 权限模式下，只有白名单里的简单命令能执行（npm / npx / node / git status / git diff / Get-ChildItem / Get-Content 等）。
 - 每次 Bash/PowerShell 调用只写一条命令；不要用 ; && || 管道 | 、if ($?)、$LASTEXITCODE、$env: 赋值、heredoc，这些会被直接拒绝。
 - 创建或修改文件用 Write / Edit 工具，不要用 shell 写文件。
 - 想知道退出码就单独运行那条命令，工具结果里会显示是否出错。`;
 
+/** The project is this app's own source: it may be changed, but the running app must not be released or restarted from a run. */
+function isOwnSource(dir: string): boolean {
+  try {
+    return existsSync(path.join(dir, "scripts", "release.sh")) && JSON.parse(readFileSync(path.join(dir, "apps", "desktop", "package.json"), "utf8")).name === "claude-studio";
+  } catch {
+    return false;
+  }
+}
+export { isOwnSource };
+
+const safeCount = (dir: string) => {
+  try {
+    return readdirSync(dir).length;
+  } catch {
+    return 0;
+  }
+};
+
+const SELF_RULES = `
+[自我迭代] 这个项目就是你正在运行的「Claude 的工作室」自己的源码。可以改代码、构建、跑测试、用 MAO_USER_DATA 指向临时文件夹启动开发版来验证；但不要运行 scripts/release.sh、npm run dist / electron-builder 发布、git push、git tag，不要退出、重启或安装更新到正在运行的应用，也不要改应用数据目录里的文件——这些都会打断这个对话本身。需要发布时，做完后告诉用户，由用户自己运行。`;
+
 /** 组长's rules for the 副组长 discussion and DeepSeek's reviewed changes. */
-function teamRules(deputy: string | undefined, deputyOk: boolean, perm: string): string {
-  let t = `
-[分工与权限] 除 DeepSeek 外，组员和你（组长）有一样的权限和能力：在这个对话的权限模式下都能改文件、运行命令（计划模式下都只读）。DeepSeek 的改动不会直接写进项目：委派结果里会给出审查编号和 diff，只能由你（组长）或副组长审查——需要第二意见时用 consult_deputy 把 diff 给副组长看，不要交给其他组员审——然后调用 review_changes 批准或拒绝；本轮结束前每个审查编号都要有决定。`;
+function teamRules(deputy: string | undefined, deputyOk: boolean, perm: string, dsh = true): string {
+  let t = dsh ? `
+[分工与权限] 除 DeepSeek 外，组员和你（组长）有一样的权限和能力：在这个对话的权限模式下都能改文件、运行命令（计划模式下都只读）。DeepSeek 的改动不会直接写进项目：委派结果里会给出审查编号和 diff，只能由你（组长）或副组长审查——需要第二意见时用 consult_deputy 把 diff 给副组长看，不要交给其他组员审——然后调用 review_changes 批准或拒绝；本轮结束前每个审查编号都要有决定。` : `
+[分工与权限] 组员和你（组长）有一样的权限和能力：在这个对话的权限模式下都能改文件、运行命令（计划模式下都只读）。`;
   if (deputy && perm !== "plan")
     t += deputyOk
       ? `
@@ -193,6 +216,22 @@ const DSH_RULES = `
 - DeepSeek 的沙箱不允许带 IPC 的子进程（fork）：node 自带测试要用 \`node --test --experimental-test-isolation=none\`；jest / vitest 等测试框架在它那里可能报 spawn EPERM，这时由你来跑测试。
 - 被拦截的命令不要换个方式再跑（不要自己跑、也不要让别的执行者跑）；确实需要时先问用户。
 - 结果里出现 SANDBOX_ACL 表示这个项目文件夹还没给 DeepSeek 的沙箱授权：告诉用户在 DeepSeek 卡片上点「授予 DeepSeek 沙箱权限」，在那之前需要跑命令的步骤交给 Codex 或你自己。`;
+
+/**
+ * CLAUDE.md for the lead inside the app, without the parts the system prompt below already says (DeepSeek's
+ * commands, attachments, steering, the deputy, same-project tools) or that don't apply (the whitelist line under
+ * another permission). Sent on every turn, so every section dropped here is saved on each message.
+ */
+function leadDoc(perm: string): string {
+  let d = readFileSync(CLAUDE_MD, "utf8");
+  d = d.replace(/\n## 同项目协作[\s\S]*?(?=\n## )/, "\n").replace(/\n## 组长 · 副组长 · 组员[\s\S]*$/, "\n");
+  d = d
+    .split("\n")
+    .filter((l) => !/^\s*- (DeepSeek \*\*可以在|用户可能附带图片|\*\*任务中引导\*\*)/.test(l))
+    .filter((l) => perm === "whitelist" || !/^- 你运行在只允许白名单命令的模式/.test(l))
+    .join("\n");
+  return d.trim();
+}
 
 const fmtSize = (n: number) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 
@@ -699,6 +738,8 @@ export class RunManager extends EventEmitter {
     // Attached paths: readable (Read/Glob/Grep rules); read-only ones also get Edit/Write denied (deny wins).
     if (!full) for (const g of grants) args.push(`Read(${claudeRule(g)})`);
     const deny = grants.filter((g) => !g.write).flatMap((g) => [`Edit(${claudeRule(g)})`, `Write(${claudeRule(g)})`]);
+    // this app's own source: releasing or pushing from inside a run would restart / replace the app running it
+    if (isOwnSource(meta.workdir)) deny.push("Bash(bash scripts/release.sh:*)", "Bash(./scripts/release.sh:*)", "Bash(sh scripts/release.sh:*)", "Bash(git push:*)", "Bash(git tag:*)", "Bash(gh release:*)");
     if (deny.length) args.push("--disallowedTools", ...deny);
     if (!first && meta.sessionId) args.push("--resume", meta.sessionId);
     // Per-conversation choice (composer), else 设置 (conversations from before 1.1.1 have no choice stored).
@@ -712,13 +753,17 @@ export class RunManager extends EventEmitter {
     if (existsSync(attDir)) args.push("--add-dir", attDir);
 
     const inRepo = (path.resolve(meta.workdir) + path.sep).toLowerCase().startsWith((path.resolve(ROOT) + path.sep).toLowerCase());
-    let sys = GUI_RULES + STEER_RULES + teamRoster(this.ctx.agents(), st.dshCommands !== false, this.ctx.group?.(meta), meta.options?.permission, this.ctx.memberState);
+    const perm0 = meta.options?.permission ?? "whitelist";
+    const grp0 = this.ctx.group?.(meta);
+    // DeepSeek rules only when DeepSeek can be delegated to in this conversation
+    const hasDsh = this.ctx.agents().some((a) => a.builtin === "deepseek" && a.enabled && a.id !== grp0?.lead && (!grp0 || grp0.id === "default" || grp0.members.some((m) => m.id === a.id)));
+    let sys = GUI_RULES + (perm0 === "whitelist" ? CMD_RULES : "") + STEER_RULES + teamRoster(this.ctx.agents(), st.dshCommands !== false, this.ctx.group?.(meta), meta.options?.permission, this.ctx.memberState);
     {
       const grp = this.ctx.group?.(meta);
       const dep = grp?.deputy && grp.lead === "claude" ? grp.deputy : undefined;
-      sys += teamRules(dep ? leadName(dep, this.ctx.agents()) : undefined, dep ? (this.ctx.memberState?.(dep)?.ok ?? true) : false, meta.options?.permission ?? "whitelist");
+      sys += teamRules(dep ? leadName(dep, this.ctx.agents()) : undefined, dep ? (this.ctx.memberState?.(dep)?.ok ?? true) : false, meta.options?.permission ?? "whitelist", hasDsh);
     }
-    if (st.dshCommands !== false) sys += "\n" + DSH_RULES;
+    if (hasDsh && st.dshCommands !== false) sys += "\n" + DSH_RULES;
     if (meta.projectId) sys += "\n" + COLLAB_RULES + `\n你的对话编号：${meta.id}`;
     if (meta.options?.splitSmall) sys += "\n" + SPLIT_RULE;
     if (browser) sys += "\n" + BROWSER_RULES;
@@ -729,16 +774,18 @@ export class RunManager extends EventEmitter {
     sys += "\n[模型] 每个智能体的默认模型由用户在设置里选定；委派时不要传 model 参数，除非用户在对话里明确要求某个模型。";
     if (meta.options?.codexModel || meta.options?.codexEffort)
       sys += `\n[Codex 设置] 用户已为 Codex 选定模型 ${meta.options.codexModel || "默认"}、推理强度 ${meta.options.codexEffort || "默认"}；调用 delegate_to_codex 时不要传 model / reasoningEffort 参数。`;
-    if (existsSync(attDir)) sys += "\n" + ATTACH_RULES + `\n本对话的附件文件夹：${attDir}`;
+    // (the folder always exists: only explain it once something is in it)
+    if (files.length || safeCount(attDir) > 0) sys += "\n" + ATTACH_RULES + `\n本对话的附件文件夹：${attDir}`;
     sys += hardRulesPrompt(st);
-    if (!inRepo) sys = readFileSync(CLAUDE_MD, "utf8") + "\n" + sys;
+    if (!inRepo) sys = leadDoc(perm0) + "\n" + sys;
+    if (isOwnSource(meta.workdir)) sys += "\n" + SELF_RULES;
     args.push("--append-system-prompt", sys);
     // 铁律「不擅自署名」: Claude Code's own Co-Authored-By / "Generated with" off as well
     if (st.hardRules?.noCoAuthor !== false) args.push("--settings", JSON.stringify(CLAUDE_NO_ATTRIBUTION));
 
     const body = preamble + (steer ? (steer.redirect ? STEER_REDIRECT : STEER_QUEUED) : "") + (text.trim() || "（见附件）");
     const prompt = first
-      ? `${body}\n\n工作目录（所有文件都放在这里；委派时 cwd 一律用这个绝对路径）：${meta.workdir}\n请按 CLAUDE.md 的分工规则执行：先规划，再委派给 Codex / DeepSeek，逐个审查结果并运行测试，最后给出分工总结。`
+      ? `${body}\n\n工作目录（所有文件都放在这里；委派时 cwd 一律用这个绝对路径）：${meta.workdir}\n按分工规则执行：小任务（问答、一两处小改动）自己直接做，不必规划、委派或写分工表；大任务先规划，再委派给合适的成员，逐个审查结果并运行测试，最后给出分工总结。`
       : body;
     const stdinText = this.userMessage(prompt, files);
 
@@ -1031,6 +1078,7 @@ export class RunManager extends EventEmitter {
       `- 权限：${perm === "full" ? "完全权限" : perm === "plan" ? "计划模式：只分析、给出计划，不改任何文件" : perm === "auto" ? "自动" : "白名单（不能随意运行命令，被拒绝时说明需要什么并结束本轮）"}。${grantsPrompt(grants) ? "\n" + grantsPrompt(grants) : ""}\n` +
       `- 和用户沟通用中文。不要读取或打印密钥文件。` +
       hardRulesPrompt(st) +
+      (isOwnSource(meta.workdir) ? SELF_RULES : "") +
       teamRules(g.deputy ? leadName(g.deputy, agents) : undefined, g.deputy ? (this.ctx.memberState?.(g.deputy)?.ok ?? true) : false, perm).replace(/consult_deputy/g, `${tools} 的 consult_deputy`).replace(/review_changes/g, `${tools} 的 review_changes`) +
       roster;
     const handoff = first ? this.handoff(id, g.lead) : this.handoff(id, g.lead);

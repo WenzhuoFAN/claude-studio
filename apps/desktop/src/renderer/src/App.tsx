@@ -1,4 +1,6 @@
 import { Component, Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import logoClaude from "./brand/claude.svg";
+import logoOpenAI from "./brand/openai.svg";
 import { marked } from "marked";
 import DOMPurify from "dompurify";
 import { PERMISSIONS } from "../../shared/types";
@@ -1642,12 +1644,12 @@ function WorkGroupCard({ project, meta, agents, running, presets, onManage }: { 
       </div>
       <div className="wg-members">
         <span className="wg-m lead" title="组长：规划、委派、审查">
-          <Avatar who={cur.lead} size={22} /> {nameOf(cur.lead)} <span className="tag">组长</span>
+          <Avatar who={cur.lead} size={22} /> {nameOf(cur.lead)} <span className="tag role r-lead">组长</span>
         </span>
         {cur.members.map((m, i) => (
           <span key={m.id} className="wg-m" title={m.id === cur.deputy ? "副组长：组长分工前和它讨论；组长停下时第一个接手" : `组员｜断点续传时第 ${i + 1} 个接手`}>
             <span className="wg-n">{i + 1}</span>
-            <Avatar who={m.id} size={22} /> {nameOf(m.id)} {m.id === cur.deputy ? <span className="tag deputy">副组长</span> : <span className="muted small">组员</span>}
+            <Avatar who={m.id} size={22} /> {nameOf(m.id)} {m.id === cur.deputy ? <span className="tag deputy role r-deputy">副组长</span> : <span className="tag role r-member">组员</span>}
           </span>
         ))}
       </div>
@@ -2021,11 +2023,11 @@ function OptionsChips({ opts, setOpts, models, midway }: { opts: RunOptions; set
       {browserChip}
       <div className="chips-wide">
         <button className={"chip" + (open === "claude" ? " open" : "")} onClick={() => toggle("claude")} title={`Claude 的模型和思考等级${later}`}>
-          <span className="chip-k">Claude</span> {cm}
+          <img className="chip-logo" src={logoClaude} alt="Claude" /> {cm}
           {ce && <span className="chip-d"> · {ce}</span>}
         </button>
         <button className={"chip" + (open === "codex" ? " open" : "")} onClick={() => toggle("codex")} title={`ChatGPT 的模型和推理强度${later}`}>
-          <span className="chip-k">GPT</span> {xm}
+          <img className="chip-logo" src={logoOpenAI} alt="ChatGPT" /> {xm}
           {xe && <span className="chip-d"> · {xe}</span>}
         </button>
         <label className={"chip chip-check" + (opts.splitSmall ? " active" : "")} title={SPLIT_TIP}>

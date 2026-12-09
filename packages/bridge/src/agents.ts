@@ -407,6 +407,8 @@ export async function delegateToDeepseek(a: { task: string; cwd: string; timeout
   }).then((r) => ({ ...r, model: (model || "默认") + (effort ? ` · ${effort}` : "") }));
 }
 
+const ANSWER_MAX = 12000;
+
 /** Human/LLM-friendly text block for the MCP tool result. */
 export function formatResult(r: AgentResult): string {
   const fc = r.filesChanged;
@@ -422,12 +424,13 @@ export function formatResult(r: AgentResult): string {
     `files changed (${files.length}):`,
     ...(files.length ? files : ["  (none)"]),
     r.errors.length ? `errors:\n  ${r.errors.join("\n  ")}` : "",
-    !r.ok && r.stderrTail ? `stderr (tail):\n${r.stderrTail}` : "",
+    !r.ok && r.stderrTail ? `stderr (tail):\n${r.stderrTail.slice(-1500)}` : "",
     r.commands?.length ? formatCommands(r.commands) : "",
     `log: ${r.logFile}`,
     "",
     "----- final answer -----",
-    r.finalAnswer || "(empty)",
+    // a member that pastes whole files would fill the lead's context: the full text stays in the log
+    r.finalAnswer.length > ANSWER_MAX ? r.finalAnswer.slice(0, ANSWER_MAX) + `\n…(answer truncated at ${ANSWER_MAX} chars; full text in the log above — read the changed files instead)` : r.finalAnswer || "(empty)",
   ];
   return lines.filter((l) => l !== "").join("\n");
 }

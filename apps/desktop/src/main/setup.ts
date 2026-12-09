@@ -28,7 +28,7 @@ const versions = new Map<string, string>();
 async function versionOf(exe: string | null): Promise<string | undefined> {
   if (!exe) return undefined;
   if (versions.has(exe)) return versions.get(exe);
-  const v = await runVersion(exe, 15000);
+  const v = await runVersion(exe, 8000);
   const text = v.ok ? v.text.replace(/\s*\(.*\)\s*$/, "").slice(0, 60) : "";
   versions.set(exe, text);
   return text;
@@ -77,7 +77,8 @@ export async function setupInfo(
     chrome: { ...ch, mode: browserMode(ch) },
   });
   // `agy models` is a network call: run it on a full refresh, otherwise use the last answer
-  const loggedIn = agy ? (withVersions || agyCachedLogin() === undefined ? (await agyStatus(withVersions))?.ok : agyCachedLogin()) : undefined;
+  // the quick pass (settings page opening) never waits for it: the full pass right after fills it in
+  const loggedIn = agy ? (withVersions ? (await agyStatus(true))?.ok : agyCachedLogin()) : undefined;
   const gem = tools.find((t) => t.id === "gemini")!;
   gem.agy = { loggedIn, loggingIn: agyLoggingIn() };
   if (withVersions)
