@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { useMasonry } from "./masonry";
-import type { AgentDef, AgentTestResult, AppInfo, CodexModel, MaoApi, Project, Quota, Settings, UpdateStatus } from "../../shared/types";
+import type { AgentDef, AgentTestResult, AppInfo, CodexModel, MaoApi, Project, Quota, Settings, UpdateStatus, WorkGroup } from "../../shared/types";
 import { EFFORT_TEXT, who } from "./derive";
 import { Avatar, DeepseekBalance, IS_MAC, QuotaLine } from "./App";
 import { AgentPathsSection } from "./AgentPaths";
 import { AgentSetupSection } from "./AgentSetup";
 import { AvatarCrop } from "./AvatarCrop";
+import { Help } from "./Help";
+import { DEFAULT_GROUP_ID, allGroups, deputyChoices, leadChoices, newGroupId, type GroupPresets } from "../../shared/groups";
 import { NO_COAUTHOR_LABEL } from "../../shared/hardrules";
 import geminiAvatar from "./assets/avatars/gemini.png";
 import dafeiyuAvatar from "./assets/avatars/dafeiyu.png";
@@ -65,6 +67,222 @@ function Presets({ agents }: { agents: AgentDef[] }) {
 
 /** 设置 → 关于: update state and a 「检查更新」 button. */
 /** 设置 → DeepSeek 执行命令: the switch, what the supervisor does, and per-project sandbox access. */
+/** 工作组预设: shared by every project; the right panel of a conversation only picks one. */
+function GroupPresetsSection({ agents, presets, focus }: { agents: AgentDef[]; presets: GroupPresets | null; focus?: boolean }) {
+  const groups = allGroups(presets, agents);
+  const [edit, setEdit] = useState<WorkGroup | null>(null);
+  const [err, setErr] = useState("");
+  const ref = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (focus) ref.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+  }, [focus]);
+  const nameOf = (id: string) => (id === "claude" ? "Claude" : (agents.find((a) => a.id === id)?.name ?? id));
+  const run = (f: () => Promise<unknown>) => {
+    setErr("");
+    f().catch((e) => setErr(cleanError(e)));
+  };
+  const custom = presets?.groupPresets ?? [];
+  const move = (id: string, d: number) => {
+    const ids = custom.map((g) => g.id);
+    const i = ids.indexOf(id);
+    const j = i + d;
+    if (i < 0 || j < 0 || j >= ids.length) return;
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+    run(() => mao.orderGroupPresets(ids));
+  };
+  const fresh = (): WorkGroup => ({
+    id: "",
+    name: "",
+    lead: "codex",
+    deputy: agents.some((a) => a.enabled && a.id === "gemini") ? "gemini" : undefined,
+    members: agents.filter((a) => a.enabled && a.id !== "codex").map((a) => ({ id: a.id, role: "组员" })),
+  });
+  return (
+    <section className="s-full s-groups" ref={ref}>
+      <div className="sec-head">
+        <h3>
+          工作组预设
+          <Help>
+            预设在所有项目里通用。对话右侧的「工作组」只用来选择预设，新对话默认用你上次选的那个。
+            <br />
+            组长负责规划、委派、审查；副组长在组长分工前和它讨论，组长停下时第一个接手；其他成员是组员，按各自擅长和在线状态分工。组员的顺序就是断点续传时的接手顺序。
+          </Help>
+        </h3>
+        <button className="btn primary small" onClick={() => setEdit(fresh())}>
+          ＋ 新建预设
+        </button>
+      </div>
+      {edit && <GroupPresetEditor agents={agents} group={edit} builtin={edit.id === DEFAULT_GROUP_ID} onClose={() => setEdit(null)} />}
+      <div className="gp-list">
+        {groups.map((g) => {
+          const isDefault = g.id === DEFAULT_GROUP_ID;
+          const k = custom.findIndex((x) => x.id === g.id);
+          return (
+            <div key={g.id} className={"gp-row" + (newGroupId(presets) === g.id ? " cur" : "")}>
+              <div className="gp-main">
+                <div className="gp-top">
+                  <b>{g.name}</b>
+                  {isDefault && <span className="tag">内置</span>}
+                  {newGroupId(presets) === g.id && <span className="tag ok">新对话使用</span>}
+                </div>
+                <div className="gp-members">
+                  <span className="wg-m lead">
+                    <Avatar who={g.lead} size={20} /> {nameOf(g.lead)} <span className="tag">组长</span>
+                  </span>
+                  {g.members.map((m, i) => (
+                    <span key={m.id} className="wg-m">
+                      <span className="wg-n">{i + 1}</span>
+                      <Avatar who={m.id} size={20} /> {nameOf(m.id)} {m.id === g.deputy ? <span className="tag deputy">副组长</span> : null}
+                    </span>
+                  ))}
+                </div>
+              </div>
+              <div className="gp-actions">
+                {newGroupId(presets) !== g.id && (
+                  <button className="btn small" onClick={() => run(() => mao.setDefaultGroup(g.id))} title="新对话默认用这个工作组">
+                    设为默认
+                  </button>
+                )}
+                {!isDefault && (
+                  <>
+                    <button className="btn small icon" disabled={k <= 0} onClick={() => move(g.id, -1)} title="上移" aria-label="上移">
+                      ↑
+                    </button>
+                    <button className="btn small icon" disabled={k < 0 || k >= custom.length - 1} onClick={() => move(g.id, 1)} title="下移" aria-label="下移">
+                      ↓
+                    </button>
+                  </>
+                )}
+                <button className="btn small" onClick={() => setEdit(isDefault ? g : (custom.find((x) => x.id === g.id) ?? g))}>
+                  编辑
+                </button>
+                {!isDefault && (
+                  <button className="btn small danger" onClick={() => confirm(`删除工作组预设「${g.name}」？用它的对话会回到默认工作组。`) && run(() => mao.saveGroupPreset(null, g.id))}>
+                    删除
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      {err && <div className="small bad-text">{err}</div>}
+    </section>
+  );
+}
+
+function GroupPresetEditor({ agents, group, builtin, onClose }: { agents: AgentDef[]; group: WorkGroup; builtin: boolean; onClose: () => void }) {
+  const [g, setG] = useState<WorkGroup>(group);
+  const [err, setErr] = useState("");
+  const leads = leadChoices(agents);
+  const pool = agents.filter((a) => a.enabled && a.id !== g.lead);
+  const isIn = (id: string) => g.members.some((m) => m.id === id);
+  const toggle = (id: string, on: boolean) =>
+    setG({ ...g, deputy: !on && g.deputy === id ? undefined : g.deputy, members: on ? [...g.members.filter((m) => m.id !== id), { id, role: "组员" }] : g.members.filter((m) => m.id !== id) });
+  const move = (i: number, d: number) => {
+    const list = [...g.members];
+    const j = i + d;
+    if (j < 0 || j >= list.length) return;
+    [list[i], list[j]] = [list[j], list[i]];
+    setG({ ...g, members: list });
+  };
+  const deps = deputyChoices(agents, g.lead);
+  const nameOf = (id: string) => agents.find((a) => a.id === id)?.name ?? id;
+  const save = async () => {
+    setErr("");
+    try {
+      if (builtin) await mao.setDefaultMemberOrder(g.members.map((m) => m.id));
+      else await mao.saveGroupPreset({ ...g, members: g.members.filter((m) => m.id !== g.lead) });
+      onClose();
+    } catch (e) {
+      setErr(cleanError(e));
+    }
+  };
+  return (
+    <div className="card wgcard editing gp-editor">
+      <div className="wg-head">
+        <b>{builtin ? "默认工作组：接手顺序" : group.id ? "编辑预设" : "新建预设"}</b>
+      </div>
+      {!builtin && (
+        <>
+          <label className="field">
+            <span>名字</span>
+            <input value={g.name} onChange={(e) => setG({ ...g, name: e.target.value })} placeholder="例如：Gemini 带队" autoFocus />
+          </label>
+          <label className="field">
+            <span>组长</span>
+            <select value={g.lead} onChange={(e) => setG({ ...g, lead: e.target.value, deputy: g.deputy === e.target.value ? undefined : g.deputy, members: g.members.filter((m) => m.id !== e.target.value) })}>
+              {leads.map((l) => (
+                <option key={l.id} value={l.id}>
+                  {l.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>副组长</span>
+            <select
+              value={g.deputy ?? ""}
+              onChange={(e) => {
+                const d = e.target.value || undefined;
+                setG({ ...g, deputy: d, members: d && !isIn(d) ? [...g.members, { id: d, role: "组员" }] : g.members });
+              }}
+            >
+              <option value="">不设副组长</option>
+              {deps.map((l) => (
+                <option key={l.id} value={l.id}>
+                  {l.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="field">
+            <span>成员</span>
+            <div className="gp-pool">
+              {pool.map((a) => (
+                <label key={a.id} className="check">
+                  <input type="checkbox" checked={isIn(a.id)} disabled={a.id === g.deputy} onChange={(e) => toggle(a.id, e.target.checked)} /> {a.name}
+                </label>
+              ))}
+              {!pool.length && <span className="muted small">没有其他启用的智能体</span>}
+            </div>
+          </div>
+        </>
+      )}
+      <div className="field">
+        <span>
+          接手顺序
+          <Help>断点续传时，组长停下后按这个顺序找人接手（副组长总是第一个）。</Help>
+        </span>
+        <div className="gp-order">
+          {g.members.map((m, i) => (
+            <div key={m.id} className="gp-ord-row">
+              <span className="wg-n">{i + 1}</span>
+              <Avatar who={m.id} size={20} /> {nameOf(m.id)} {m.id === g.deputy && <span className="tag deputy">副组长</span>}
+              <span className="grow" />
+              <button className="btn small icon" disabled={i === 0} onClick={() => move(i, -1)} aria-label="上移">
+                ↑
+              </button>
+              <button className="btn small icon" disabled={i === g.members.length - 1} onClick={() => move(i, 1)} aria-label="下移">
+                ↓
+              </button>
+            </div>
+          ))}
+        </div>
+      </div>
+      <div className="row wg-actions">
+        <button className="btn small primary" onClick={save}>
+          保存
+        </button>
+        <button className="btn small" onClick={onClose}>
+          取消
+        </button>
+      </div>
+      {err && <div className="small bad-text">{err}</div>}
+    </div>
+  );
+}
+
 /** 铁律: rules every agent must follow (lead, deputy, members), whatever program runs it. */
 function HardRulesSection({ s, onSave }: { s: Settings; onSave: (h: NonNullable<Settings["hardRules"]>) => void }) {
   const h = s.hardRules ?? {};
@@ -74,14 +292,16 @@ function HardRulesSection({ s, onSave }: { s: Settings; onSave: (h: NonNullable<
   const save = (p: Partial<NonNullable<Settings["hardRules"]>>) => onSave({ ...h, ...p });
   return (
     <section className="s-half s-rules">
-      <h3>铁律</h3>
-      <div className="muted small">所有智能体（组长、副组长、组员，不管用哪个程序）都必须遵守，优先于其他任何说明。发给智能体的是英文版，对你说话仍然用中文。</div>
+      <h3>
+        铁律
+        <Help wide>
+          <p>所有智能体（组长、副组长、组员，不管用哪个程序）都必须遵守，优先于其他任何说明。发给智能体的是英文版，对你说话仍然用中文。</p>
+          <p>「禁止署名」除了写进提示词，还会在技术上拦住：Claude Code 自带的 Co-Authored-By / “Generated with” 署名关闭；智能体运行的 git 提交会经过应用的提交钩子，去掉 AI 署名行。你仓库自己的钩子照常运行，不改任何仓库或全局 git 配置。确实需要署名时，在对话里明确说，并临时关掉这一条。</p>
+        </Help>
+      </h3>
       <label className="check">
         <input type="checkbox" checked={h.noCoAuthor !== false} onChange={(e) => save({ noCoAuthor: e.target.checked })} /> {NO_COAUTHOR_LABEL}
       </label>
-      <div className="muted small policy">
-        除了写进提示词，还会在技术上拦住：Claude Code 自带的 Co-Authored-By / “Generated with” 署名关闭；智能体运行的 git 提交会经过应用的提交钩子，去掉 AI 署名行（Claude、ChatGPT/Codex、Gemini、DeepSeek、Copilot 等）。你仓库自己的钩子照常运行，不改任何仓库或全局 git 配置。确实需要署名时，在对话里明确说，并临时关掉这一条。
-      </div>
       <div className="rules-list">
         {custom.map((r, i) =>
           edit?.i === i ? (
@@ -132,23 +352,25 @@ function DshCommandsSection({ on, onChange }: { on: boolean; onChange: (v: boole
   }, []);
   return (
     <section className="s-half s-dsh">
-      <h3>DeepSeek 执行命令</h3>
+      <h3>
+        DeepSeek 执行命令
+        <Help wide>
+          <p>DeepSeek 的命令都在它自己的 Windows 沙箱里运行：只能写项目文件夹（和本对话的附件文件夹），写别处会被系统拒绝。应用还会逐条检查它跑的命令：</p>
+          <ul>
+            <li>✓ 允许：构建、测试、读取文件、git status/diff/log、npm/npx/node 等工作目录里的常规命令。</li>
+            <li>⛔ 拦截（立刻终止，这次委派算失败）：改注册表 / 服务 / 计划任务 / 权限 / 环境变量，关机重启，格式化磁盘，下载后直接执行，读取凭据文件，git push / 发布，递归删除工作目录以外或整个工作目录。</li>
+            <li>❓ 需复查：联网下载、安装全局工具、启动外部程序、涉及工作目录以外的路径、改写 git 历史。命令记录会交给 Claude 审查。</li>
+          </ul>
+        </Help>
+      </h3>
       <label className="check">
         <input type="checkbox" checked={on} onChange={(e) => onChange(e.target.checked)} /> 允许 DeepSeek 执行命令（受 Claude 监管）
       </label>
-      <div className="muted small policy">
-        <p>DeepSeek 的命令都在它自己的 Windows 沙箱里运行：只能写项目文件夹（和本对话的附件文件夹），写别处会被系统拒绝。应用还会逐条检查它跑的命令：</p>
-        <ul>
-          <li>✓ 允许：构建、测试、读取文件、git status/diff/log、npm/npx/node 等工作目录里的常规命令。</li>
-          <li>⛔ 拦截（立刻终止 DeepSeek，这次委派算失败）：改注册表 / 服务 / 计划任务 / 权限 / 环境变量，关机重启，格式化磁盘，下载后直接执行，读取凭据文件（.ssh、各家登录信息、浏览器资料），git push / 发布，递归删除工作目录以外或整个工作目录。</li>
-          <li>❓ 需复查：联网下载、安装全局工具、启动外部程序、涉及工作目录以外的路径、改写 git 历史。沙箱照常限制它们，命令记录会交给 Claude 审查。</li>
-        </ul>
-        <p>每条命令和结论都会显示在 DeepSeek 的卡片上，并随委派结果交给 Claude；Claude 审查时会看这份清单，发现可疑命令会单独提醒你，被拦截的命令不会换个方式再跑。</p>
-      </div>
       {on && rows.length > 0 && (
         <>
           <div className="small" style={{ marginTop: 8 }}>
-            项目文件夹的沙箱权限（DeepSeek 的沙箱需要你对项目文件夹有「完全控制」权限；用户文件夹下的项目一般已经有，其他磁盘上的常常没有）：
+            项目文件夹的沙箱权限
+            <Help>DeepSeek 的沙箱需要你对项目文件夹有「完全控制」权限；用户文件夹下的项目一般已经有，其他磁盘上的常常没有。</Help>
           </div>
           <div className="sandbox-list">
             {rows.map(({ p, ok, msg }) => (
@@ -325,7 +547,7 @@ export function AgentEditor({ initial, onClose }: { initial: AgentDef | null; on
         </div>
 
         {builtin ? (
-          <div className="muted small">内置智能体（{initial!.name}）的接入方式是固定的，这里只能改名称、头像、颜色、说明和启用状态。</div>
+          <div className="muted small">内置智能体：接入方式固定，只能改名称、头像、颜色、说明和启用。</div>
         ) : (
           <>
             <div className="seg">
@@ -559,8 +781,10 @@ function AgentModelsSection(props: { s: Settings; saveSettings: (p: Partial<Sett
 
   return (
     <section className="s-half s-models">
-      <h3>各智能体默认模型</h3>
-      <p className="muted small">每个成员默认用哪个模型、思考多深。Claude 和 ChatGPT 在对话输入框下方还能按对话单独切换；其他成员都用这里的设置（Claude 委派时不会自己改模型，除非你在对话里要求）。</p>
+      <h3>
+        各智能体默认模型
+        <Help>每个成员默认用哪个模型、思考多深。Claude 和 ChatGPT 在对话输入框下方还能按对话单独切换；其他成员都用这里的设置（Claude 委派时不会自己改模型，除非你在对话里要求）。</Help>
+      </h3>
       <div className="amodels">
         <div className="amodel">
           <Avatar who="claude" size={30} />
@@ -624,7 +848,7 @@ function AgentModelsSection(props: { s: Settings; saveSettings: (p: Partial<Sett
 }
 
 // ------------------------------------------------------------------ settings page
-export function SettingsPage({ agents, quota, onClose }: { agents: AgentDef[]; quota: Quota; onClose: () => void }) {
+export function SettingsPage({ agents, quota, presets, focus, onClose }: { agents: AgentDef[]; quota: Quota; presets: GroupPresets | null; focus?: "groups"; onClose: () => void }) {
   // Esc closes the settings page (unless a dialog inside it is open)
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
@@ -676,12 +900,14 @@ export function SettingsPage({ agents, quota, onClose }: { agents: AgentDef[]; q
       <div className="settings-body">
         <section className="s-full">
           <div className="sec-head">
-            <h3>智能体</h3>
+            <h3>
+              智能体
+              <Help>组长之外的成员都在这里。新增的成员会自动出现在组长的团队名单里（按「擅长」说明分派），不需要改任何代码。</Help>
+            </h3>
             <button className="btn primary small" onClick={() => setEditing("new")}>
               ＋ 添加智能体
             </button>
           </div>
-          <p className="muted small">Claude 是组长，下面是它可以派活的成员。新增的成员会自动出现在 Claude 的团队名单里（按「擅长」说明分派），不需要改任何代码。</p>
           <AgentSetupSection quota={quota} />
           <Presets agents={agents} />
 
@@ -746,6 +972,8 @@ export function SettingsPage({ agents, quota, onClose }: { agents: AgentDef[]; q
           )}
         </section>
 
+        <GroupPresetsSection agents={agents} presets={presets} focus={focus === "groups"} />
+
         <div className="s-grid" ref={gridRef}>
         {s && <AgentModelsSection s={s} saveSettings={saveNow} agents={agents} codexModels={models} />}
 
@@ -776,7 +1004,10 @@ export function SettingsPage({ agents, quota, onClose }: { agents: AgentDef[]; q
 
         {s && (
           <section className="s-half s-look">
-            <h3>外观</h3>
+            <h3>
+              外观
+              <Help>液态玻璃：圆润的半透明界面，Mac 上透出系统的毛玻璃材质，Windows 11 上用 Mica。经典：不透明的深色界面。切换后重新打开应用生效；系统开了「减少透明度」时自动变成不透明。</Help>
+            </h3>
             <div className="seg" role="radiogroup" aria-label="外观">
               {([
                 ["glass", "液态玻璃"],
@@ -787,16 +1018,19 @@ export function SettingsPage({ agents, quota, onClose }: { agents: AgentDef[]; q
                 </button>
               ))}
             </div>
-            <div className="muted small">液态玻璃：圆润的半透明界面，Mac 上透出系统的毛玻璃材质（窗口按钮融进界面），Windows 11 上用 Mica。经典：不透明的深色界面。切换后重新打开应用生效。系统设置里开了「减少透明度」时会自动变成不透明。</div>
-            <h3>窗口</h3>
+            <h3>
+              窗口
+              <Help wide>
+                <p>不睡眠：有任务在跑时阻止系统自动睡眠（屏幕仍会按设置关闭），任务全部结束后恢复；合上笔记本盖子仍会睡眠。</p>
+                <p>{IS_MAC ? "隐藏到菜单栏：点红色关闭按钮只是隐藏窗口，任务继续跑，完成或需要你处理时弹出通知；按 ⌘Q 退出。" : "最小化到托盘：点 × 只是隐藏到托盘，任务继续跑，完成或需要你处理时弹出通知；右键托盘图标 →「退出」或 Ctrl+Q 真正退出。"}</p>
+              </Help>
+            </h3>
             <label className="check">
               <input type="checkbox" checked={s.keepAwake !== false} onChange={async (e) => setS(await mao.saveSettings({ keepAwake: e.target.checked }))} /> 运行任务时不让电脑自动睡眠
             </label>
-            <div className="muted small">有任务在跑时阻止系统自动睡眠（屏幕仍会按设置关闭），任务全部结束后恢复。电脑睡眠会把任务挂起，醒来后常常因为网络中断而失败。合上笔记本盖子仍会睡眠。</div>
             <label className="check">
               <input type="checkbox" checked={s.minimizeToTray !== false} onChange={async (e) => setS(await mao.saveSettings({ minimizeToTray: e.target.checked }))} /> {IS_MAC ? "关闭窗口时隐藏到菜单栏（任务继续运行）" : "关闭窗口时最小化到托盘"}
             </label>
-            <div className="muted small">{IS_MAC ? "点窗口左上角的红色关闭按钮只是隐藏窗口，应用留在菜单栏和 Dock 里，正在运行的任务继续跑，完成或需要你处理时会弹出通知。点菜单栏图标或 Dock 图标打开窗口；按 ⌘Q 退出。关掉这一项后，关闭窗口就会退出应用。" : <>点窗口右上角的 × 只是隐藏到屏幕右下角的托盘，正在运行的任务继续跑，完成或需要你处理时会弹出 Windows 通知。单击托盘图标打开窗口；真正退出：右键托盘图标 →「退出」，或按 Ctrl+Q。关掉这一项后，× 会直接退出应用。</>}</div>
           </section>
         )}
 
@@ -848,14 +1082,16 @@ export function SettingsPage({ agents, quota, onClose }: { agents: AgentDef[]; q
         </section>
 
         <section className="s-half s-about">
-          <h3>关于</h3>
+          <h3>
+            关于
+            <Help>安装版每次启动和之后每 4 小时会到 GitHub 检查新版本，后台下载好后提示重启。只更新程序本身；项目、对话、智能体和设置留在各自的电脑上。</Help>
+          </h3>
           {info && (
             <p className="muted small">
               Claude 的工作室 v{info.version}（{info.packaged ? "安装版" : "开发版"}） · Electron {info.electron}
             </p>
           )}
           <UpdateRow />
-          <p className="muted small">安装版每次启动和之后每 4 小时会到 GitHub 检查新版本，后台下载好后提示重启。只更新程序本身；项目、对话、智能体和设置留在各自的电脑上。</p>
         </section>
         </div>
       </div>

@@ -1,4 +1,5 @@
 // Settings → 智能体 → 程序路径: where each built-in CLI is. Empty = found automatically. Saved right away.
+import { Help } from "./Help";
 import { useEffect, useState } from "react";
 import type { AgentPathId, AgentPathTest, MaoApi, Settings } from "../../shared/types";
 import { IS_MAC } from "./App";
@@ -41,10 +42,10 @@ export function AgentPathsSection(props: { s: Settings; saveSettings: (p: Partia
 
   return (
     <div className="agent-paths" id="agent-paths">
-      <h4>程序路径</h4>
-      <p className="muted small">
-        应用会自动查找这些命令行程序{IS_MAC ? "（PATH、登录 shell、Homebrew、npm、nvm 和 .app 里的常见位置）" : ""}。找不到、或想用另一个版本时，在这里指定程序文件；留空就是自动查找。
-      </p>
+      <h4>
+        程序路径
+        <Help>应用会自动查找这些命令行程序{IS_MAC ? "（PATH、登录 shell、Homebrew、npm、nvm 和 .app 里的常见位置）" : ""}。找不到、或想用另一个版本时，在这里指定程序文件；留空就是自动查找。</Help>
+      </h4>
       {ROWS.map((r) => {
         const v = draft[r.id] ?? "";
         const a = auto[r.id];

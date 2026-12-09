@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import type { InstallJob, MaoApi, Quota, SetupInfo, SetupTool } from "../../shared/types";
 import { Avatar, IS_MAC, QuotaLine } from "./App";
+import { Help } from "./Help";
 import geminiAvatar from "./assets/avatars/gemini.png";
 
 const mao = (window as unknown as { mao: MaoApi }).mao;
@@ -129,6 +130,7 @@ function BrowserModeSwitch({ t, onRecheck }: { t: SetupTool; onRecheck: () => vo
   const [conn, setConn] = useState<string>("");
   return (
     <div className="bmode">
+      <div className="row">
       <div className="seg small" role="radiogroup" aria-label="用哪个浏览器">
         <button role="radio" aria-checked={c.mode === "own"} className={c.mode === "own" ? "on" : ""} onClick={() => pick("own")}>
           我的 Chrome{ready ? "（推荐）" : ""}
@@ -137,20 +139,18 @@ function BrowserModeSwitch({ t, onRecheck }: { t: SetupTool; onRecheck: () => vo
           独立浏览器
         </button>
       </div>
+      <Help wide>
+        <p>我的 Chrome：Claude 直接在你已经打开的 Chrome 里操作，用你准备好的窗口和标签页，沿用你的登录状态（和 Claude 桌面版的 Claude in Chrome 一样）。只有 Claude 当组长时可用；ChatGPT / Gemini 当组长时用独立浏览器。</p>
+        <p>一次性设置：在 Chrome 里安装「Claude」扩展并登录；然后在任意对话里打开「🌐 浏览器」发一次任务，Claude Code 会自动完成连接。</p>
+        <p>独立浏览器：应用自己的 Chromium，不碰你的 Chrome，登录状态单独保存，需要先一键安装。</p>
+      </Help>
+      </div>
       {c.mode === "own" ? (
         <>
-          <div className="muted small">
-            Claude 直接在你已经打开的 Chrome 里操作：用你准备好的窗口和标签页，沿用你的登录状态（和 Claude 桌面版的 Claude in Chrome 一样）。只有 Claude 当组长时可用；ChatGPT / Gemini 当组长时用独立浏览器。
-          </div>
           <div className="small">
             {c.host ? "✓ 这台电脑上已经设置过 Claude in Chrome" : c.extension ? "✓ 已安装 Claude 扩展（首次使用时自动完成连接）" : "✗ 还没找到 Claude in Chrome"}
             {conn && <span className="muted"> · {conn}</span>}
           </div>
-          {!ready && (
-            <div className="muted small">
-              一次性设置：在 Chrome 里安装「Claude」扩展并登录你的 Claude 账号；然后在任意一个对话里打开「🌐 浏览器」发一次任务，Claude Code 会自动完成连接。做完点「重新检测」。
-            </div>
-          )}
           <div className="row sc-actions">
             {!ready && (
               <button className="btn small primary" onClick={() => mao.openExternal("https://claude.ai/chrome")}>
@@ -174,7 +174,7 @@ function BrowserModeSwitch({ t, onRecheck }: { t: SetupTool; onRecheck: () => vo
           </div>
         </>
       ) : (
-        <div className="muted small">用应用自己的独立浏览器（Chromium），不碰你的 Chrome；登录状态单独保存。需要先一键安装。</div>
+        null
       )}
     </div>
   );
@@ -209,10 +209,10 @@ function Card({ t: raw, jobs, onRecheck, quota }: { t: SetupTool; jobs: SetupInf
         ) : t.id === "gemini" ? <img className="sc-av" src={geminiAvatar} alt="" /> : <Avatar who={t.id === "dsh" ? "deepseek" : t.id} size={34} />}
         <div className="sc-title">
           <b>{m.name}</b>
+          <Help>{m.desc}</Help>
           <span className={"sc-pill " + ph.cls}>{ph.label}</span>
         </div>
       </div>
-      <div className="muted small">{m.desc}</div>
       {t.id === "browser" && <BrowserModeSwitch t={t} onRecheck={onRecheck} />}
       {isAgy && t.path && t.agy?.loggedIn && !job?.running && (
         <div className="small sc-quota" title="Antigravity 的额度（agy usage）：Gemini 模型共用 5 小时和每周额度">
@@ -366,10 +366,10 @@ export function AgentSetupSection({ quota }: { quota?: Quota } = {}) {
   if (!info) return <div className="muted small">正在检查已安装的程序…</div>;
   return (
     <div className="agent-setup" id="agent-setup">
-      <h4>安装与登录</h4>
-      <p className="muted small">
-        缺什么就点「一键安装」：装在应用自己的文件夹里（不需要管理员权限，不改系统 PATH），装好后点「登录」在浏览器里登录，或填入 API Key。{IS_MAC ? "全程不用打开「终端」。" : ""}
-      </p>
+      <h4>
+        安装与登录
+        <Help>缺什么就点「一键安装」：装在应用自己的文件夹里（不需要管理员权限，不改系统 PATH），装好后点「登录」，或填入 API Key。</Help>
+      </h4>
       <div className="setup-grid">
         {info.tools.map((t) => (
           <Card key={t.id} t={t} jobs={info.jobs} onRecheck={recheck} quota={quota} />

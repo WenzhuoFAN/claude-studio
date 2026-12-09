@@ -29,6 +29,12 @@ export interface Settings {
   browserHeadless?: boolean;
   /** own = the user's Chrome via Claude in Chrome (claude --chrome); isolated = the app's own browser. Unset: own when the extension is found */
   browserMode?: "own" | "isolated";
+  /** 工作组预设 (shared by all projects; the built-in 默认 group is not stored) */
+  groupPresets?: WorkGroup[];
+  /** preset new projects / conversations use when the project picked none (empty = 默认) */
+  defaultGroupId?: string;
+  /** member order of the built-in 默认 group (who takes over first) */
+  defaultMemberOrder?: string[];
   /** 铁律: rules for every agent. noCoAuthor (default on): no AI / other-account attribution in commits and PRs; custom: the user's own rules. */
   hardRules?: { noCoAuthor?: boolean; custom?: string[] };
   /** Keep the computer from sleeping while tasks run (default on). */
@@ -214,13 +220,13 @@ export interface Project {
   allowRules?: string[];
   /** Browser on for new conversations in this project. */
   browser?: boolean;
-  /** custom work groups of this project */
+  /** old per-project work groups (moved into Settings.groupPresets in 1.3.38) */
   groups?: WorkGroup[];
-  /** work group for new conversations (empty = the default group) */
+  /** work group preset for new conversations (empty = Settings.defaultGroupId, else 默认) */
   groupId?: string;
   /** 断点续传: when a lead or member stops by itself, hand the work to another member (default on) */
   autoFailover?: boolean;
-  /** member order of the default work group here (who takes over first) */
+  /** old per-project member order of the 默认 group (replaced by Settings.defaultMemberOrder) */
   memberOrder?: string[];
   /** Created automatically to hold conversations from before projects existed. */
   legacy?: boolean;
@@ -442,14 +448,18 @@ export interface MaoApi {
   setProjectBrowser(projectId: string, on: boolean): Promise<void>;
   /** 断点续传 on / off for a project */
   setProjectFailover(projectId: string, on: boolean): Promise<void>;
-  /** member order of a project's default work group */
-  setProjectMemberOrder(projectId: string, ids: string[]): Promise<void>;
   /** the models / efforts the CLIs use when the app sets none (e.g. ~/.codex/config.toml) */
   toolDefaults(): Promise<{ codex?: { model?: string; effort?: string }; deepseek?: { model?: string } }>;
-  /** create / update (by id) a work group of a project, or delete deleteId */
-  saveWorkGroup(projectId: string, group: WorkGroup | null, deleteId?: string): Promise<WorkGroup | null>;
-  /** default work group for new conversations of a project */
-  setProjectGroup(projectId: string, groupId: string): Promise<void>;
+  /** 工作组预设 (shared by all projects) */
+  getGroupPresets(): Promise<Pick<Settings, "groupPresets" | "defaultGroupId" | "defaultMemberOrder">>;
+  onGroupPresets(cb: (p: Pick<Settings, "groupPresets" | "defaultGroupId" | "defaultMemberOrder">) => void): () => void;
+  /** create / update (by id) a preset, or delete deleteId */
+  saveGroupPreset(group: WorkGroup | null, deleteId?: string): Promise<WorkGroup | null>;
+  orderGroupPresets(ids: string[]): Promise<void>;
+  /** preset for new conversations (the last one picked) */
+  setDefaultGroup(groupId: string): Promise<void>;
+  /** member order of the built-in 默认 group (who takes over first) */
+  setDefaultMemberOrder(ids: string[]): Promise<void>;
   /** Copy files (by path) into the attachments staging folder. */
   stageFiles(paths: string[]): Promise<StageResult>;
   /** Save a pasted image / file that has no path (e.g. a screenshot) into staging. */

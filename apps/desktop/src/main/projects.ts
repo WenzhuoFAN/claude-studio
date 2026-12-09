@@ -84,50 +84,21 @@ export class ProjectStore extends EventEmitter {
     this.save();
   }
 
-  /** Create / update a work group (by id), or delete one. */
-  saveGroup(id: string, g: WorkGroup | null, deleteId?: string): WorkGroup | null {
-    const p = this.get(id);
-    if (!p) throw new Error("没有这个项目");
-    const list = [...(p.groups ?? [])];
-    if (deleteId) {
-      p.groups = list.filter((x) => x.id !== deleteId);
-      if (p.groupId === deleteId) delete p.groupId;
-      this.save();
-      return null;
+  /** 1.3.38: the groups moved to 工作组预设 (new conversations use the last picked one, not a per-project choice). */
+  dropOldGroups() {
+    for (const p of this.all) {
+      delete p.groupId;
+      delete p.groups;
+      delete p.memberOrder;
     }
-    if (!g) return null;
-    const name = String(g.name ?? "").trim().slice(0, 40);
-    if (!name) throw new Error("请给工作组起个名字");
-    const lead = String(g.lead ?? "").trim();
-    if (!/^[a-z0-9][a-z0-9-]{0,40}$/.test(lead)) throw new Error("请选择组长");
-    const members = (Array.isArray(g.members) ? g.members : [])
-      .map((m) => ({ id: String(m?.id ?? ""), role: String(m?.role ?? "").trim().slice(0, 60) }))
-      .filter((m) => /^[a-z0-9][a-z0-9-]{0,40}$/.test(m.id) && m.id !== lead && m.id !== "claude");
-    const deputy = typeof g.deputy === "string" && members.some((m) => m.id === g.deputy) ? g.deputy : undefined;
-    const clean: WorkGroup = { id: g.id && g.id !== "default" ? g.id : "g" + Date.now().toString(36), name, lead, ...(deputy ? { deputy } : {}), members: members.map((m) => ({ id: m.id, role: m.id === deputy ? "副组长" : "组员" })) };
-    const i = list.findIndex((x) => x.id === clean.id);
-    if (i >= 0) list[i] = clean;
-    else list.push(clean);
-    p.groups = list;
-    this.save();
-    return clean;
-  }
-
-  /** Work group for new conversations here. */
-  setGroup(id: string, groupId: string) {
-    const p = this.get(id);
-    if (!p) throw new Error("没有这个项目");
-    if (!groupId || groupId === "default") delete p.groupId;
-    else p.groupId = groupId;
     this.save();
   }
 
-  /** Member order of the default work group here. */
-  setMemberOrder(id: string, ids: string[]) {
-    const p = this.get(id);
-    if (!p) throw new Error("没有这个项目");
-    p.memberOrder = ids.filter((x) => /^[a-z0-9][a-z0-9-]{0,40}$/.test(x)).slice(0, 50);
-    this.save();
+  /** A preset was deleted: projects that used it go back to the default. */
+  forgetGroup(groupId: string) {
+    let n = 0;
+    for (const p of this.all) if (p.groupId === groupId) (delete p.groupId, n++);
+    if (n) this.save();
   }
 
   /** 断点续传 on / off for this project. */
