@@ -29,6 +29,9 @@ export interface AgentResult {
   filesChanged: FileChanges;
   durationSec: number;
   usage?: Usage;
+  contextTokens?: number;
+  sessionId?: string;
+  resumed?: boolean;
   exitCode: number | null;
   errors: string[];
   stderrTail: string;
@@ -46,6 +49,7 @@ export interface Parser {
   onRaw?(line: string): void;
   finalAnswer(): string;
   usage(): Usage | undefined;
+  contextTokens?(): number | undefined;
   errors(): string[];
   /** true if the agent itself reported success */
   completed(): boolean;
@@ -103,6 +107,7 @@ export async function runAgent(spec: RunSpec): Promise<AgentResult> {
   let timedOut = false;
   let aborted = "";
   let cancelled = "";
+  let sessionId: string | undefined;
   const scope = delegationScope.getStore();
   if (scope && preCancelled.has(scope)) cancelled = preCancelled.get(scope) || "cancelled";
 
@@ -143,6 +148,10 @@ export async function runAgent(spec: RunSpec): Promise<AgentResult> {
       try {
         const ev = JSON.parse(l);
         log({ kind: "event", ev });
+        if (sessionId === undefined) {
+          const id = ev?.thread_id ?? ev?.conversation_id ?? ev?.init?.conversation_id ?? ev?.step_update?.conversation_id ?? ev?.result?.conversation_id;
+          if (typeof id === "string" && /^[\w-]{8,80}$/.test(id)) sessionId = id;
+        }
         spec.parser.onEvent(ev);
         const d = spec.parser.drain?.();
         if (d) {
@@ -203,6 +212,7 @@ export async function runAgent(spec: RunSpec): Promise<AgentResult> {
         ? "completed"
         : "failed";
 
+  const usage = spec.parser.usage();
   const result: AgentResult = {
     agent: spec.agent,
     ok: status === "completed",
@@ -210,7 +220,9 @@ export async function runAgent(spec: RunSpec): Promise<AgentResult> {
     finalAnswer: scrub(spec.parser.finalAnswer()),
     filesChanged: diffSnapshots(before, after),
     durationSec,
-    usage: spec.parser.usage(),
+    usage,
+    contextTokens: spec.parser.contextTokens ? spec.parser.contextTokens() : usage?.inputTokens,
+    sessionId,
     exitCode: exit.code,
     errors,
     stderrTail: scrub(stderr.slice(-4000)),

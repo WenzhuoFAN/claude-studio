@@ -1,10 +1,11 @@
 // Antigravity CLI (`agy`): Google's agent CLI for Google AI Pro / Ultra subscribers (Gemini CLI stopped
 // accepting Google-account login). Signs in with the Google account in a browser; the sign-in page then
 // shows a code that the user pastes into agy, so login runs in a visible terminal window, never here.
-// Login state = `agy models` exits 0 (it exits 1 with "Please sign in" otherwise). No token file is read.
+// A successful `agy models` or a parsed `agy usage --json` response confirms login.
 import { execFile, spawn } from "node:child_process";
 import { locateAgy } from "../../../../packages/bridge/src/locate";
 import type { AgentDef } from "../../../../packages/bridge/src/registry";
+import type { Quota, QuotaWindow } from "../shared/types";
 
 const WIN = process.platform === "win32";
 
@@ -16,30 +17,115 @@ export function parseAgyModels(out: string): string[] {
     .filter((id) => /^[a-z0-9][\w.-]*$/i.test(id));
 }
 
-function agyModelsRun(exe: string): Promise<{ ok: boolean; models: string[] }> {
-  return new Promise((resolve) =>
-    execFile(exe, ["models"], { windowsHide: true, timeout: 20000, encoding: "utf8" }, (err, stdout) => resolve({ ok: !err, models: err ? [] : parseAgyModels(String(stdout)) })),
-  );
+type AgyModels = { ok: boolean; models: string[] };
+type AgyUsage = NonNullable<Quota["gemini"]>;
+type AgyChecks = {
+  exe: string;
+  login?: { at: number; ok: boolean };
+  models?: { at: number; result: AgyModels };
+  checkingModels?: Promise<AgyModels>;
+  checkingUsage?: Promise<void>;
+};
+
+const MODELS_TTL = 10 * 60_000;
+// Windows can flash a terminal even with windowsHide, so keep the longer login interval there.
+const LOGIN_OK_TTL = WIN ? 30 * 60_000 : 10 * 60_000;
+const LOGIN_FAILURE_TTL = WIN ? 30 * 60_000 : 60_000;
+let checks: AgyChecks | undefined;
+
+function agyChecks(exe: string): AgyChecks {
+  if (checks?.exe !== exe) checks = { exe };
+  return checks;
 }
 
-let cache: { exe: string; at: number; ok: boolean; models: string[] } | null = null;
-// Windows: every agy run can flash a Windows Terminal window (agy starts helper processes of its own, which our
-// hidden-window flags don't reach), so the login check is repeated far less often there.
-const TTL = process.platform === "win32" ? 30 * 60_000 : 60_000;
+function checkAgyModels(state: AgyChecks): Promise<AgyModels> {
+  if (state.checkingModels) return state.checkingModels;
+  const loginAtStart = state.login;
+  return state.checkingModels = new Promise<AgyModels>((resolve) =>
+    execFile(state.exe, ["models"], { windowsHide: true, timeout: 20_000, encoding: "utf8" }, (err, stdout) => {
+      resolve({ ok: !err, models: err ? [] : parseAgyModels(String(stdout)) });
+    }),
+  ).then((result) => {
+    const at = Date.now();
+    if (result.ok || !state.login?.ok || state.login === loginAtStart) state.login = { at, ok: result.ok };
+    state.models = result.ok ? { at, result } : undefined;
+    return result;
+  }).finally(() => {
+    state.checkingModels = undefined;
+  });
+}
 
-/** Signed in? `fresh` asks agy again; otherwise a result up to a minute old is used. */
-export async function agyStatus(fresh = false): Promise<{ ok: boolean; models: string[] } | null> {
+/** Login-only checks can use a recent success or wait for an active quota read. */
+export async function agyStatus(recheckFailure = false): Promise<{ ok: boolean } | null> {
   const exe = locateAgy();
   if (!exe) return null;
-  if (!fresh && cache && cache.exe === exe && Date.now() - cache.at < TTL) return cache;
-  const r = await agyModelsRun(exe);
-  cache = { exe, at: Date.now(), ...r };
-  return r;
+  const state = agyChecks(exe);
+  if (state.login?.ok && Date.now() - state.login.at < LOGIN_OK_TTL) return state.login;
+  if (state.checkingUsage) {
+    await state.checkingUsage;
+    if (state !== checks) return agyStatus(recheckFailure);
+    if (state.login?.ok && Date.now() - state.login.at < LOGIN_OK_TTL) return state.login;
+  }
+  if (!recheckFailure && !state.checkingModels && state.login && !state.login.ok && Date.now() - state.login.at < LOGIN_FAILURE_TTL) return state.login;
+  const result = await checkAgyModels(state);
+  return state === checks ? result : agyStatus(recheckFailure);
 }
+
+/** The model picker needs a list from `agy models` for the current account. */
+export async function agyModels(): Promise<AgyModels | null> {
+  const exe = locateAgy();
+  if (!exe) return null;
+  const state = agyChecks(exe);
+  if (state.models && Date.now() - state.models.at < MODELS_TTL) return state.models.result;
+  if (!state.checkingModels && !state.checkingUsage && state.login && !state.login.ok && Date.now() - state.login.at < LOGIN_FAILURE_TTL) {
+    return { ok: false, models: [] };
+  }
+  const result = await checkAgyModels(state);
+  return state === checks ? result : agyModels();
+}
+
+/** Refresh quota and let concurrent login-only checks share its proof of login. */
+export function refreshAgyUsage(exe: string, onUsage: (usage: AgyUsage | null) => void): Promise<void> {
+  const state = agyChecks(exe);
+  return state.checkingUsage ??= new Promise<AgyUsage | null>((resolve) =>
+    execFile(exe, ["usage", "--json"], { windowsHide: true, timeout: 30_000, encoding: "utf8", maxBuffer: 1 << 20 }, (err, out) => {
+      resolve(err ? null : parseAgyUsage(String(out)));
+    }),
+  ).then((usage) => {
+    if (state !== checks) return;
+    if (usage) state.login = { at: usage.at, ok: true };
+    onUsage(usage);
+  }).finally(() => {
+    state.checkingUsage = undefined;
+  });
+}
+
+/** `agy usage --json` → the "Gemini Models" group as 5-hour / weekly windows (used % = 1 − remaining). */
+export function parseAgyUsage(out: string): AgyUsage | null {
+  try {
+    const j = JSON.parse(out.trim().split(/\r?\n/).filter((l) => l.startsWith("{")).pop() ?? "");
+    if (j.status && j.status !== "SUCCESS") return null;
+    const groups: any[] = j.command?.data?.groups ?? [];
+    const g = groups.find((x) => /gemini/i.test(x?.name ?? "") || (x?.buckets ?? []).some((b: any) => /^gemini-/.test(b?.id ?? "")));
+    if (!g) return null;
+    const win = (w: string): QuotaWindow | undefined => {
+      const b = (g.buckets ?? []).find((x: any) => x?.window === w || x?.id === `gemini-${w}`);
+      if (!b || typeof b.remaining_fraction !== "number") return undefined;
+      const t = Date.parse(b.reset_time ?? "");
+      return { usedPercent: Math.max(0, Math.round((1 - b.remaining_fraction) * 1000) / 10), resetsAt: t > 946684800000 ? t : 0 };
+    };
+    const short = win("5h");
+    const weekly = win("weekly");
+    return short || weekly ? { short, weekly, shortLabel: "5 小时", at: Date.now() } : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Last known state without running agy (for frequent pushes). */
-export const agyCachedLogin = (): boolean | undefined => (cache && cache.exe === locateAgy() ? cache.ok : undefined);
+export const agyCachedLogin = (): boolean | undefined => (checks && checks.exe === locateAgy() ? checks.login?.ok : undefined);
 export const forgetAgyStatus = () => {
-  cache = null;
+  checks = undefined;
 };
 
 /** Command that opens agy in a visible terminal window (the sign-in needs a pasted code). */
@@ -54,7 +140,7 @@ let loginOpenSince = 0;
 export const agyLoggingIn = () => loginPoll !== null;
 
 /** 「登录」: open agy in a terminal window, then check every few seconds until signed in (10 min max). */
-export function openAgyLogin(onChange: () => void): void {
+export function openAgyLogin(onChange: (signedIn: boolean) => void): void {
   const exe = locateAgy();
   if (!exe) throw new Error("没有找到 Antigravity CLI，请先安装");
   const child = WIN
@@ -65,16 +151,25 @@ export function openAgyLogin(onChange: () => void): void {
   child.on("error", () => {});
   child.unref();
   if (loginPoll) clearInterval(loginPoll);
+  forgetAgyStatus();
   loginOpenSince = Date.now();
-  loginPoll = setInterval(async () => {
-    const s = await agyStatus(true);
-    if (s?.ok || Date.now() - loginOpenSince > 10 * 60_000) {
-      if (loginPoll) clearInterval(loginPoll);
+  const poll = setInterval(async () => {
+    const currentExe = locateAgy();
+    const state = currentExe ? agyChecks(currentExe) : undefined;
+    const result = state ? await checkAgyModels(state) : null;
+    if (loginPoll !== poll || (state && state !== checks)) return;
+    if (result?.ok || Date.now() - loginOpenSince > 10 * 60_000) {
+      clearInterval(poll);
       loginPoll = null;
     }
-    onChange();
+    if (result?.ok && state) {
+      forgetAgyStatus();
+      agyChecks(state.exe).login = state.login;
+    }
+    onChange(result?.ok === true);
   }, 4000);
-  onChange();
+  loginPoll = poll;
+  onChange(false);
 }
 
 /**

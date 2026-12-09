@@ -1196,6 +1196,7 @@ function ChatView(props: { events: RunEvent[]; running: boolean; meta: RunMeta |
                     {fmtSec(elapsed)}
                     {r ? ` · ${fmtTokens(r.tokens)} tokens · ${r.files.length} 个文件${r.model ? ` · ${r.model}` : ""}` : ""}
                   </span>
+                  {r?.resumed && <span className="mtag resumed" title="续接了本对话中该成员的上一次会话">续接上次</span>}
                 </div>
                 {st === "running" && (
                   <div className="live">
@@ -1416,6 +1417,7 @@ function CardView({ c, now, quota, convRunning, authWait, projectId }: { c: Card
         </div>
         <span className={"pill " + c.status}>{c.status === "running" ? (c.detached ? "后台进行中" : "进行中") : c.status === "done" ? "完成" : c.status === "cancelled" ? "已取消（因引导）" : "失败"}</span>
         {c.model && <span className="mtag" title="使用的模型">{c.model}</span>}
+        {c.resumed && <span className="mtag resumed" title="续接了本对话中该成员的上一次会话">续接上次</span>}
       </div>
       <div className="card-task" title={c.task}>
         {c.task.replace(/\s+/g, " ").slice(0, 160)}
@@ -1790,6 +1792,12 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
                 </b>
               </div>
             </div>
+            {(m.sessionResumed ?? 0) > 0 && (
+              <div className="ov-saved" title="成员接着自己在这个对话里的上一次会话做，不用重新读项目。续接时之前的上下文大多走缓存（便宜），省多少取决于原本要重新读多少文件">
+                <span>续接会话</span>
+                <b>{m.sessionResumed} 次</b>
+              </div>
+            )}
             <div className="parts">
               <div className={"part " + leadId + (props.running ? " busy" : "")} style={acc(leadId)}>
                 <Avatar who={leadId} size={34} />

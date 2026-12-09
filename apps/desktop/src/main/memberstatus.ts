@@ -9,7 +9,7 @@ import { CODEX_FRESH_MS } from "./quota";
 export interface MemberState {
   /** false = do not delegate to it now */
   ok: boolean;
-  /** short note for the lead ("5 小时额度已用 93%，14:30 重置") */
+  /** short note for the lead ("额度紧张" or "额度用尽") */
   note: string;
 }
 
@@ -20,7 +20,7 @@ interface Limit {
 /** members that just reported a usage limit / no balance (until their reset) */
 const limited = new Map<string, Limit>();
 
-const hm = (t: number) => new Date(t).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+const approxRecovery = (t: number) => `约 ${new Date(t + 30 * 60_000).getHours()} 点恢复`;
 
 /** "try again at 11:37 PM", "resets at 14:30", "retry after 3600" → epoch ms; else in an hour. */
 function resetFrom(text: string): number {
@@ -47,7 +47,7 @@ const LIMIT_RE = /usage limit|limit reached|hit your (usage )?limit|rate.?limit|
 export function noteDelegationError(who: string, text: string) {
   if (!text || !LIMIT_RE.test(text)) return;
   const until = resetFrom(text);
-  limited.set(who, { until, reason: /balance|余额/i.test(text) ? "余额不足" : `额度用尽，约 ${hm(until)} 恢复` });
+  limited.set(who, { until, reason: /balance|余额/i.test(text) ? "余额不足" : `额度用尽，${approxRecovery(until)}` });
 }
 /** Earliest time one of these members is expected back from a usage limit (noted ones, Codex quota). */
 export function earliestBack(ids: string[], quota?: { codex?: { short?: { usedPercent: number; resetsAt: number }; weekly?: { usedPercent: number; resetsAt: number } } }): number | undefined {
@@ -83,16 +83,17 @@ export interface StatusSources {
 
 /** Subscription windows → used up / tight. Only a fresh reading counts (an old one may belong to another account or a window that has reset). */
 function subState(raw: SubQuota | undefined): MemberState {
-  const q = raw && Date.now() - raw.at < CODEX_FRESH_MS ? raw : undefined;
+  const now = Date.now();
+  const q = raw && now - raw.at < CODEX_FRESH_MS ? raw : undefined;
   for (const [w, label] of [
     [q?.short, q?.shortLabel ?? "短期"],
     [q?.weekly, "每周"],
   ] as const) {
     if (!w || typeof w !== "object") continue;
-    if (w.usedPercent >= 100 && w.resetsAt > Date.now()) return { ok: false, note: `${label}额度用尽，${hm(w.resetsAt)} 恢复` };
+    if (w.usedPercent >= 100 && w.resetsAt > now) return { ok: false, note: `${label}额度用尽，${approxRecovery(w.resetsAt)}` };
   }
-  const hot = [q?.short, q?.weekly].filter((w) => w && w.usedPercent >= 85 && w.resetsAt > Date.now());
-  if (hot.length) return { ok: true, note: `额度紧张（已用 ${Math.max(...hot.map((w) => w!.usedPercent))}%），只派必要的活` };
+  const hot = [q?.short, q?.weekly].some((w) => w && w.usedPercent >= 85 && w.resetsAt > now);
+  if (hot) return { ok: true, note: "额度紧张（剩不到15%），只派必要的活" };
   return { ok: true, note: "" };
 }
 

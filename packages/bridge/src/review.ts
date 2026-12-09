@@ -151,9 +151,11 @@ export function stageAfter(s: Stage): string {
     (staged
       ? "改动已暂存，项目文件夹里还是原样；批准后才会写入。"
       : "这次委派期间还有别的成员在改文件，没法把它们分开，所以改动已经在项目里；拒绝时会把 DeepSeek 改过的文件恢复原样。") +
-    `\n${list}\n----- diff -----\n${diffText(s.root, changes)}\n----- end diff -----\n` +
+    `\n${list}\n` +
+    // the instructions come before the diff / summary, so a long one can never push them out of view
     `审查后调用 review_changes({ id: "${id}", decision: "approve" 或 "reject", files?: [只批准/拒绝其中一部分], note: "原因" })。` +
-    `只能由组长或副组长审查：组长自己审，需要第二意见时用 consult_deputy 把 diff 给副组长看；不要交给其他组员审。本轮结束前必须对每个审查编号做出决定；没决定的${staged ? "暂存改动会被丢弃" : "改动会保留在项目里"}。`
+    `只能由组长或副组长审查：组长自己审，需要第二意见时用 consult_deputy 把 diff 给副组长看；不要交给其他组员审。本轮结束前必须对每个审查编号做出决定；没决定的${staged ? "暂存改动会被丢弃" : "改动会保留在项目里"}。\n` +
+    diffText(s.root, changes)
   );
 }
 
@@ -224,21 +226,38 @@ function lines(root: string, sha: string | undefined): string[] | null {
   return l;
 }
 
-function diffText(root: string, changes: Change[], limit = 14000): string {
-  let out = "";
+function diffText(root: string, changes: Change[], limit = 8000): string {
+  const rows: string[] = [];
+  let full = "";
+  let total = 0;
   for (const c of changes) {
-    let part = `--- ${c.kind === "added" ? "/dev/null" : "a/" + c.path}\n+++ ${c.kind === "deleted" ? "/dev/null" : "b/" + c.path}\n`;
     const a = lines(root, c.from);
     const b = lines(root, c.to);
-    if (!a || !b) part += "（二进制文件）\n";
-    else part += hunks(a, b);
-    if (out.length + part.length > limit) {
-      out += `…（diff 太长已截断；用 Read 查看暂存前后的文件，或者让审查者只审部分文件）\n`;
-      break;
+    const binary = !a || !b;
+    let text = `--- ${c.kind === "added" ? "/dev/null" : "a/" + c.path}\n+++ ${c.kind === "deleted" ? "/dev/null" : "b/" + c.path}\n`;
+    let added = 0;
+    let removed = 0;
+    if (binary) text += "（二进制文件）\n";
+    else {
+      const body = hunks(a, b);
+      text += body;
+      for (const line of body.split("\n")) {
+        if (line.startsWith("+")) added++;
+        else if (line.startsWith("-")) removed++;
+      }
     }
-    out += part;
+    total += text.length;
+    if (total <= limit) full += text; // a small diff is shown as is; past the limit only the counts are kept
+    if (c.kind === "deleted") rows.push(`${c.path}  (deleted)`);
+    else if (c.kind === "added") rows.push(binary ? `${c.path}  (new file, binary)` : `${c.path}  (new file, ${added} lines)`);
+    else rows.push(binary ? `${c.path}  (binary)` : `${c.path}  +${added} -${removed}`);
   }
-  return out.trimEnd();
+  if (total <= limit) return `----- diff -----\n${full.trimEnd()}\n----- end diff -----`;
+  // too long: list what changed instead of the full diff, and point at the stored copies
+  return (
+    `----- 改动摘要（diff 太长，没有完整列出）-----\n${rows.join("\n")}\n\n` +
+    `diff 太长（共 ${total} 字），只列出文件和改动行数；需要细看时直接读暂存文件 ${STORE}（每个版本按内容的 sha1 存放：前两位是子目录名，文件名就是 sha1），或用 git diff 查看对应文件。`
+  );
 }
 
 /** Line diff: common prefix / suffix trimmed, LCS on the rest (capped), hunks with 2 lines of context. */

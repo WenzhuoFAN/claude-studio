@@ -88,6 +88,7 @@ class CodexParser implements Parser {
   private errs: string[] = [];
   private u: Usage = {};
   private hasUsage = false;
+  private lastInputTokens?: number;
   private done = false;
   private failed = false;
   onEvent(ev: any) {
@@ -101,6 +102,7 @@ class CodexParser implements Parser {
     } else if (ev?.type === "turn.completed") {
       this.done = true;
       const us = ev.usage ?? {};
+      this.lastInputTokens = typeof us.input_tokens === "number" ? us.input_tokens : undefined;
       this.hasUsage = true;
       this.u.inputTokens = (this.u.inputTokens ?? 0) + (us.input_tokens ?? 0);
       this.u.cachedInputTokens = (this.u.cachedInputTokens ?? 0) + (us.cached_input_tokens ?? 0);
@@ -114,6 +116,7 @@ class CodexParser implements Parser {
   }
   finalAnswer() { return this.last; }
   usage() { return this.hasUsage ? this.u : undefined; }
+  contextTokens() { return this.lastInputTokens; }
   errors() { return this.errs; }
   completed() { return this.done && !this.failed; }
 }
@@ -137,18 +140,19 @@ export async function delegateToCodex(a: Parameters<typeof delegateToCodexOnce>[
   });
   const pre = await ensureCodexLogin(LOGIN_WAIT_SEC);
   if (pre) return notRun(pre);
-  let r = await delegateToCodexOnce(a);
-  // An interrupted delegation continued in its own thread: if Codex no longer has that session, start fresh.
-  if (a.resumeThreadId && !r.ok && r.status !== "timeout" && r.status !== "cancelled" && !r.filesChanged.modified.length && !r.filesChanged.added.length && /session|thread|not found|no such|resume/i.test(r.errors.join("\n") + r.stderrTail)) {
-    const fresh = await delegateToCodexOnce({ ...a, resumeThreadId: undefined });
-    r = { ...fresh, errors: [`（原来的 Codex 线程 ${a.resumeThreadId} 无法继续，已重新开始）`, ...fresh.errors] };
+  let runArgs = a;
+  let fallbackNote: string | undefined;
+  let r = await delegateToCodexOnce(runArgs);
+  if (a.resumeThreadId && !r.ok && r.status !== "timeout" && r.status !== "cancelled" && !r.filesChanged.modified.length && !r.filesChanged.added.length && !r.filesChanged.deleted.length && /session|thread|not found|no such|resume/i.test(r.errors.join("\n") + r.stderrTail)) {
+    runArgs = { ...a, resumeThreadId: undefined };
+    r = await delegateToCodexOnce(runArgs);
+    fallbackNote = `（原来的 Codex 线程 ${a.resumeThreadId} 无法继续，已重新开始）`;
   }
   if (!r.ok && looksLikeAuthError(r.errors.join("\n") + "\n" + r.stderrTail) && !(await codexLoggedIn())) {
     const again = await ensureCodexLogin(LOGIN_WAIT_SEC);
-    if (again) return { ...r, status: "auth_required", errors: [...r.errors, again] };
-    return delegateToCodexOnce(a);
+    r = again ? { ...r, status: "auth_required", errors: [...r.errors, again] } : await delegateToCodexOnce(runArgs);
   }
-  return r;
+  return fallbackNote ? { ...r, errors: [fallbackNote, ...r.errors] } : r;
 }
 
 async function delegateToCodexOnce(a: {
@@ -160,8 +164,9 @@ async function delegateToCodexOnce(a: {
   model?: string;
   reasoningEffort?: string;
   images?: string[];
-  /** continue an interrupted delegation in its own Codex thread (codex exec resume) */
+  /** Continue a previous delegation in its own Codex thread (codex exec resume). */
   resumeThreadId?: string;
+  autoResume?: boolean;
 }): Promise<AgentResult> {
   const cwd = checkCwd(a.cwd);
   const codex = locateCodex();
@@ -206,17 +211,21 @@ async function delegateToCodexOnce(a: {
   }
   if (resume) args.push(a.resumeThreadId!);
   args.push("-");
-  return runAgent({
+  const prefix = resume
+    ? a.autoResume ? "[继续同一会话：下面是新的子任务，之前的上下文仍可参考]\n[Subtask]\n" : "[继续之前被中断的工作] "
+    : WORKER_PREAMBLE + grantsNote();
+  const r = await runAgent({
     agent: "codex",
     command: codex,
     args,
     env,
     cwd,
-    task: hardRulesNote() + (resume ? "[继续之前被中断的工作] " + a.task : WORKER_PREAMBLE + grantsNote() + a.task),
+    task: hardRulesNote() + prefix + a.task,
     timeoutSec: a.timeoutSec ?? DEFAULT_TIMEOUT_SEC,
     parser: new CodexParser(),
     meta: { mode: a.mode, allowNetwork: !!a.allowNetwork, model: model ?? null, reasoningEffort: effort ?? null, ...(resume ? { resumeThreadId: a.resumeThreadId } : {}) },
-  }).then((r) => ({ ...r, model: (model || "默认") + (effort ? ` · ${effort}` : "") }));
+  });
+  return { ...r, model: (model || "默认") + (effort ? ` · ${effort}` : ""), sessionId: r.sessionId ?? a.resumeThreadId, resumed: resume };
 }
 
 // ---------------------------------------------------------------- DeepSeek (dsh)
@@ -421,6 +430,7 @@ export function formatResult(r: AgentResult): string {
     `agent: ${r.agent}   status: ${r.status}   duration: ${r.durationSec}s   exit: ${r.exitCode}`,
     r.usage ? `tokens: ${JSON.stringify(r.usage)}` : "tokens: (not reported)",
     r.model ? `model: ${r.model}` : "",
+    r.sessionId ? (r.resumed ? `session: resumed ${r.sessionId}` : "session: new") : "",
     `files changed (${files.length}):`,
     ...(files.length ? files : ["  (none)"]),
     r.errors.length ? `errors:\n  ${r.errors.join("\n  ")}` : "",

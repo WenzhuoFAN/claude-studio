@@ -88,7 +88,14 @@ export interface RunContext {
  * Team roster for the lead, built at spawn time from the registry, the work group, the permission and each
  * member's live status (so CLAUDE.md never needs editing). Kept short: it is sent with every message.
  */
-function teamRoster(agents: AgentDef[], dshCommands: boolean, group?: WorkGroup, perm: string = "whitelist", state?: (id: string) => { ok: boolean; note: string }): string {
+function teamRoster(
+  agents: AgentDef[],
+  dshCommands: boolean,
+  group?: WorkGroup,
+  perm: string = "whitelist",
+  state?: (id: string) => { ok: boolean; note: string },
+  usage?: Record<string, number>,
+): string {
   // in a work group: only its members. Everyone is 组员 (the 副组长 marked); work goes by strengths and status.
   const pick = (a: AgentDef) => (group && group.id !== "default" ? group.members.some((m) => m.id === a.id) : true);
   const on = agents
@@ -100,16 +107,21 @@ function teamRoster(agents: AgentDef[], dshCommands: boolean, group?: WorkGroup,
   const lines = on.map((a) => {
     const how = a.builtin === "codex" ? "delegate_to_codex" : a.builtin === "deepseek" ? "delegate_to_deepseek" : `delegate_to_agent agentId="${a.id}"`;
     const can = a.type === "openai" ? "只回文字（由你落地）" : `改文件${a.canEdit ? "✓" : "✗"} 跑命令${a.canRun ? "✓" : "✗"}`;
-    const extra = (isAgyAgent(a) ? "；长上下文通读、审查、第二意见，用 Google 订阅额度" : "") + (a.builtin === "deepseek" ? "；改动要你审查批准后才写入（review_changes）" : "");
+    const agy = isAgyAgent(a);
+    const extra = (agy ? "；长上下文通读、审查、第二意见，用 Google 订阅额度" : "") + (a.builtin === "deepseek" ? "；改动要你审查批准后才写入（review_changes）" : "");
     const post = a.id === group?.deputy ? "【副组长】" : "";
     const st = state?.(a.id);
     const tail = st && !st.ok ? `｜⛔ 不可用：${st.note}` : st?.note ? `｜⚠ ${st.note}` : "";
-    return `- ${post}${a.name}（${a.id}）${clip(a.role || "通用", 60)}${extra}｜${can}｜${how}${tail}`;
+    const lowCost = agy || a.builtin === "deepseek";
+    let cost = agy ? "低（订阅额度）" : lowCost ? "低" : "中";
+    if ((usage?.[a.id] ?? 0) > 2_000_000) cost = lowCost ? "中" : "高";
+    return `- ${post}${a.name}（${a.id}）${clip(a.role || "通用", 60)}${extra}｜${can}｜${how}${tail}｜成本：${cost}`;
   });
   const head = group && group.id !== "default" ? `[工作组「${group.name}」] 只能委派给这些组员，按各自擅长和状态分工。` : "[团队成员] 以这份列表为准，按各自擅长和状态分工。";
   return (
     `\n${head}用上所有合适的成员，只读评审 / 通读优先 Gemini；超时或失败就换人。` +
-    `标 ⛔ 的现在别派（委派会被直接拒绝），标 ⚠ 的只派必要的活。\n${lines.join("\n")}`
+    `标 ⛔ 的现在别派（委派会被直接拒绝）。` +
+    `能力都合适时，优先派给成本低、额度充足的成员；标「额度紧张」的只派必要的活。\n${lines.join("\n")}`
   );
 }
 
@@ -136,28 +148,17 @@ function isOwnSource(dir: string): boolean {
 }
 export { isOwnSource };
 
-const safeCount = (dir: string) => {
-  try {
-    return readdirSync(dir).length;
-  } catch {
-    return 0;
-  }
-};
-
 const SELF_RULES = `
 [自我迭代] 这个项目就是你正在运行的「Claude 的工作室」自己的源码。可以改代码、构建、跑测试、用 MAO_USER_DATA 指向临时文件夹启动开发版来验证；但不要运行 scripts/release.sh、npm run dist / electron-builder 发布、git push、git tag，不要退出、重启或安装更新到正在运行的应用，也不要改应用数据目录里的文件——这些都会打断这个对话本身。需要发布时，做完后告诉用户，由用户自己运行。`;
 
 /** 组长's rules for the 副组长 discussion and DeepSeek's reviewed changes. */
-function teamRules(deputy: string | undefined, deputyOk: boolean, perm: string, dsh = true): string {
+function teamRules(deputy: string | undefined, perm: string, dsh = true): string {
   let t = dsh ? `
 [分工与权限] 除 DeepSeek 外，组员和你（组长）有一样的权限和能力：在这个对话的权限模式下都能改文件、运行命令（计划模式下都只读）。DeepSeek 的改动不会直接写进项目：委派结果里会给出审查编号和 diff，只能由你（组长）或副组长审查——需要第二意见时用 consult_deputy 把 diff 给副组长看，不要交给其他组员审——然后调用 review_changes 批准或拒绝；本轮结束前每个审查编号都要有决定。` : `
 [分工与权限] 组员和你（组长）有一样的权限和能力：在这个对话的权限模式下都能改文件、运行命令（计划模式下都只读）。`;
   if (deputy && perm !== "plan")
-    t += deputyOk
-      ? `
-[组长·副组长讨论] 副组长是 ${deputy}。接到不简单的任务（要改多个文件、有设计取舍、要拆给几个组员）时，在分工之前先调用 consult_deputy 和副组长简短讨论一次：写清目标、你的方案和想听意见的问题。看完它的意见后由你拍板，单独输出一行「组长·副组长决定：…」。简单的小任务直接做，不必讨论；讨论只在你和副组长之间进行，一个任务讨论一次就够。`
-      : `
-[组长·副组长讨论] 副组长 ${deputy} 现在不可用，这次不讨论，直接规划分工。`;
+    t += `
+[组长·副组长讨论] 副组长是 ${deputy}。只在预计要改 3 个以上文件、或要派给 2 个以上组员时，在分工之前先调用 consult_deputy 和副组长简短讨论一次：写清目标、你的方案和想听意见的问题，topic 控制在 1500 字以内。看完它的意见后由你拍板，单独输出一行「组长·副组长决定：…」。简单的小任务直接做，不必讨论；讨论只在你和副组长之间进行，一个任务讨论一次就够。成员列表标副组长不可用时，不讨论，直接规划分工。`;
   return t;
 }
 
@@ -299,6 +300,7 @@ function parseDelegateResult(text: string) {
   const answer = text.split("----- final answer -----")[1]?.trim() ?? "";
   const bridgeErr = text.startsWith("bridge error:") ? text : undefined;
   const model = text.match(/^model:\s*(.+)$/m)?.[1]?.trim();
+  const resumed = text.match(/^session:\s*(resumed|new)\b/m)?.[1] === "resumed";
   return {
     status: head?.[2] ?? (bridgeErr ? "error" : "unknown"),
     durationSec: head ? Number(head[3]) : undefined,
@@ -307,7 +309,22 @@ function parseDelegateResult(text: string) {
     error: bridgeErr ?? errs?.[1]?.trim(),
     answer,
     ...(model ? { model } : {}),
+    ...(resumed ? { resumed: true } : {}),
   };
+}
+
+/**
+ * How many delegations in this conversation continued a member's earlier session (<runDir>/sessions.json, written
+ * by the bridge). A count, not a token figure: a resumed run replays its history (mostly from the cache), so the
+ * tokens it saves depend on how much the member would otherwise have had to read again.
+ */
+function readSessionResumed(runDir: string): number {
+  try {
+    const raw = JSON.parse(readFileSync(path.join(runDir, "sessions.json"), "utf8"));
+    return Number.isFinite(raw?.resumedRuns) && raw.resumedRuns > 0 ? raw.resumedRuns : 0;
+  } catch {
+    return 0;
+  }
 }
 
 interface Active {
@@ -655,11 +672,12 @@ export class RunManager extends EventEmitter {
     const names = byWho.map((w) => leadName(w, this.ctx.agents())).join("、");
     const users = evs.filter((e) => e.seq > (seen ?? 0) && e.k === "user").map((e) => (e.k === "user" ? e.text : ""));
     let digest = others.map((e) => (e.k === "text" ? e.text.trim() : "")).join("\n---\n");
-    if (digest.length > 6000) digest = "…" + digest.slice(-6000);
+    if (digest.length > 2500) digest = "…" + digest.slice(-2499);
     const asked = users.length ? `用户在这期间说过：\n${users.map((u) => "- " + clip(u.replace(/\s+/g, " "), 300)).join("\n")}\n` : "";
     const first = seen === undefined;
     return (
       `[工作组交接] ${first ? "这个对话之前" : "你上次之后"}由 ${names} 担任组长。${asked}它的工作记录（最后一部分）：\n${digest}\n\n` +
+      `完整记录在本对话的运行目录 ${this.dir(id)}（events.jsonl / claude.jsonl / lead-*.jsonl），仅在需要时读取。\n` +
       "请先检查它做过的改动（git status / git diff、读相关文件、跑测试），确认无误或修正后，再处理下面的消息。\n\n"
     );
   }
@@ -754,18 +772,16 @@ export class RunManager extends EventEmitter {
     if (existsSync(attDir)) args.push("--add-dir", attDir);
 
     const inRepo = (path.resolve(meta.workdir) + path.sep).toLowerCase().startsWith((path.resolve(ROOT) + path.sep).toLowerCase());
-    const perm0 = meta.options?.permission ?? "whitelist";
-    const grp0 = this.ctx.group?.(meta);
+    const agents = this.ctx.agents();
+    const group = this.ctx.group?.(meta);
+    const deputy = group?.lead === "claude" ? group.deputy : undefined;
     // DeepSeek rules only when DeepSeek can be delegated to in this conversation
-    const hasDsh = this.ctx.agents().some((a) => a.builtin === "deepseek" && a.enabled && a.id !== grp0?.lead && (!grp0 || grp0.id === "default" || grp0.members.some((m) => m.id === a.id)));
-    let sys = GUI_RULES + (perm0 === "whitelist" ? CMD_RULES : "") + STEER_RULES + teamRoster(this.ctx.agents(), st.dshCommands !== false, this.ctx.group?.(meta), meta.options?.permission, this.ctx.memberState);
-    {
-      const grp = this.ctx.group?.(meta);
-      const dep = grp?.deputy && grp.lead === "claude" ? grp.deputy : undefined;
-      sys += teamRules(dep ? leadName(dep, this.ctx.agents()) : undefined, dep ? (this.ctx.memberState?.(dep)?.ok ?? true) : false, meta.options?.permission ?? "whitelist", hasDsh);
-    }
+    const hasDsh = agents.some((a) => a.builtin === "deepseek" && a.enabled && a.id !== group?.lead && (!group || group.id === "default" || group.members.some((m) => m.id === a.id)));
+    let sys = inRepo ? "" : leadDoc(perm) + "\n";
+    sys += GUI_RULES + (perm === "whitelist" ? CMD_RULES : "") + STEER_RULES;
+    sys += teamRules(deputy ? leadName(deputy, agents) : undefined, perm, hasDsh);
     if (hasDsh && st.dshCommands !== false) sys += "\n" + DSH_RULES;
-    if (meta.projectId) sys += "\n" + COLLAB_RULES + `\n你的对话编号：${meta.id}`;
+    if (meta.projectId) sys += "\n" + COLLAB_RULES;
     if (meta.options?.splitSmall) sys += "\n" + SPLIT_RULE;
     if (browser) sys += "\n" + BROWSER_RULES;
     if (ownChrome) sys += "\n" + OWN_CHROME_RULES;
@@ -775,11 +791,13 @@ export class RunManager extends EventEmitter {
     sys += "\n[模型] 每个智能体的默认模型由用户在设置里选定；委派时不要传 model 参数，除非用户在对话里明确要求某个模型。";
     if (meta.options?.codexModel || meta.options?.codexEffort)
       sys += `\n[Codex 设置] 用户已为 Codex 选定模型 ${meta.options.codexModel || "默认"}、推理强度 ${meta.options.codexEffort || "默认"}；调用 delegate_to_codex 时不要传 model / reasoningEffort 参数。`;
-    // (the folder always exists: only explain it once something is in it)
-    if (files.length || safeCount(attDir) > 0) sys += "\n" + ATTACH_RULES + `\n本对话的附件文件夹：${attDir}`;
+    sys += "\n" + ATTACH_RULES;
     sys += hardRulesPrompt(st);
-    if (!inRepo) sys = leadDoc(perm0) + "\n" + sys;
     if (isOwnSource(meta.workdir)) sys += "\n" + SELF_RULES;
+    // Keep live member status and conversation identifiers after the cacheable rules.
+    sys += teamRoster(agents, st.dshCommands !== false, group, perm, this.ctx.memberState, meta.tokens);
+    if (meta.projectId) sys += `\n你的对话编号：${meta.id}`;
+    sys += `\n本对话的附件文件夹：${attDir}`;
     args.push("--append-system-prompt", sys);
     // 铁律「不擅自署名」: Claude Code's own Co-Authored-By / "Generated with" off as well
     if (st.hardRules?.noCoAuthor !== false) args.push("--settings", JSON.stringify(CLAUDE_NO_ATTRIBUTION));
@@ -833,7 +851,8 @@ export class RunManager extends EventEmitter {
       const r = parseDelegateResult(txt);
       this.bump(id, who, -1);
       const m = this.meta(id)!;
-      this.saveMeta({ ...m, tokens: { ...m.tokens, [who]: (m.tokens?.[who] ?? 0) + (r.tokens ?? 0) } });
+      const sessionResumed = readSessionResumed(runDir);
+      this.saveMeta({ ...m, tokens: { ...m.tokens, [who]: (m.tokens?.[who] ?? 0) + (r.tokens ?? 0) }, ...(sessionResumed > 0 ? { sessionResumed } : {}) });
       this.emit("workerDone", who);
       this.push(id, { k: "delegate_result", id: tid, who, ok: !isError && r.status === "completed", ...r });
       this.ctx.onDelegateResult?.(who, !isError && r.status === "completed" && !r.answer.startsWith("⚡"), `${r.error ?? ""}\n${r.status === "completed" && !r.answer.startsWith("⚡") ? "" : r.answer}`);
@@ -1065,7 +1084,7 @@ export class RunManager extends EventEmitter {
     const perm = meta.options?.permission ?? "whitelist";
     const env = this.bridgeEnv(meta, runDir, attDir, grants);
     const st = this.ctx.settings();
-    const roster = teamRoster(agents, st.dshCommands !== false, g, perm, this.ctx.memberState)
+    const roster = teamRoster(agents, st.dshCommands !== false, g, perm, this.ctx.memberState, meta.tokens)
       // non-Claude leads use delegate_to_agent for everyone
       .replace(/｜delegate_to_codex/g, '｜delegate_to_agent agentId="codex"')
       .replace(/｜delegate_to_deepseek/g, '｜delegate_to_agent agentId="deepseek"');
@@ -1080,7 +1099,7 @@ export class RunManager extends EventEmitter {
       `- 和用户沟通用中文。不要读取或打印密钥文件。` +
       hardRulesPrompt(st) +
       (isOwnSource(meta.workdir) ? SELF_RULES : "") +
-      teamRules(g.deputy ? leadName(g.deputy, agents) : undefined, g.deputy ? (this.ctx.memberState?.(g.deputy)?.ok ?? true) : false, perm).replace(/consult_deputy/g, `${tools} 的 consult_deputy`).replace(/review_changes/g, `${tools} 的 review_changes`) +
+      teamRules(g.deputy ? leadName(g.deputy, agents) : undefined, perm).replace(/consult_deputy/g, `${tools} 的 consult_deputy`).replace(/review_changes/g, `${tools} 的 review_changes`) +
       roster;
     const handoff = first ? this.handoff(id, g.lead) : this.handoff(id, g.lead);
     const attachNote = files.length ? `\n\n[附件] 用户随这条消息附带了这些文件：\n${files.map((f) => `- ${f.name}：${f.path}`).join("\n")}` : "";
@@ -1166,7 +1185,8 @@ export class RunManager extends EventEmitter {
       const r = parseDelegateResult(txt);
       this.bump(id, who, -1);
       const m = this.meta(id)!;
-      this.saveMeta({ ...m, tokens: { ...m.tokens, [who]: (m.tokens?.[who] ?? 0) + (r.tokens ?? 0) } });
+      const sessionResumed = readSessionResumed(runDir);
+      this.saveMeta({ ...m, tokens: { ...m.tokens, [who]: (m.tokens?.[who] ?? 0) + (r.tokens ?? 0) }, ...(sessionResumed > 0 ? { sessionResumed } : {}) });
       this.emit("workerDone", who);
       this.push(id, { k: "delegate_result", id: tid, who, ok: !isError && r.status === "completed", ...r });
       this.ctx.onDelegateResult?.(who, !isError && r.status === "completed", `${r.error ?? ""}\n${r.status === "completed" ? "" : r.answer}`);

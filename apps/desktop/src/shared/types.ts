@@ -100,6 +100,8 @@ export type RunEventBody =
       answer: string;
       /** model the agent used ("默认" = its own default) */
       model?: string;
+      /** true when the member continued its previous session in this conversation */
+      resumed?: boolean;
     }
   | { k: "verdict"; pass: boolean; text: string }
   /** A note / priority decision from another conversation of the same project. */
@@ -248,6 +250,8 @@ export interface RunMeta {
   costUsd?: number;
   /** tokens used in this conversation, per agent */
   tokens?: Record<string, number>;
+  /** delegations in this conversation that continued a member's earlier session (from sessions.json) */
+  sessionResumed?: number;
   sessionId?: string;
   /** sessions of non-Claude leads (Codex thread id / Antigravity conversation id), by lead */
   leadSessions?: Record<string, string>;
