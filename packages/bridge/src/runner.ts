@@ -29,7 +29,10 @@ export interface AgentResult {
   filesChanged: FileChanges;
   durationSec: number;
   usage?: Usage;
+  /** prompt size of the member's last model call (its session's real length), when known */
   contextTokens?: number;
+  /** the model's context window, when known */
+  contextWindow?: number;
   sessionId?: string;
   resumed?: boolean;
   exitCode: number | null;
@@ -221,7 +224,8 @@ export async function runAgent(spec: RunSpec): Promise<AgentResult> {
     filesChanged: diffSnapshots(before, after),
     durationSec,
     usage,
-    contextTokens: spec.parser.contextTokens ? spec.parser.contextTokens() : usage?.inputTokens,
+    // unknown unless the parser can tell the size of the last call (summed usage would overstate it many times)
+    contextTokens: spec.parser.contextTokens?.(),
     sessionId,
     exitCode: exit.code,
     errors,

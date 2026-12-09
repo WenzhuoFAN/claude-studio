@@ -10,9 +10,18 @@ interface SessionKey {
 
 interface MemberSession extends SessionKey {
   id: string;
+  /** prompt size of the session's last model call; 0 = unknown */
   contextTokens: number;
+  contextWindow?: number;
+  /** delegations in a row that continued this session */
+  resumes?: number;
   at: string;
 }
+
+/** A session longer than this starts over (or 70% of the model's context window, if smaller). */
+const MAX_CONTEXT = Number(process.env.MAO_SESSION_MAX_TOKENS ?? 200000);
+/** Backstop when the length is unknown (agents that don't report it): start over after this many resumes in a row. */
+const MAX_RESUMES = Number(process.env.MAO_SESSION_MAX_RESUMES ?? 8);
 
 interface SessionStats {
   resumedRuns: number;
@@ -45,7 +54,8 @@ export function pickSession(agentId: string, key: SessionKey): string | undefine
   const session = readStore().sessions[agentId];
   if (
     session?.cwd === path.resolve(key.cwd) && session.model === key.model && session.mode === key.mode &&
-    session.contextTokens < Number(process.env.MAO_SESSION_MAX_TOKENS ?? 150000) &&
+    session.contextTokens < Math.min(MAX_CONTEXT, session.contextWindow ? session.contextWindow * 0.7 : Infinity) &&
+    (session.resumes ?? 0) < MAX_RESUMES &&
     typeof session.id === "string" && /^[\w-]{8,80}$/.test(session.id)
   ) return session.id;
   return undefined;
@@ -84,6 +94,8 @@ export function saveSession(agentId: string, key: SessionKey, result: AgentResul
           id: result.sessionId,
           cwd: path.resolve(key.cwd),
           contextTokens: Number.isFinite(contextTokens) ? contextTokens : 0,
+          ...(result.contextWindow ? { contextWindow: result.contextWindow } : {}),
+          resumes: result.resumed && previous?.id === result.sessionId ? (previous.resumes ?? 0) + 1 : 0,
           at: new Date().toISOString(),
         };
       } else if (!result.resumed) return;

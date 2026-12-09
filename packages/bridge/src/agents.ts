@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -116,7 +116,6 @@ class CodexParser implements Parser {
   }
   finalAnswer() { return this.last; }
   usage() { return this.hasUsage ? this.u : undefined; }
-  contextTokens() { return this.lastInputTokens; }
   errors() { return this.errs; }
   completed() { return this.done && !this.failed; }
 }
@@ -225,7 +224,58 @@ async function delegateToCodexOnce(a: {
     parser: new CodexParser(),
     meta: { mode: a.mode, allowNetwork: !!a.allowNetwork, model: model ?? null, reasoningEffort: effort ?? null, ...(resume ? { resumeThreadId: a.resumeThreadId } : {}) },
   });
-  return { ...r, model: (model || "默认") + (effort ? ` · ${effort}` : ""), sessionId: r.sessionId ?? a.resumeThreadId, resumed: resume };
+  const sessionId = r.sessionId ?? a.resumeThreadId;
+  const ctx = sessionId ? codexContext(sessionId) : undefined;
+  return { ...r, model: (model || "默认") + (effort ? ` · ${effort}` : ""), sessionId, resumed: resume, ...(ctx ? { contextTokens: ctx.tokens, contextWindow: ctx.window } : {}) };
+}
+
+/**
+ * How long a Codex thread really is: the prompt size of its LAST model call and the model's context window, from
+ * the token_count record Codex writes into its own session file (~/.codex/sessions/YYYY/MM/DD/rollout-…-<id>.jsonl).
+ * `codex exec --json` only reports usage summed over every call of the run, which is many times larger.
+ * Only the tail of that file is read, and only the token numbers are used.
+ */
+function codexContext(threadId: string): { tokens: number; window?: number } | undefined {
+  if (!/^[\w-]{8,80}$/.test(threadId)) return undefined;
+  const root = path.join(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), "sessions");
+  const day = (d: Date) => path.join(root, String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0"));
+  // a resumed thread keeps the file of the day it started: look back a few days
+  for (let i = 0; i < 8; i++) {
+    const dir = day(new Date(Date.now() - i * 86400_000));
+    let name: string | undefined;
+    try {
+      name = readdirSync(dir).find((f) => f.endsWith(`${threadId}.jsonl`));
+    } catch {
+      continue;
+    }
+    if (!name) continue;
+    try {
+      const file = path.join(dir, name);
+      const size = statSync(file).size;
+      const len = Math.min(size, 512 * 1024);
+      const buf = Buffer.alloc(len);
+      const fd = openSync(file, "r");
+      try {
+        readSync(fd, buf, 0, len, size - len);
+      } finally {
+        closeSync(fd);
+      }
+      const lines = buf.toString("utf8").split("\n").filter((l) => l.includes('"token_count"'));
+      for (let k = lines.length - 1; k >= 0; k--) {
+        try {
+          const info = JSON.parse(lines[k])?.payload?.info;
+          const last = info?.last_token_usage?.input_tokens;
+          if (typeof last === "number") return { tokens: last, window: typeof info.model_context_window === "number" ? info.model_context_window : undefined };
+        } catch {
+          /* a cut-off first line */
+        }
+      }
+    } catch {
+      /* unreadable: fall back */
+    }
+    return undefined;
+  }
+  return undefined;
 }
 
 // ---------------------------------------------------------------- DeepSeek (dsh)
