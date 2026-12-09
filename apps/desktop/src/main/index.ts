@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { readBoard } from "../../../../packages/bridge/src/board";
 import path from "node:path";
 import { redactText } from "../shared/redact";
-import { agyCachedLogin, agyStatus, antigravityAgent, isAntigravity, openAgyLogin } from "./antigravity";
+import { agyCachedLogin, agyStatus, antigravityAgent, isAntigravity, openAgyLogin, forgetAgyStatus } from "./antigravity";
 import { deepseekKey, freshUserEnv, locateAgy, locateCodex, locateDsh, killTree, loginShellEnv, useManagedPath, which } from "../../../../packages/bridge/src/locate";
 import { applyKeys, keyInfo, setKey } from "./apikeys";
 import { ToolInstaller } from "./tools";
@@ -353,6 +353,7 @@ function registerIpc() {
     if (fresh) {
       refreshAgentPaths();
       auth.recheckInstalled();
+      forgetAgyStatus(); // 「重新检测」 asks agy again even within the (long, on Windows) cache time
     }
     return envStatus();
   });
@@ -834,7 +835,8 @@ app.whenReady().then(async () => {
     quota: () => {
       // asked before every lead turn and delegation: keep Codex's numbers recent (read again in the background)
       quota.refreshCodexIfStale(2 * 60 * 1000);
-      quota.refreshGeminiIfStale(2 * 60 * 1000);
+      // Windows: an agy run can flash a terminal window, so Gemini's numbers are only re-read every 30 minutes here
+      quota.refreshGeminiIfStale(process.platform === "win32" ? 30 * 60 * 1000 : 2 * 60 * 1000);
       return quota.q;
     },
     installed: (id) => {
@@ -923,7 +925,9 @@ app.whenReady().then(async () => {
   quota.refreshCodex();
   quota.refreshDeepseek();
   quota.refreshGemini();
-  setInterval(() => (quota.refreshCodex(), quota.refreshGemini()), 10 * 60 * 1000);
+  // no timed agy runs on Windows (each can flash a terminal window): Gemini is re-read after its own work, on 刷新,
+  // and at most every 30 minutes when a conversation needs its status
+  setInterval(() => (quota.refreshCodex(), process.platform !== "win32" && quota.refreshGemini()), 10 * 60 * 1000);
   projects.on("changed", (list) => win?.webContents.send("projectsChanged", list));
   watchBoards();
   updater = new Updater();
