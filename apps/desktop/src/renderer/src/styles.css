@@ -830,7 +830,7 @@ html.glass.mac .settings-head button { -webkit-app-region: no-drag; }
 .crop-zoom { align-items: center; gap: 10px; }
 .crop-zoom input[type="range"] { flex: 1; }
 
-/* 设置 → 铁律 */
+/* 设置 → 规则 */
 .s-rules .rules-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
 .s-rules .rule-row { align-items: flex-start; gap: 8px; }
 .s-rules .rule-text { flex: 1; white-space: pre-wrap; line-height: 1.5; padding-top: 3px; }
@@ -863,3 +863,20 @@ h3 .help, .sec-head .help, .sc-title .help { opacity: 0.5; }
 .s-groups .gp-ord-row .wg-n { color: var(--muted); font-size: 11px; width: 14px; text-align: center; }
 .wg-head .linkbtn.small { font-size: 12px; margin-left: auto; white-space: nowrap; }
 .help.open { opacity: 1 !important; }
+
+/* 工作组职位徽章：玻璃 + 流光 */
+.tag.role { position: relative; overflow: hidden; font-weight: 600; letter-spacing: 0.5px; border: 1px solid rgba(255, 255, 255, 0.22); backdrop-filter: blur(10px) saturate(1.6); -webkit-backdrop-filter: blur(10px) saturate(1.6); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), inset 0 -1px 0 rgba(0, 0, 0, 0.15), 0 2px 8px rgba(0, 0, 0, 0.25); }
+.tag.role::after { content: ""; position: absolute; inset: -1px; background: linear-gradient(105deg, transparent 30%, rgba(255, 255, 255, 0.55) 48%, transparent 66%); transform: translateX(-120%); animation: role-sheen 3.6s ease-in-out infinite; pointer-events: none; }
+.tag.r-lead { color: #fff; background: linear-gradient(135deg, rgba(255, 158, 102, 0.95), rgba(232, 108, 60, 0.85)); border-color: rgba(255, 190, 150, 0.55); text-shadow: 0 1px 1px rgba(120, 40, 10, 0.4); }
+.tag.r-member { color: #2a2a30; background: linear-gradient(135deg, rgba(255, 255, 255, 0.92), rgba(225, 228, 236, 0.75)); border-color: rgba(255, 255, 255, 0.7); }
+.tag.r-member::after { background: linear-gradient(105deg, transparent 30%, rgba(255, 255, 255, 0.95) 48%, transparent 66%); animation-delay: 0.6s; }
+.tag.r-deputy { color: #fff; background: linear-gradient(135deg, rgba(150, 115, 245, 0.8), rgba(110, 80, 220, 0.65)); border-color: rgba(200, 180, 255, 0.5); }
+.tag.r-deputy::after { animation-delay: 0.3s; }
+@keyframes role-sheen { 0%, 55% { transform: translateX(-120%); } 85%, 100% { transform: translateX(120%); } }
+@media (prefers-reduced-motion: reduce) { .tag.role::after { animation: none; display: none; } }
+.chip-logo { width: 15px; height: 15px; vertical-align: -3px; margin-right: 3px; flex: none; }
+.setup-card.skel { min-height: 110px; display: flex; flex-direction: column; gap: 12px; }
+.skel-line { height: 12px; border-radius: 6px; background: linear-gradient(90deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.05)); background-size: 200% 100%; animation: skel 1.4s ease-in-out infinite; }
+.skel-line.w40 { width: 40%; height: 16px; } .skel-line.w80 { width: 80%; } .skel-line.w30 { width: 30%; }
+@keyframes skel { 0% { background-position: 100% 0; } 100% { background-position: -100% 0; } }
+@media (prefers-reduced-motion: reduce) { .skel-line { animation: none; } }

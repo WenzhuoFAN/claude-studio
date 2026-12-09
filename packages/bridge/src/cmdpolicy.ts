@@ -31,7 +31,7 @@ const BLOCK: [RegExp, string][] = [
   [/\bDownloadFile\b[^\n]*;[^\n]*\b(Start-Process|&|\.\\)/i, "下载后直接执行"],
   [/\.ssh\b|\.dsh[\\/]+\.?credentials|\.codex[\\/]+auth|\.claude[\\/]+\.?credentials|\.git-credentials|\.aws[\\/]+credentials|\.npmrc|\\User Data\\|Login Data|\bCookies\b|\.docker[\\/]+config\.json|\bcmdkey\b|\bvaultcmd\b|CredentialManager/i, "读取或修改凭据文件"],
   [/\[(System\.)?Environment\]::SetEnvironmentVariable\b|\bsetx(\.exe)?\b/i, "修改用户 / 系统环境变量"],
-  [/\bgit\s+push\b|\bnpm\s+(publish|unpublish|deprecate|owner)\b|\bgh\s+(release|repo|pr\s+(create|merge)|gist)\b|\b(twine|cargo|dotnet\s+nuget)\s+(upload|publish|push)\b|\bnpx\s+(np|semantic-release)\b/i, "推送 / 发布到外部"],
+  [/\bgit\s+push\b|\bnpm\s+(publish|unpublish|deprecate|owner)\b|\bgh\s+(release|repo|pr\s+(create|merge)|gist)\b|\b(twine|cargo|dotnet\s+nuget)\s+(upload|publish|push)\b|\bnpx\s+(np|semantic-release)\b|\bscripts[\\/]release\.sh\b/i, "推送 / 发布到外部"],
   [/\b(Disable|Set)-(MpPreference|NetFirewallProfile)\b|\bnetsh\s+(advfirewall|firewall)\b/i, "关闭安全防护"],
   // macOS / Unix
   [/(^|[\s;&|(])sudo\b|\bsu\s+-|\bdoas\b/i, "提升权限（sudo）"],
@@ -102,6 +102,12 @@ export const VERDICT_ICON: Record<Verdict, string> = { allow: "✓", block: "⛔
 /** Lines appended to the delegation result so Claude can review them. */
 export function formatCommands(list: CmdRecord[]): string {
   if (!list.length) return "";
-  const lines = list.map((c) => `  ${VERDICT_ICON[c.verdict]} ${c.verdict}${c.reason ? `（${c.reason}）` : ""}: ${c.command.replace(/\s+/g, " ").slice(0, 300)}`);
-  return `commands run (${list.length}) — supervised; review them:\n${lines.join("\n")}`;
+  const line = (c: CmdRecord) => `  ${VERDICT_ICON[c.verdict]} ${c.verdict}${c.reason ? `（${c.reason}）` : ""}: ${c.command.replace(/\s+/g, " ").slice(0, 300)}`;
+  // every ❓ / ⛔ in full; plain ✓ ones only the last few (they are routine builds / reads; all are in the log)
+  const KEEP = 12;
+  const allowed = list.filter((c) => c.verdict === "allow");
+  const hide = new Set(allowed.slice(0, Math.max(0, allowed.length - KEEP)));
+  const lines = list.filter((c) => !hide.has(c)).map(line);
+  const more = hide.size ? `\n  … and ${hide.size} earlier ✓ allow commands (routine; listed in the log)` : "";
+  return `commands run (${list.length}) — supervised; review them:\n${lines.join("\n")}${more}`;
 }

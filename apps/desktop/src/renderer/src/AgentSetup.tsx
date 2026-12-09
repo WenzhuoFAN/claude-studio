@@ -339,8 +339,23 @@ function Card({ t: raw, jobs, onRecheck, quota }: { t: SetupTool; jobs: SetupInf
   );
 }
 
+const SETUP_CACHE = "setupInfoCache.v1";
+
 export function AgentSetupSection({ quota }: { quota?: Quota } = {}) {
-  const [info, setInfo] = useState<SetupInfo | null>(null);
+  // last known state shows at once (settings opens instantly); a quick pass, then a full one with versions, update it in place
+  const [info, setInfoRaw] = useState<SetupInfo | null>(() => {
+    try {
+      return JSON.parse(localStorage.getItem(SETUP_CACHE) || "null");
+    } catch {
+      return null;
+    }
+  });
+  const setInfo = (u: SetupInfo | null | ((o: SetupInfo | null) => SetupInfo | null)) =>
+    setInfoRaw((old) => {
+      const n = typeof u === "function" ? u(old) : u;
+      if (n) localStorage.setItem(SETUP_CACHE, JSON.stringify({ ...n, jobs: {} }));
+      return n;
+    });
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState("");
   // pushes from the main process carry no versions: keep the ones we have for the same program
@@ -354,6 +369,7 @@ export function AgentSetupSection({ quota }: { quota?: Quota } = {}) {
     }));
   const load = () => mao.setupInfo(true).then(setInfo);
   useEffect(() => {
+    mao.setupInfo(false).then(merge).catch(() => {});
     load();
     return mao.onSetup(merge);
   }, []);
@@ -363,7 +379,21 @@ export function AgentSetupSection({ quota }: { quota?: Quota } = {}) {
     await load();
     setBusy(false);
   };
-  if (!info) return <div className="muted small">正在检查已安装的程序…</div>;
+  if (!info)
+    return (
+      <div className="agent-setup" id="agent-setup">
+        <h4>安装与登录</h4>
+        <div className="setup-grid">
+          {["claude", "codex", "dsh", "gemini", "browser"].map((k) => (
+            <div key={k} className="setup-card skel" aria-busy="true">
+              <div className="skel-line w40" />
+              <div className="skel-line w80" />
+              <div className="skel-line w30" />
+            </div>
+          ))}
+        </div>
+      </div>
+    );
   return (
     <div className="agent-setup" id="agent-setup">
       <h4>

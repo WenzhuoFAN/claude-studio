@@ -127,12 +127,12 @@ function GroupPresetsSection({ agents, presets, focus }: { agents: AgentDef[]; p
                 </div>
                 <div className="gp-members">
                   <span className="wg-m lead">
-                    <Avatar who={g.lead} size={20} /> {nameOf(g.lead)} <span className="tag">组长</span>
+                    <Avatar who={g.lead} size={20} /> {nameOf(g.lead)} <span className="tag role r-lead">组长</span>
                   </span>
                   {g.members.map((m, i) => (
                     <span key={m.id} className="wg-m">
                       <span className="wg-n">{i + 1}</span>
-                      <Avatar who={m.id} size={20} /> {nameOf(m.id)} {m.id === g.deputy ? <span className="tag deputy">副组长</span> : null}
+                      <Avatar who={m.id} size={20} /> {nameOf(m.id)} {m.id === g.deputy ? <span className="tag deputy role r-deputy">副组长</span> : null}
                     </span>
                   ))}
                 </div>
@@ -258,7 +258,7 @@ function GroupPresetEditor({ agents, group, builtin, onClose }: { agents: AgentD
           {g.members.map((m, i) => (
             <div key={m.id} className="gp-ord-row">
               <span className="wg-n">{i + 1}</span>
-              <Avatar who={m.id} size={20} /> {nameOf(m.id)} {m.id === g.deputy && <span className="tag deputy">副组长</span>}
+              <Avatar who={m.id} size={20} /> {nameOf(m.id)} {m.id === g.deputy && <span className="tag deputy role r-deputy">副组长</span>}
               <span className="grow" />
               <button className="btn small icon" disabled={i === 0} onClick={() => move(i, -1)} aria-label="上移">
                 ↑
@@ -283,7 +283,7 @@ function GroupPresetEditor({ agents, group, builtin, onClose }: { agents: AgentD
   );
 }
 
-/** 铁律: rules every agent must follow (lead, deputy, members), whatever program runs it. */
+/** 规则: rules every agent must follow (lead, deputy, members), whatever program runs it. */
 function HardRulesSection({ s, onSave }: { s: Settings; onSave: (h: NonNullable<Settings["hardRules"]>) => void }) {
   const h = s.hardRules ?? {};
   const custom = h.custom ?? [];
@@ -293,7 +293,7 @@ function HardRulesSection({ s, onSave }: { s: Settings; onSave: (h: NonNullable<
   return (
     <section className="s-half s-rules">
       <h3>
-        铁律
+        规则
         <Help wide>
           <p>所有智能体（组长、副组长、组员，不管用哪个程序）都必须遵守，优先于其他任何说明。发给智能体的是英文版，对你说话仍然用中文。</p>
           <p>「禁止署名」除了写进提示词，还会在技术上拦住：Claude Code 自带的 Co-Authored-By / “Generated with” 署名关闭；智能体运行的 git 提交会经过应用的提交钩子，去掉 AI 署名行。你仓库自己的钩子照常运行，不改任何仓库或全局 git 配置。确实需要署名时，在对话里明确说，并临时关掉这一条。</p>
@@ -320,14 +320,14 @@ function HardRulesSection({ s, onSave }: { s: Settings; onSave: (h: NonNullable<
               <button className="btn small" onClick={() => setEdit({ i, v: r })}>
                 编辑
               </button>
-              <button className="btn small" onClick={() => confirm("删除这条铁律？") && save({ custom: custom.filter((_, k) => k !== i) })}>
+              <button className="btn small" onClick={() => confirm("删除这条规则？") && save({ custom: custom.filter((_, k) => k !== i) })}>
                 删除
               </button>
             </div>
           ),
         )}
         <div className="row rule-row">
-          <textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={2} placeholder="自己加一条铁律（中文英文都行），例如：不要修改 migrations 目录里的文件" />
+          <textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={2} placeholder="自己加一条规则（中文英文都行），例如：不要修改 migrations 目录里的文件" />
           <button className="btn small primary" disabled={!draft.trim()} onClick={() => (save({ custom: [...custom, draft.trim()] }), setDraft(""))}>
             添加
           </button>
