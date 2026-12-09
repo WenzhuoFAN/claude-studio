@@ -140,6 +140,8 @@ export interface RunOptions {
   browser?: boolean;
   /** work group this conversation runs under (Project.groups id; empty / "default" = Claude leads everyone) */
   groupId?: string;
+  /** per-conversation model / thinking level for other members (Gemini, DeepSeek …); empty = 设置 default */
+  agentModels?: Record<string, { model?: string; effort?: string }>;
 }
 
 /**

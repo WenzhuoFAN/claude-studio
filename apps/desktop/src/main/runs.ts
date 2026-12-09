@@ -572,6 +572,7 @@ export class RunManager extends EventEmitter {
       ...(meta.options?.codexModel ? { MAO_CODEX_MODEL: meta.options.codexModel } : {}),
       ...(meta.options?.codexEffort ? { MAO_CODEX_EFFORT: meta.options.codexEffort } : {}),
       ...(existsSync(attDir) ? { MAO_ATTACH_DIR: attDir } : {}),
+      ...(meta.options?.agentModels && Object.keys(meta.options.agentModels).length ? { MAO_AGENT_MODELS: JSON.stringify(meta.options.agentModels) } : {}),
       MAO_DSH_COMMANDS: this.ctx.settings().dshCommands === false ? "0" : "1",
       MAO_PERMISSION: meta.options?.permission ?? "whitelist",
       ...(grants.length ? { MAO_PATH_GRANTS: JSON.stringify(grants) } : {}),
@@ -1118,7 +1119,10 @@ export class RunManager extends EventEmitter {
       delete childEnv.ELECTRON_RUN_AS_NODE;
       const permArgs =
         perm === "full" ? ["--dangerously-skip-permissions"] : ["--mode", perm === "plan" ? "plan" : "auto", "--settings", JSON.stringify({ permissions: { allow: ["mcp(*)"] } })];
-      const model = [...(def?.defaultModel ? ["--model", def.defaultModel] : []), ...(def?.defaultEffort ? ["--effort", def.defaultEffort] : [])];
+      const ov = meta.options?.agentModels?.[g.lead];
+      const lm = ov?.model || def?.defaultModel;
+      const le = ov?.effort || def?.defaultEffort;
+      const model = [...(lm ? ["--model", lm] : []), ...(le ? ["--effort", le] : [])];
       args = ["--output-format", "stream-json", "--input-format", "stream-json", ...permArgs, ...model, ...(session ? ["--conversation", session] : []), "-p="];
       stdin = JSON.stringify({ event: "user", message: { content: body } }) + "\n";
     }

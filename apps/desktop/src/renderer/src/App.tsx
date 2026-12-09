@@ -1,6 +1,8 @@
 import { Component, Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import logoClaude from "./brand/claude.svg";
 import logoOpenAI from "./brand/openai.svg";
+import logoGemini from "./brand/gemini.svg";
+import logoDeepseek from "./brand/deepseek.svg";
 import { marked } from "marked";
 import DOMPurify from "dompurify";
 import { PERMISSIONS } from "../../shared/types";
@@ -1880,9 +1882,10 @@ function loadOpts(): RunOptions {
 
 /** Composer options as compact chips: [Claude Opus · 中] [GPT … · 高] [☑ 拆分任务], each opening a small popover.
  *  On a narrow composer (container query) they collapse into one [⚙ 模型] chip with everything in one popover. */
-function OptionsChips({ opts, setOpts, models, midway }: { opts: RunOptions; setOpts: (o: RunOptions) => void; models: CodexModel[]; midway?: boolean }) {
+function OptionsChips({ opts, setOpts, models, midway, agents, group, failover }: { opts: RunOptions; setOpts: (o: RunOptions) => void; models: CodexModel[]; midway?: boolean; agents: AgentDef[]; group: WorkGroup; failover?: { on: boolean; set: (v: boolean) => void } }) {
   const ref = useRef<HTMLDivElement>(null);
-  const [open, setOpen] = useState<null | "claude" | "codex" | "all" | "perm">(null);
+  const [open, setOpen] = useState<null | string>(null);
+  const [lists, setLists] = useState<Record<string, string[]>>({});
   const [browserReady, setBrowserReady] = useState<boolean | null>(null);
   useEffect(() => {
     const f = (s: SetupInfo) => {
@@ -1912,7 +1915,72 @@ function OptionsChips({ opts, setOpts, models, midway }: { opts: RunOptions; set
   const xm = model?.name ?? (opts.codexModel || "默认");
   const xe = opts.codexEffort ? (EFFORT_TEXT[opts.codexEffort] ?? opts.codexEffort) : "";
   const later = midway ? "（改了从下一条消息开始生效）" : "";
-  const toggle = (w: "claude" | "codex" | "all" | "perm") => setOpen((o) => (o === w ? null : w));
+  const toggle = (w: string) => setOpen((o) => (o === w ? null : w));
+  // the work group's agents, lead first, in group order
+  const memberIds = [group.lead, ...group.members.map((m) => m.id)].filter((x, i, l) => l.indexOf(x) === i && (x === "claude" || agents.some((a) => a.id === x && a.enabled)));
+  const other = (id: string) => agents.find((a) => a.id === id);
+  useEffect(() => {
+    if (!open?.startsWith("agent:")) return;
+    const id = open.slice(6);
+    if (!lists[id]) mao.agentModels(id).then((r) => setLists((x) => ({ ...x, [id]: r.models }))).catch(() => {});
+  }, [open]);
+  const am = (id: string) => opts.agentModels?.[id] ?? {};
+  const setAm = (id: string, p: { model?: string; effort?: string }) => {
+    const next = { ...(opts.agentModels ?? {}), [id]: { ...am(id), ...p } };
+    if (!next[id].model && !next[id].effort) delete next[id];
+    setOpts({ ...opts, agentModels: next });
+  };
+  const effortsOf = (a: AgentDef) => (a.builtin === "deepseek" ? ["off", "low", "medium", "high"] : a.type === "openai" ? ["low", "medium", "high"] : isAgy(a) ? ["low", "medium", "high", "xhigh"] : ["low", "medium", "high"]);
+  const agentPop = (a: AgentDef) => {
+    const cur = am(a.id);
+    const list = [...new Set([...(lists[a.id] ?? []), ...(cur.model ? [cur.model] : [])])];
+    const defM = a.type === "openai" ? a.openai?.model : a.defaultModel;
+    return (
+      <div className="pop-group">
+        <div className="pop-title">{a.name}</div>
+        <label className="sel">
+          模型
+          <select value={cur.model ?? ""} onChange={(e) => setAm(a.id, { model: e.target.value })}>
+            <option value="">默认{defM ? `（${defM}）` : "（设置里的）"}</option>
+            {list.map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="sel">
+          思考
+          <select value={cur.effort ?? ""} onChange={(e) => setAm(a.id, { effort: e.target.value })}>
+            <option value="">默认{a.defaultEffort ? `（${EFFORT_TEXT[a.defaultEffort] ?? a.defaultEffort}）` : ""}</option>
+            {effortsOf(a).map((x) => (
+              <option key={x} value={x}>
+                {EFFORT_TEXT[x] ?? x}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+    );
+  };
+  const agentChip = (id: string) => {
+    const a = other(id);
+    const name = id === "claude" ? "Claude" : id === "codex" ? "ChatGPT" : (a?.name ?? id);
+    const [m, e, custom] =
+      id === "claude"
+        ? [cm, ce, !!(opts.claudeModel || opts.claudeEffort)]
+        : id === "codex"
+          ? [xm, xe, !!(opts.codexModel || opts.codexEffort)]
+          : [am(id).model || "默认", am(id).effort ? (EFFORT_TEXT[am(id).effort!] ?? am(id).effort) : "", !!(am(id).model || am(id).effort)];
+    const label = `${name}${id === group.lead ? "（组长）" : ""}：${m}${e ? " · " + e : ""}`;
+    const tip = label + later;
+    return (
+      <button key={id} className={"chip ichip" + (open === "agent:" + id ? " open" : "")} onClick={() => toggle("agent:" + id)} title={tip} aria-label={label}>
+        <AgentLogo id={id} a={a} />
+        {custom && <span className="ichip-dot" aria-hidden />}
+      </button>
+    );
+  };
 
   const claude = (
     <div className="pop-group">
@@ -1983,8 +2051,8 @@ function OptionsChips({ opts, setOpts, models, midway }: { opts: RunOptions; set
     setOpts({ ...opts, permission: p });
   };
   const permChip = (
-    <button className={"chip perm" + (full ? " danger" : "") + (open === "perm" ? " open" : "")} onClick={() => toggle("perm")} title={PERM_INFO[perm].tip + later}>
-      {full ? "⚠ 完全权限" : <><span className="chip-k">权限</span> {PERM_INFO[perm].name}</>}
+    <button className={"chip ichip perm" + (full ? " danger" : "") + (open === "perm" ? " open" : "")} onClick={() => toggle("perm")} title={`权限：${PERM_INFO[perm].name}｜${PERM_INFO[perm].tip}${later}`} aria-label={`权限：${PERM_INFO[perm].name}`}>
+      <Icon name={perm === "full" ? "warn" : perm === "auto" ? "bolt" : perm === "plan" ? "plan" : "shield"} />
     </button>
   );
   const permPop = (
@@ -2002,8 +2070,10 @@ function OptionsChips({ opts, setOpts, models, midway }: { opts: RunOptions; set
   const browserOn = !!opts.browser && !plan;
   const browserChip = (
     <button
-      className={"chip" + (browserOn ? " active" : "")}
+      className={"chip ichip" + (browserOn ? " active" : "")}
       disabled={plan}
+      aria-label={browserOn ? "浏览器：开" : "浏览器：关"}
+      aria-pressed={browserOn}
       onClick={() => setOpts({ ...opts, browser: !opts.browser })}
       title={
         plan
@@ -2013,39 +2083,29 @@ function OptionsChips({ opts, setOpts, models, midway }: { opts: RunOptions; set
             : (browserOn ? "Claude 可以操作浏览器（打开网页、点击、填表、截图）。点一下关闭" : "让 Claude 可以操作浏览器") + later
       }
     >
-      🌐 {browserOn ? "浏览器 ✓" : "浏览器"}
-      {browserOn && browserReady === false ? " ⚠" : ""}
+      <Icon name="globe" />
+      {browserOn && <span className={"ichip-dot " + (browserReady === false ? "warn" : "on")} aria-hidden />}
     </button>
   );
   return (
     <div className="optchips" ref={ref}>
       {permChip}
       {browserChip}
-      <div className="chips-wide">
-        <button className={"chip" + (open === "claude" ? " open" : "")} onClick={() => toggle("claude")} title={`Claude 的模型和思考等级${later}`}>
-          <img className="chip-logo" src={logoClaude} alt="Claude" /> {cm}
-          {ce && <span className="chip-d"> · {ce}</span>}
+      <span className="ichip-sep" aria-hidden />
+      {memberIds.map(agentChip)}
+      <span className="ichip-sep" aria-hidden />
+      <button className={"chip ichip" + (opts.splitSmall ? " active" : "")} onClick={() => setOpts({ ...opts, splitSmall: !opts.splitSmall })} title={SPLIT_TIP + (opts.splitSmall ? "（已开）" : "（已关）")} aria-label="拆分任务" aria-pressed={opts.splitSmall}>
+        <Icon name="split" />
+      </button>
+      {failover && (
+        <button className={"chip ichip" + (failover.on ? " active" : "")} onClick={() => failover.set(!failover.on)} title={FAILOVER_TIP + (failover.on ? "（已开）" : "（已关）")} aria-label="断点续传" aria-pressed={failover.on}>
+          <Icon name="relay" />
         </button>
-        <button className={"chip" + (open === "codex" ? " open" : "")} onClick={() => toggle("codex")} title={`ChatGPT 的模型和推理强度${later}`}>
-          <img className="chip-logo" src={logoOpenAI} alt="ChatGPT" /> {xm}
-          {xe && <span className="chip-d"> · {xe}</span>}
-        </button>
-        <label className={"chip chip-check" + (opts.splitSmall ? " active" : "")} title={SPLIT_TIP}>
-          <input type="checkbox" checked={opts.splitSmall} onChange={(e) => setOpts({ ...opts, splitSmall: e.target.checked })} />
-          拆分任务
-        </label>
-      </div>
-      <div className="chips-narrow">
-        <button className={"chip" + (open === "all" ? " open" : "")} onClick={() => toggle("all")} title={`Claude ${cm}${ce ? " · " + ce : ""}｜GPT ${xm}${xe ? " · " + xe : ""}｜拆分任务${opts.splitSmall ? "开" : "关"}${later}`}>
-          ⚙ 模型
-        </button>
-      </div>
+      )}
       {open === "perm" && <div className="optpop perm">{permPop}</div>}
-      {open && open !== "perm" && (
-        <div className={"optpop " + open}>
-          {open !== "codex" && claude}
-          {open === "all" && split}
-          {open !== "claude" && codex}
+      {open?.startsWith("agent:") && (
+        <div className="optpop agent">
+          {open === "agent:claude" ? claude : open === "agent:codex" ? codex : other(open.slice(6)) ? agentPop(other(open.slice(6))!) : null}
           {midway && <div className="muted small">改了从下一条消息开始生效</div>}
         </div>
       )}
@@ -2062,6 +2122,32 @@ const FULL_CONFIRM =
   "切换到「完全权限」？\n\n" +
   "Claude 将可以不经询问运行任何命令（和 Claude 桌面版的最高权限一样），用的是你这台电脑上的账号：可以删除或改动任何文件、使用 SSH 密钥、运行 docker / launchctl、推送代码等。ChatGPT 的委派也不再有沙箱，Gemini（Antigravity）也能运行命令。\n\n" +
   "只在你信任这个任务时使用。它只对你选择的对话生效（中途切换从下一条消息开始），随时可以点「⚠ 完全权限」改回白名单。";
+const FAILOVER_TIP = "断点续传：组长或成员自己停下来（额度用尽、登录失效、崩溃、超时）时，自动把活交给工作组里其他可用的成员接着做，直到完成；你手动停止时不会接手。对这个项目的所有对话生效";
+const isAgy = (a: AgentDef) => a.builtin === "gemini" || /(^|[\\/])agy(\.exe)?$/i.test(a.cli?.exe ?? "");
+const LOGOS: Record<string, string> = { claude: logoClaude, codex: logoOpenAI, gemini: logoGemini, deepseek: logoDeepseek };
+/** Official logo of the agent's provider; the avatar for agents without one. */
+function AgentLogo({ id, a }: { id: string; a?: AgentDef }) {
+  const k = id === "claude" || id === "codex" ? id : a?.builtin === "deepseek" ? "deepseek" : a && isAgy(a) ? "gemini" : "";
+  return k ? <img className="chip-logo" src={LOGOS[k]} alt="" /> : <Avatar who={id} size={18} />;
+}
+/** Line icons for the composer toolbar (currentColor). */
+function Icon({ name }: { name: "shield" | "bolt" | "plan" | "warn" | "globe" | "split" | "relay" }) {
+  const p: Record<string, ReactNode> = {
+    shield: <path d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6l7-3z" />,
+    bolt: <path d="M13 3L5 14h6l-1 7 8-11h-6l1-7z" />,
+    plan: <><rect x="5" y="4" width="14" height="17" rx="2" /><path d="M9 4V3h6v1M8.5 10h7M8.5 14h7M8.5 18h4" /></>,
+    warn: <><path d="M12 3.5L2.5 20h19L12 3.5z" /><path d="M12 10v4.5M12 17.2v.3" /></>,
+    globe: <><circle cx="12" cy="12" r="8.5" /><path d="M3.5 12h17M12 3.5c2.6 2.6 2.6 14.4 0 17M12 3.5c-2.6 2.6-2.6 14.4 0 17" /></>,
+    split: <><rect x="3.5" y="4" width="7" height="7" rx="1.5" /><rect x="13.5" y="4" width="7" height="7" rx="1.5" /><rect x="3.5" y="14" width="7" height="6" rx="1.5" /><rect x="13.5" y="14" width="7" height="6" rx="1.5" /></>,
+    relay: <><path d="M4 8h12l-3-3M20 16H8l3 3" /></>,
+  };
+  return (
+    <svg className="ico" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      {p[name]}
+    </svg>
+  );
+}
+
 const SPLIT_TIP = "拆分任务：让组长把 ChatGPT 的工作拆成几分钟能完成的小单元，每个单元审查通过后再委派下一个";
 
 /** 「+」: attach files (copied) or hand paths to the agents in place. */
@@ -2636,12 +2722,16 @@ function AppInner() {
               onPaths={(k) => mao.pickPaths(k).then(addGrants)}
               onTyped={(p) => mao.checkPath(p.replace(/^["']|["']$/g, "")).then((c) => addGrants([c]))}
             />
-            {project && <OptionsChips opts={shownOpts} setOpts={changeOpts} models={models} midway={!isNew} />}
             {project && (
-              <label className="chip chip-check" title="组长或成员自己停下来（额度用尽、登录失效、崩溃、超时）时，自动把活交给工作组里其他可用的成员接着做，直到完成；你手动停止时不会接手。对这个项目的所有对话生效">
-                <input type="checkbox" checked={project.autoFailover !== false} onChange={(e) => mao.setProjectFailover(project.id, e.target.checked).catch((er) => setError(cleanError(er)))} />
-                断点续传
-              </label>
+              <OptionsChips
+                opts={shownOpts}
+                setOpts={changeOpts}
+                models={models}
+                midway={!isNew}
+                agents={agents}
+                group={resolveGroup(presets, (meta ? meta.options?.groupId : newGroupId(presets)) || undefined, agents)}
+                failover={{ on: project.autoFailover !== false, set: (v) => mao.setProjectFailover(project.id, v).catch((er) => setError(cleanError(er))) }}
+              />
             )}
             <span className="hint" title={`${MOD}+Enter 发送；可以 ${MOD}+V 粘贴或拖入图片和文件`}>{running ? `${MOD}+Enter 引导` : `${MOD}+Enter 发送`}</span>
             {running ? (

@@ -68,7 +68,15 @@ export function readAgents(): AgentDef[] {
   const f = process.env.MAO_AGENTS_PATH;
   if (!f || !existsSync(f)) return [];
   try {
-    return JSON.parse(readFileSync(f, "utf8"));
+    const list: AgentDef[] = JSON.parse(readFileSync(f, "utf8"));
+    // this conversation's own choice (composer) wins over 设置's default
+    let ov: Record<string, { model?: string; effort?: string }> = {};
+    try {
+      ov = JSON.parse(process.env.MAO_AGENT_MODELS || "{}");
+    } catch {
+      /* ignore */
+    }
+    return list.map((a) => (ov[a.id] ? { ...a, defaultModel: ov[a.id].model || a.defaultModel, defaultEffort: ov[a.id].effort || a.defaultEffort, ...(a.openai && ov[a.id].model ? { openai: { ...a.openai, model: ov[a.id].model! } } : {}) } : a));
   } catch {
     return [];
   }
