@@ -880,3 +880,15 @@ h3 .help, .sec-head .help, .sc-title .help { opacity: 0.5; }
 .skel-line.w40 { width: 40%; height: 16px; } .skel-line.w80 { width: 80%; } .skel-line.w30 { width: 30%; }
 @keyframes skel { 0% { background-position: 100% 0; } 100% { background-position: -100% 0; } }
 @media (prefers-reduced-motion: reduce) { .skel-line { animation: none; } }
+
+/* composer toolbar: icon-only chips */
+.chip.ichip { position: relative; width: 34px; height: 34px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border-radius: 50%; }
+.chip.ichip .chip-logo { width: 18px; height: 18px; margin: 0; vertical-align: 0; }
+.chip.ichip .ico { display: block; }
+.chip.ichip.active { color: var(--claude, #d97757); border-color: color-mix(in srgb, var(--claude, #d97757) 55%, transparent); background: color-mix(in srgb, var(--claude, #d97757) 14%, transparent); }
+.chip.ichip.perm.danger { color: #fff; }
+.chip.ichip:disabled { opacity: 0.4; }
+.ichip-dot { position: absolute; top: 3px; right: 3px; width: 7px; height: 7px; border-radius: 50%; background: var(--claude, #d97757); box-shadow: 0 0 0 2px var(--bg2, #1d1d22); }
+.ichip-dot.on { background: #4cc38a; } .ichip-dot.warn { background: #e5a33a; }
+.ichip-sep { width: 1px; height: 18px; background: var(--line, rgba(255, 255, 255, 0.12)); margin: 0 2px; align-self: center; }
+.chip.ichip { flex: none; overflow: visible; }
