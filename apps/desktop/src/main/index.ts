@@ -2,6 +2,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, powerSaveBlocker, shell
 import { resumeMessage } from "./resume";
 import { clearLimit, earliestBack, memberState, noteDelegationError, noteDelegationOk, unavailable, type StatusSources } from "./memberstatus";
 import { resolveGroup } from "../shared/groups";
+import { getPresets, migrateProjectGroups, orderPresets, presetEvents, savePreset, setDefaultOrder, setDefaultPreset } from "./grouppresets";
 import { checkPath, cleanGrants } from "./grants";
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
@@ -434,6 +435,8 @@ function registerIpc() {
   });
   ipcMain.handle("getSettings", () => loadSettings());
   ipcMain.handle("saveSettings", (_e, s: Partial<Settings>) => {
+    // 工作组预设 have their own calls: a settings form holding an older copy must not write them back
+    if (s && typeof s === "object") for (const k of ["groupPresets", "defaultGroupId", "defaultMemberOrder"] as const) delete (s as any)[k];
     const before = JSON.stringify(loadSettings().agentPaths ?? {});
     const next = saveSettings(s);
     if (JSON.stringify(next.agentPaths ?? {}) !== before) {
@@ -476,7 +479,6 @@ function registerIpc() {
   });
   ipcMain.handle("setProjectBrowser", (_e, id: string, on: boolean) => projects.setBrowser(id, !!on));
   ipcMain.handle("setProjectFailover", (_e, id: string, on: boolean) => projects.setFailover(id, !!on));
-  ipcMain.handle("setProjectMemberOrder", (_e, id: string, ids: unknown) => projects.setMemberOrder(id, Array.isArray(ids) ? ids.map(String) : []));
   // what Codex uses when the app passes no model / effort: its own config.toml (no secrets in these two keys)
   // DeepSeek's configured model, read once in the background (dsh --dump-config; only that value is kept)
   let dshDefault: string | undefined;
@@ -502,8 +504,12 @@ function registerIpc() {
     out.deepseek = { model: dshDefault };
     return out;
   });
-  ipcMain.handle("saveWorkGroup", (_e, id: string, g: WorkGroup | null, del?: string) => projects.saveGroup(id, g, del ? String(del) : undefined));
-  ipcMain.handle("setProjectGroup", (_e, id: string, gid: string) => projects.setGroup(id, String(gid ?? "")));
+  // 工作组预设
+  ipcMain.handle("getGroupPresets", () => getPresets());
+  ipcMain.handle("saveGroupPreset", (_e, g: WorkGroup | null, del?: string) => savePreset(g, del ? String(del) : undefined, projects));
+  ipcMain.handle("orderGroupPresets", (_e, ids: unknown) => orderPresets(Array.isArray(ids) ? ids.map(String) : []));
+  ipcMain.handle("setDefaultGroup", (_e, id: string) => setDefaultPreset(String(id ?? "")));
+  ipcMain.handle("setDefaultMemberOrder", (_e, ids: unknown) => setDefaultOrder(Array.isArray(ids) ? ids.map(String) : []));
   ipcMain.handle("setProjectRules", (_e, id: string, rules: unknown, on: boolean) => {
     const r = cleanRules(rules);
     if (r) projects.setAllowRules(id, r, !!on);
@@ -860,7 +866,7 @@ app.whenReady().then(async () => {
     appUrl: appSrv.url,
     appToken: appSrv.token,
     projectRules: (pid) => projects.get(pid)?.allowRules ?? [],
-    group: (m) => resolveGroup(m.projectId ? projects.get(m.projectId) : undefined, m.options?.groupId, agents.all()),
+    group: (m) => resolveGroup(getPresets(), m.options?.groupId, agents.all()),
     memberState: (id) => memberState(id, statusSrc),
     onDelegateResult: (who, ok, text) => (ok ? noteDelegationOk(who) : noteDelegationError(who, text)),
     autoFailover: (m) => (m.projectId ? projects.get(m.projectId)?.autoFailover !== false : true),
@@ -868,6 +874,12 @@ app.whenReady().then(async () => {
     browserMode: () => browserMode(),
   });
   projects = new ProjectStore();
+  try {
+    migrateProjectGroups(projects);
+  } catch (e) {
+    console.error("[groups] migration failed", e);
+  }
+  presetEvents.on("changed", (ps) => win?.webContents.send("groupPresets", ps));
   migrateLegacyRuns();
   runs.on("event", (id, ev) => win?.webContents.send("runEvent", id, ev));
   runs.on("runs", (list) => win?.webContents.send("runsChanged", list));

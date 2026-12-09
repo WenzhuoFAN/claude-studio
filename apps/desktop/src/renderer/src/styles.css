@@ -835,3 +835,31 @@ html.glass.mac .settings-head button { -webkit-app-region: no-drag; }
 .s-rules .rule-row { align-items: flex-start; gap: 8px; }
 .s-rules .rule-text { flex: 1; white-space: pre-wrap; line-height: 1.5; padding-top: 3px; }
 .s-rules textarea { flex: 1; min-width: 0; resize: vertical; font: inherit; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line, #3a3a3a); background: transparent; color: inherit; }
+
+/* ? help bubbles (设置) */
+.help { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 17px; height: 17px; margin-left: 6px; border-radius: 50%; border: 1px solid currentColor; font-size: 11px; font-weight: 600; line-height: 1; opacity: 0.55; cursor: help; vertical-align: middle; flex: none; user-select: none; }
+.help:hover, .help:focus-visible { opacity: 1; outline: none; }
+.help-bubble { position: fixed; z-index: 1000; width: max-content; max-width: min(340px, calc(100vw - 20px)); padding: 10px 12px; border-radius: 10px; background: #26262b; color: #e9e9ee; border: 1px solid rgba(255, 255, 255, 0.14); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5); font-size: 12.5px; font-weight: 400; line-height: 1.6; text-align: left; white-space: normal; pointer-events: none; }
+.help-bubble.wide { max-width: min(460px, calc(100vw - 20px)); }
+.help-bubble ul { margin: 4px 0 0; padding-left: 18px; }
+.help-bubble p { margin: 0 0 6px; }
+h3 .help, .sec-head .help, .sc-title .help { opacity: 0.5; }
+
+/* 设置 → 工作组预设 */
+.s-groups .gp-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.s-groups .gp-row { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line, rgba(255, 255, 255, 0.08)); }
+.s-groups .gp-row.cur { border-color: var(--accent, #d97757); }
+.s-groups .gp-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.s-groups .gp-top { display: flex; align-items: center; gap: 8px; }
+.s-groups .gp-members { display: flex; flex-wrap: wrap; gap: 6px; }
+.s-groups .gp-actions { display: flex; gap: 6px; flex: none; }
+.s-groups .gp-editor { margin-top: 10px; max-width: 560px; }
+.s-groups .gp-pool { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.s-groups .gp-order { display: flex; flex-direction: column; gap: 4px; }
+.s-groups .gp-ord-row { display: flex; align-items: center; gap: 6px; }
+.s-groups .gp-ord-row .grow { flex: 1; }
+.btn.icon { min-width: 28px; padding-left: 6px; padding-right: 6px; }
+.s-groups .gp-members .wg-m { padding: 2px 8px; border-radius: 999px; background: var(--bg3, rgba(255, 255, 255, 0.05)); }
+.s-groups .gp-ord-row .wg-n { color: var(--muted); font-size: 11px; width: 14px; text-align: center; }
+.wg-head .linkbtn.small { font-size: 12px; margin-left: auto; white-space: nowrap; }
+.help.open { opacity: 1 !important; }
