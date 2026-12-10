@@ -526,7 +526,7 @@ html.glass .ov-saved { background: rgba(255, 255, 255, 0.04); }
 .mi-input { padding: 4px; }
 .mi-input input { width: 100%; background: var(--bg2); color: var(--text); border: 1px solid var(--line2); border-radius: 6px; padding: 6px 8px; font: inherit; font-size: 12.5px; outline: none; }
 .mi-input input:focus { border-color: var(--claude); }
-.optchips { position: relative; display: flex; gap: 6px; min-width: 0; flex: 0 1 auto; }
+.optchips { position: relative; display: flex; gap: 6px; min-width: 0; flex: 1 1 0; }
 .chips-wide { display: flex; gap: 6px; min-width: 0; flex-wrap: nowrap; overflow: hidden; }
 .chips-narrow { display: none; }
 .chip { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: var(--bg2); color: var(--text); border: 1px solid var(--line2); border-radius: 99px; padding: 4px 11px; font: inherit; font-size: 12px; cursor: pointer; max-width: 240px; }
@@ -897,3 +897,13 @@ h3 .help, .sec-head .help, .sc-title .help { opacity: 0.5; }
 .ichip-dot.on { background: #4cc38a; } .ichip-dot.warn { background: #e5a33a; }
 .ichip-sep { width: 1px; height: 18px; background: var(--line, rgba(255, 255, 255, 0.12)); margin: 0 2px; align-self: center; }
 .chip.ichip { flex: none; overflow: visible; }
+
+/* composer toolbar: full labels when there is room (OptionsChips measures and switches) */
+.chip.ichip.wide { width: auto; max-width: 200px; padding: 0 11px 0 8px; gap: 5px; border-radius: 99px; }
+.composer-actions:has(.optchips.labeled) .hint { display: none; }
+.ichip-label { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.chip.ichip.wide .ichip-dot { top: 1px; right: 1px; }
+.optchips-measure { position: absolute; left: 0; top: 0; display: flex; gap: 6px; width: max-content; visibility: hidden; pointer-events: none; height: 0; overflow: hidden; }
+.optchips-measure .ico-ph { width: 18px; height: 18px; flex: none; }
+.composer-actions { flex-wrap: wrap; row-gap: 8px; }
+.composer-actions > .btn.primary { margin-left: auto; }
