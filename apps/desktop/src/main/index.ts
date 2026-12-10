@@ -606,6 +606,17 @@ function cleanOptions(options?: Partial<RunOptions>): RunOptions {
     browser: !!options?.browser,
     groupId: /^[\w-]{1,40}$/.test(String(options?.groupId ?? "")) ? String(options!.groupId) : undefined,
   };
+  // per-conversation model / reasoning level of other members (Gemini, DeepSeek, API agents), keyed by agent id
+  const am: NonNullable<RunOptions["agentModels"]> = {};
+  for (const [id, v] of Object.entries(options?.agentModels ?? {})) {
+    if (!/^[\w-]{1,40}$/.test(id) || !v || typeof v !== "object") continue;
+    const model = String(v.model ?? "").trim();
+    const effort = String(v.effort ?? "").trim();
+    if (model && !/^[\w.\-:\/]{1,100}$/.test(model)) throw new Error(`${id} 模型名称无效：${model}`);
+    if (effort && !/^[a-z]{1,10}$/.test(effort)) throw new Error(`${id} 思考等级无效：${effort}`);
+    if (model || effort) am[id] = { ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
+  }
+  if (Object.keys(am).length) opts.agentModels = am;
   if (opts.claudeModel && !/^[\w.\-:\[\]]+$/.test(opts.claudeModel)) throw new Error(`Claude 模型名称无效：${opts.claudeModel}`);
   if (opts.claudeEffort && !/^[a-z]+$/.test(opts.claudeEffort)) throw new Error(`Claude 思考等级无效：${opts.claudeEffort}`);
   if (opts.codexModel && !/^[\w.\-:]+$/.test(opts.codexModel)) throw new Error(`Codex 模型名称无效：${opts.codexModel}`);

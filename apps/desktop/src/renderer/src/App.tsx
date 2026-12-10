@@ -1,4 +1,4 @@
-import { Component, Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Component, Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import logoClaude from "./brand/claude.svg";
 import logoOpenAI from "./brand/openai.svg";
 import logoGemini from "./brand/gemini.svg";
@@ -1923,6 +1923,39 @@ function OptionsChips({ opts, setOpts, models, midway, agents, group, failover }
   const xm = model?.name ?? (opts.codexModel || "默认");
   const xe = opts.codexEffort ? (EFFORT_TEXT[opts.codexEffort] ?? opts.codexEffort) : "";
   const later = midway ? "（改了从下一条消息开始生效）" : "";
+  // Labels when the row has room: 2 = agents' model · effort and the feature names, 1 = agents only, 0 = icons.
+  // Two hidden rows hold the level-2 and level-1 versions to measure; a margin keeps it from flipping back and forth.
+  const [level, setLevel] = useState(0);
+  const m2Ref = useRef<HTMLDivElement>(null);
+  const m1Ref = useRef<HTMLDivElement>(null);
+  const m0Ref = useRef<HTMLDivElement>(null);
+  const [minW, setMinW] = useState(0);
+  useLayoutEffect(() => {
+    const box = ref.current;
+    const m2 = m2Ref.current;
+    const m1 = m1Ref.current;
+    const m0 = m0Ref.current;
+    if (!box || !m2 || !m1 || !m0) return;
+    const check = () => {
+      // icons only is the floor: the row never gets narrower than that (it would run under the send button)
+      setMinW(Math.ceil(m0.getBoundingClientRect().width));
+      const need = [0, m1.getBoundingClientRect().width, m2.getBoundingClientRect().width];
+      const have = box.clientWidth;
+      setLevel((cur) => {
+        let l = cur;
+        while (l > 0 && need[l] > have) l--;
+        while (l < 2 && need[l + 1] + 24 <= have) l++;
+        return l;
+      });
+    };
+    check();
+    const ro = new ResizeObserver(check);
+    for (const el of [box, m2, m1, m0]) ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  const wide = level >= 2;
+  const wc = wide ? " wide" : "";
+  const awide = level >= 1;
   const toggle = (w: string) => setOpen((o) => (o === w ? null : w));
   // the work group's agents, lead first, in group order
   const memberIds = [group.lead, ...group.members.map((m) => m.id)].filter((x, i, l) => l.indexOf(x) === i && (x === "claude" || agents.some((a) => a.id === x && a.enabled)));
@@ -1930,7 +1963,7 @@ function OptionsChips({ opts, setOpts, models, midway, agents, group, failover }
   useEffect(() => {
     if (!open?.startsWith("agent:")) return;
     const id = open.slice(6);
-    if (!lists[id]) mao.agentModels(id).then((r) => setLists((x) => ({ ...x, [id]: r.models }))).catch(() => {});
+    if (!lists[id]) mao.agentModels(id).then((r) => setLists((x) => ({ ...x, [id]: r.models })), () => setLists((x) => ({ ...x, [id]: [] })));
   }, [open]);
   const am = (id: string) => opts.agentModels?.[id] ?? {};
   const setAm = (id: string, p: { model?: string; effort?: string }) => {
@@ -1950,6 +1983,11 @@ function OptionsChips({ opts, setOpts, models, midway, agents, group, failover }
           模型
           <select value={cur.model ?? ""} onChange={(e) => setAm(a.id, { model: e.target.value })}>
             <option value="">默认{defM ? `（${defM}）` : "（设置里的）"}</option>
+            {!lists[a.id] && (
+              <option value="" disabled>
+                正在读取可选模型…
+              </option>
+            )}
             {list.map((m) => (
               <option key={m} value={m}>
                 {m}
@@ -1971,20 +2009,26 @@ function OptionsChips({ opts, setOpts, models, midway, agents, group, failover }
       </div>
     );
   };
+  const agentText = (id: string): [string, string, boolean] =>
+    id === "claude"
+      ? [cm, ce, !!(opts.claudeModel || opts.claudeEffort)]
+      : id === "codex"
+        ? [xm, xe, !!(opts.codexModel || opts.codexEffort)]
+        : [am(id).model || "默认", am(id).effort ? (EFFORT_TEXT[am(id).effort!] ?? am(id).effort!) : "", !!(am(id).model || am(id).effort)];
+  const agentShort = (id: string) => {
+    const [m, e] = agentText(id);
+    return m + (e ? " · " + e : "");
+  };
   const agentChip = (id: string) => {
     const a = other(id);
     const name = id === "claude" ? "Claude" : id === "codex" ? "ChatGPT" : (a?.name ?? id);
-    const [m, e, custom] =
-      id === "claude"
-        ? [cm, ce, !!(opts.claudeModel || opts.claudeEffort)]
-        : id === "codex"
-          ? [xm, xe, !!(opts.codexModel || opts.codexEffort)]
-          : [am(id).model || "默认", am(id).effort ? (EFFORT_TEXT[am(id).effort!] ?? am(id).effort) : "", !!(am(id).model || am(id).effort)];
-    const label = `${name}${id === group.lead ? "（组长）" : ""}：${m}${e ? " · " + e : ""}`;
+    const custom = agentText(id)[2];
+    const label = `${name}${id === group.lead ? "（组长）" : ""}：${agentShort(id)}`;
     const tip = label + later;
     return (
-      <button key={id} className={"chip ichip" + (open === "agent:" + id ? " open" : "")} onClick={() => toggle("agent:" + id)} title={tip} aria-label={label}>
+      <button key={id} className={"chip ichip" + (awide ? " wide" : "") + (open === "agent:" + id ? " open" : "")} onClick={() => toggle("agent:" + id)} title={tip} aria-label={label}>
         <AgentLogo id={id} a={a} />
+        {awide && <span className="ichip-label">{agentShort(id)}</span>}
         {custom && <span className="ichip-dot" aria-hidden />}
       </button>
     );
@@ -2059,8 +2103,9 @@ function OptionsChips({ opts, setOpts, models, midway, agents, group, failover }
     setOpts({ ...opts, permission: p });
   };
   const permChip = (
-    <button className={"chip ichip perm" + (full ? " danger" : "") + (open === "perm" ? " open" : "")} onClick={() => toggle("perm")} title={`权限：${PERM_INFO[perm].name}｜${PERM_INFO[perm].tip}${later}`} aria-label={`权限：${PERM_INFO[perm].name}`}>
+    <button className={"chip ichip perm" + wc + (full ? " danger" : "") + (open === "perm" ? " open" : "")} onClick={() => toggle("perm")} title={`权限：${PERM_INFO[perm].name}｜${PERM_INFO[perm].tip}${later}`} aria-label={`权限：${PERM_INFO[perm].name}`}>
       <Icon name={perm === "full" ? "warn" : perm === "auto" ? "bolt" : perm === "plan" ? "plan" : "shield"} />
+      {wide && <span className="ichip-label">{PERM_INFO[perm].name}</span>}
     </button>
   );
   const permPop = (
@@ -2078,7 +2123,7 @@ function OptionsChips({ opts, setOpts, models, midway, agents, group, failover }
   const browserOn = !!opts.browser && !plan;
   const browserChip = (
     <button
-      className={"chip ichip" + (browserOn ? " active" : "")}
+      className={"chip ichip" + wc + (browserOn ? " active" : "")}
       disabled={plan}
       aria-label={browserOn ? "浏览器：开" : "浏览器：关"}
       aria-pressed={browserOn}
@@ -2092,22 +2137,50 @@ function OptionsChips({ opts, setOpts, models, midway, agents, group, failover }
       }
     >
       <Icon name="globe" />
+      {wide && <span className="ichip-label">浏览器</span>}
       {browserOn && <span className={"ichip-dot " + (browserReady === false ? "warn" : "on")} aria-hidden />}
     </button>
   );
+  const lbl = (t: string | null) =>
+    t === null ? (
+      <span className="chip ichip">
+        <span className="ico-ph" />
+      </span>
+    ) : (
+      <span className="chip ichip wide">
+        <span className="ico-ph" />
+        <span className="ichip-label">{t}</span>
+      </span>
+    );
+  const measureRow = (all: boolean, r: typeof m2Ref, agentsToo = true) => (
+    <div className="optchips-measure" ref={r} aria-hidden>
+      {lbl(all ? PERM_INFO[perm].name : null)}
+      {lbl(all ? "浏览器" : null)}
+      <span className="ichip-sep" />
+      {memberIds.map((id) => <Fragment key={id}>{lbl(agentsToo ? agentShort(id) : null)}</Fragment>)}
+      <span className="ichip-sep" />
+      {lbl(all ? "拆分任务" : null)}
+      {failover && lbl(all ? "断点续传" : null)}
+    </div>
+  );
   return (
-    <div className="optchips" ref={ref}>
+    <div className={"optchips" + (level ? " labeled" : "")} ref={ref} style={{ minWidth: minW || undefined }}>
+      {measureRow(true, m2Ref)}
+      {measureRow(false, m1Ref)}
+      {measureRow(false, m0Ref, false)}
       {permChip}
       {browserChip}
       <span className="ichip-sep" aria-hidden />
       {memberIds.map(agentChip)}
       <span className="ichip-sep" aria-hidden />
-      <button className={"chip ichip" + (opts.splitSmall ? " active" : "")} onClick={() => setOpts({ ...opts, splitSmall: !opts.splitSmall })} title={SPLIT_TIP + (opts.splitSmall ? "（已开）" : "（已关）")} aria-label="拆分任务" aria-pressed={opts.splitSmall}>
+      <button className={"chip ichip" + wc + (opts.splitSmall ? " active" : "")} onClick={() => setOpts({ ...opts, splitSmall: !opts.splitSmall })} title={SPLIT_TIP + (opts.splitSmall ? "（已开）" : "（已关）")} aria-label="拆分任务" aria-pressed={opts.splitSmall}>
         <Icon name="split" />
+        {wide && <span className="ichip-label">拆分任务</span>}
       </button>
       {failover && (
-        <button className={"chip ichip" + (failover.on ? " active" : "")} onClick={() => failover.set(!failover.on)} title={FAILOVER_TIP + (failover.on ? "（已开）" : "（已关）")} aria-label="断点续传" aria-pressed={failover.on}>
+        <button className={"chip ichip" + wc + (failover.on ? " active" : "")} onClick={() => failover.set(!failover.on)} title={FAILOVER_TIP + (failover.on ? "（已开）" : "（已关）")} aria-label="断点续传" aria-pressed={failover.on}>
           <Icon name="relay" />
+          {wide && <span className="ichip-label">断点续传</span>}
         </button>
       )}
       {open === "perm" && <div className="optpop perm">{permPop}</div>}
