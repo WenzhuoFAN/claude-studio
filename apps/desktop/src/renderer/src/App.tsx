@@ -1656,7 +1656,6 @@ function WorkGroupCard({ project, meta, agents, running, presets, onManage }: { 
         </span>
         {cur.members.map((m, i) => (
           <span key={m.id} className="wg-m" title={m.id === cur.deputy ? "副组长：组长分工前和它讨论；组长停下时第一个接手" : `组员｜断点续传时第 ${i + 1} 个接手`}>
-            <span className="wg-n">{i + 1}</span>
             <Avatar who={m.id} size={22} /> {nameOf(m.id)} {m.id === cur.deputy ? <span className="tag deputy role r-deputy">副组长</span> : <span className="tag role r-member">组员</span>}
           </span>
         ))}
