@@ -1,6 +1,6 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, powerSaveBlocker, shell } from "electron";
 import { resumeMessage } from "./resume";
-import { clearLimit, earliestBack, memberState, noteDelegationError, noteDelegationOk, unavailable, type StatusSources } from "./memberstatus";
+import { clearLimit, earliestBack, memberState, noteDelegationError, noteDelegationOk, quotaLeft, unavailable, type StatusSources } from "./memberstatus";
 import { resolveGroup } from "../shared/groups";
 import { getPresets, migrateProjectGroups, orderPresets, presetEvents, savePreset, setDefaultOrder, setDefaultPreset } from "./grouppresets";
 import { checkPath, cleanGrants } from "./grants";
@@ -889,6 +889,7 @@ app.whenReady().then(async () => {
     projectRules: (pid) => projects.get(pid)?.allowRules ?? [],
     group: (m) => resolveGroup(getPresets(), m.options?.groupId, agents.all()),
     memberState: (id) => memberState(id, statusSrc),
+    memberQuota: (id) => quotaLeft(id, statusSrc),
     onDelegateResult: (who, ok, text) => (ok ? noteDelegationOk(who) : noteDelegationError(who, text)),
     autoFailover: (m) => (m.projectId ? projects.get(m.projectId)?.autoFailover !== false : true),
     earliestBack: (ids) => earliestBack(ids, quota.q),

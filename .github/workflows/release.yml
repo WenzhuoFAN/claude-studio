@@ -44,6 +44,7 @@ jobs:
     uses: ./.github/workflows/mac.yml
     with:
       tag: ""
+    secrets: inherit
 
   publish:
     needs: [windows, mac]

@@ -2,7 +2,7 @@
 // (未安装 / 安装中 / 未登录 / 就绪) and the buttons to get there without a terminal.
 import { useEffect, useState } from "react";
 import type { InstallJob, MaoApi, Quota, SetupInfo, SetupTool } from "../../shared/types";
-import { Avatar, IS_MAC, QuotaLine } from "./App";
+import { Avatar, IS_MAC } from "./App";
 import { Help } from "./Help";
 import geminiAvatar from "./assets/avatars/gemini.png";
 
@@ -216,11 +216,6 @@ function Card({ t: raw, jobs, onRecheck, quota }: { t: SetupTool; jobs: SetupInf
         </div>
       </div>
       {t.id === "browser" && <BrowserModeSwitch t={t} onRecheck={onRecheck} />}
-      {isAgy && t.path && t.agy?.loggedIn && !job?.running && (
-        <div className="small sc-quota" title="Antigravity 的额度（agy usage）：Gemini 模型共用 5 小时和每周额度">
-          <span className="muted">额度</span> <QuotaLine q={quota?.gemini} />
-        </div>
-      )}
       {t.path && !job?.running && !ownChrome(t) && (
         <div className="small sc-path" title={t.path}>
           {t.managed && <span className="tag">应用安装</span>} {t.version ? <span>{t.version} · </span> : null}

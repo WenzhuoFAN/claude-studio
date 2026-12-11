@@ -116,6 +116,7 @@
       "icon": "build/icon-mac.png",
       "category": "public.app-category.developer-tools",
       "identity": "-",
+      "sign": "./build/sign-mac.cjs",
       "hardenedRuntime": false,
       "gatekeeperAssess": false,
       "artifactName": "ClaudeStudio-${version}-mac-${arch}.${ext}",
