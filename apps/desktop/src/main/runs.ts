@@ -74,6 +74,8 @@ export interface RunContext {
   group?: (meta: RunMeta) => WorkGroup;
   /** live availability of a member (login, key, quota) for the roster */
   memberState?: (id: string) => { ok: boolean; note: string };
+  /** a member's weekly quota left: 多 / 中 / 少 / 按量付费, "" = unknown (for spreading the work) */
+  memberQuota?: (id: string) => string;
   /** a delegation finished: ok, or the error text (usage limits mark the member out) */
   onDelegateResult?: (who: string, ok: boolean, text: string) => void;
   /** 断点续传 on for this conversation's project */
@@ -94,7 +96,7 @@ function teamRoster(
   group?: WorkGroup,
   perm: string = "whitelist",
   state?: (id: string) => { ok: boolean; note: string },
-  usage?: Record<string, number>,
+  quotaOf?: (id: string) => string,
 ): string {
   // in a work group: only its members. Everyone is 组员 (the 副组长 marked); work goes by strengths and status.
   const pick = (a: AgentDef) => (group && group.id !== "default" ? group.members.some((m) => m.id === a.id) : true);
@@ -112,16 +114,16 @@ function teamRoster(
     const post = a.id === group?.deputy ? "【副组长】" : "";
     const st = state?.(a.id);
     const tail = st && !st.ok ? `｜⛔ 不可用：${st.note}` : st?.note ? `｜⚠ ${st.note}` : "";
-    const lowCost = agy || a.builtin === "deepseek";
-    let cost = agy ? "低（订阅额度）" : lowCost ? "低" : "中";
-    if ((usage?.[a.id] ?? 0) > 2_000_000) cost = lowCost ? "中" : "高";
-    return `- ${post}${a.name}（${a.id}）${clip(a.role || "通用", 60)}${extra}｜${can}｜${how}${tail}｜成本：${cost}`;
+    const left = quotaOf?.(a.id) || "未知";
+    return `- ${post}${a.name}（${a.id}）${clip(a.role || "通用", 60)}${extra}｜${can}｜${how}${tail}｜本周剩余额度：${left}`;
   });
   const head = group && group.id !== "default" ? `[工作组「${group.name}」] 只能委派给这些组员，按各自擅长和状态分工。` : "[团队成员] 以这份列表为准，按各自擅长和状态分工。";
+  const lead = group?.lead ?? "claude";
+  const mine = quotaOf?.(lead) || "未知";
   return (
-    `\n${head}用上所有合适的成员，只读评审 / 通读优先 Gemini；超时或失败就换人。` +
-    `标 ⛔ 的现在别派（委派会被直接拒绝）。` +
-    `能力都合适时，优先派给成本低、额度充足的成员；标「额度紧张」的只派必要的活。\n${lines.join("\n")}`
+    `\n${head}标 ⛔ 的现在别派（委派会被直接拒绝）；超时或失败就换人。\n` +
+    `[多分工] 用户用这个软件的目的，是让活分散到多个成员、不让任何一个智能体的每周额度很快用完。所以默认分工：你（组长）负责规划、拆分、审查、跑测试和收尾，具体的实现、修改、测试、文档、调研、通读和评审都交给组员；只有纯问答或一两行的小改动才自己做。` +
+    `能力都合适时，优先派给「本周剩余额度」多的成员（多 > 中 > 少），按量付费的 DeepSeek 适合样板代码、测试和文档；剩余「少」或标「额度紧张」的只派必要的活；能并行的子任务分给不同成员。你自己本周剩余额度：${mine}，要省着用。\n${lines.join("\n")}`
   );
 }
 
@@ -795,7 +797,7 @@ export class RunManager extends EventEmitter {
     sys += hardRulesPrompt(st);
     if (isOwnSource(meta.workdir)) sys += "\n" + SELF_RULES;
     // Keep live member status and conversation identifiers after the cacheable rules.
-    sys += teamRoster(agents, st.dshCommands !== false, group, perm, this.ctx.memberState, meta.tokens);
+    sys += teamRoster(agents, st.dshCommands !== false, group, perm, this.ctx.memberState, this.ctx.memberQuota);
     if (meta.projectId) sys += `\n你的对话编号：${meta.id}`;
     sys += `\n本对话的附件文件夹：${attDir}`;
     args.push("--append-system-prompt", sys);
@@ -804,7 +806,7 @@ export class RunManager extends EventEmitter {
 
     const body = preamble + (steer ? (steer.redirect ? STEER_REDIRECT : STEER_QUEUED) : "") + (text.trim() || "（见附件）");
     const prompt = first
-      ? `${body}\n\n工作目录（所有文件都放在这里；委派时 cwd 一律用这个绝对路径）：${meta.workdir}\n按分工规则执行：小任务（问答、一两处小改动）自己直接做，不必规划、委派或写分工表；大任务先规划，再委派给合适的成员，逐个审查结果并运行测试，最后给出分工总结。`
+      ? `${body}\n\n工作目录（所有文件都放在这里；委派时 cwd 一律用这个绝对路径）：${meta.workdir}\n按分工规则执行：纯问答或一两行的小改动自己直接做；其余的先规划，把实现、测试、文档、调研等子任务委派给合适的组员（按剩余额度分散开），你负责逐个审查结果、运行测试，最后给出分工总结。`
       : body;
     const stdinText = this.userMessage(prompt, files);
 
@@ -1084,7 +1086,7 @@ export class RunManager extends EventEmitter {
     const perm = meta.options?.permission ?? "whitelist";
     const env = this.bridgeEnv(meta, runDir, attDir, grants);
     const st = this.ctx.settings();
-    const roster = teamRoster(agents, st.dshCommands !== false, g, perm, this.ctx.memberState, meta.tokens)
+    const roster = teamRoster(agents, st.dshCommands !== false, g, perm, this.ctx.memberState, this.ctx.memberQuota)
       // non-Claude leads use delegate_to_agent for everyone
       .replace(/｜delegate_to_codex/g, '｜delegate_to_agent agentId="codex"')
       .replace(/｜delegate_to_deepseek/g, '｜delegate_to_agent agentId="deepseek"');

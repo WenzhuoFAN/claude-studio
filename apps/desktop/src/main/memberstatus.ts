@@ -131,3 +131,19 @@ export function unavailable(ids: string[], src: StatusSources): Record<string, s
   }
   return out;
 }
+
+/**
+ * How much of its weekly subscription quota a member has left, in coarse steps (so the lead's prompt stays the same
+ * between small changes): 多 (≥ 60 %), 中 (30–60 %), 少 (< 30 %); "" = not known. DeepSeek pays per use.
+ * The lead uses it to spread work so that no one agent's weekly quota runs out early.
+ */
+export function quotaLeft(id: string, src: StatusSources): string {
+  if (id === "deepseek") return "按量付费";
+  const q = src.quota();
+  const sub = id === "claude" ? q.claude : id === "codex" ? q.codex : src.isAgy(id) ? q.gemini : undefined;
+  const w = sub?.weekly;
+  // a weekly figure moves slowly: a reading from the last 6 hours still counts (unless that week has reset)
+  if (!sub || !w || Date.now() - sub.at > 6 * 3600_000 || (w.resetsAt && w.resetsAt < Date.now())) return "";
+  const left = 100 - w.usedPercent;
+  return left >= 60 ? "多" : left >= 30 ? "中" : "少";
+}

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useMasonry } from "./masonry";
 import type { AgentDef, AgentTestResult, AppInfo, CodexModel, MaoApi, Project, Quota, Settings, UpdateStatus, WorkGroup } from "../../shared/types";
 import { EFFORT_TEXT, who } from "./derive";
-import { Avatar, DeepseekBalance, IS_MAC, QuotaLine } from "./App";
+import { Avatar, DeepseekBalance, IS_MAC } from "./App";
 import { AgentPathsSection } from "./AgentPaths";
 import { AgentSetupSection } from "./AgentSetup";
 import { AvatarCrop } from "./AvatarCrop";
@@ -1041,36 +1041,21 @@ export function SettingsPage({ agents, quota, presets, focus, onClose }: { agent
         {s && <DshCommandsSection on={s.dshCommands !== false} onChange={async (v) => setS(await mao.saveSettings({ dshCommands: v }))} />}
 
         <section className="s-half s-quota">
-          <h3>额度与余额</h3>
+          <h3>余额与用量</h3>
           <div className="quota-table">
-            <div>
-              <Avatar who="claude" size={22} /> Claude <QuotaLine q={quota.claude} />
-            </div>
-            <div>
-              <Avatar who="codex" size={22} /> ChatGPT <QuotaLine q={quota.codex} />
-            </div>
-            {agents.some((x) => x.builtin === "gemini") && (
-              <div>
-                <Avatar who="gemini" size={22} /> {agents.find((x) => x.builtin === "gemini")!.name}{" "}
-                {quota.gemini || !s || geminiBg(s) ? <QuotaLine q={quota.gemini} /> : <span className="quota muted">没有自动查询</span>}
-                <button className="btn small" onClick={() => mao.refreshGemini()} title="用 Antigravity 查一次 Gemini 的用量">
-                  刷新
-                </button>
-              </div>
-            )}
-            {s && agents.some((x) => x.builtin === "gemini") && (
-              <label className="pop-check small" title="后台自动查询 = 启动时、每隔一段时间、每次委派 Gemini 之后，用 Antigravity CLI 读取用量和登录状态">
-                <input type="checkbox" checked={geminiBg(s)} onChange={async (e) => setS(await mao.saveSettings({ geminiBackground: e.target.checked }))} />
-                后台自动查询 Gemini 用量和登录状态
-                <Help wide>Windows 上每次查询都可能闪一下终端窗口（Antigravity CLI 自己启动的进程造成的，本软件拦不住），所以 Windows 上默认关闭。关闭时右侧不显示 Gemini 用量；需要时点上面的「刷新」查一次，登录状态在「安装与登录」里点「重新检测」。委派给 Gemini 干活不受影响。</Help>
-              </label>
-            )}
             <div>
               <Avatar who="deepseek" size={22} /> DeepSeek <DeepseekBalance q={quota.deepseek} />
               <button className="btn small" onClick={() => mao.refreshBalance()}>
                 刷新
               </button>
             </div>
+            {s && agents.some((x) => x.builtin === "gemini") && (
+              <label className="pop-check small" title="启动时、每隔一段时间、每次委派 Gemini 之后，用 Antigravity CLI 读取 Gemini 的用量和登录状态">
+                <input type="checkbox" checked={geminiBg(s)} onChange={async (e) => setS(await mao.saveSettings({ geminiBackground: e.target.checked }))} />
+                后台读取 Gemini 用量（组长分派任务时参考）
+                <Help wide>Claude、ChatGPT、Gemini 的 5 小时 / 每周用量不再显示，只给组长分派任务时参考：优先派给剩余额度多的成员。Gemini 的用量要运行 Antigravity CLI 才能读到，Windows 上每次都可能闪一下终端窗口（Antigravity 自己启动的进程造成的，本软件拦不住），所以 Windows 上默认关闭；关闭时组长不知道 Gemini 还剩多少，按其它信息分配。委派给 Gemini 干活不受影响。</Help>
+              </label>
+            )}
           </div>
         </section>
 

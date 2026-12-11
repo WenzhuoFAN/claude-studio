@@ -1,4 +1,4 @@
-import { Component, Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Component, Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import logoClaude from "./brand/claude.svg";
 import logoOpenAI from "./brand/openai.svg";
 import logoGemini from "./brand/gemini.svg";
@@ -133,7 +133,8 @@ function toast(msg: string) {
   setTimeout(() => el.remove(), 1500);
 }
 
-function Md({ text }: { text: string }) {
+// memo: a long chat re-renders on every new event; unchanged messages skip markdown and DOM work
+const Md = memo(function Md({ text }: { text: string }) {
   const html = useMemo(() => DOMPurify.sanitize(marked.parse(text, { async: false, gfm: true, breaks: true }) as string), [text]);
   const ref = useRef<HTMLDivElement>(null);
   // a 「复制」 button on every code block
@@ -159,6 +160,12 @@ function Md({ text }: { text: string }) {
     if (/^(https?|mailto):/i.test(href)) mao.openLink(href);
   };
   return <div className="md" ref={ref} onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />;
+});
+
+/** A running timer that re-renders only itself (not the whole chat) every second. */
+function Ticking({ since }: { since: number }) {
+  const now = useNow(true);
+  return <>{fmtSec((now - since) / 1000)}</>;
 }
 
 function useNow(active: boolean) {
@@ -453,9 +460,7 @@ function quotaTip(w: Who, q: Quota): string {
       (s.short ? `\n${s.shortLabel}额度：已用 ${s.short.usedPercent}%（${r(s.short.resetsAt)} 重置）` : "")
     );
   };
-  if (w === "claude") return fmt(q.claude);
-  if (w === "codex") return fmt(q.codex);
-  if (isAgyWho(w)) return fmt(q.gemini);
+  // subscription usage is not shown (it changes all the time); the lead still weighs it when dispatching
   if (w !== "deepseek") return "";
   const d = q.deepseek;
   return d?.balances.length ? `\n余额：${d.balances.map((b) => `${b.total} ${b.currency}`).join(" / ")}` : "\n余额：未读取";
@@ -1049,7 +1054,6 @@ function ChatView(props: { events: RunEvent[]; running: boolean; meta: RunMeta |
     const r = [...props.events].reverse().find((e) => e.k === "result");
     return r && r.k === "result" ? r.text : "";
   }, [props.events]);
-  const now = useNow(props.running);
   const ref = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   useEffect(() => {
@@ -1182,7 +1186,7 @@ function ChatView(props: { events: RunEvent[]; running: boolean; meta: RunMeta |
           case "delegate": {
             const r = it.result;
             const st = it.ended ? "cancelled" : !r ? "running" : r.ok ? "done" : r.status === "cancelled" ? "cancelled" : "failed";
-            const elapsed = r?.durationSec ?? ((it.endedT ?? now) - it.ev.t) / 1000;
+            const elapsed = r?.durationSec ?? (it.endedT ? (it.endedT - it.ev.t) / 1000 : undefined);
             return (
               <div key={i} id={"del-" + it.ev.id} className={"delegate " + it.ev.who} style={acc(it.ev.who)}>
                 <div className="dhead">
@@ -1193,7 +1197,7 @@ function ChatView(props: { events: RunEvent[]; running: boolean; meta: RunMeta |
                   </span>
                   <span className={"pill " + st}>{st === "running" ? "进行中" : st === "done" ? "完成" : it.ended ?? DELEGATE_STATUS[r!.status] ?? "失败"}</span>
                   <span className="dmeta">
-                    {fmtSec(elapsed)}
+                    {elapsed !== undefined ? fmtSec(elapsed) : <Ticking since={it.ev.t} />}
                     {r ? ` · ${fmtTokens(r.tokens)} tokens · ${r.files.length} 个文件${r.model ? ` · ${r.model}` : ""}` : ""}
                   </span>
                   {r?.resumed && <span className="mtag resumed" title="续接了本对话中该成员的上一次会话">续接上次</span>}
@@ -1436,7 +1440,7 @@ function CardView({ c, now, quota, convRunning, authWait, projectId }: { c: Card
           <b>{c.status === "running" ? "—" : c.files.length}</b>
         </div>
       </div>
-      <div className="quota-row">{c.who === "codex" ? <QuotaLine q={quota.codex} /> : c.who === "deepseek" ? <DeepseekBalance q={quota.deepseek} /> : isAgyWho(c.who) ? (quota.gemini ? <QuotaLine q={quota.gemini} /> : null) : who(c.who).textOnly ? <span className="quota muted">API 文本型：结果由 Claude 落地</span> : null}</div>
+      <div className="quota-row">{c.who === "deepseek" ? <DeepseekBalance q={quota.deepseek} /> : who(c.who).textOnly ? <span className="quota muted">API 文本型：结果由 Claude 落地</span> : null}</div>
       {c.status === "running" && (
         <div className="live">
           <span className="spinner" />
@@ -1814,11 +1818,8 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
                     )}
                   </div>
                   <div className="part-stats">
-                    <span className="part-model" title="组长用的模型 · 思考 / 推理强度">{modelLine(leadId)}</span>
-                    <br />
                     {claudeTokens ? `${fmtTokens(claudeTokens)} tokens` : "— tokens"} · 工具 {lead.tools} 次 · 审查 {passed}✓{rework ? ` ${rework}✗` : ""}
                   </div>
-                  {leadId === "claude" ? <QuotaLine q={props.quota.claude} compact /> : leadId === "codex" ? <QuotaLine q={props.quota.codex} compact /> : isAgyWho(leadId) && props.quota.gemini ? <QuotaLine q={props.quota.gemini} compact /> : null}
                 </div>
               </div>
               {Object.keys(parts)
@@ -1843,12 +1844,10 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
                           <span className={"pill " + st}>{st === "running" ? "进行中" : st === "done" ? "完成" : "失败"}</span>
                         </div>
                         <div className="part-stats">
-                          <span className="part-model" title="这个任务里用的模型 · 推理强度">{modelLine(w)}</span>
-                          <br />
                           委派 {p.n} 次{p.failed ? `（失败 ${p.failed}）` : ""} · {p.tok ? fmtTokens(p.tok) : "—"} tokens · {fmtSec(p.sec)}
                           {p.pass || p.fail ? ` · 审查 ${p.pass}✓${p.fail ? ` ${p.fail}✗` : ""}` : ""}
                         </div>
-                        {w === "codex" ? <QuotaLine q={props.quota.codex} compact /> : w === "deepseek" ? <DeepseekBalance q={props.quota.deepseek} /> : isAgyWho(w) && props.quota.gemini ? <QuotaLine q={props.quota.gemini} compact /> : null}
+                        {w === "deepseek" ? <DeepseekBalance q={props.quota.deepseek} /> : null}
                       </div>
                     </div>
                   );
@@ -2451,6 +2450,8 @@ function AppInner() {
     mao.status().then(setEnv);
   };
   const selRef = useRef<string | null>(null);
+  const evBuf = useRef<{ id: string; ev: RunEvent }[]>([]);
+  const evFlush = useRef(0);
   const trayProject = useRef<string | null>(null);
   const selected = sel?.kind === "run" ? sel.id : null;
   selRef.current = selected;
@@ -2506,7 +2507,21 @@ function AppInner() {
       mao.onProjectsChanged(setProjects),
       mao.onBoardChanged((pid, b) => setBoards((bs) => ({ ...bs, [pid]: b }))),
       mao.onEvent((id, ev) => {
-        if (id === selRef.current) setEvents((es) => (es.length && es[es.length - 1].seq >= ev.seq ? es : [...es, ev]));
+        if (id !== selRef.current) return;
+        // bursts of events (tool calls, streamed output) become one render per ~30 ms instead of one each (a timer, not a frame: hidden windows get no frames)
+        evBuf.current.push({ id, ev });
+        if (evFlush.current) return;
+        evFlush.current = window.setTimeout(() => {
+          evFlush.current = 0;
+          const batch = evBuf.current.filter((x) => x.id === selRef.current).map((x) => x.ev);
+          evBuf.current = [];
+          if (!batch.length) return;
+          setEvents((es) => {
+            const out = [...es];
+            for (const e of batch) if (!(out.length && out[out.length - 1].seq >= e.seq)) out.push(e);
+            return out.length === es.length ? es : out;
+          });
+        }, 30);
       }),
       mao.onSelectRun((id) => selectRun(id)),
       // tray menu 「新对话」: in the project on screen, else the first one
@@ -2674,7 +2689,7 @@ function AppInner() {
     : isNew
       ? "描述你的任务，例如：用 TypeScript 写一个命令行待办事项工具，支持 add/list/done，并配上单元测试"
       : running
-        ? `补充或纠正方向，Claude 做完当前这一步就会看到（${MOD}+Enter 引导）`
+        ? `随时补充需求或纠正方向，发出去后${leadNow}做完当前这一步就会看到（Enter 发送，Shift+Enter 换行）`
         : `继续对${leadNow}说（会接着这个对话的上下文）`;
 
   return (
@@ -2790,7 +2805,8 @@ function AppInner() {
               addFiles(files);
             }}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+              // Enter sends (mid-task: straight into the running task); Shift+Enter = new line; not while an input method is composing
+              if (e.key === "Enter" && !e.shiftKey && !e.altKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                 e.preventDefault();
                 send("steer");
               }
@@ -2814,14 +2830,11 @@ function AppInner() {
                 failover={{ on: project.autoFailover !== false, set: (v) => mao.setProjectFailover(project.id, v).catch((er) => setError(cleanError(er))) }}
               />
             )}
-            <span className="hint" title={`${MOD}+Enter 发送；可以 ${MOD}+V 粘贴或拖入图片和文件`}>{running ? `${MOD}+Enter 引导` : `${MOD}+Enter 发送`}</span>
+            <span className="hint" title={`Enter 发送，Shift+Enter 换行；可以 ${MOD}+V 粘贴或拖入图片和文件`}>Enter 发送</span>
             {running ? (
               <>
-                <button className="btn primary" onClick={() => send("steer")} disabled={(!draft.trim() && !att.length && !hasAnnots) || busy} title="不打断：Claude 做完当前这一步就会看到这条消息，并据此调整（正在运行的委派会先交还给 Claude 决定）">
-                  引导
-                </button>
-                <button className="btn" onClick={() => send("redirect")} disabled={(!draft.trim() && !att.length && !hasAnnots) || busy} title="立刻停止当前这一轮（保留对话上下文），然后按这条消息继续">
-                  打断并改向
+                <button className="btn primary" onClick={() => send("steer")} disabled={(!draft.trim() && !att.length && !hasAnnots) || busy} title="不用停下任务：组长做完当前这一步就会看到这条消息，并据此调整（正在进行的委派会转到后台，由组长决定继续等还是取消）。要立刻停下，点旁边的 ■">
+                  发送
                 </button>
                 <button className="btn danger" onClick={() => meta && mao.stopRun(meta.id)} title="停止任务">
                   ■
