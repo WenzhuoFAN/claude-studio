@@ -7,6 +7,9 @@ import { AgentPathsSection } from "./AgentPaths";
 import { AgentSetupSection } from "./AgentSetup";
 import { AvatarCrop } from "./AvatarCrop";
 import { Help } from "./Help";
+
+/** Settings.geminiBackground with its default (off on Windows) */
+const geminiBg = (s: Settings) => s.geminiBackground ?? !/^Win/i.test(navigator.platform);
 import { DEFAULT_GROUP_ID, allGroups, deputyChoices, leadChoices, newGroupId, type GroupPresets } from "../../shared/groups";
 import { NO_COAUTHOR_LABEL } from "../../shared/hardrules";
 import geminiAvatar from "./assets/avatars/gemini.png";
@@ -1048,8 +1051,19 @@ export function SettingsPage({ agents, quota, presets, focus, onClose }: { agent
             </div>
             {agents.some((x) => x.builtin === "gemini") && (
               <div>
-                <Avatar who="gemini" size={22} /> {agents.find((x) => x.builtin === "gemini")!.name} <QuotaLine q={quota.gemini} />
+                <Avatar who="gemini" size={22} /> {agents.find((x) => x.builtin === "gemini")!.name}{" "}
+                {quota.gemini || !s || geminiBg(s) ? <QuotaLine q={quota.gemini} /> : <span className="quota muted">没有自动查询</span>}
+                <button className="btn small" onClick={() => mao.refreshGemini()} title="用 Antigravity 查一次 Gemini 的用量">
+                  刷新
+                </button>
               </div>
+            )}
+            {s && agents.some((x) => x.builtin === "gemini") && (
+              <label className="pop-check small" title="后台自动查询 = 启动时、每隔一段时间、每次委派 Gemini 之后，用 Antigravity CLI 读取用量和登录状态">
+                <input type="checkbox" checked={geminiBg(s)} onChange={async (e) => setS(await mao.saveSettings({ geminiBackground: e.target.checked }))} />
+                后台自动查询 Gemini 用量和登录状态
+                <Help wide>Windows 上每次查询都可能闪一下终端窗口（Antigravity CLI 自己启动的进程造成的，本软件拦不住），所以 Windows 上默认关闭。关闭时右侧不显示 Gemini 用量；需要时点上面的「刷新」查一次，登录状态在「安装与登录」里点「重新检测」。委派给 Gemini 干活不受影响。</Help>
+              </label>
             )}
             <div>
               <Avatar who="deepseek" size={22} /> DeepSeek <DeepseekBalance q={quota.deepseek} />

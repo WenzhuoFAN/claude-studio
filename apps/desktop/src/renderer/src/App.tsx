@@ -1436,7 +1436,7 @@ function CardView({ c, now, quota, convRunning, authWait, projectId }: { c: Card
           <b>{c.status === "running" ? "—" : c.files.length}</b>
         </div>
       </div>
-      <div className="quota-row">{c.who === "codex" ? <QuotaLine q={quota.codex} /> : c.who === "deepseek" ? <DeepseekBalance q={quota.deepseek} /> : isAgyWho(c.who) ? <QuotaLine q={quota.gemini} /> : who(c.who).textOnly ? <span className="quota muted">API 文本型：结果由 Claude 落地</span> : null}</div>
+      <div className="quota-row">{c.who === "codex" ? <QuotaLine q={quota.codex} /> : c.who === "deepseek" ? <DeepseekBalance q={quota.deepseek} /> : isAgyWho(c.who) ? (quota.gemini ? <QuotaLine q={quota.gemini} /> : null) : who(c.who).textOnly ? <span className="quota muted">API 文本型：结果由 Claude 落地</span> : null}</div>
       {c.status === "running" && (
         <div className="live">
           <span className="spinner" />
@@ -1818,7 +1818,7 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
                     <br />
                     {claudeTokens ? `${fmtTokens(claudeTokens)} tokens` : "— tokens"} · 工具 {lead.tools} 次 · 审查 {passed}✓{rework ? ` ${rework}✗` : ""}
                   </div>
-                  {leadId === "claude" ? <QuotaLine q={props.quota.claude} compact /> : leadId === "codex" ? <QuotaLine q={props.quota.codex} compact /> : isAgyWho(leadId) ? <QuotaLine q={props.quota.gemini} compact /> : null}
+                  {leadId === "claude" ? <QuotaLine q={props.quota.claude} compact /> : leadId === "codex" ? <QuotaLine q={props.quota.codex} compact /> : isAgyWho(leadId) && props.quota.gemini ? <QuotaLine q={props.quota.gemini} compact /> : null}
                 </div>
               </div>
               {Object.keys(parts)
@@ -1848,7 +1848,7 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
                           委派 {p.n} 次{p.failed ? `（失败 ${p.failed}）` : ""} · {p.tok ? fmtTokens(p.tok) : "—"} tokens · {fmtSec(p.sec)}
                           {p.pass || p.fail ? ` · 审查 ${p.pass}✓${p.fail ? ` ${p.fail}✗` : ""}` : ""}
                         </div>
-                        {w === "codex" ? <QuotaLine q={props.quota.codex} compact /> : w === "deepseek" ? <DeepseekBalance q={props.quota.deepseek} /> : isAgyWho(w) ? <QuotaLine q={props.quota.gemini} compact /> : null}
+                        {w === "codex" ? <QuotaLine q={props.quota.codex} compact /> : w === "deepseek" ? <DeepseekBalance q={props.quota.deepseek} /> : isAgyWho(w) && props.quota.gemini ? <QuotaLine q={props.quota.gemini} compact /> : null}
                       </div>
                     </div>
                   );

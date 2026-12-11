@@ -27,6 +27,9 @@ export function loadSettings(): Settings {
   return { ...DEFAULT_SETTINGS };
 }
 
+/** Background agy runs allowed? (see Settings.geminiBackground) */
+export const geminiBackground = () => loadSettings().geminiBackground ?? process.platform !== "win32";
+
 export function saveSettings(s: Partial<Settings>): Settings {
   const cur = loadSettings();
   const next: Settings = { ...cur, ...s };

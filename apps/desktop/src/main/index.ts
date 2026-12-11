@@ -30,7 +30,7 @@ import { QuotaTracker } from "./quota";
 import { AuthManager } from "./auth";
 import { AGENTS_FILE, AgentStore } from "./agents";
 import { callOpenAi, setStatusProvider, startAppServer } from "./appserver";
-import { loadSettings, saveSettings } from "./settings";
+import { geminiBackground, loadSettings, saveSettings } from "./settings";
 import { Updater } from "./updater";
 import { applyAgentPaths, refreshAgentPaths, detectAgentPath, diagnostics, testAgentPath } from "./agentpaths";
 import { markQuitting, trayTest, notifyAway, onWindowClose, refreshTray, requestQuit, setupTray, showWindow } from "./tray";
@@ -400,8 +400,9 @@ function registerIpc() {
     const r = await dialog.showOpenDialog(win!, process.platform === "win32" ? { title: "选择可执行文件", properties: ["openFile"], filters: [{ name: "程序", extensions: ["exe", "cmd", "bat", "com"] }, { name: "全部", extensions: ["*"] }] } : { title: "选择可执行文件", properties: ["openFile", "treatPackageAsDirectory", "showHiddenFiles"] });
     return r.canceled ? null : (r.filePaths[0] ?? null);
   });
-  ipcMain.handle("setupInfo", async (_e, v?: boolean) => {
-    const s = await setupInfo(setupCtx(), !!v);
+  ipcMain.handle("setupInfo", async (_e, v?: boolean, ask?: boolean) => {
+    // ask = the user pressed 重新检测: run agy even when background agy runs are off
+    const s = await setupInfo(setupCtx(), !!v, !!ask || geminiBackground());
     agents.refreshGemini();
     return s;
   });
@@ -429,7 +430,7 @@ function registerIpc() {
   ipcMain.handle("agyLogin", () => openAgyLogin((signedIn) => {
     pushSetup();
     if (signedIn) quota.refreshGemini();
-    else quota.refreshGeminiIfStale(20_000);
+    else if (geminiBackground()) quota.refreshGeminiIfStale(20_000);
   }));
   ipcMain.handle("openLink", (_e, url: string) => {
     const u = String(url ?? "");
@@ -444,6 +445,7 @@ function registerIpc() {
     if (s && typeof s === "object") for (const k of ["groupPresets", "defaultGroupId", "defaultMemberOrder"] as const) delete (s as any)[k];
     const before = JSON.stringify(loadSettings().agentPaths ?? {});
     const next = saveSettings(s);
+    if (s && "geminiBackground" in s) (geminiBackground() ? quota.refreshGemini() : quota.forgetGemini());
     if (JSON.stringify(next.agentPaths ?? {}) !== before) {
       applyAgentPaths(next);
       auth.recheckInstalled();
@@ -460,7 +462,8 @@ function registerIpc() {
     return text;
   });
   ipcMain.handle("appInfo", () => ({ version: app.getVersion(), packaged: PACKAGED, userDir: USER_DIR, dataDir: DATA, runsDir: RUNS, resDir: PACKAGED ? process.resourcesPath : ROOT, electron: process.versions.electron, home: os.homedir(), user: osUser() }));
-  ipcMain.handle("refreshBalance", () => Promise.all([quota.refreshDeepseek(), quota.refreshGemini()]));
+  ipcMain.handle("refreshBalance", () => Promise.all([quota.refreshDeepseek(), geminiBackground() ? quota.refreshGemini() : undefined]));
+  ipcMain.handle("refreshGemini", () => quota.refreshGemini());
   ipcMain.handle("getBoard", (_e, pid: string) => readBoard(boardPath(pid)));
   ipcMain.handle("getActivity", () => runs.activity());
   ipcMain.handle("getQuota", () => quota.q);
@@ -850,8 +853,8 @@ app.whenReady().then(async () => {
     quota: () => {
       // asked before every lead turn and delegation: keep Codex's numbers recent (read again in the background)
       quota.refreshCodexIfStale(2 * 60 * 1000);
-      // Windows: an agy run can flash a terminal window, so Gemini's numbers are only re-read every 30 minutes here
-      quota.refreshGeminiIfStale(process.platform === "win32" ? 30 * 60 * 1000 : 2 * 60 * 1000);
+      // Gemini: only when background agy runs are allowed (Windows: off by default, an agy run can flash a terminal)
+      if (geminiBackground()) quota.refreshGeminiIfStale(process.platform === "win32" ? 30 * 60 * 1000 : 2 * 60 * 1000);
       return quota.q;
     },
     installed: (id) => {
@@ -868,7 +871,7 @@ app.whenReady().then(async () => {
     },
     agyLogin: () => {
       // Let this member-state read start any due quota refresh before the login-only probe.
-      queueMicrotask(() => agyStatus().catch(() => {}));
+      if (geminiBackground()) queueMicrotask(() => agyStatus().catch(() => {}));
       return agyCachedLogin();
     },
     isAgy: (id) => {
@@ -935,15 +938,16 @@ app.whenReady().then(async () => {
     const a = agents.get(who);
     if (who === "codex") quota.refreshCodex();
     else if (who === "deepseek") quota.refreshDeepseek();
-    else if (a && isAntigravity(a)) quota.refreshGemini();
+    else if (a && isAntigravity(a) && geminiBackground()) quota.refreshGemini();
   });
   quota.seedClaudeFromLogs(runs.list().slice(0, 10).map((r) => path.join(runs.runDir(r.id), "claude.jsonl")));
   quota.refreshCodex();
   quota.refreshDeepseek();
-  quota.refreshGemini();
+  if (geminiBackground()) quota.refreshGemini();
+  else quota.forgetGemini();
   // no timed agy runs on Windows (each can flash a terminal window): Gemini is re-read after its own work, on 刷新,
   // and at most every 30 minutes when a conversation needs its status
-  setInterval(() => (quota.refreshCodex(), process.platform !== "win32" && quota.refreshGemini()), 10 * 60 * 1000);
+  setInterval(() => (quota.refreshCodex(), geminiBackground() && quota.refreshGemini()), 10 * 60 * 1000);
   projects.on("changed", (list) => win?.webContents.send("projectsChanged", list));
   watchBoards();
   updater = new Updater();
