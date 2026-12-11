@@ -23,7 +23,7 @@ const META: Record<SetupTool["id"], { name: string; desc: string; keyUrl?: strin
   gemini: { name: "Gemini（Antigravity）", desc: "长上下文通读、审查、方案讨论（内置）。用 Antigravity CLI 和 Google AI Pro / Ultra 订阅额度，Google 账号登录，不需要 API Key。" },
 };
 
-type Phase = { label: "未安装" | "安装中" | "未登录" | "登录中" | "缺少 Key" | "未连接" | "就绪"; cls: "off" | "busy" | "warn" | "ok" };
+type Phase = { label: "未安装" | "安装中" | "未登录" | "登录中" | "缺少 Key" | "未检测" | "未连接" | "就绪"; cls: "off" | "busy" | "warn" | "ok" };
 const ownChrome = (t: SetupTool) => t.id === "browser" && t.chrome?.mode === "own";
 function phase(t: SetupTool, job: InstallJob | undefined, isAgy: boolean): Phase {
   if (ownChrome(t)) return t.chrome!.host || t.chrome!.extension ? { label: "就绪", cls: "ok" } : { label: "未连接", cls: "warn" };
@@ -33,6 +33,8 @@ function phase(t: SetupTool, job: InstallJob | undefined, isAgy: boolean): Phase
   if (isAgy) {
     if (t.agy?.loggedIn) return { label: "就绪", cls: "ok" };
     if (t.agy?.loggingIn) return { label: "登录中", cls: "busy" };
+    // not checked: agy is not run in the background (Windows default), 重新检测 checks
+    if (t.agy && t.agy.loggedIn === undefined) return { label: "未检测", cls: "off" };
     return { label: "未登录", cls: "warn" };
   }
   if (t.id === "claude" || t.id === "codex") {
@@ -266,7 +268,9 @@ function Card({ t: raw, jobs, onRecheck, quota }: { t: SetupTool; jobs: SetupInf
                 {t.agy?.loggingIn ? "重新打开登录窗口" : "登录"}
               </button>
               <span className="small muted">
-                {t.agy?.loggingIn
+                {t.agy && t.agy.loggedIn === undefined && !t.agy.loggingIn
+                  ? "没有自动检测登录状态（Windows 上每次检测可能闪一下终端窗口）。点上面的「重新检测」查一次；已经登录过就不用再登录"
+                  : t.agy?.loggingIn
                   ? "在弹出的终端窗口里回车选 Google OAuth，浏览器登录后把网页给的授权码粘贴回终端"
                   : "会打开一个终端窗口：选 Google OAuth → 浏览器登录 → 把授权码粘贴回终端"}
               </span>
@@ -367,7 +371,7 @@ export function AgentSetupSection({ quota }: { quota?: Quota } = {}) {
         return t.version === undefined && o?.path === t.path ? { ...t, version: o?.version } : t;
       }),
     }));
-  const load = () => mao.setupInfo(true).then(setInfo);
+  const load = (ask = false) => mao.setupInfo(true, ask).then(merge);
   useEffect(() => {
     mao.setupInfo(false).then(merge).catch(() => {});
     load();
@@ -376,7 +380,7 @@ export function AgentSetupSection({ quota }: { quota?: Quota } = {}) {
   const recheck = async () => {
     setBusy(true);
     await mao.status(true);
-    await load();
+    await load(true);
     setBusy(false);
   };
   if (!info)

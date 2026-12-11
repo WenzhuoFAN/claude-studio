@@ -185,6 +185,12 @@ export class QuotaTracker extends EventEmitter {
     });
   }
 
+  /** Drop Gemini's numbers (background reading is off: old numbers would only go stale on screen). */
+  forgetGemini() {
+    if (!this.q.gemini) return;
+    delete this.q.gemini;
+    this.changed();
+  }
   /** Read Gemini's limits again when the last reading is older than `maxAgeMs` (in the background). */
   refreshGeminiIfStale(maxAgeMs: number) {
     if (Date.now() - (this.q.gemini?.at ?? 0) > maxAgeMs) this.refreshGemini().catch(() => {});

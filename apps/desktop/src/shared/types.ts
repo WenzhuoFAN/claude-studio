@@ -39,6 +39,12 @@ export interface Settings {
   hardRules?: { noCoAuthor?: boolean; custom?: string[] };
   /** Keep the computer from sleeping while tasks run (default on). */
   keepAwake?: boolean;
+  /**
+   * Read Gemini's usage and sign-in state with Antigravity CLI in the background (startup, timers, after delegations).
+   * Default: on, except on Windows, where every agy run can flash a terminal window. When off, agy only runs when the
+   * user asks (刷新, 重新检测, the model list, signing in) or for Gemini's own work.
+   */
+  geminiBackground?: boolean;
 }
 
 export type AgentPathId = "claude" | "codex" | "dsh";
@@ -366,7 +372,8 @@ export interface SetupInfo {
 
 export interface MaoApi {
   /** 安装与登录 cards */
-  setupInfo(versions?: boolean): Promise<SetupInfo>;
+  /** ask: the user pressed 重新检测 (runs agy even when background agy runs are off) */
+  setupInfo(versions?: boolean, ask?: boolean): Promise<SetupInfo>;
   onSetup(cb: (s: SetupInfo) => void): () => void;
   installTool(id: ToolId): Promise<boolean>;
   cancelInstall(id: ToolId): Promise<void>;
@@ -431,6 +438,8 @@ export interface MaoApi {
   saveSettings(s: Partial<Settings>): Promise<Settings>;
   appInfo(): Promise<AppInfo>;
   refreshBalance(): Promise<void>;
+  /** read Gemini's usage once (runs agy; user-initiated) */
+  refreshGemini(): Promise<void>;
   onQuota(cb: (q: Quota) => void): () => void;
   onActivity(cb: (a: Activity) => void): () => void;
   onBoardChanged(cb: (projectId: string, board: Board) => void): () => void;

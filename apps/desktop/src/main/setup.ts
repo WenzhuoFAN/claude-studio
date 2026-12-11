@@ -52,6 +52,8 @@ function managedNodeVersion(): Promise<string | null> {
 export async function setupInfo(
   ctx: { auth: AuthManager; installer: ToolInstaller; agents: () => AgentDef[] },
   withVersions: boolean,
+  /** may run agy (sign-in check, version); false = use what is already known */
+  probeAgy = true,
 ): Promise<SetupInfo> {
   const claude = locateClaude();
   const codex = safe(locateCodex);
@@ -78,13 +80,14 @@ export async function setupInfo(
   });
   // `agy models` is a network call: run it on a full refresh, otherwise use the last answer
   // the quick pass (settings page opening) never waits for it: the full pass right after fills it in
-  const loggedIn = agy ? (withVersions ? (await agyStatus(process.platform !== "win32"))?.ok : agyCachedLogin()) : undefined;
+  const loggedIn = agy ? (withVersions && probeAgy ? (await agyStatus(process.platform !== "win32"))?.ok : agyCachedLogin()) : undefined;
   const gem = tools.find((t) => t.id === "gemini")!;
   gem.agy = { loggedIn, loggingIn: agyLoggingIn() };
   if (withVersions)
     await Promise.all(
       tools.map(async (t) => {
         if (t.id === "browser") return;
+        if (t.id === "gemini" && !probeAgy) return; // agy not run in the background: the version comes with 重新检测
         t.version = await versionOf(t.path);
       }),
     );
