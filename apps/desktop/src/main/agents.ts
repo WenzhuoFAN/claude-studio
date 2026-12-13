@@ -1,9 +1,9 @@
 import { AGY_OLD_ROLE, AGY_ROLE, antigravityAgent, isAntigravity } from "./antigravity";
 import { agyInstallPath, locateAgy } from "../../../../packages/bridge/src/locate";
 // Agent registry for the app: <userData>/data/agents.json (read by the bridge too),
-// avatars in <userData>/data/avatars/<id>.png, API keys encrypted with Electron safeStorage (DPAPI on Windows)
+// avatars in <userData>/data/avatars/<id>.png, API keys encrypted (see secretstore.ts)
 // in <userData>/data/secrets.json. Keys are never written in plain text, sent to the renderer, or logged.
-import { safeStorage } from "electron";
+import { decryptSecret, encryptSecret } from "./secretstore";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, watchFile, writeFileSync } from "node:fs";
 import path from "node:path";
 import { EventEmitter } from "node:events";
@@ -291,21 +291,13 @@ export class AgentStore extends EventEmitter {
   private setSecret(id: string, key: string | null) {
     const s = this.secrets();
     if (!key) delete s[id];
-    else {
-      if (!safeStorage.isEncryptionAvailable()) throw new Error("系统加密不可用，无法安全保存密钥");
-      s[id] = safeStorage.encryptString(key).toString("base64");
-    }
+    else s[id] = encryptSecret(key);
     writeJson(SECRETS_FILE, s);
   }
 
   /** Decrypted key, only for use inside the main process. */
   secret(id: string): string | null {
     const v = this.secrets()[id];
-    if (!v) return null;
-    try {
-      return safeStorage.decryptString(Buffer.from(v, "base64"));
-    } catch {
-      return null;
-    }
+    return v ? decryptSecret(v) : null;
   }
 }
