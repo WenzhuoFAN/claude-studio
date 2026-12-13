@@ -69,6 +69,7 @@ const api: MaoApi = {
   steerRun: (id, text, attachments, mode) => ipcRenderer.invoke("steerRun", id, text, attachments, mode),
   setRunOptions: (id, options) => ipcRenderer.invoke("setRunOptions", id, options),
   renameRun: (id, title) => ipcRenderer.invoke("renameRun", id, title),
+  retitleRun: (id) => ipcRenderer.invoke("retitleRun", id),
   archiveRun: (id, on) => ipcRenderer.invoke("archiveRun", id, on),
   resumeRun: (id) => ipcRenderer.invoke("resumeRun", id),
   setProjectPermission: (id, p) => ipcRenderer.invoke("setProjectPermission", id, p),

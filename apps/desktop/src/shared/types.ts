@@ -241,6 +241,8 @@ export interface Project {
 export interface RunMeta {
   id: string;
   title: string;
+  /** draft = made by rule, a model sums it up later; auto = summed up; user = renamed by hand (never changed by the app). Unset: from before 1.3.50 */
+  titleBy?: "draft" | "auto" | "user";
   /** Folder this conversation runs in (its project's folder; older runs keep their own). */
   workdir: string;
   projectId?: string;
@@ -447,6 +449,8 @@ export interface MaoApi {
   setRunOptions(runId: string, options: RunOptions): Promise<void>;
   /** rename a conversation */
   renameRun(runId: string, title: string): Promise<void>;
+  /** 重新生成标题: sum up the first message again */
+  retitleRun(runId: string): Promise<void>;
   /** 归档 / 取消归档 a conversation (its records stay) */
   archiveRun(runId: string, on: boolean): Promise<void>;
   /** 「继续上次的任务」: continue an interrupted conversation with a checkpoint message */

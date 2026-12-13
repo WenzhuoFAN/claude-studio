@@ -543,6 +543,7 @@ function registerIpc() {
     return runs.start(task.trim(), workdir, project.id, cleanOptions(options), Array.isArray(attachments) ? attachments : []);
   });
   ipcMain.handle("renameRun", (_e, id: string, title: string) => runs.rename(String(id), String(title ?? "")));
+  ipcMain.handle("retitleRun", (_e, id: string) => runs.retitle(String(id)));
   ipcMain.handle("archiveRun", (_e, id: string, on: boolean) => runs.archive(String(id), !!on));
   ipcMain.handle("setRunOptions", (_e, id: string, o: Partial<RunOptions>) => runs.setOptions(id, cleanOptions(o)));
   ipcMain.handle("stageFiles", (_e, paths: string[]) => stageFiles(Array.isArray(paths) ? paths.map(String) : []));
@@ -902,6 +903,7 @@ app.whenReady().then(async () => {
   } catch (e) {
     console.error("[groups] migration failed", e);
   }
+  setTimeout(() => runs.fillTitles().catch(() => {}), 20_000);
   presetEvents.on("changed", (ps) => win?.webContents.send("groupPresets", ps));
   migrateLegacyRuns();
   runs.on("event", (id, ev) => win?.webContents.send("runEvent", id, ev));
