@@ -24,6 +24,7 @@ loginShellEnv();
 // Same id as the installer's shortcuts (build.appId): needed for Windows notifications and taskbar grouping.
 if (process.platform === "win32") app.setAppUserModelId("io.github.claude-studio");
 import { APP_NAME, BRIDGE, DATA, DEFAULT_WORKDIR, PACKAGED, ROOT, RUNS, USER_DIR, boardPath, locateClaude, migrateRepoData } from "./paths";
+import { takeOverOldKeys } from "./secretstore";
 import { RunManager } from "./runs";
 import { ProjectStore } from "./projects";
 import { QuotaTracker } from "./quota";
@@ -838,6 +839,7 @@ app.whenReady().then(async () => {
   migrateRepoData();
   applyAgentPaths(loadSettings()); // 「程序路径」 overrides, before anything looks for the CLIs
   useManagedPath(); // app-installed Node.js / CLIs (userData/tools) first on PATH for everything we start
+  takeOverOldKeys(); // macOS, once: keys saved by 1.3.48 and older
   applyKeys(); // DEEPSEEK_API_KEY / GEMINI_API_KEY saved in Settings
   installer = new ToolInstaller();
   installer.on("changed", () => pushSetup());

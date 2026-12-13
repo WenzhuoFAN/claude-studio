@@ -1,11 +1,11 @@
-// API keys entered in Settings → 智能体 (DeepSeek): encrypted with Electron safeStorage in
+// API keys entered in Settings → 智能体 (DeepSeek): encrypted (see secretstore.ts) in
 // <userData>/data/apikeys.json and put into this process's environment as DEEPSEEK_API_KEY,
 // so Claude, the bridge and every agent it starts inherit them. A stored key wins; without one the
 // environment's own variable (system / ~/.zshrc) still works. Values are never logged or sent to the renderer.
-import { safeStorage } from "electron";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DATA } from "./paths";
+import { decryptSecret, encryptSecret } from "./secretstore";
 
 export type KeyId = "deepseek";
 export const KEY_ENV: Record<KeyId, string> = { deepseek: "DEEPSEEK_API_KEY" };
@@ -24,12 +24,7 @@ function read(): Record<string, string> {
 
 function stored(id: KeyId): string | null {
   const v = read()[id];
-  if (!v) return null;
-  try {
-    return safeStorage.decryptString(Buffer.from(v, "base64"));
-  } catch {
-    return null;
-  }
+  return v ? decryptSecret(v) : null;
 }
 
 /**
@@ -62,10 +57,7 @@ export function setKey(id: KeyId, key: string): void {
   if (/\s/.test(clean)) throw new Error("Key 里不能有空格或换行");
   const all = read();
   if (!clean) delete all[id];
-  else {
-    if (!safeStorage.isEncryptionAvailable()) throw new Error("系统加密不可用，无法安全保存 Key");
-    all[id] = safeStorage.encryptString(clean).toString("base64");
-  }
+  else all[id] = encryptSecret(clean);
   writeFileSync(FILE, JSON.stringify(all, null, 2));
   applyKeys();
 }
