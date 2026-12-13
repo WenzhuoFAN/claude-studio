@@ -64,7 +64,14 @@ export function fillArgs(template: string, vars: { cwd: string; task: string; mo
   return out;
 }
 
+/** Claude as a member (a group led by someone else): not in agents.json, the app says when it is there. */
+const CLAUDE: AgentDef = { id: "claude", name: "Claude", type: "builtin", color: "", role: "架构设计、复杂实现、疑难排查、代码审查", canEdit: true, canRun: true, enabled: true };
+
 export function readAgents(): AgentDef[] {
+  return [...(process.env.MAO_CLAUDE_MEMBER ? [CLAUDE] : []), ...readRegistry()];
+}
+
+function readRegistry(): AgentDef[] {
   const f = process.env.MAO_AGENTS_PATH;
   if (!f || !existsSync(f)) return [];
   try {

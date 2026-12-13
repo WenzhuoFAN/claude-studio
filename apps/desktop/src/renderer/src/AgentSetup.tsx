@@ -19,7 +19,7 @@ const META: Record<SetupTool["id"], { name: string; desc: string; keyUrl?: strin
     keyName: "DEEPSEEK_API_KEY",
     download: "https://deepseek.com/harness/en/",
   },
-  browser: { name: "浏览器", desc: "让 Claude 操作网页（打开、点击、填表、读内容、截图）。在输入框下方打开「🌐 浏览器」后生效。" },
+  browser: { name: "浏览器", desc: "让 Claude 操作网页（打开、点击、填表、读内容、截图）。默认开启，「计划」权限下不可用。" },
   gemini: { name: "Gemini（Antigravity）", desc: "长上下文通读、审查、方案讨论（内置）。用 Antigravity CLI 和 Google AI Pro / Ultra 订阅额度，Google 账号登录，不需要 API Key。" },
 };
 
@@ -143,7 +143,7 @@ function BrowserModeSwitch({ t, onRecheck }: { t: SetupTool; onRecheck: () => vo
       </div>
       <Help wide>
         <p>我的 Chrome：Claude 直接在你已经打开的 Chrome 里操作，用你准备好的窗口和标签页，沿用你的登录状态（和 Claude 桌面版的 Claude in Chrome 一样）。只有 Claude 当组长时可用；ChatGPT / Gemini 当组长时用独立浏览器。</p>
-        <p>一次性设置：在 Chrome 里安装「Claude」扩展并登录；然后在任意对话里打开「🌐 浏览器」发一次任务，Claude Code 会自动完成连接。</p>
+        <p>一次性设置：在 Chrome 里安装「Claude」扩展并登录；然后在任意对话里让 Claude 打开一个网页，Claude Code 会自动完成连接。</p>
         <p>独立浏览器：应用自己的 Chromium，不碰你的 Chrome，登录状态单独保存，需要先一键安装。</p>
       </Help>
       </div>

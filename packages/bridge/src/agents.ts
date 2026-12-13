@@ -1,4 +1,4 @@
-import { closeSync, existsSync, mkdirSync, openSync, readSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -78,6 +78,88 @@ const WORKER_PREAMBLE =
   "Do it yourself, directly, in the current working directory. Do not delegate, do not plan for other agents, " +
   "and ignore any orchestration / division-of-labour instructions you may find in CLAUDE.md or AGENTS.md files. " +
   "Do not create or modify files outside the working directory. When done, reply with a short report: what you did, files touched, and how you verified it.\n\n[Subtask]\n";
+
+// ---------------------------------------------------------------- Claude (as a member)
+/** How to run Claude Code as a member: written by the app per conversation (program, model, permission arguments). */
+interface ClaudeMember {
+  exe: string;
+  model: string;
+  edit: string[];
+  read: string[];
+}
+export function claudeMember(): ClaudeMember | undefined {
+  try {
+    return JSON.parse(readFileSync(process.env.MAO_CLAUDE_MEMBER ?? "", "utf8"));
+  } catch {
+    return undefined;
+  }
+}
+
+// `claude -p --output-format stream-json`: system/init, assistant and user messages, then one result.
+class ClaudeParser implements Parser {
+  private last = "";
+  private result?: any;
+  private context?: number;
+  private errs: string[] = [];
+  onEvent(ev: any) {
+    if (ev?.type === "assistant" && !ev.parent_tool_use_id) {
+      const t = (ev.message?.content ?? []).filter((c: any) => c?.type === "text").map((c: any) => c.text).join("\n").trim();
+      if (t) this.last = t;
+      const u = ev.message?.usage;
+      if (u) this.context = (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.output_tokens ?? 0);
+    } else if (ev?.type === "result") {
+      this.result = ev;
+      if (ev.is_error || ev.subtype !== "success") this.errs.push(String(ev.result || (ev.errors ?? []).join("; ") || ev.subtype || "error"));
+      const denied = [...new Set((ev.permission_denials ?? []).map((d: any) => String(d?.tool_input?.command ?? d?.tool_name ?? "?").slice(0, 120)))];
+      if (denied.length) this.errs.push(`被拒绝的操作（不在这个对话的权限里）：${denied.join("、")}`);
+    }
+  }
+  finalAnswer() { return this.result && !this.result.is_error ? String(this.result.result || this.last) : this.last; }
+  usage(): Usage | undefined {
+    const u = this.result?.usage;
+    if (!u) return undefined;
+    const cached = u.cache_read_input_tokens ?? 0;
+    const inputTokens = (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + cached;
+    return { inputTokens, cachedInputTokens: cached, outputTokens: u.output_tokens ?? 0, totalTokens: inputTokens + (u.output_tokens ?? 0) };
+  }
+  contextTokens() { return this.context; }
+  errors() { return this.errs; }
+  completed() { return !!this.result && !this.result.is_error && this.result.subtype === "success"; }
+}
+
+/** A subtask for Claude in a group led by someone else: Claude Code without the bridge (it cannot delegate further). */
+export async function delegateToClaude(a: { task: string; cwd: string; readOnly: boolean; timeoutSec?: number; model?: string; resumeId?: string; autoResume?: boolean }): Promise<AgentResult> {
+  const cwd = checkCwd(a.cwd);
+  const c = claudeMember();
+  if (!c) throw new Error("这个对话里没有 Claude 组员");
+  if (a.model && !/^[\w.\-:\[\]]+$/.test(a.model)) throw new Error(`invalid Claude model name: ${a.model}`);
+  if (a.resumeId && !/^[\w-]{8,80}$/.test(a.resumeId)) throw new Error(`invalid Claude session id: ${a.resumeId}`);
+  const env = { ...process.env };
+  // ours (the bridge runs on Electron's Node), not for Claude and the programs it starts
+  delete env.ELECTRON_RUN_AS_NODE;
+  for (const k of Object.keys(env)) if (k.startsWith("MAO_")) delete env[k];
+  const once = async (resume?: string) => {
+    const r = await runAgent({
+      agent: "claude",
+      command: c.exe,
+      args: ["-p", "--output-format", "stream-json", "--verbose", "--strict-mcp-config", "--no-chrome", ...(resume ? ["--resume", resume] : []), ...(a.readOnly ? c.read : c.edit), ...(a.model ? ["--model", a.model] : [])],
+      env,
+      cwd,
+      task: hardRulesNote() + (resume ? (a.autoResume ? "[继续同一会话：下面是新的子任务，之前的上下文仍可参考]\n[Subtask]\n" : "[继续之前被中断的工作] ") : grantsNote() + WORKER_PREAMBLE) + a.task,
+      timeoutSec: a.timeoutSec ?? DEFAULT_TIMEOUT_SEC,
+      parser: new ClaudeParser(),
+      meta: { mode: a.readOnly ? "read-only" : "workspace-write" },
+    });
+    return { ...r, model: a.model || c.model || "默认", sessionId: r.sessionId ?? resume, resumed: !!resume };
+  };
+  const r = await once(a.resumeId);
+  const ch = r.filesChanged;
+  if (a.resumeId && !r.ok && !ch.added.length && !ch.modified.length && !ch.deleted.length && /no conversation found|session id/i.test([...r.errors, r.stderrTail].join("\n"))) {
+    const fresh = await once();
+    return { ...fresh, errors: ["（原来的会话无法继续，已重新开始）", ...fresh.errors] };
+  }
+  return r;
+}
 
 // ---------------------------------------------------------------- Codex
 // `codex exec --json` events: thread.started, turn.started, item.started/completed

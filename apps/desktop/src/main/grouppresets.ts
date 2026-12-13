@@ -33,7 +33,7 @@ export function savePreset(g: WorkGroup | null, deleteId: string | undefined, pr
   if (!ID.test(lead)) throw new Error("请选择组长");
   const members = (Array.isArray(g.members) ? g.members : [])
     .map((m) => String(m?.id ?? ""))
-    .filter((id, i, a) => ID.test(id) && id !== lead && id !== "claude" && a.indexOf(id) === i);
+    .filter((id, i, a) => ID.test(id) && id !== lead && a.indexOf(id) === i);
   const deputy = typeof g.deputy === "string" && members.includes(g.deputy) ? g.deputy : undefined;
   const clean: WorkGroup = {
     id: g.id && g.id !== "default" && ID.test(g.id) ? g.id : "g" + Date.now().toString(36),
@@ -66,7 +66,7 @@ export function setDefaultPreset(id: string) {
   changed();
 }
 
-/** Member order of the built-in 默认 group (who takes over first). */
+/** Member order of the built-in 默认 group (display order). */
 export function setDefaultOrder(ids: string[]) {
   saveSettings({ defaultMemberOrder: ids.filter((x) => ID.test(x)).slice(0, 50) });
   changed();

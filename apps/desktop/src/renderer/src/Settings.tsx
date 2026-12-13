@@ -10,7 +10,7 @@ import { Help } from "./Help";
 
 /** Settings.geminiBackground with its default (off on Windows) */
 const geminiBg = (s: Settings) => s.geminiBackground ?? !/^Win/i.test(navigator.platform);
-import { DEFAULT_GROUP_ID, allGroups, deputyChoices, leadChoices, newGroupId, type GroupPresets } from "../../shared/groups";
+import { DEFAULT_GROUP_ID, allGroups, deputyChoices, leadChoices, memberPool, newGroupId, type GroupPresets } from "../../shared/groups";
 import { NO_COAUTHOR_LABEL } from "../../shared/hardrules";
 import geminiAvatar from "./assets/avatars/gemini.png";
 import dafeiyuAvatar from "./assets/avatars/dafeiyu.png";
@@ -98,7 +98,7 @@ function GroupPresetsSection({ agents, presets, focus }: { agents: AgentDef[]; p
     name: "",
     lead: "codex",
     deputy: agents.some((a) => a.enabled && a.id === "gemini") ? "gemini" : undefined,
-    members: agents.filter((a) => a.enabled && a.id !== "codex").map((a) => ({ id: a.id, role: "组员" })),
+    members: memberPool(agents, "codex").map((a) => ({ id: a.id, role: "组员" })),
   });
   return (
     <section className="s-full s-groups" ref={ref}>
@@ -108,7 +108,9 @@ function GroupPresetsSection({ agents, presets, focus }: { agents: AgentDef[]; p
           <Help>
             预设在所有项目里通用。对话右侧的「工作组」只用来选择预设，新对话默认用你上次选的那个。
             <br />
-            组长负责规划、委派、审查；副组长在组长分工前和它讨论，组长停下时第一个接手；其他成员是组员，按各自擅长和在线状态分工。组员的顺序就是断点续传时的接手顺序。
+            组长负责规划、委派、审查；副组长在组长分工前和它讨论；其他成员是组员，按各自擅长和在线状态分工。
+            <br />
+            任务做到一半组长的额度用完时，会自动换到列表里的下一个工作组接着做（组长也没额度的会跳过）。用 ↑↓ 调整先后。
           </Help>
         </h3>
         <button className="btn primary small" onClick={() => setEdit(fresh())}>
@@ -117,7 +119,7 @@ function GroupPresetsSection({ agents, presets, focus }: { agents: AgentDef[]; p
       </div>
       {edit && <GroupPresetEditor agents={agents} group={edit} builtin={edit.id === DEFAULT_GROUP_ID} onClose={() => setEdit(null)} />}
       <div className="gp-list">
-        {groups.map((g) => {
+        {groups.map((g, n) => {
           const isDefault = g.id === DEFAULT_GROUP_ID;
           const k = custom.findIndex((x) => x.id === g.id);
           return (
@@ -125,6 +127,7 @@ function GroupPresetsSection({ agents, presets, focus }: { agents: AgentDef[]; p
               <div className="gp-main">
                 <div className="gp-top">
                   <b>{g.name}</b>
+                  <span className="tag" title="组长额度用完时，按这个顺序换到下一个工作组">第 {n + 1} 顺位</span>
                   {isDefault && <span className="tag">内置</span>}
                   {newGroupId(presets) === g.id && <span className="tag ok">新对话使用</span>}
                 </div>
@@ -132,9 +135,8 @@ function GroupPresetsSection({ agents, presets, focus }: { agents: AgentDef[]; p
                   <span className="wg-m lead">
                     <Avatar who={g.lead} size={20} /> {nameOf(g.lead)} <span className="tag role r-lead">组长</span>
                   </span>
-                  {g.members.map((m, i) => (
+                  {g.members.map((m) => (
                     <span key={m.id} className="wg-m">
-                      <span className="wg-n">{i + 1}</span>
                       <Avatar who={m.id} size={20} /> {nameOf(m.id)} {m.id === g.deputy ? <span className="tag deputy role r-deputy">副组长</span> : null}
                     </span>
                   ))}
@@ -178,7 +180,7 @@ function GroupPresetEditor({ agents, group, builtin, onClose }: { agents: AgentD
   const [g, setG] = useState<WorkGroup>(group);
   const [err, setErr] = useState("");
   const leads = leadChoices(agents);
-  const pool = agents.filter((a) => a.enabled && a.id !== g.lead);
+  const pool = memberPool(agents, g.lead);
   const isIn = (id: string) => g.members.some((m) => m.id === id);
   const toggle = (id: string, on: boolean) =>
     setG({ ...g, deputy: !on && g.deputy === id ? undefined : g.deputy, members: on ? [...g.members.filter((m) => m.id !== id), { id, role: "组员" }] : g.members.filter((m) => m.id !== id) });
@@ -190,7 +192,7 @@ function GroupPresetEditor({ agents, group, builtin, onClose }: { agents: AgentD
     setG({ ...g, members: list });
   };
   const deps = deputyChoices(agents, g.lead);
-  const nameOf = (id: string) => agents.find((a) => a.id === id)?.name ?? id;
+  const nameOf = (id: string) => (id === "claude" ? "Claude" : (agents.find((a) => a.id === id)?.name ?? id));
   const save = async () => {
     setErr("");
     try {
@@ -204,7 +206,7 @@ function GroupPresetEditor({ agents, group, builtin, onClose }: { agents: AgentD
   return (
     <div className="card wgcard editing gp-editor">
       <div className="wg-head">
-        <b>{builtin ? "默认工作组：接手顺序" : group.id ? "编辑预设" : "新建预设"}</b>
+        <b>{builtin ? "默认工作组：成员顺序" : group.id ? "编辑预设" : "新建预设"}</b>
       </div>
       {!builtin && (
         <>
@@ -254,13 +256,12 @@ function GroupPresetEditor({ agents, group, builtin, onClose }: { agents: AgentD
       )}
       <div className="field">
         <span>
-          接手顺序
-          <Help>断点续传时，组长停下后按这个顺序找人接手（副组长总是第一个）。</Help>
+          成员顺序
+          <Help>成员在右侧面板和输入框下方的显示顺序。</Help>
         </span>
         <div className="gp-order">
           {g.members.map((m, i) => (
             <div key={m.id} className="gp-ord-row">
-              <span className="wg-n">{i + 1}</span>
               <Avatar who={m.id} size={20} /> {nameOf(m.id)} {m.id === g.deputy && <span className="tag deputy role r-deputy">副组长</span>}
               <span className="grow" />
               <button className="btn small icon" disabled={i === 0} onClick={() => move(i, -1)} aria-label="上移">

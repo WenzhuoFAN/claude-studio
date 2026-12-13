@@ -152,7 +152,7 @@ export async function runAgent(spec: RunSpec): Promise<AgentResult> {
         const ev = JSON.parse(l);
         log({ kind: "event", ev });
         if (sessionId === undefined) {
-          const id = ev?.thread_id ?? ev?.conversation_id ?? ev?.init?.conversation_id ?? ev?.step_update?.conversation_id ?? ev?.result?.conversation_id;
+          const id = ev?.thread_id ?? ev?.conversation_id ?? ev?.init?.conversation_id ?? ev?.step_update?.conversation_id ?? ev?.result?.conversation_id ?? (spec.agent === "claude" ? ev?.session_id : undefined);
           if (typeof id === "string" && /^[\w-]{8,80}$/.test(id)) sessionId = id;
         }
         spec.parser.onEvent(ev);

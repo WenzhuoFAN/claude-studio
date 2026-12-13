@@ -4,7 +4,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { DEFAULT_TIMEOUT_SEC, checkCwd, delegateToCodex, delegateToDeepseek, formatResult } from "./agents.js";
+import { DEFAULT_TIMEOUT_SEC, checkCwd, claudeMember, delegateToClaude, delegateToCodex, delegateToDeepseek, formatResult } from "./agents.js";
 import { cliHealthy, isAgyAgent, readAgents, runCliAgent, runOpenAiAgent, type AgentDef } from "./registry.js";
 import { ensureAgentLogin } from "./auth.js";
 import { claimFiles, collabEnabled, delegationConflicts, postNote, projectStatus, readNotes, releaseFiles, takeUnread, waitForFiles } from "./collab.js";
@@ -205,7 +205,7 @@ server.registerTool(
     },
   },
   async (args) => (!inGroup("codex") ? notInGroup("codex") : ((await unavailableReason("codex")) ?? track("Codex", async () => {
-          const r = await delegateWithFailover("codex", { ...args, resumeId: args.resumeThreadId });
+          const r = await runMember("codex", { ...args, resumeId: args.resumeThreadId });
           return typeof r === "string" ? toolError(r) : toolResult(r);
         }))),
 );
@@ -226,7 +226,7 @@ server.registerTool(
     },
   },
   async (args) => (!inGroup("deepseek") ? notInGroup("deepseek") : ((await unavailableReason("deepseek")) ?? track("DeepSeek", async () => {
-          const r = await delegateWithFailover("deepseek", { ...args, mode: "workspace-write" });
+          const r = await runMember("deepseek", { ...args, mode: "workspace-write" });
           return typeof r === "string" ? toolError(r) : toolResult(r);
         }))),
 );
@@ -273,10 +273,11 @@ async function runMember(agentId: string, a: { task: string; cwd: string; mode?:
     return r;
   }
   const codex = agentId === "codex" || def?.builtin === "codex";
-  const key = codex || (def?.type === "cli" && isAgyAgent(def)) ? {
+  const claude = agentId === "claude";
+  const key = codex || claude || (def?.type === "cli" && isAgyAgent(def)) ? {
     cwd: a.cwd,
     mode: a.mode ?? "workspace-write",
-    model: a.model || (codex ? process.env.MAO_CODEX_MODEL : def?.defaultModel) || "",
+    model: a.model || (codex ? process.env.MAO_CODEX_MODEL : claude ? claudeMember()?.model : def?.defaultModel) || "",
   } : undefined;
   const autoResumeId = key && a.resumeId === undefined && !a.fresh ? pickSession(agentId, key) : undefined;
   otherStarted();
@@ -294,6 +295,8 @@ async function runMember(agentId: string, a: { task: string; cwd: string; mode?:
 async function runOther(agentId: string, def: AgentDef | undefined, a: Parameters<typeof runMember>[1], autoResume: boolean): Promise<AgentResult | string> {
   if (agentId === "codex" || def?.builtin === "codex")
     return delegateToCodex({ task: a.task, cwd: a.cwd, mode: a.mode ?? "workspace-write", model: a.model, timeoutSec: a.timeoutSec, resumeThreadId: a.resumeId, autoResume, images: a.images, allowNetwork: a.allowNetwork, reasoningEffort: a.reasoningEffort });
+  if (agentId === "claude" && claudeMember())
+    return delegateToClaude({ task: a.task, cwd: a.cwd, readOnly: a.mode === "read-only", timeoutSec: a.timeoutSec, model: a.model, resumeId: a.resumeId, autoResume });
   if (!def) return `没有 id 为 ${agentId} 的智能体。可用：${readAgents().map((x) => x.id).join(", ")}`;
   if (!def.enabled) return `智能体 ${def.name} 已被用户停用`;
   const dir = checkCwd(a.cwd);
@@ -307,74 +310,6 @@ async function runOther(agentId: string, def: AgentDef | undefined, a: Parameter
   return `不支持的智能体类型：${def.type}`;
 }
 
-/** The member stopped for a reason of its own (quota, login, crash, timeout) — not because the task was wrong. */
-function stoppedByItself(r: AgentResult | string): string | null {
-  if (typeof r === "string") return /停用|没有 id/.test(r) ? null : r.slice(0, 200);
-  if (r.ok || r.status === "cancelled") return null;
-  const why = [...r.errors, r.stderrTail].join("\n");
-  if (r.status === "auth_required" || r.status === "spawn_error" || r.status === "timeout") return `${r.status === "timeout" ? "超时" : r.status === "auth_required" ? "需要登录" : "没能启动"}${why ? "：" + why.slice(0, 160) : ""}`;
-  const m = why.match(/usage limit|limit reached|hit your (usage )?limit|rate.?limit|quota|insufficient (balance|quota)|余额不足|额度|unauthori[sz]ed|401|not logged in|login|ENOENT|ECONNRESET|network error|socket hang up|killed|signal|crash|panic|segmentation/i);
-  return m ? why.slice(0, 200) : null;
-}
-
-/**
- * 断点续传 for a delegation: when the member stops by itself, the same task goes on to the next available
- * member of the group (group order), with what the previous one changed and said, up to 3 handovers. The
- * lead is not involved (no tokens) and sees one result, with the handover noted at the top.
- */
-async function delegateWithFailover(first: string, a: Parameters<typeof runMember>[1]): Promise<AgentResult | string> {
-  const tried: string[] = [first];
-  const notes: string[] = [];
-  let r = await runMember(first, a);
-  if (process.env.MAO_FAILOVER === "0") return r;
-  for (let hop = 0; hop < 3; hop++) {
-    const why = stoppedByItself(r);
-    if (!why) break;
-    const next = await nextMember(tried, a.mode !== "read-only");
-    if (!next) {
-      notes.push(`${tried[tried.length - 1]} 中途停止（${why.split("\n")[0].slice(0, 80)}），组里没有其他可用的成员能接手。`);
-      break;
-    }
-    const prev = tried[tried.length - 1];
-    const staged = typeof r !== "string" && r.finalAnswer.includes("改动已暂存");
-    const done = typeof r === "string" || staged ? [] : [...r.filesChanged.added.map((f) => "+ " + f), ...r.filesChanged.modified.map((f) => "~ " + f), ...r.filesChanged.deleted.map((f) => "- " + f)];
-    const partial = typeof r === "string" ? "" : r.finalAnswer.trim().slice(-1500);
-    const brief =
-      `[接手] 这个子任务原本交给 ${prev}，它中途停止了（${why.split("\n")[0].slice(0, 120)}）。` +
-      (done.length ? `它已经改动了这些文件（可能只做了一半）：${done.join("、")}。先检查这些文件的现状，在此基础上继续，不要从头重做。` : "它还没有改动任何文件。") +
-      (partial ? `\n它停止前最后的输出：\n${partial}` : "") +
-      `\n\n原任务：\n`;
-    notes.push(`${prev} 中途停止（${why.split("\n")[0].slice(0, 80)}）→ 已自动转交 ${next} 继续`);
-    tried.push(next);
-    r = await runMember(next, { ...a, task: brief + a.task, resumeId: undefined, fresh: true, model: undefined });
-  }
-  if (notes.length && typeof r !== "string") r = { ...r, finalAnswer: `⚡ 断点续传：${notes.join("；")}。\n\n${r.finalAnswer}` };
-  else if (notes.length && typeof r === "string") r = `${r}\n⚡ ${notes.join("；")}`;
-  return r;
-}
-
-/** Next member for a handover: group order, available now, not tried yet, able to edit files when the task does. */
-async function nextMember(tried: string[], needsEdit: boolean): Promise<string | null> {
-  let un: Record<string, string> = {};
-  try {
-    if (process.env.MAO_APP_URL && process.env.MAO_APP_TOKEN) {
-      const res = await fetch(`${process.env.MAO_APP_URL}/status`, { headers: { authorization: `Bearer ${process.env.MAO_APP_TOKEN}` }, signal: AbortSignal.timeout(3000) });
-      un = ((await res.json()) as any)?.unavailable ?? {};
-    }
-  } catch {
-    /* app not reachable: try anyway */
-  }
-  const agents = readAgents().filter((x) => x.enabled);
-  const order = GROUP ? GROUP.members.map((m) => m.id) : agents.map((x) => x.id);
-  for (const id of order) {
-    const def = agents.find((x) => x.id === id);
-    if (!def || tried.includes(id) || un[id]) continue;
-    if (needsEdit && (def.type === "openai" || def.canEdit === false)) continue;
-    return id;
-  }
-  return null;
-}
-
 server.registerTool(
   "delegate_to_agent",
   {
@@ -386,14 +321,14 @@ server.registerTool(
       agentId: z.string().describe("Agent id from list_agents"),
       task: z.string().min(1).describe("Complete, self-contained instructions"),
       cwd: z.string().describe("Absolute path of the working directory"),
-      mode: z.enum(["read-only", "workspace-write"]).optional().describe("For Codex and Antigravity: read-only for analysis or review, workspace-write to allow edits"),
+      mode: z.enum(["read-only", "workspace-write"]).optional().describe("For Codex, Claude and Antigravity: read-only for analysis or review, workspace-write to allow edits"),
       model: z.string().optional().describe("Optional model override (if the agent supports {model})"),
       timeoutSec: z.number().int().positive().max(3600).optional(),
       fresh: z.boolean().optional().describe("Start a new member session instead of continuing this member's previous one in this conversation (use when the task is unrelated to the previous one)"),
       resumeId: z
         .string()
         .optional()
-        .describe("Continue an INTERRUPTED delegation in its own session: Codex thread id, or Gemini (Antigravity) conversation id, from the [中断后继续] message"),
+        .describe("Continue an INTERRUPTED delegation in its own session: Codex thread id, Claude session id, or Gemini (Antigravity) conversation id, from the [中断后继续] message"),
     },
   },
   async ({ agentId, ...args }) =>
@@ -401,7 +336,7 @@ server.registerTool(
       ? notInGroup(agentId)
       : ((await unavailableReason(agentId)) ??
         track(agentId, async () => {
-          const r = await delegateWithFailover(agentId, args);
+          const r = await runMember(agentId, args);
           return typeof r === "string" ? toolError(r) : toolResult(r);
         })),
 );
