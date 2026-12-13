@@ -1,7 +1,7 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, powerSaveBlocker, shell } from "electron";
 import { resumeMessage } from "./resume";
 import { clearLimit, earliestBack, memberState, noteDelegationError, noteDelegationOk, quotaLeft, unavailable, type StatusSources } from "./memberstatus";
-import { resolveGroup } from "../shared/groups";
+import { allGroups, resolveGroup } from "../shared/groups";
 import { getPresets, migrateProjectGroups, orderPresets, presetEvents, savePreset, setDefaultOrder, setDefaultPreset } from "./grouppresets";
 import { checkPath, cleanGrants } from "./grants";
 import { execFile, execFileSync } from "node:child_process";
@@ -485,8 +485,6 @@ function registerIpc() {
     if (!PERMISSIONS.includes(p as Permission)) throw new Error("未知的权限模式");
     projects.setPermission(id, p as Permission);
   });
-  ipcMain.handle("setProjectBrowser", (_e, id: string, on: boolean) => projects.setBrowser(id, !!on));
-  ipcMain.handle("setProjectFailover", (_e, id: string, on: boolean) => projects.setFailover(id, !!on));
   // what Codex uses when the app passes no model / effort: its own config.toml (no secrets in these two keys)
   // DeepSeek's configured model, read once in the background (dsh --dump-config; only that value is kept)
   let dshDefault: string | undefined;
@@ -544,6 +542,7 @@ function registerIpc() {
     return runs.start(task.trim(), workdir, project.id, cleanOptions(options), Array.isArray(attachments) ? attachments : []);
   });
   ipcMain.handle("renameRun", (_e, id: string, title: string) => runs.rename(String(id), String(title ?? "")));
+  ipcMain.handle("archiveRun", (_e, id: string, on: boolean) => runs.archive(String(id), !!on));
   ipcMain.handle("setRunOptions", (_e, id: string, o: Partial<RunOptions>) => runs.setOptions(id, cleanOptions(o)));
   ipcMain.handle("stageFiles", (_e, paths: string[]) => stageFiles(Array.isArray(paths) ? paths.map(String) : []));
   ipcMain.handle("stageBlob", (_e, name: string, mime: string, data: Uint8Array) => stageBlob(String(name ?? ""), String(mime ?? ""), data));
@@ -606,7 +605,6 @@ function cleanOptions(options?: Partial<RunOptions>): RunOptions {
     paths: cleanGrants(options?.paths),
     permission: PERMISSIONS.includes(options?.permission as Permission) ? (options!.permission as Permission) : "whitelist",
     allowOnce: cleanRules(options?.allowOnce),
-    browser: !!options?.browser,
     groupId: /^[\w-]{1,40}$/.test(String(options?.groupId ?? "")) ? String(options!.groupId) : undefined,
   };
   // per-conversation model / reasoning level of other members (Gemini, DeepSeek, API agents), keyed by agent id
@@ -859,6 +857,7 @@ app.whenReady().then(async () => {
     },
     installed: (id) => {
       const a = agents.get(id);
+      if (id === "claude") return !!locateClaude();
       if (id === "codex") return !!safe(locateCodex);
       if (id === "deepseek") return !!safe(locateDsh);
       if (a && isAntigravity(a)) return !!locateAgy();
@@ -879,7 +878,7 @@ app.whenReady().then(async () => {
       return !!a && isAntigravity(a);
     },
   };
-  setStatusProvider(() => unavailable(agents.all().filter((a) => a.enabled).map((a) => a.id), statusSrc));
+  setStatusProvider(() => unavailable(["claude", ...agents.all().filter((a) => a.enabled).map((a) => a.id)], statusSrc));
   runs = new RunManager({
     agents: () => agents.all(),
     settings: loadSettings,
@@ -891,7 +890,7 @@ app.whenReady().then(async () => {
     memberState: (id) => memberState(id, statusSrc),
     memberQuota: (id) => quotaLeft(id, statusSrc),
     onDelegateResult: (who, ok, text) => (ok ? noteDelegationOk(who) : noteDelegationError(who, text)),
-    autoFailover: (m) => (m.projectId ? projects.get(m.projectId)?.autoFailover !== false : true),
+    groups: () => allGroups(getPresets(), agents.all()),
     earliestBack: (ids) => earliestBack(ids, quota.q),
     browserMode: () => browserMode(),
   });

@@ -16,8 +16,13 @@ export function leadChoices(agents: AgentDef[]): { id: string; name: string }[] 
     ...agents.filter((a) => a.enabled && (a.builtin === "codex" || isAgyAgent(a))).map((a) => ({ id: a.id, name: a.name })),
   ];
 }
-/** Who can be 副组长: a member that can lead too (ChatGPT / Gemini), other than the 组长. */
-export const deputyChoices = (agents: AgentDef[], lead: string) => leadChoices(agents).filter((x) => x.id !== "claude" && x.id !== lead);
+/** Who can be 副组长: a member that can lead too (Claude / ChatGPT / Gemini), other than the 组长. */
+export const deputyChoices = (agents: AgentDef[], lead: string) => leadChoices(agents).filter((x) => x.id !== lead);
+
+/** Claude as a member of a group someone else leads (it is not in the agent registry: it is always there). */
+export const CLAUDE_MEMBER: AgentDef = { id: "claude", name: "Claude", type: "builtin", color: "#d97757", role: "架构设计、复杂实现、疑难排查、代码审查", canEdit: true, canRun: true, enabled: true };
+/** Everyone who can be a member of a group led by `lead`. */
+export const memberPool = (agents: AgentDef[], lead: string): AgentDef[] => [...(lead === "claude" ? [] : [CLAUDE_MEMBER]), ...agents.filter((a) => a.enabled && a.id !== lead)];
 
 /** Members with their post: 副组长 or 组员. */
 function posts(members: { id: string }[], deputy?: string) {
@@ -27,7 +32,7 @@ function posts(members: { id: string }[], deputy?: string) {
 /** 工作组预设 (Settings → 工作组预设): shared by every project. */
 export type GroupPresets = Pick<Settings, "groupPresets" | "defaultGroupId" | "defaultMemberOrder">;
 
-/** The built-in group: Claude 组长, Gemini 副组长 (when it is on), the rest 组员, in the saved order (who takes over first). */
+/** The built-in group: Claude 组长, Gemini 副组长 (when it is on), the rest 组员, in the saved order. */
 export function defaultGroup(agents: AgentDef[], order: string[] = []): WorkGroup {
   const on = agents.filter((a) => a.enabled);
   const deputy = deputyChoices(agents, "claude").find((x) => x.id === "gemini")?.id;
@@ -37,8 +42,8 @@ export function defaultGroup(agents: AgentDef[], order: string[] = []): WorkGrou
 
 /** A saved group as it runs now: members that were removed or switched off are left out, posts filled in. */
 function normalize(g: WorkGroup, agents: AgentDef[]): WorkGroup {
-  const on = new Set(agents.filter((a) => a.enabled).map((a) => a.id));
-  const members = g.members.filter((m) => on.has(m.id) && m.id !== g.lead);
+  const on = new Set(memberPool(agents, g.lead).map((a) => a.id));
+  const members = g.members.filter((m) => on.has(m.id));
   const deputy = g.deputy && g.deputy !== g.lead && members.some((m) => m.id === g.deputy) ? g.deputy : undefined;
   return { ...g, deputy, members: posts(members, deputy) };
 }

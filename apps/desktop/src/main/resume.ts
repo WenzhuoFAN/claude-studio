@@ -44,7 +44,7 @@ function interruptedDelegations(runDir: string): Cut[] {
         else if (j.kind === "event") {
           const ev = j.ev ?? {};
           // Codex: {"type":"thread.started","thread_id":…}; Antigravity: {"event":"init","conversation_id":…}
-          const id = ev.thread_id ?? ev.conversation_id ?? ev.init?.conversation_id ?? ev.step_update?.conversation_id;
+          const id = ev.thread_id ?? ev.conversation_id ?? ev.init?.conversation_id ?? ev.step_update?.conversation_id ?? (call?.agent === "claude" ? ev.session_id : undefined);
           if (typeof id === "string" && /^[\w-]{8,80}$/.test(id)) resumeId ??= id;
         }
       }
@@ -88,7 +88,7 @@ export function changedSince(dir: string, since: number, max = 30): string[] {
   return hits.sort((a, b) => b.t - a.t).slice(0, max).map((h) => h.p);
 }
 
-const WHO: Record<string, string> = { codex: "Codex", deepseek: "DeepSeek", gemini: "Gemini" };
+const WHO: Record<string, string> = { codex: "Codex", deepseek: "DeepSeek", gemini: "Gemini", claude: "Claude" };
 /** The delegated task without the bridge's worker preamble / extra-paths note. */
 const taskText = (t: string) => {
   const i = t.lastIndexOf("[Subtask]\n");
@@ -97,7 +97,7 @@ const taskText = (t: string) => {
 const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n) + "…" : s);
 
 /** The checkpoint message for an interrupted conversation. */
-export function resumeMessage(meta: RunMeta, events: RunEvent[]): string {
+export function resumeMessage(meta: RunMeta, events: RunEvent[], head = "[中断后继续] 上一轮在中途被中断了（应用被关闭、崩溃或电脑重启），现在接着做。中断时的情况："): string {
   const runDir = path.join(RUNS, meta.id);
   // start of the turn that was cut off: the last user message (or steering) before the end
   const lastUser = [...events].reverse().find((e) => e.k === "user") as any;
@@ -110,7 +110,7 @@ export function resumeMessage(meta: RunMeta, events: RunEvent[]): string {
     /* no board */
   }
   const changed = changedSince(meta.workdir, turnStart);
-  const L: string[] = ["[中断后继续] 上一轮在中途被中断了（应用被关闭、崩溃或电脑重启），现在接着做。中断时的情况："];
+  const L: string[] = [head];
   if (step && !/^(已完成|已停止|已失败)$/.test(step)) L.push(`- 进行到的步骤：${step}`);
   if (lastUser?.text) L.push(`- 当时在处理的消息：${clip(String(lastUser.text).replace(/\s+/g, " "), 200)}`);
   if (cuts.length) {

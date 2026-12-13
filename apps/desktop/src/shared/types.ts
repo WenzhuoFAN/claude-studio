@@ -33,7 +33,7 @@ export interface Settings {
   groupPresets?: WorkGroup[];
   /** preset new projects / conversations use when the project picked none (empty = 默认) */
   defaultGroupId?: string;
-  /** member order of the built-in 默认 group (who takes over first) */
+  /** member order of the built-in 默认 group (display order) */
   defaultMemberOrder?: string[];
   /** 铁律: rules for every agent. noCoAuthor (default on): no AI / other-account attribution in commits and PRs; custom: the user's own rules. */
   hardRules?: { noCoAuthor?: boolean; custom?: string[] };
@@ -117,6 +117,8 @@ export type RunEventBody =
   /** Running token total of a worker (DeepSeek reports per step; Codex only at the end). */
   | { k: "worker_tokens"; id: string; tokens: number }
   | { k: "stderr"; text: string }
+  /** Something the app did by itself (e.g. switched the work group because the lead ran out of quota). */
+  | { k: "notice"; text: string; warn?: boolean }
   | { k: "result"; who?: string; ok: boolean; costUsd?: number; durationSec?: number; turns?: number; text: string; outputTokens?: number; tokens?: number }
   | { k: "exit"; code: number | null; stopped: boolean; /** stopped for 打断并改向 (the conversation continues) */ redirect?: boolean };
 
@@ -144,8 +146,6 @@ export interface RunOptions {
   permission?: Permission;
   /** 「允许一次」 rules for the next message only (cleared once it starts). */
   allowOnce?: string[];
-  /** Claude may operate a browser (Playwright tools) in this conversation */
-  browser?: boolean;
   /** work group this conversation runs under (Project.groups id; empty / "default" = Claude leads everyone) */
   groupId?: string;
   /** per-conversation model / thinking level for other members (Gemini, DeepSeek …); empty = 设置 default */
@@ -161,7 +161,7 @@ export interface WorkGroup {
   name: string;
   /** 组长 */
   lead: string;
-  /** 副组长 (optional): the 组长 talks plans over with it, and it takes over first when the 组长 stops */
+  /** 副组长 (optional): the 组长 talks plans over with it, before splitting the work */
   deputy?: string;
   /** everyone else is a 组员; the role text is kept only for old saved groups */
   members: { id: string; role: string }[];
@@ -228,14 +228,10 @@ export interface Project {
   permission?: Permission;
   /** 「本项目总是允许」 command rules, e.g. Bash(docker:*), added to the whitelist of every conversation here. */
   allowRules?: string[];
-  /** Browser on for new conversations in this project. */
-  browser?: boolean;
   /** old per-project work groups (moved into Settings.groupPresets in 1.3.38) */
   groups?: WorkGroup[];
   /** work group preset for new conversations (empty = Settings.defaultGroupId, else 默认) */
   groupId?: string;
-  /** 断点续传: when a lead or member stops by itself, hand the work to another member (default on) */
-  autoFailover?: boolean;
   /** old per-project member order of the 默认 group (replaced by Settings.defaultMemberOrder) */
   memberOrder?: string[];
   /** Created automatically to hold conversations from before projects existed. */
@@ -251,6 +247,8 @@ export interface RunMeta {
   options?: RunOptions;
   startedAt: number;
   endedAt?: number;
+  /** last activity (a message from the user, or a turn ending): the sidebar sorts by it */
+  lastAt?: number;
   status: RunStatus;
   /** Claude's API-equivalent cost as reported by claude -p. Not money spent on a subscription; kept for reference only. */
   costUsd?: number;
@@ -263,12 +261,10 @@ export interface RunMeta {
   leadSessions?: Record<string, string>;
   /** per lead: the last event seq it has seen (what came after is handed over when it leads again) */
   leadSeen?: Record<string, number>;
-  /** 断点续传: the lead that took over after the group's lead stopped by itself (until that lead is back) */
-  leadOverride?: { lead: string; from: string; reason: string; at: number };
-  /** automatic handovers so far in this conversation (capped) */
-  failovers?: number;
-  /** leads that stopped in the current chain of handovers (not tried again until the task is done) */
-  failedLeads?: string[];
+  /** 归档: when it was archived (hidden from the project's list until restored or continued) */
+  archivedAt?: number;
+  /** work groups whose lead ran out of quota during the current task (each is tried once; cleared by the next message) */
+  triedGroups?: string[];
 }
 
 export interface QuotaWindow {
@@ -451,6 +447,8 @@ export interface MaoApi {
   setRunOptions(runId: string, options: RunOptions): Promise<void>;
   /** rename a conversation */
   renameRun(runId: string, title: string): Promise<void>;
+  /** 归档 / 取消归档 a conversation (its records stay) */
+  archiveRun(runId: string, on: boolean): Promise<void>;
   /** 「继续上次的任务」: continue an interrupted conversation with a checkpoint message */
   resumeRun(runId: string): Promise<void>;
   /** default permission for new conversations in a project */
@@ -459,10 +457,6 @@ export interface MaoApi {
   setProjectRules(projectId: string, rules: string[], on: boolean): Promise<void>;
   /** 「我的 Chrome」: how many Chrome windows Claude in Chrome reaches now (null = could not tell) */
   chromeCheck(): Promise<number | null>;
-  /** browser on / off for new conversations in a project */
-  setProjectBrowser(projectId: string, on: boolean): Promise<void>;
-  /** 断点续传 on / off for a project */
-  setProjectFailover(projectId: string, on: boolean): Promise<void>;
   /** the models / efforts the CLIs use when the app sets none (e.g. ~/.codex/config.toml) */
   toolDefaults(): Promise<{ codex?: { model?: string; effort?: string }; deepseek?: { model?: string } }>;
   /** 工作组预设 (shared by all projects) */
@@ -473,7 +467,7 @@ export interface MaoApi {
   orderGroupPresets(ids: string[]): Promise<void>;
   /** preset for new conversations (the last one picked) */
   setDefaultGroup(groupId: string): Promise<void>;
-  /** member order of the built-in 默认 group (who takes over first) */
+  /** member order of the built-in 默认 group (display order) */
   setDefaultMemberOrder(ids: string[]): Promise<void>;
   /** Copy files (by path) into the attachments staging folder. */
   stageFiles(paths: string[]): Promise<StageResult>;

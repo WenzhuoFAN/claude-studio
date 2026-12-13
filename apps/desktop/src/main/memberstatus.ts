@@ -22,30 +22,45 @@ const limited = new Map<string, Limit>();
 
 const approxRecovery = (t: number) => `约 ${new Date(t + 30 * 60_000).getHours()} 点恢复`;
 
-/** "try again at 11:37 PM", "resets at 14:30", "retry after 3600" → epoch ms; else in an hour. */
-function resetFrom(text: string): number {
-  const now = Date.now();
-  const m = text.match(/(?:at|until|于)\s*(\d{1,2}):(\d{2})\s*(AM|PM)?/i);
-  if (m) {
-    let h = Number(m[1]);
-    const ap = m[3]?.toUpperCase();
-    if (ap === "PM" && h < 12) h += 12;
-    if (ap === "AM" && h === 12) h = 0;
-    const d = new Date();
-    d.setHours(h, Number(m[2]), 0, 0);
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+
+/** "try again at 11:37 PM", "resets 5:40am", "resets Dec 14 at 5am", "in 2 hours 10 minutes", "retry after 3600" → epoch ms; else in an hour. */
+export function resetFrom(text: string, now = Date.now()): number {
+  const clock = (h: number, ap?: string) => (ap?.toLowerCase() === "pm" && h < 12 ? h + 12 : ap?.toLowerCase() === "am" && h === 12 ? 0 : h);
+  const dm = text.match(/(?:at|until|on|resets?)\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+\d{4})?(?:,|\s+at)?\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i);
+  if (dm) {
+    const d = new Date(now);
+    d.setMonth(MONTHS.indexOf(dm[1].toLowerCase()), Number(dm[2]));
+    d.setHours(clock(Number(dm[3]), dm[5]), Number(dm[4] ?? 0), 0, 0);
+    if (d.getTime() < now - 86400_000) d.setFullYear(d.getFullYear() + 1);
+    return d.getTime();
+  }
+  const m = text.match(/(?:at|until|于|resets?)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i);
+  if (m && (m[2] || m[3])) {
+    const d = new Date(now);
+    d.setHours(clock(Number(m[1]), m[3]), Number(m[2] ?? 0), 0, 0);
     if (d.getTime() < now) d.setDate(d.getDate() + 1);
     return d.getTime();
+  }
+  const r = text.match(/\bin\s+((?:\d+\s*(?:d|h|m|s)[a-z]*[\s,]*(?:and\s+)?)+)/i);
+  if (r) {
+    let ms = 0;
+    for (const x of r[1].matchAll(/(\d+)\s*(d|h|m|s)/gi)) ms += Number(x[1]) * { d: 86400_000, h: 3600_000, m: 60_000, s: 1000 }[x[2].toLowerCase() as "d" | "h" | "m" | "s"];
+    if (ms) return now + ms;
   }
   const s = text.match(/retry[- ]after[:\s]*(\d+)/i);
   if (s) return now + Number(s[1]) * 1000;
   return now + 60 * 60 * 1000;
 }
 
-const LIMIT_RE = /usage limit|limit reached|hit your (usage )?limit|rate.?limit|quota|insufficient (balance|quota)|余额不足|额度/i;
+// "You've hit your 5-hour limit · resets 5:40am", "You've reached your weekly limit", "usage limit reached", "quota exceeded", 余额不足 …
+const LIMIT_RE = /(?:hit|reached|exceeded) your [^.\n]{0,40}\blimit|usage limit|limit reached|rate.?limit|quota|resource.?exhausted|credit balance|out of (?:extra )?(?:usage|credits)|insufficient (?:balance|quota)|余额不足|额度/i;
+/** The text of a failure says: out of quota / balance. */
+export const isUsageLimit = (text: string) => LIMIT_RE.test(text);
 
-/** A delegation came back: a usage-limit / balance error marks the member out until its reset. */
+/** A run or delegation came back: a usage-limit / balance error marks the agent out until its reset. */
 export function noteDelegationError(who: string, text: string) {
-  if (!text || !LIMIT_RE.test(text)) return;
+  if (!text || !isUsageLimit(text)) return;
   const until = resetFrom(text);
   limited.set(who, { until, reason: /balance|余额/i.test(text) ? "余额不足" : `额度用尽，${approxRecovery(until)}` });
 }
@@ -56,7 +71,8 @@ export function earliestBack(ids: string[], quota?: { codex?: { short?: { usedPe
     const l = limited.get(id);
     if (l && l.until > Date.now()) t.push(l.until);
   }
-  for (const sub of [quota?.codex, (quota as any)?.gemini]) {
+  for (const [id, sub] of [["claude", (quota as any)?.claude], ["codex", quota?.codex], ["gemini", (quota as any)?.gemini]] as const) {
+    if (!ids.includes(id)) continue;
     const fresh = sub && Date.now() - ((sub as any).at ?? 0) < CODEX_FRESH_MS ? sub : undefined;
     for (const w of [fresh?.short, fresh?.weekly]) if (w && w.usedPercent >= 100 && w.resetsAt > Date.now()) t.push(w.resetsAt);
   }
@@ -103,6 +119,11 @@ export function memberState(id: string, src: StatusSources): MemberState {
   if (lim && lim.until > Date.now()) return { ok: false, note: lim.reason };
   if (lim) limited.delete(id);
   if (!src.installed(id)) return { ok: false, note: "未安装" };
+  if (id === "claude") {
+    const a = src.auth().claude;
+    if (a && (a.state === "signed_out" || a.state === "missing")) return { ok: false, note: "未登录" };
+    return subState(src.quota().claude);
+  }
   if (id === "codex") {
     const a = src.auth().codex;
     if (a && a.state !== "ok") return { ok: false, note: "未登录" };

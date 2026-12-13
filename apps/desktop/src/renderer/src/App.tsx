@@ -1,4 +1,5 @@
 import { Component, Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import logoClaude from "./brand/claude.svg";
 import logoOpenAI from "./brand/openai.svg";
 import logoGemini from "./brand/gemini.svg";
@@ -183,6 +184,14 @@ function timeLabel(ts: number) {
   const hm = d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
   return d.toDateString() === new Date().toDateString() ? hm : `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
 }
+
+/** When a message was sent: short, the full date and time on hover. */
+const MsgTime = ({ t }: { t?: number }) =>
+  t ? (
+    <time className="msg-time" dateTime={new Date(t).toISOString()} title={new Date(t).toLocaleString("zh-CN", { year: "numeric", month: "long", day: "numeric", weekday: "short", hour: "2-digit", minute: "2-digit", second: "2-digit" })}>
+      {timeLabel(t)}
+    </time>
+  ) : null;
 
 const runTokens = (r: RunMeta) => Object.values(r.tokens ?? {}).reduce((a, b) => a + (b ?? 0), 0);
 
@@ -561,6 +570,26 @@ function Sidebar(props: {
 }) {
   const { env } = props;
   const [renaming, setRenaming] = useState<string | null>(null);
+  /** projects whose 已归档 list is open */
+  const [showArch, setShowArch] = useState<Record<string, boolean>>({});
+  const [menu, setMenu] = useState<{ x: number; y: number; run: RunMeta } | null>(null);
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    const key = (e: KeyboardEvent) => e.key === "Escape" && close();
+    window.addEventListener("mousedown", close);
+    window.addEventListener("blur", close);
+    window.addEventListener("keydown", key);
+    return () => {
+      window.removeEventListener("mousedown", close);
+      window.removeEventListener("blur", close);
+      window.removeEventListener("keydown", key);
+    };
+  }, [menu]);
+  const archive = (r: RunMeta, on: boolean) => {
+    setMenu(null);
+    mao.archiveRun(r.id, on).catch((e) => alert(cleanError(e)));
+  };
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => {
     try {
       return JSON.parse(localStorage.getItem("collapsed") ?? "{}");
@@ -576,6 +605,106 @@ function Sidebar(props: {
     } catch {
       /* ignore */
     }
+  };
+  const conv = (p: Project, r: RunMeta) => {
+      const bc = props.boards[p.id]?.conversations[r.id];
+      const waiting = r.status === "running" && bc?.status === "waiting";
+      const waitTitle = waiting && bc?.waitingFor ? (props.boards[p.id]?.conversations[bc.waitingFor.conversationId]?.title ?? "其他对话") : "";
+      return (
+        <button key={r.id} className={"hist " + (r.id === selRunId ? "active" : "") + (r.status === "interrupted" ? " interrupted" : "") + (r.archivedAt ? " archived" : "")}
+          onClick={() => props.onSelectRun(r.id)}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            setMenu({ x: Math.min(e.clientX, window.innerWidth - 150), y: Math.min(e.clientY, window.innerHeight - 90), run: r });
+          }}
+          title={r.title}
+        >
+          <span className={"sdot " + (waiting ? "waiting" : r.status)} />
+          <span
+            className="hist-edit"
+            role="button"
+            title="重命名这个对话（也可以双击标题）"
+            onClick={(e) => {
+              e.stopPropagation();
+              setRenaming(r.id);
+            }}
+          >
+            ✎
+          </span>
+          {r.status !== "running" && (
+            <span
+              className="hist-edit hist-arch"
+              role="button"
+              aria-label={r.archivedAt ? "取消归档" : "归档"}
+              title={r.archivedAt ? "取消归档，放回对话列表" : "归档：从列表收起，记录都保留"}
+              onClick={(e) => {
+                e.stopPropagation();
+                archive(r, !r.archivedAt);
+              }}
+            >
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M2 3h12v3H2zM3 6v7h10V6" />
+                <path d={r.archivedAt ? "M8 11V8M6.5 9.3L8 7.8l1.5 1.5" : "M6.5 8.7h3"} />
+              </svg>
+            </span>
+          )}
+          <span className="hist-main">
+            {renaming === r.id ? (
+              <input
+                className="hist-rename"
+                autoFocus
+                defaultValue={r.title}
+                onClick={(e) => e.stopPropagation()}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  // Enter saves, Esc cancels (saving does not depend on the field losing focus)
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    const t = (e.target as HTMLInputElement).value.trim();
+                    setRenaming(null);
+                    if (t && t !== r.title) mao.renameRun(r.id, t).catch(() => {});
+                  }
+                  if (e.key === "Escape") setRenaming(null);
+                }}
+                onKeyUp={(e) => e.preventDefault()}
+                onBlur={(e) => {
+                  const t = e.target.value.trim();
+                  setRenaming((cur) => (cur === r.id ? null : cur));
+                  if (t && t !== r.title) mao.renameRun(r.id, t).catch(() => {});
+                }}
+              />
+            ) : (
+              <span className="hist-title" onDoubleClick={(e) => (e.stopPropagation(), setRenaming(r.id))}>
+                {r.title}
+              </span>
+            )}
+            <span className="hist-meta">
+              {waiting ? (
+                <span className="waittext">⏸ 等待「{waitTitle}」</span>
+              ) : (
+                <>
+                  {timeLabel(r.lastAt ?? r.startedAt)} · {r.status === "interrupted" ? "⏸ 已中断" : STATUS_TEXT[r.status]}
+                  {runTokens(r) ? ` · ${fmtTokens(runTokens(r))} tokens` : ""}
+                  {r.status === "interrupted" && r.sessionId && (
+                    <span
+                      className="hist-resume"
+                      role="button"
+                      title="继续上次的任务：从中断的地方接着做"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        props.onSelectRun(r.id);
+                        mao.resumeRun(r.id).catch(() => {});
+                      }}
+                    >
+                      继续
+                    </span>
+                  )}
+                </>
+              )}
+            </span>
+          </span>
+        </button>
+      );
   };
   const selRunId = props.sel?.kind === "run" ? props.sel.id : null;
   const selNewPid = props.sel?.kind === "new" ? props.sel.projectId : null;
@@ -605,7 +734,9 @@ function Sidebar(props: {
       <div className="history">
         {props.projects.length === 0 && <div className="empty-small">还没有项目。点上面的「＋ 新项目」，给它起个名字、选一个文件夹。</div>}
         {props.projects.map((p) => {
-          const convs = props.runs.filter((r) => r.projectId === p.id);
+          const mineAll = props.runs.filter((r) => r.projectId === p.id);
+          const convs = mineAll.filter((r) => !r.archivedAt);
+          const archived = mineAll.filter((r) => r.archivedAt).sort((a, b) => b.archivedAt! - a.archivedAt!);
           const nRunning = convs.filter((r) => r.status === "running").length;
           const isCollapsed = !!collapsed[p.id];
           return (
@@ -636,89 +767,39 @@ function Sidebar(props: {
               </div>
               {!isCollapsed && (
                 <div className="convs">
-                  {convs.map((r) => {
-                    const bc = props.boards[p.id]?.conversations[r.id];
-                    const waiting = r.status === "running" && bc?.status === "waiting";
-                    const waitTitle = waiting && bc?.waitingFor ? (props.boards[p.id]?.conversations[bc.waitingFor.conversationId]?.title ?? "其他对话") : "";
-                    return (
-                      <button key={r.id} className={"hist " + (r.id === selRunId ? "active" : "") + (r.status === "interrupted" ? " interrupted" : "")} onClick={() => props.onSelectRun(r.id)} title={r.title}>
-                        <span className={"sdot " + (waiting ? "waiting" : r.status)} />
-                        <span
-                          className="hist-edit"
-                          role="button"
-                          title="重命名这个对话（也可以双击标题）"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setRenaming(r.id);
-                          }}
-                        >
-                          ✎
-                        </span>
-                        <span className="hist-main">
-                          {renaming === r.id ? (
-                            <input
-                              className="hist-rename"
-                              autoFocus
-                              defaultValue={r.title}
-                              onClick={(e) => e.stopPropagation()}
-                              onKeyDown={(e) => {
-                                e.stopPropagation();
-                                // Enter saves, Esc cancels (saving does not depend on the field losing focus)
-                                if (e.key === "Enter") {
-                                  e.preventDefault();
-                                  const t = (e.target as HTMLInputElement).value.trim();
-                                  setRenaming(null);
-                                  if (t && t !== r.title) mao.renameRun(r.id, t).catch(() => {});
-                                }
-                                if (e.key === "Escape") setRenaming(null);
-                              }}
-                              onKeyUp={(e) => e.preventDefault()}
-                              onBlur={(e) => {
-                                const t = e.target.value.trim();
-                                setRenaming((cur) => (cur === r.id ? null : cur));
-                                if (t && t !== r.title) mao.renameRun(r.id, t).catch(() => {});
-                              }}
-                            />
-                          ) : (
-                            <span className="hist-title" onDoubleClick={(e) => (e.stopPropagation(), setRenaming(r.id))}>
-                              {r.title}
-                            </span>
-                          )}
-                          <span className="hist-meta">
-                            {waiting ? (
-                              <span className="waittext">⏸ 等待「{waitTitle}」</span>
-                            ) : (
-                              <>
-                                {timeLabel(r.startedAt)} · {r.status === "interrupted" ? "⏸ 已中断" : STATUS_TEXT[r.status]}
-                                {runTokens(r) ? ` · ${fmtTokens(runTokens(r))} tokens` : ""}
-                                {r.status === "interrupted" && r.sessionId && (
-                                  <span
-                                    className="hist-resume"
-                                    role="button"
-                                    title="继续上次的任务：从中断的地方接着做"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      props.onSelectRun(r.id);
-                                      mao.resumeRun(r.id).catch(() => {});
-                                    }}
-                                  >
-                                    继续
-                                  </span>
-                                )}
-                              </>
-                            )}
-                          </span>
-                        </span>
+                  {convs.map((r) => conv(p, r))}
+                  {convs.length === 0 && <div className="empty-small">{archived.length ? "对话都已归档" : "还没有对话"}</div>}
+                  {archived.length > 0 && (
+                    <>
+                      <button className="arch-head" onClick={() => setShowArch((x) => ({ ...x, [p.id]: !x[p.id] }))} aria-expanded={!!showArch[p.id]}>
+                        <span className={"caret" + (showArch[p.id] ? " open" : "")}>▸</span> 已归档（{archived.length}）
                       </button>
-                    );
-                  })}
-                  {convs.length === 0 && <div className="empty-small">还没有对话</div>}
+                      {showArch[p.id] && archived.map((r) => conv(p, r))}
+                    </>
+                  )}
                 </div>
               )}
             </div>
           );
         })}
       </div>
+      {menu &&
+        createPortal(
+        <div className="ctxmenu" style={{ left: menu.x, top: menu.y }} onMouseDown={(e) => e.stopPropagation()}>
+          <button
+            onClick={() => {
+              setRenaming(menu.run.id);
+              setMenu(null);
+            }}
+          >
+            重命名
+          </button>
+          <button disabled={menu.run.status === "running"} title={menu.run.status === "running" ? "任务还在运行" : ""} onClick={() => archive(menu.run, !menu.run.archivedAt)}>
+            {menu.run.archivedAt ? "取消归档" : "归档"}
+          </button>
+        </div>,
+        document.body,
+      )}
       <button className="side-settings" title="设置（智能体、默认模型、数据目录…）" onClick={props.onSettings}>
         <span className="gear-ico">⚙</span> 设置
       </button>
@@ -812,6 +893,7 @@ type ChatItem =
   | { type: "note"; ev: RunEvent & { k: "note" } }
   | { type: "result"; ev: RunEvent & { k: "result" } }
   | { type: "stderr"; lines: string[]; failed?: boolean }
+  | { type: "notice"; ev: RunEvent & { k: "notice" } }
   | { type: "exit"; ev: RunEvent & { k: "exit" }; stderr: string[] };
 
 function buildChat(events: RunEvent[]): ChatItem[] {
@@ -881,6 +963,11 @@ function buildChat(events: RunEvent[]): ChatItem[] {
         break;
       case "result":
         out.push({ type: "result", ev });
+        break;
+      case "notice":
+        // it explains why the lead stopped: the raw "exited with code 1" box above it says nothing more
+        if (last?.type === "exit") out.pop();
+        out.push({ type: "notice", ev });
         break;
       case "stderr":
         stderrTail.push(ev.text);
@@ -1049,11 +1136,6 @@ function Attachments({ list, onRemove }: { list: Attachment[]; onRemove?: (a: At
 
 function ChatView(props: { events: RunEvent[]; running: boolean; meta: RunMeta | null; project: Project | null; welcome: Omit<WelcomeProps, "project">; authWait?: (id: string) => boolean; annots?: Annot[]; onAnnotate?: (a: { seq: number; quote: string; note: string }) => void }) {
   const items = useMemo(() => buildChat(props.events), [props.events]);
-  const lastExit = items.map((x) => x.type).lastIndexOf("exit");
-  const lastResultText = useMemo(() => {
-    const r = [...props.events].reverse().find((e) => e.k === "result");
-    return r && r.k === "result" ? r.text : "";
-  }, [props.events]);
   const ref = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   useEffect(() => {
@@ -1144,6 +1226,7 @@ function ChatView(props: { events: RunEvent[]; running: boolean; meta: RunMeta |
                   {it.ev.attachments?.length ? <Attachments list={it.ev.attachments} /> : null}
                   {it.ev.text}
                 </div>
+                <MsgTime t={it.ev.t} />
               </div>
             );
           case "text": {
@@ -1155,6 +1238,7 @@ function ChatView(props: { events: RunEvent[]; running: boolean; meta: RunMeta |
                   {it.ev.who && <div className="lead-label">{who(it.ev.who).name} · 组长</div>}
                   <Md text={t} />
                   <div className="msg-tools">
+                    <MsgTime t={it.ev.t} />
                     <button onClick={() => copyText(t)} title="复制这条回复（Markdown 原文）">
                       复制
                     </button>
@@ -1255,6 +1339,12 @@ function ChatView(props: { events: RunEvent[]; running: boolean; meta: RunMeta |
                 {it.ev.ok ? "本轮完成" : "本轮出错"} · 用时 {fmtSec(it.ev.durationSec ?? 0)} · {it.ev.turns ?? 0} 轮{it.ev.tokens ? ` · ${who(it.ev.who ?? "claude").name} ${fmtTokens(it.ev.tokens)} tokens` : ""}
               </div>
             );
+          case "notice":
+            return (
+              <div key={i} className={"notice-line" + (it.ev.warn ? " warn" : "")}>
+                {it.ev.text}
+              </div>
+            );
           case "stderr":
             return (
               <details key={i} className="stderr">
@@ -1269,11 +1359,6 @@ function ChatView(props: { events: RunEvent[]; running: boolean; meta: RunMeta |
                   {it.ev.redirect ? "已打断这一轮，按你的新消息继续" : it.ev.stopped ? "已手动停止（整个进程树已结束）" : it.ev.code === null ? "claude 没能启动" : `claude 异常退出（代码 ${it.ev.code}）`}
                 </div>
                 {it.stderr.length > 0 && <pre className="exit-stderr">{it.stderr.join("\n")}</pre>}
-                {!props.running && i === lastExit && /usage limit|limit reached|hit your limit|rate.?limit|额度/i.test(it.stderr.join("\n") + lastResultText) && (
-                  <div className="resumebar">
-                    <span>看起来是组长的额度用完了。可以在右侧「工作组」里换一个由别人当组长的工作组（或新建一个），再发一句「继续」：新组长会收到之前的工作记录，先检查再接着做。</span>
-                  </div>
-                )}
               </div>
             );
         }
@@ -1654,8 +1739,8 @@ function WorkGroupCard({ project, meta, agents, running, presets, onManage }: { 
         <span className="wg-m lead" title="组长：规划、委派、审查">
           <Avatar who={cur.lead} size={22} /> {nameOf(cur.lead)} <span className="tag role r-lead">组长</span>
         </span>
-        {cur.members.map((m, i) => (
-          <span key={m.id} className="wg-m" title={m.id === cur.deputy ? "副组长：组长分工前和它讨论；组长停下时第一个接手" : `组员｜断点续传时第 ${i + 1} 个接手`}>
+        {cur.members.map((m) => (
+          <span key={m.id} className="wg-m" title={m.id === cur.deputy ? "副组长：组长分工前和它讨论" : "组员：按各自擅长接组长派的活"}>
             <Avatar who={m.id} size={22} /> {nameOf(m.id)} {m.id === cur.deputy ? <span className="tag deputy role r-deputy">副组长</span> : <span className="tag role r-member">组员</span>}
           </span>
         ))}
@@ -1879,7 +1964,7 @@ const optsFromSettings = (s: Settings): RunOptions => ({ splitSmall: s.splitSmal
 
 function loadOpts(): RunOptions {
   try {
-    const { paths: _p, permission: _m, allowOnce: _a, browser: _b, ...o } = JSON.parse(localStorage.getItem("runOptions") ?? "{}");
+    const { paths: _p, permission: _m, allowOnce: _a, ...o } = JSON.parse(localStorage.getItem("runOptions") ?? "{}");
     return { ...DEFAULT_OPTS, ...o };
   } catch {
     return DEFAULT_OPTS;
@@ -1888,19 +1973,10 @@ function loadOpts(): RunOptions {
 
 /** Composer options as compact chips: [Claude Opus · 中] [GPT … · 高] [☑ 拆分任务], each opening a small popover.
  *  On a narrow composer (container query) they collapse into one [⚙ 模型] chip with everything in one popover. */
-function OptionsChips({ opts, setOpts, models, midway, agents, group, failover }: { opts: RunOptions; setOpts: (o: RunOptions) => void; models: CodexModel[]; midway?: boolean; agents: AgentDef[]; group: WorkGroup; failover?: { on: boolean; set: (v: boolean) => void } }) {
+function OptionsChips({ opts, setOpts, models, midway, agents, group }: { opts: RunOptions; setOpts: (o: RunOptions) => void; models: CodexModel[]; midway?: boolean; agents: AgentDef[]; group: WorkGroup }) {
   const ref = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState<null | string>(null);
   const [lists, setLists] = useState<Record<string, string[]>>({});
-  const [browserReady, setBrowserReady] = useState<boolean | null>(null);
-  useEffect(() => {
-    const f = (s: SetupInfo) => {
-      const b = s.tools.find((t) => t.id === "browser");
-      setBrowserReady(b?.chrome?.mode === "own" ? !!b.chrome.extension : !!b?.path);
-    };
-    mao.setupInfo(false).then(f).catch(() => {});
-    return mao.onSetup(f);
-  }, []);
   useEffect(() => {
     if (!open) return;
     const h = (e: MouseEvent) => {
@@ -2034,7 +2110,7 @@ function OptionsChips({ opts, setOpts, models, midway, agents, group, failover }
 
   const claude = (
     <div className="pop-group">
-      <div className="pop-title">Claude（组长）</div>
+      <div className="pop-title">Claude{group.lead === "claude" ? "（组长）" : ""}</div>
       <label className="sel">
         模型
         <select value={opts.claudeModel ?? ""} onChange={(e) => setOpts({ ...opts, claudeModel: e.target.value })}>
@@ -2117,28 +2193,6 @@ function OptionsChips({ opts, setOpts, models, midway, agents, group, failover }
       ))}
     </div>
   );
-  const plan = perm === "plan";
-  const browserOn = !!opts.browser && !plan;
-  const browserChip = (
-    <button
-      className={"chip ichip" + wc + (browserOn ? " active" : "")}
-      disabled={plan}
-      aria-label={browserOn ? "浏览器：开" : "浏览器：关"}
-      aria-pressed={browserOn}
-      onClick={() => setOpts({ ...opts, browser: !opts.browser })}
-      title={
-        plan
-          ? "「计划」模式下不能操作浏览器"
-          : browserReady === false
-            ? "浏览器工具还没安装：设置 → 智能体 → 安装与登录 → 浏览器 → 一键安装"
-            : (browserOn ? "Claude 可以操作浏览器（打开网页、点击、填表、截图）。点一下关闭" : "让 Claude 可以操作浏览器") + later
-      }
-    >
-      <Icon name="globe" />
-      {wide && <span className="ichip-label">浏览器</span>}
-      {browserOn && <span className={"ichip-dot " + (browserReady === false ? "warn" : "on")} aria-hidden />}
-    </button>
-  );
   const lbl = (t: string | null) =>
     t === null ? (
       <span className="chip ichip">
@@ -2153,12 +2207,10 @@ function OptionsChips({ opts, setOpts, models, midway, agents, group, failover }
   const measureRow = (all: boolean, r: typeof m2Ref, agentsToo = true) => (
     <div className="optchips-measure" ref={r} aria-hidden>
       {lbl(all ? PERM_INFO[perm].name : null)}
-      {lbl(all ? "浏览器" : null)}
       <span className="ichip-sep" />
       {memberIds.map((id) => <Fragment key={id}>{lbl(agentsToo ? agentShort(id) : null)}</Fragment>)}
       <span className="ichip-sep" />
       {lbl(all ? "拆分任务" : null)}
-      {failover && lbl(all ? "断点续传" : null)}
     </div>
   );
   return (
@@ -2167,7 +2219,6 @@ function OptionsChips({ opts, setOpts, models, midway, agents, group, failover }
       {measureRow(false, m1Ref)}
       {measureRow(false, m0Ref, false)}
       {permChip}
-      {browserChip}
       <span className="ichip-sep" aria-hidden />
       {memberIds.map(agentChip)}
       <span className="ichip-sep" aria-hidden />
@@ -2175,12 +2226,6 @@ function OptionsChips({ opts, setOpts, models, midway, agents, group, failover }
         <Icon name="split" />
         {wide && <span className="ichip-label">拆分任务</span>}
       </button>
-      {failover && (
-        <button className={"chip ichip" + wc + (failover.on ? " active" : "")} onClick={() => failover.set(!failover.on)} title={FAILOVER_TIP + (failover.on ? "（已开）" : "（已关）")} aria-label="断点续传" aria-pressed={failover.on}>
-          <Icon name="relay" />
-          {wide && <span className="ichip-label">断点续传</span>}
-        </button>
-      )}
       {open === "perm" && <div className="optpop perm">{permPop}</div>}
       {open?.startsWith("agent:") && (
         <div className="optpop agent">
@@ -2201,7 +2246,6 @@ const FULL_CONFIRM =
   "切换到「完全权限」？\n\n" +
   "Claude 将可以不经询问运行任何命令（和 Claude 桌面版的最高权限一样），用的是你这台电脑上的账号：可以删除或改动任何文件、使用 SSH 密钥、运行 docker / launchctl、推送代码等。ChatGPT 的委派也不再有沙箱，Gemini（Antigravity）也能运行命令。\n\n" +
   "只在你信任这个任务时使用。它只对你选择的对话生效（中途切换从下一条消息开始），随时可以点「⚠ 完全权限」改回白名单。";
-const FAILOVER_TIP = "断点续传：组长或成员自己停下来（额度用尽、登录失效、崩溃、超时）时，自动把活交给工作组里其他可用的成员接着做，直到完成；你手动停止时不会接手。对这个项目的所有对话生效";
 const isAgy = (a: AgentDef) => a.builtin === "gemini" || /(^|[\\/])agy(\.exe)?$/i.test(a.cli?.exe ?? "");
 const LOGOS: Record<string, string> = { claude: logoClaude, codex: logoOpenAI, gemini: logoGemini, deepseek: logoDeepseek };
 /** Official logo of the agent's provider; the avatar for agents without one. */
@@ -2210,15 +2254,13 @@ function AgentLogo({ id, a }: { id: string; a?: AgentDef }) {
   return k ? <img className="chip-logo" src={LOGOS[k]} alt="" /> : <Avatar who={id} size={18} />;
 }
 /** Line icons for the composer toolbar (currentColor). */
-function Icon({ name }: { name: "shield" | "bolt" | "plan" | "warn" | "globe" | "split" | "relay" }) {
+function Icon({ name }: { name: "shield" | "bolt" | "plan" | "warn" | "split" }) {
   const p: Record<string, ReactNode> = {
     shield: <path d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6l7-3z" />,
     bolt: <path d="M13 3L5 14h6l-1 7 8-11h-6l1-7z" />,
     plan: <><rect x="5" y="4" width="14" height="17" rx="2" /><path d="M9 4V3h6v1M8.5 10h7M8.5 14h7M8.5 18h4" /></>,
     warn: <><path d="M12 3.5L2.5 20h19L12 3.5z" /><path d="M12 10v4.5M12 17.2v.3" /></>,
-    globe: <><circle cx="12" cy="12" r="8.5" /><path d="M3.5 12h17M12 3.5c2.6 2.6 2.6 14.4 0 17M12 3.5c-2.6 2.6-2.6 14.4 0 17" /></>,
     split: <><rect x="3.5" y="4" width="7" height="7" rx="1.5" /><rect x="13.5" y="4" width="7" height="7" rx="1.5" /><rect x="3.5" y="14" width="7" height="6" rx="1.5" /><rect x="13.5" y="14" width="7" height="6" rx="1.5" /></>,
-    relay: <><path d="M4 8h12l-3-3M20 16H8l3 3" /></>,
   };
   return (
     <svg className="ico" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
@@ -2459,7 +2501,7 @@ function AppInner() {
     setOptsState(o);
     try {
       // permission is per project (Project.permission), never carried over globally
-      const { paths: _p, permission: _m, allowOnce: _a, browser: _b, ...keep } = o;
+      const { paths: _p, permission: _m, allowOnce: _a, ...keep } = o;
       localStorage.setItem("runOptions", JSON.stringify(keep));
     } catch {
       /* ignore */
@@ -2595,11 +2637,10 @@ function AppInner() {
   const canAttach = !!project;
   // Options shown under the input: the draft choice for a new conversation, the conversation's own otherwise.
   // A new conversation starts with the project's permission; choosing one there makes it the project's default.
-  const shownOpts: RunOptions = isNew || !meta ? { ...opts, permission: project?.permission ?? "whitelist", browser: !!project?.browser } : { ...DEFAULT_OPTS, ...meta.options };
+  const shownOpts: RunOptions = isNew || !meta ? { ...opts, permission: project?.permission ?? "whitelist" } : { ...DEFAULT_OPTS, ...meta.options };
   const changeOpts = (o: RunOptions) => {
     if (isNew || !meta) {
       if (project && o.permission && o.permission !== (project.permission ?? "whitelist")) mao.setProjectPermission(project.id, o.permission).catch((e) => setError(cleanError(e)));
-      if (project && !!o.browser !== !!project.browser) mao.setProjectBrowser(project.id, !!o.browser).catch((e) => setError(cleanError(e)));
       return setOpts(o);
     }
     mao.setRunOptions(meta.id, o).catch((e) => setError(cleanError(e)));
@@ -2643,7 +2684,7 @@ function AppInner() {
         await mao.sendMessage(meta!.id, text, att);
       } else if (isNew) {
         if (!project) throw new Error("请先在左侧选择或新建一个项目");
-        const m = await mao.startRun(text, project.id, { ...opts, permission: project.permission ?? "whitelist", browser: !!project.browser, groupId: newGroupId(presets) }, att);
+        const m = await mao.startRun(text, project.id, { ...opts, permission: project.permission ?? "whitelist", groupId: newGroupId(presets) }, att);
         setOptsState((o) => ({ ...o, paths: [] }));
         await selectRun(m.id);
       }
@@ -2826,7 +2867,6 @@ function AppInner() {
                 midway={!isNew}
                 agents={agents}
                 group={resolveGroup(presets, (meta ? meta.options?.groupId : newGroupId(presets)) || undefined, agents)}
-                failover={{ on: project.autoFailover !== false, set: (v) => mao.setProjectFailover(project.id, v).catch((er) => setError(cleanError(er))) }}
               />
             )}
             <span className="hint" title={`Enter 发送，Shift+Enter 换行；可以 ${MOD}+V 粘贴或拖入图片和文件`}>Enter 发送</span>
