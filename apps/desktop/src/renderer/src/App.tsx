@@ -615,7 +615,7 @@ function Sidebar(props: {
           onClick={() => props.onSelectRun(r.id)}
           onContextMenu={(e) => {
             e.preventDefault();
-            setMenu({ x: Math.min(e.clientX, window.innerWidth - 150), y: Math.min(e.clientY, window.innerHeight - 90), run: r });
+            setMenu({ x: Math.min(e.clientX, window.innerWidth - 150), y: Math.min(e.clientY, window.innerHeight - 125), run: r });
           }}
           title={r.title}
         >
@@ -793,6 +793,16 @@ function Sidebar(props: {
             }}
           >
             重命名
+          </button>
+          <button
+            title="按第一条消息的内容重新起一个标题"
+            onClick={() => {
+              const id = menu.run.id;
+              setMenu(null);
+              mao.retitleRun(id).catch((e) => alert(cleanError(e)));
+            }}
+          >
+            重新生成标题
           </button>
           <button disabled={menu.run.status === "running"} title={menu.run.status === "running" ? "任务还在运行" : ""} onClick={() => archive(menu.run, !menu.run.archivedAt)}>
             {menu.run.archivedAt ? "取消归档" : "归档"}

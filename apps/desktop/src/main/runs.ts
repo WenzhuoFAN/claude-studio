@@ -8,6 +8,7 @@ import { EventEmitter } from "node:events";
 import type { Activity, Attachment, RunEvent, RunEventBody, RunMeta, RunOptions, WorkGroup, Worker } from "../shared/types";
 import { locateAgy, locateCodex } from "../../../../packages/bridge/src/locate";
 import { isUsageLimit } from "./memberstatus";
+import { modelTitle, plainTitle } from "./titles";
 import { CLAUDE_MEMBER, isAgyAgent, leadName } from "../shared/groups";
 import { resumeMessage } from "./resume";
 import { adopt, runAttachDir } from "./attachments";
@@ -486,10 +487,57 @@ export class RunManager extends EventEmitter {
     const id = newId();
     mkdirSync(this.dir(id), { recursive: true });
     mkdirSync(workdir, { recursive: true });
-    const meta: RunMeta = { id, title: clip(task || `附件：${(attachments ?? []).map((a) => a.name).join("、")}`, 60), workdir, projectId, options, startedAt: Date.now(), status: "running" };
+    const meta: RunMeta = { id, title: task ? plainTitle(task) : clip(`附件：${(attachments ?? []).map((a) => a.name).join("、")}`, 60), titleBy: task ? "draft" : "auto", workdir, projectId, options, startedAt: Date.now(), status: "running" };
     this.saveMeta(meta);
     this.turn(id, task, true, adopt(id, attachments));
+    if (task) this.makeTitle(id).catch(() => {});
     return meta;
+  }
+
+  /** The user's first message. */
+  private firstMessage(id: string): string {
+    const e = this.events(id).find((x) => x.k === "user");
+    return e && e.k === "user" ? e.text.trim() : "";
+  }
+
+  /** Sum up the first message as the title. False when no model answered (a title by rule is used then). */
+  private async makeTitle(id: string): Promise<boolean> {
+    const text = this.firstMessage(id);
+    const before = this.meta(id);
+    if (!text || !before) return true;
+    // DeepSeek only where it works in the conversation anyway: the message is not sent to anyone new
+    const members = this.ctx.group?.(before)?.members.map((m) => m.id) ?? [];
+    const deepseek = this.ctx.agents().some((a) => a.builtin === "deepseek" && a.enabled && members.includes(a.id)) && (this.ctx.memberState?.("deepseek")?.ok ?? true);
+    // short enough already: nothing to sum up
+    const short = text.length <= 16 && !text.includes("\n") ? text : "";
+    const title = short || (await modelTitle(text, { deepseek, claude: this.ctx.memberState?.("claude")?.ok ?? true }));
+    const m = this.meta(id);
+    // renamed by hand in the meantime: that one stays
+    if (!m || m.title !== before.title) return true;
+    if (title) this.saveMeta({ ...m, title, titleBy: "auto" });
+    else if (m.titleBy !== "user") this.saveMeta({ ...m, title: plainTitle(text), titleBy: "draft" });
+    return !!title;
+  }
+
+  /** 重新生成标题 (the user asked: also over a title of their own). */
+  async retitle(id: string) {
+    if (!this.meta(id)) throw new Error("没有这个对话");
+    if (!this.firstMessage(id)) throw new Error("这个对话没有文字消息，没法生成标题");
+    if (!(await this.makeTitle(id))) throw new Error("现在没有可用的模型来生成标题（Claude 或 DeepSeek 没有额度或没登录），请稍后再试");
+  }
+
+  /** In the background after the start: conversations that still have their default title, newest first, a few at a time. */
+  async fillTitles() {
+    let n = 0;
+    for (const { id } of this.list()) {
+      const m = this.meta(id);
+      if (!m || n >= 40) break;
+      const isDefault = m.titleBy === "draft" || (!m.titleBy && m.title === clip(this.firstMessage(id), 60));
+      if (!isDefault || !this.firstMessage(id)) continue;
+      n++;
+      if (!(await this.makeTitle(id))) return; // no model now: again after the next start
+      await new Promise((r) => setTimeout(r, 1500));
+    }
   }
 
   /** Follow-up message in the same conversation (claude --resume). */
@@ -516,7 +564,7 @@ export class RunManager extends EventEmitter {
     if (!m) throw new Error("没有这个对话");
     const t = title.replace(/\s+/g, " ").trim().slice(0, 80);
     if (!t) throw new Error("标题不能为空");
-    this.saveMeta({ ...m, title: t });
+    this.saveMeta({ ...m, title: t, titleBy: "user" });
   }
 
   /** Options for the next turns of a conversation (model / effort switched mid-conversation). */
