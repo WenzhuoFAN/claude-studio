@@ -9,8 +9,8 @@ import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { readBoard } from "../../../../packages/bridge/src/board";
 import path from "node:path";
 import { redactText } from "../shared/redact";
-import { agyCachedLogin, agyModels, agyStatus, antigravityAgent, isAntigravity, openAgyLogin, forgetAgyStatus } from "./antigravity";
-import { deepseekKey, freshUserEnv, locateAgy, locateCodex, locateDsh, killTree, loginShellEnv, useManagedPath, which } from "../../../../packages/bridge/src/locate";
+import { agyCachedLogin, agyModels, agyStatus, antigravityAgent, isAntigravity, openAgyLogin, forgetAgyStatus, updateAgyIfDue } from "./antigravity";
+import { deepseekKey, freshUserEnv, locateAgy, locateCodex, locateDsh, killTree, loginShellEnv, quietAgyUpdater, useManagedPath, which } from "../../../../packages/bridge/src/locate";
 import { applyKeys, keyInfo, setKey } from "./apikeys";
 import { ToolInstaller } from "./tools";
 import { browserMode, forgetVersions, setupInfo } from "./setup";
@@ -840,6 +840,7 @@ app.whenReady().then(async () => {
   migrateRepoData();
   applyAgentPaths(loadSettings()); // 「程序路径」 overrides, before anything looks for the CLIs
   useManagedPath(); // app-installed Node.js / CLIs (userData/tools) first on PATH for everything we start
+  quietAgyUpdater(); // Windows: agy's detached updater would flash a terminal window
   takeOverOldKeys(); // macOS, once: keys saved by 1.3.48 and older
   applyKeys(); // DEEPSEEK_API_KEY / GEMINI_API_KEY saved in Settings
   installer = new ToolInstaller();
@@ -854,7 +855,7 @@ app.whenReady().then(async () => {
     quota: () => {
       // asked before every lead turn and delegation: keep Codex's numbers recent (read again in the background)
       quota.refreshCodexIfStale(2 * 60 * 1000);
-      // Gemini: only when background agy runs are allowed (Windows: off by default, an agy run can flash a terminal)
+      // Gemini: only when background agy runs are allowed (Windows: off by default)
       if (geminiBackground()) quota.refreshGeminiIfStale(process.platform === "win32" ? 30 * 60 * 1000 : 2 * 60 * 1000);
       return quota.q;
     },
@@ -949,9 +950,14 @@ app.whenReady().then(async () => {
   quota.refreshDeepseek();
   if (geminiBackground()) quota.refreshGemini();
   else quota.forgetGemini();
-  // no timed agy runs on Windows (each can flash a terminal window): Gemini is re-read after its own work, on 刷新,
-  // and at most every 30 minutes when a conversation needs its status
   setInterval(() => (quota.refreshCodex(), geminiBackground() && quota.refreshGemini()), 10 * 60 * 1000);
+  const idleAgyUpdate = () => {
+    if (!runs.list().some((r) => r.status === "running")) updateAgyIfDue(path.join(DATA, "agy-update.txt"));
+  };
+  if (!process.env.MAO_SMOKE) {
+    setTimeout(idleAgyUpdate, 3 * 60 * 1000);
+    setInterval(idleAgyUpdate, 30 * 60 * 1000);
+  }
   projects.on("changed", (list) => win?.webContents.send("projectsChanged", list));
   watchBoards();
   updater = new Updater();
