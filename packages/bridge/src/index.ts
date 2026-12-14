@@ -11,7 +11,7 @@ import { claimFiles, collabEnabled, delegationConflicts, postNote, projectStatus
 import { cancellers, delegationScope, preCancelled, type AgentResult } from "./runner.js";
 import { markBusy, markIdle, pickSession, saveSession } from "./sessions.js";
 import { readFileSync } from "node:fs";
-import { useManagedPath } from "./locate.js";
+import { quietAgyUpdater, useManagedPath } from "./locate.js";
 import { otherEnded, otherStarted, pruneStore, review, stageAfter, stageBefore } from "./review.js";
 import path from "node:path";
 
@@ -459,6 +459,7 @@ if (collabEnabled()) {
 
 // Desktop app: API keys saved in Settings (DEEPSEEK_API_KEY / GEMINI_API_KEY) and the app-managed tools on PATH.
 useManagedPath();
+quietAgyUpdater(); // not inherited when the lead (e.g. Codex) filters the environment of its MCP servers
 pruneStore();
 if (process.env.MAO_APP_URL && process.env.MAO_APP_TOKEN) {
   try {

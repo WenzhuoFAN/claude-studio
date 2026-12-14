@@ -264,7 +264,7 @@ function Card({ t: raw, jobs, onRecheck, quota }: { t: SetupTool; jobs: SetupInf
               </button>
               <span className="small muted">
                 {t.agy && t.agy.loggedIn === undefined && !t.agy.loggingIn
-                  ? "没有自动检测登录状态（Windows 上每次检测可能闪一下终端窗口）。点上面的「重新检测」查一次；已经登录过就不用再登录"
+                  ? "没有自动检测登录状态。点上面的「重新检测」查一次；已经登录过就不用再登录"
                   : t.agy?.loggingIn
                   ? "在弹出的终端窗口里回车选 Google OAuth，浏览器登录后把网页给的授权码粘贴回终端"
                   : "会打开一个终端窗口：选 Google OAuth → 浏览器登录 → 把授权码粘贴回终端"}

@@ -3,6 +3,7 @@
 // shows a code that the user pastes into agy, so login runs in a visible terminal window, never here.
 // A successful `agy models` or a parsed `agy usage --json` response confirms login.
 import { execFile, spawn } from "node:child_process";
+import { statSync, writeFileSync } from "node:fs";
 import { locateAgy } from "../../../../packages/bridge/src/locate";
 import type { AgentDef } from "../../../../packages/bridge/src/registry";
 import type { Quota, QuotaWindow } from "../shared/types";
@@ -28,7 +29,7 @@ type AgyChecks = {
 };
 
 const MODELS_TTL = 10 * 60_000;
-// Windows can flash a terminal even with windowsHide, so keep the longer login interval there.
+// Every check starts agy (and its MCP servers), so keep the longer login interval on Windows.
 const LOGIN_OK_TTL = WIN ? 30 * 60_000 : 10 * 60_000;
 const LOGIN_FAILURE_TTL = WIN ? 30 * 60_000 : 60_000;
 let checks: AgyChecks | undefined;
@@ -97,6 +98,33 @@ export function refreshAgyUsage(exe: string, onUsage: (usage: AgyUsage | null) =
     onUsage(usage);
   }).finally(() => {
     state.checkingUsage = undefined;
+  });
+}
+
+const UPDATE_EVERY = 24 * 60 * 60_000;
+let updating = false;
+/**
+ * Windows: agy's own background updater is off (quietAgyUpdater), so run `agy update` once a day instead. Started
+ * with a hidden console that everything below it inherits, it opens no window. Call only while no agent is working:
+ * it replaces agy.exe. `stamp` is a file whose modification time is the last attempt.
+ */
+export function updateAgyIfDue(stamp: string): void {
+  const exe = WIN && !updating ? locateAgy() : undefined;
+  if (!exe || checks?.checkingModels || checks?.checkingUsage || loginPoll) return;
+  try {
+    if (Date.now() - statSync(stamp).mtimeMs < UPDATE_EVERY) return;
+  } catch {
+    /* never tried */
+  }
+  try {
+    writeFileSync(stamp, new Date().toISOString());
+  } catch {
+    return; // without the stamp it would run again and again
+  }
+  updating = true;
+  execFile(exe, ["update"], { windowsHide: true, timeout: 10 * 60_000, encoding: "utf8" }, (err) => {
+    updating = false;
+    if (err) console.error("[agy] update failed", err.message);
   });
 }
 

@@ -1054,7 +1054,7 @@ export function SettingsPage({ agents, quota, presets, focus, onClose }: { agent
               <label className="pop-check small" title="启动时、每隔一段时间、每次委派 Gemini 之后，用 Antigravity CLI 读取 Gemini 的用量和登录状态">
                 <input type="checkbox" checked={geminiBg(s)} onChange={async (e) => setS(await mao.saveSettings({ geminiBackground: e.target.checked }))} />
                 后台读取 Gemini 用量（组长分派任务时参考）
-                <Help wide>Claude、ChatGPT、Gemini 的 5 小时 / 每周用量不再显示，只给组长分派任务时参考：优先派给剩余额度多的成员。Gemini 的用量要运行 Antigravity CLI 才能读到，Windows 上每次都可能闪一下终端窗口（Antigravity 自己启动的进程造成的，本软件拦不住），所以 Windows 上默认关闭；关闭时组长不知道 Gemini 还剩多少，按其它信息分配。委派给 Gemini 干活不受影响。</Help>
+                <Help wide>Claude、ChatGPT、Gemini 的 5 小时 / 每周用量不再显示，只给组长分派任务时参考：优先派给剩余额度多的成员。Gemini 的用量要在后台运行 Antigravity CLI 才能读到，Windows 上默认关闭；关闭时组长不知道 Gemini 还剩多少，按其它信息分配。委派给 Gemini 干活不受影响。</Help>
               </label>
             )}
           </div>

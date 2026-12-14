@@ -365,6 +365,16 @@ export function useManagedPath(env: NodeJS.ProcessEnv = process.env): void {
   if (add.length) env[key] = [...add, ...cur].join(sep);
 }
 
+/**
+ * Windows: turn off agy's own background updater for every agy started from here. At most every 15 minutes any
+ * agy command starts a detached `agy --bg-updater`; it has no console, so the `agy --version` it runs gets a new
+ * one and Windows Terminal flashes on screen (windowsHide only covers agy itself, not these grandchildren).
+ * The desktop app updates agy instead (see updateAgyIfDue). agy accepts only "true" here, "1" is ignored.
+ */
+export function quietAgyUpdater(env: NodeJS.ProcessEnv = process.env): void {
+  if (WIN) env.AGY_CLI_DISABLE_AUTO_UPDATE = "true";
+}
+
 /** Native binary of an npm package that ships per-platform optional packages (Codex). */
 function nativeIn(pkgDir: string, platPkgs: string[], exe: string): string | undefined {
   for (const pp of platPkgs) {
