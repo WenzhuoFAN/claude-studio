@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useMasonry } from "./masonry";
-import type { AgentDef, AgentTestResult, AppInfo, CodexModel, MaoApi, Project, Quota, Settings, UpdateStatus, WorkGroup } from "../../shared/types";
+import type { AgentDef, AgentTestResult, AppInfo, CodexModel, MaoApi, Quota, Settings, UpdateStatus, WorkGroup } from "../../shared/types";
 import { EFFORT_TEXT, who } from "./derive";
 import { Avatar, DeepseekBalance, IS_MAC } from "./App";
 import { AgentPathsSection } from "./AgentPaths";
@@ -69,7 +69,6 @@ function Presets({ agents }: { agents: AgentDef[] }) {
 }
 
 /** 设置 → 关于: update state and a 「检查更新」 button. */
-/** 设置 → DeepSeek 执行命令: the switch, what the supervisor does, and per-project sandbox access. */
 /** 工作组预设: shared by every project; the right panel of a conversation only picks one. */
 function GroupPresetsSection({ agents, presets, focus }: { agents: AgentDef[]; presets: GroupPresets | null; focus?: boolean }) {
   const groups = allGroups(presets, agents);
@@ -342,24 +341,12 @@ function HardRulesSection({ s, onSave }: { s: Settings; onSave: (h: NonNullable<
 }
 
 function DshCommandsSection({ on, onChange }: { on: boolean; onChange: (v: boolean) => void }) {
-  const [rows, setRows] = useState<{ p: Project; ok: boolean | null; msg?: string }[]>([]);
-  const load = async () => {
-    const ps = (await mao.listProjects()).filter((p) => !p.removed);
-    setRows(ps.map((p) => ({ p, ok: null })));
-    for (const p of ps) {
-      const r = await mao.sandboxAccess(p.id).catch(() => ({ folder: p.folder, ok: false }));
-      setRows((l) => l.map((x) => (x.p.id === p.id ? { ...x, ok: r.ok } : x)));
-    }
-  };
-  useEffect(() => {
-    load();
-  }, []);
   return (
     <section className="s-half s-dsh">
       <h3>
         DeepSeek 执行命令
         <Help wide>
-          <p>DeepSeek 的命令都在它自己的 Windows 沙箱里运行：只能写项目文件夹（和本对话的附件文件夹），写别处会被系统拒绝。应用还会逐条检查它跑的命令：</p>
+          <p>DeepSeek 在临时副本里工作。Windows 上由 dsh 沙箱限制命令的写入范围。应用会逐条检查它报告的命令。</p>
           <ul>
             <li>✓ 允许：构建、测试、读取文件、git status/diff/log、npm/npx/node 等工作目录里的常规命令。</li>
             <li>⛔ 拦截（立刻终止，这次委派算失败）：改注册表 / 服务 / 计划任务 / 权限 / 环境变量，关机重启，格式化磁盘，下载后直接执行，读取凭据文件，git push / 发布，递归删除工作目录以外或整个工作目录。</li>
@@ -370,41 +357,6 @@ function DshCommandsSection({ on, onChange }: { on: boolean; onChange: (v: boole
       <label className="check">
         <input type="checkbox" checked={on} onChange={(e) => onChange(e.target.checked)} /> 允许 DeepSeek 执行命令（受 Claude 监管）
       </label>
-      {on && rows.length > 0 && (
-        <>
-          <div className="small" style={{ marginTop: 8 }}>
-            项目文件夹的沙箱权限
-            <Help>DeepSeek 的沙箱需要你对项目文件夹有「完全控制」权限；用户文件夹下的项目一般已经有，其他磁盘上的常常没有。</Help>
-          </div>
-          <div className="sandbox-list">
-            {rows.map(({ p, ok, msg }) => (
-              <div key={p.id} className="sandbox-row">
-                <b>{p.name}</b>
-                <span className="muted small path" title={p.folder}>
-                  {p.folder}
-                </span>
-                {ok === null ? (
-                  <span className="muted small">检查中…</span>
-                ) : ok ? (
-                  <span className="ok-text small">✓ 可以运行</span>
-                ) : (
-                  <button
-                    className="btn small"
-                    title="icacls 给当前 Windows 用户这个文件夹的完全控制权限；只影响这个项目文件夹"
-                    onClick={async () => {
-                      const r = await mao.grantSandbox(p.id).catch((e) => ({ ok: false, output: cleanError(e) }));
-                      setRows((l) => l.map((x) => (x.p.id === p.id ? { ...x, ok: r.ok, msg: r.ok ? undefined : r.output } : x)));
-                    }}
-                  >
-                    授予权限
-                  </button>
-                )}
-                {msg && <span className="bad-text small">{msg}</span>}
-              </div>
-            ))}
-          </div>
-        </>
-      )}
     </section>
   );
 }
@@ -777,7 +729,7 @@ function AgentModelsSection(props: { s: Settings; saveSettings: (p: Partial<Sett
 
   const done = (id: string, p: Promise<unknown>) =>
     p.then(
-      () => setMsg({ id, ok: true, text: "已保存，下次委派生效" }),
+      () => setMsg({ id, ok: true, text: "已保存，使用默认值的对话从下一轮生效" }),
       (e) => setMsg({ id, ok: false, text: cleanError(e) }),
     );
   const codexModel = codexModels.find((m) => m.slug === s.codexModel);
@@ -787,7 +739,7 @@ function AgentModelsSection(props: { s: Settings; saveSettings: (p: Partial<Sett
     <section className="s-half s-models">
       <h3>
         各智能体默认模型
-        <Help>每个成员默认用哪个模型、思考多深。Claude 和 ChatGPT 在对话输入框下方还能按对话单独切换；其他成员都用这里的设置（Claude 委派时不会自己改模型，除非你在对话里要求）。</Help>
+        <Help>在输入框下方点智能体，再点「默认」，模型和思考强度就会跟随这里的设置。单独指定的选项只对该对话生效。这里也选择默认时，由智能体自身决定。</Help>
       </h3>
       <div className="amodels">
         <div className="amodel">
@@ -861,7 +813,11 @@ export function SettingsPage({ agents, quota, presets, focus, onClose }: { agent
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
   }, [onClose]);
-  const [s, setS] = useState<Settings | null>(null);
+  const [stored, setS] = useState<Settings | null>(null);
+  const [pending, setPending] = useState<Partial<Settings>>({});
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
+  const s = stored && { ...stored, ...pending };
   const [saved, setSaved] = useState(false);
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [models, setModels] = useState<CodexModel[]>([]);
@@ -875,19 +831,35 @@ export function SettingsPage({ agents, quota, presets, focus, onClose }: { agent
     mao.codexModels().then(setModels);
   }, []);
 
+  // Scheduling edits are a draft. Auto-saved switches and model changes must
+  // neither commit that draft early nor discard it with an older settings copy.
   const upd = (p: Partial<Settings>) => {
-    setS((x) => (x ? { ...x, ...p } : x));
+    setPending((old) => ({ ...old, ...p }));
     setSaved(false);
   };
-  const saveAll = async () => {
-    if (!s) return;
-    setS(await mao.saveSettings(s));
-    setSaved(true);
+  const saveNow = async (patch: Partial<Settings>) => {
+    const next = await mao.saveSettings(patch);
+    const keys = Object.keys(patch) as (keyof Settings)[];
+    const savedFields = Object.fromEntries(keys.map((key) => [key, next[key]]));
+    setS((old) => old ? { ...old, ...savedFields } : next);
   };
-  // Saved right away (the model pickers); keeps unsaved edits of the other fields.
-  const saveNow = async (p: Partial<Settings>) => {
-    const next = await mao.saveSettings(p);
-    setS((x) => (x ? { ...x, ...p } : next));
+  const saveSwitch = (patch: Partial<Settings>) => {
+    setSaveError("");
+    saveNow(patch).catch((e) => setSaveError(cleanError(e)));
+  };
+  const saveAll = async () => {
+    if (!s || saving) return;
+    setSaving(true);
+    setSaveError("");
+    try {
+      await saveNow(pending);
+      setPending((current) => current === pending ? {} : current);
+      setSaved(true);
+    } catch (e) {
+      setSaveError(cleanError(e));
+    } finally {
+      setSaving(false);
+    }
   };
 
   const gridRef = useRef<HTMLDivElement>(null);
@@ -900,6 +872,7 @@ export function SettingsPage({ agents, quota, presets, focus, onClose }: { agent
           ← 返回
         </button>
         <h2>设置</h2>
+        {saveError && <span role="alert" className="bad-text small">保存失败，{saveError}</span>}
       </div>
       <div className="settings-body">
         <section className="s-full">
@@ -912,7 +885,7 @@ export function SettingsPage({ agents, quota, presets, focus, onClose }: { agent
               ＋ 添加智能体
             </button>
           </div>
-          <AgentSetupSection quota={quota} />
+          <AgentSetupSection />
           <Presets agents={agents} />
 
           <div className="agent-list">
@@ -986,6 +959,18 @@ export function SettingsPage({ agents, quota, presets, focus, onClose }: { agent
           {s && (
             <div className="form-grid">
               <label className="field">
+                <span>协作策略（组长提供多位候选时）</span>
+                <select value={s.strategy??"balanced"} onChange={e=>upd({strategy:e.target.value as Settings["strategy"]})}>
+                  <option value="balanced">均衡</option>
+                  <option value="speed">速度优先</option>
+                  <option value="economy">节省额度</option>
+                </select>
+              </label>
+              <label className="field">
+                <span>每轮并行成员上限（1–8）</span>
+                <input type="number" min={1} max={8} value={s.parallelTasks??3} onChange={e=>upd({parallelTasks:Number(e.target.value)})}/>
+              </label>
+              <label className="field">
                 <span>单次委派超时（秒）</span>
                 <input type="number" min={60} max={3600} value={s.delegateTimeoutSec} onChange={(e) => upd({ delegateTimeoutSec: Number(e.target.value) })} />
               </label>
@@ -994,15 +979,16 @@ export function SettingsPage({ agents, quota, presets, focus, onClose }: { agent
                 <input type="number" min={30} max={3600} value={s.loginWaitSec} onChange={(e) => upd({ loginWaitSec: Number(e.target.value) })} />
               </label>
               <label className="check">
-                <input type="checkbox" checked={s.splitSmall} onChange={(e) => upd({ splitSmall: e.target.checked })} /> 新对话默认「拆分任务」
+                <input type="checkbox" checked={s.smartSplit !== false} onChange={(e) => upd({ smartSplit: e.target.checked })} /> 按需拆分复杂任务
+                <Help>组长会优先拆分可独立验证、可并行的工作。小任务直接完成，相互依赖的修改尽量一起处理。保存后对所有对话的下一轮生效。</Help>
               </label>
             </div>
           )}
           <div className="row">
-            <button className="btn primary small" onClick={saveAll}>
+            <button className="btn primary small" onClick={saveAll} disabled={saving || !s}>
               保存设置
             </button>
-            {saved && <span className="ok-text small">已保存，新对话生效</span>}
+            {saved && !Object.keys(pending).length && <span className="ok-text small">已保存，下一轮生效</span>}
           </div>
         </section>
 
@@ -1017,7 +1003,7 @@ export function SettingsPage({ agents, quota, presets, focus, onClose }: { agent
                 ["glass", "液态玻璃"],
                 ["classic", "经典"],
               ] as const).map(([v, label]) => (
-                <button key={v} role="radio" aria-checked={(s.appearance ?? "glass") === v} className={(s.appearance ?? "glass") === v ? "on" : ""} onClick={async () => setS(await mao.saveSettings({ appearance: v }))}>
+                <button key={v} role="radio" aria-checked={(s.appearance ?? "glass") === v} className={(s.appearance ?? "glass") === v ? "on" : ""} onClick={() => saveSwitch({ appearance: v })}>
                   {label}
                 </button>
               ))}
@@ -1030,16 +1016,16 @@ export function SettingsPage({ agents, quota, presets, focus, onClose }: { agent
               </Help>
             </h3>
             <label className="check">
-              <input type="checkbox" checked={s.keepAwake !== false} onChange={async (e) => setS(await mao.saveSettings({ keepAwake: e.target.checked }))} /> 运行任务时不让电脑自动睡眠
+              <input type="checkbox" checked={s.keepAwake !== false} onChange={(e) => saveSwitch({ keepAwake: e.target.checked })} /> 运行任务时不让电脑自动睡眠
             </label>
             <label className="check">
-              <input type="checkbox" checked={s.minimizeToTray !== false} onChange={async (e) => setS(await mao.saveSettings({ minimizeToTray: e.target.checked }))} /> {IS_MAC ? "关闭窗口时隐藏到菜单栏（任务继续运行）" : "关闭窗口时最小化到托盘"}
+              <input type="checkbox" checked={s.minimizeToTray !== false} onChange={(e) => saveSwitch({ minimizeToTray: e.target.checked })} /> {IS_MAC ? "关闭窗口时隐藏到菜单栏（任务继续运行）" : "关闭窗口时最小化到托盘"}
             </label>
           </section>
         )}
 
-        {s && <HardRulesSection s={s} onSave={async (h) => setS(await mao.saveSettings({ hardRules: h }))} />}
-        {s && <DshCommandsSection on={s.dshCommands !== false} onChange={async (v) => setS(await mao.saveSettings({ dshCommands: v }))} />}
+        {s && <HardRulesSection s={s} onSave={(h) => saveSwitch({ hardRules: h })} />}
+        {s && <DshCommandsSection on={s.dshCommands !== false} onChange={(v) => saveSwitch({ dshCommands: v })} />}
 
         <section className="s-half s-quota">
           <h3>余额与用量</h3>
@@ -1052,7 +1038,7 @@ export function SettingsPage({ agents, quota, presets, focus, onClose }: { agent
             </div>
             {s && agents.some((x) => x.builtin === "gemini") && (
               <label className="pop-check small" title="启动时、每隔一段时间、每次委派 Gemini 之后，用 Antigravity CLI 读取 Gemini 的用量和登录状态">
-                <input type="checkbox" checked={geminiBg(s)} onChange={async (e) => setS(await mao.saveSettings({ geminiBackground: e.target.checked }))} />
+                <input type="checkbox" checked={geminiBg(s)} onChange={(e) => saveSwitch({ geminiBackground: e.target.checked })} />
                 后台读取 Gemini 用量（组长分派任务时参考）
                 <Help wide>Claude、ChatGPT、Gemini 的 5 小时 / 每周用量不再显示，只给组长分派任务时参考：优先派给剩余额度多的成员。Gemini 的用量要在后台运行 Antigravity CLI 才能读到，Windows 上默认关闭；关闭时组长不知道 Gemini 还剩多少，按其它信息分配。委派给 Gemini 干活不受影响。</Help>
               </label>

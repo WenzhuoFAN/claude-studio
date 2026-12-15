@@ -8,14 +8,13 @@
 // - MAO_SIM_CODEX_LOGGED_OUT=<file> (tests): pretend Codex is logged out while that file exists, and do not
 //   launch a real login (so the user's account is never touched).
 import { spawn, execFile, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { EventEmitter } from "node:events";
 import { shell } from "electron";
 import { codexLoggedIn, readAuth, writeAuth, type AuthState } from "../../../../packages/bridge/src/auth";
 import { locateCodex } from "../../../../packages/bridge/src/locate";
 import { cliHealthy, splitArgs, type AgentDef } from "../../../../packages/bridge/src/registry";
-import { readdirSync } from "node:fs";
 import type { AuthInfo, AuthStatus } from "../shared/types";
 import { DATA, locateClaude } from "./paths";
 
@@ -43,10 +42,13 @@ interface Flow {
   url?: string;
   startedAt: number;
   poll: NodeJS.Timeout;
+  checking?: boolean;
 }
 
 export class AuthManager extends EventEmitter {
   info: AuthInfo = { codex: { state: "ok", at: 0 }, claude: { state: "ok", at: 0 } };
+  private requestTimer: NodeJS.Timeout;
+  private stopped = false;
   private flows: Partial<Record<string, Flow>> = {};
   /** Registry lookup for agents other than codex / claude (set by index.ts). */
   findAgent: (id: string) => AgentDef | undefined = () => undefined;
@@ -62,13 +64,12 @@ export class AuthManager extends EventEmitter {
     super();
     mkdirSync(AUTH_DIR, { recursive: true });
     // A stale "needed"/"logging_in" from a previous session: re-check below.
-    setInterval(() => this.watchRequests(), 1500);
+    this.requestTimer = setInterval(() => this.watchRequests(), 1500);
   }
 
   private set(agent: string, s: AuthStatus) {
     this.info = { ...this.info, [agent]: s };
     if (agent !== "claude") writeAuth(agent, { state: s.state === "simulated" ? "logging_in" : s.state === "signed_out" ? "cancelled" : s.state, reason: s.reason, at: s.at } as AuthState);
-    if (false) writeAuth("codex", { state: s.state === "simulated" ? "logging_in" : s.state, reason: s.reason, at: s.at } as AuthState);
     this.emit("changed", this.info);
   }
 
@@ -97,7 +98,10 @@ export class AuthManager extends EventEmitter {
   private async checkOne(agent: string) {
     if (!this.installed(agent)) return this.missing(agent);
     // MAO_NO_AUTO_LOGIN=1 (tests): never open a browser by itself; the card / banner offers 登录.
-    if (!(await this.check(agent))) process.env.MAO_NO_AUTO_LOGIN ? this.finish(agent, { state: "cancelled", reason: "需要登录", at: Date.now() }) : this.startLogin(agent, "需要登录");
+    const before = this.info[agent];
+    const ok = await this.check(agent);
+    if (this.stopped || this.info[agent] !== before || this.flows[agent]) return;
+    if (!ok) process.env.MAO_NO_AUTO_LOGIN ? this.finish(agent, { state: "cancelled", reason: "需要登录", at: Date.now() }) : this.startLogin(agent, "需要登录");
     else this.finish(agent, { state: "ok", at: Date.now() });
   }
 
@@ -129,11 +133,13 @@ export class AuthManager extends EventEmitter {
 
   /** Called when a Claude run failed in a way that looks like an auth problem. */
   async claudeMaybeLoggedOut() {
-    if (!this.flows.claude && this.installed("claude") && !(await claudeLoggedIn())) this.startLogin("claude", "登录已失效");
+    const before = this.info.claude;
+    if (this.flows.claude || before?.state === "signed_out" || !this.installed("claude")) return;
+    if (!(await claudeLoggedIn()) && this.info.claude === before) this.startLogin("claude", "登录已失效");
   }
 
   startLogin(agent: string, reason: string) {
-    if (this.flows[agent]) return; // only one login process per agent
+    if (this.stopped || this.flows[agent]) return; // only one login process per agent
     if (!this.installed(agent)) return this.missing(agent);
     let proc: ChildProcess | null = null;
     const flow: Flow = { proc: null, startedAt: Date.now(), poll: setInterval(() => this.pollFlow(agent), 3000) };
@@ -159,10 +165,13 @@ export class AuthManager extends EventEmitter {
       return;
     }
     flow.proc = proc;
+    proc.on("error", (err) => {
+      if (this.flows[agent] === flow) this.finish(agent, { state: "timeout", reason: "无法启动登录：" + err.message, at: Date.now() });
+    });
     // Remember the login URL the CLI prints (only the URL; nothing else from its output is kept).
     const grabUrl = (d: Buffer) => {
       const m = String(d).match(/https?:\/\/[^\s"'<>]+/);
-      if (m && !flow.url) {
+      if (this.flows[agent] === flow && m && !flow.url) {
         flow.url = m[0];
         this.set(agent, { ...this.info[agent], state: "logging_in", hasUrl: true });
       }
@@ -177,8 +186,17 @@ export class AuthManager extends EventEmitter {
 
   private async pollFlow(agent: string) {
     const flow = this.flows[agent];
-    if (!flow) return;
-    const ok = await this.check(agent);
+    if (!flow || flow.checking) return;
+    flow.checking = true;
+    let ok = false;
+    try {
+      ok = await this.check(agent);
+    } catch {
+      // A transient status error should not end the user's login attempt.
+    } finally {
+      flow.checking = false;
+    }
+    if (this.flows[agent] !== flow) return;
     if (ok) return this.finish(agent, { state: "ok", at: Date.now() });
     if (Date.now() - flow.startedAt > LOGIN_TIMEOUT_MS) this.finish(agent, { state: "timeout", reason: "等待登录超时", at: Date.now() });
   }
@@ -245,8 +263,11 @@ export class AuthManager extends EventEmitter {
   }
 
   stopAll() {
+    this.stopped = true;
+    clearInterval(this.requestTimer);
     for (const a of Object.keys(this.flows)) {
       const f = this.flows[a];
+      delete this.flows[a];
       if (f) {
         clearInterval(f.poll);
         try {

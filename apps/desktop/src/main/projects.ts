@@ -3,7 +3,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { EventEmitter } from "node:events";
-import type { Permission, Project, WorkGroup } from "../shared/types";
+import type { Permission, Project } from "../shared/types";
 import { DATA } from "./paths";
 const FILE = path.join(DATA, "projects.json");
 

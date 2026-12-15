@@ -30,7 +30,7 @@ const SYSTEM = (def: AgentDef) =>
  * One chat-completions call, streamed (slow local models would otherwise hit fetch's 300 s
  * "no response headers" limit). Never logs the key.
  */
-export async function callOpenAi(def: AgentDef, key: string | null, task: string, timeoutSec: number, model?: string, onDelta?: (chars: number) => void): Promise<OpenAiResult> {
+export async function callOpenAi(def: AgentDef, key: string | null, task: string, timeoutSec: number, model?: string, onDelta?: (chars: number) => void, cancel?: AbortSignal): Promise<OpenAiResult> {
   const started = Date.now();
   const base = def.openai!.baseUrl.replace(/\/+$/, "");
   const dur = () => Math.round((Date.now() - started) / 100) / 10;
@@ -48,7 +48,7 @@ export async function callOpenAi(def: AgentDef, key: string | null, task: string
         stream_options: { include_usage: true },
         ...(def.defaultEffort ? { reasoning_effort: def.defaultEffort } : {}),
       }),
-      signal: AbortSignal.timeout(timeoutSec * 1000),
+      signal: AbortSignal.any([AbortSignal.timeout(timeoutSec * 1000), ...(cancel ? [cancel] : [])]),
     });
     if (!res.ok) {
       const body: any = await res.json().catch(() => ({}));
@@ -57,39 +57,59 @@ export async function callOpenAi(def: AgentDef, key: string | null, task: string
     const ctype = res.headers.get("content-type") ?? "";
     let text = "";
     let usage: any = {};
-    if (!ctype.includes("event-stream")) {
-      // server ignored stream:true
+    const checkedChoice = (body: any) => {
+      if (body?.error) throw new Error(String(body.error.message ?? body.error));
+      const choice = body?.choices?.[0];
+      if (choice?.finish_reason === "length") throw new Error("回答达到长度上限，内容已截断");
+      if (choice?.finish_reason && choice.finish_reason !== "stop") throw new Error("接口未正常结束回答（" + choice.finish_reason + "）");
+      return choice;
+    };
+    if (!ctype.toLowerCase().includes("event-stream")) {
+      // Some servers ignore stream:true.
       const body: any = await res.json();
-      text = String(body?.choices?.[0]?.message?.content ?? "");
+      text = String(checkedChoice(body)?.message?.content ?? "");
       usage = body?.usage ?? {};
     } else {
       const reader = res.body!.getReader();
       const dec = new TextDecoder();
       let buf = "";
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buf += dec.decode(value, { stream: true });
-        let i;
-        while ((i = buf.indexOf("\n")) >= 0) {
-          const line = buf.slice(0, i).trim();
-          buf = buf.slice(i + 1);
-          if (!line.startsWith("data:")) continue;
-          const data = line.slice(5).trim();
-          if (data === "[DONE]") continue;
-          try {
-            const j = JSON.parse(data);
-            const piece = j?.choices?.[0]?.delta?.content;
+      let finished = false;
+      try {
+        stream: for (;;) {
+          const { value, done } = await reader.read();
+          buf += done ? dec.decode() + "\n" : dec.decode(value, { stream: true });
+          let i;
+          while ((i = buf.indexOf("\n")) >= 0) {
+            const line = buf.slice(0, i).trim();
+            buf = buf.slice(i + 1);
+            if (!line.startsWith("data:")) continue;
+            const data = line.slice(5).trim();
+            if (!data) continue;
+            if (data === "[DONE]") {
+              finished = true;
+              break stream;
+            }
+            let event: any;
+            try {
+              event = JSON.parse(data);
+            } catch {
+              throw new Error("接口返回了不完整的流式数据");
+            }
+            const choice = checkedChoice(event);
+            if (choice?.finish_reason === "stop") finished = true;
+            const piece = choice?.delta?.content;
             if (typeof piece === "string") {
               text += piece;
               onDelta?.(text.length);
             }
-            if (j?.usage) usage = j.usage;
-          } catch {
-            /* keep-alive or partial line */
+            if (event?.usage) usage = event.usage;
           }
+          if (done) break;
         }
+      } finally {
+        await reader.cancel().catch(() => {});
       }
+      if (!finished) throw new Error("接口在结束标记前断开，未收到完整回答");
     }
     // Some reasoning models wrap thoughts in <think>…</think>; keep only the answer.
     text = text.replace(/<think>[\s\S]*?<\/think>/g, "").trim();
@@ -106,8 +126,9 @@ export async function callOpenAi(def: AgentDef, key: string | null, task: string
   }
 }
 /** members that cannot take work now (id → reason), set by the main process (memberstatus.ts) */
-let statusProvider: () => Record<string, string> = () => ({});
-export const setStatusProvider = (f: () => Record<string, string>) => {
+type StatusProvider = typeof import("./memberstatus").delegationStatus;
+let statusProvider: () => ReturnType<StatusProvider> = () => ({ unavailable: {}, waitingForLogin: {} });
+export const setStatusProvider = (f: typeof statusProvider) => {
   statusProvider = f;
 };
 
@@ -122,22 +143,31 @@ export function startAppServer(agents: AgentStore): Promise<{ url: string; token
     // The bridge asks once at startup for the API keys saved in Settings (never written to disk unencrypted).
     if (req.method === "GET" && req.url === "/env") return send(200, { ok: true, env: storedKeyEnv() });
     // The bridge asks before each delegation: an unavailable member is refused at once (no tokens spent).
-    if (req.method === "GET" && req.url === "/status") return send(200, { ok: true, unavailable: statusProvider() });
+    if (req.method === "GET" && req.url === "/status") return send(200, { ok: true, ...statusProvider() });
     if (req.method !== "POST" || req.url !== "/agent/run") return send(404, { ok: false, error: "not found" });
+    // Chunk boundaries are byte offsets, not necessarily UTF-8 character boundaries.
+    req.setEncoding("utf8");
     let raw = "";
-    for await (const chunk of req) {
-      raw += chunk;
-      if (raw.length > 2_000_000) return send(413, { ok: false, error: "too large" });
+    try {
+      for await (const chunk of req) {
+        raw += chunk;
+        if (raw.length > 2_000_000) return send(413, { ok: false, error: "too large" });
+      }
+    } catch {
+      return; // caller disconnected while sending the request
     }
     let p: any;
     try {
       p = JSON.parse(raw);
+      if (!p || typeof p !== "object") throw new Error("bad json");
     } catch {
       return send(400, { ok: false, error: "bad json" });
     }
     const def = agents.get(String(p.agentId));
     if (!def || def.type !== "openai" || !def.openai) return send(400, { ok: false, error: "不是 API 类智能体" });
     if (!def.enabled) return send(400, { ok: false, error: `${def.name} 已停用` });
+    const model = (typeof p.model === "string" && p.model.trim()) || def.openai.model;
+    const effort = (typeof p.effort === "string" && p.effort.trim()) || def.defaultEffort;
     // Answer headers right away and keep the connection alive: the bridge's fetch would otherwise
     // give up after 300 s without response headers / body data.
     res.writeHead(200, { "content-type": "application/json" });
@@ -146,14 +176,31 @@ export function startAppServer(agents: AgentStore): Promise<{ url: string; token
     if (p.logDir) {
       try {
         mkdirSync(p.logDir, { recursive: true });
-        logFile = path.join(p.logDir, `${new Date().toISOString().replace(/[:.]/g, "-")}_${def.id}.jsonl`);
-        appendFileSync(logFile, JSON.stringify({ t: new Date().toISOString(), kind: "call", agent: def.id, task: p.task, model: p.model ?? def.openai.model }) + "\n");
+        const stamp = /^d[a-f0-9]{16}$/.test(p.delegationId) ? p.delegationId : new Date().toISOString().replace(/[:.]/g, "-");
+        logFile = path.join(p.logDir, stamp + "_" + def.id + ".jsonl");
+        appendFileSync(
+          logFile,
+          JSON.stringify({
+            t: new Date().toISOString(),
+            kind: "call",
+            delegationId: p.delegationId,
+            agent: def.id,
+            task: p.task,
+            model,
+            effort,
+          }) + "\n",
+        );
       } catch {
         logFile = undefined;
       }
     }
+    const cancel = new AbortController();
+    res.once("close", () => {
+      clearInterval(keepAlive);
+      if (!res.writableEnded) cancel.abort();
+    });
     let lastProgress = 0;
-    const r = await callOpenAi(def, agents.secret(def.id), String(p.task ?? ""), Number(p.timeoutSec ?? 900), p.model, (n) => {
+    const r = await callOpenAi({ ...def, defaultEffort: effort }, agents.secret(def.id), String(p.task ?? ""), Number(p.timeoutSec ?? 900), model, (n) => {
       // live progress for the UI (tailed like the other workers' logs)
       if (logFile && Date.now() - lastProgress > 3000) {
         lastProgress = Date.now();
@@ -163,7 +210,7 @@ export function startAppServer(agents: AgentStore): Promise<{ url: string; token
           /* ignore */
         }
       }
-    });
+    }, cancel.signal);
     clearInterval(keepAlive);
     // Per-call log next to the other workers' logs (task + answer, never the key).
     if (logFile) {
@@ -173,7 +220,7 @@ export function startAppServer(agents: AgentStore): Promise<{ url: string; token
         /* ignore */
       }
     }
-    res.end(JSON.stringify({ ...r, logFile, model: p.model || def.openai.model }));
+    res.end(JSON.stringify({ ...r, logFile, model }));
   });
   return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve({ url: `http://127.0.0.1:${(server.address() as any).port}`, token })));
 }

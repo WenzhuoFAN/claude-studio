@@ -1,5 +1,6 @@
 // Generic "spawn an agent CLI, feed the task on stdin, parse JSONL events" runner.
-import { spawn, execFile } from "node:child_process";
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { CmdRecord } from "./cmdpolicy.js";
 import { appendFileSync, mkdirSync } from "node:fs";
@@ -12,6 +13,18 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 // dist/ -> packages/bridge -> packages -> repo root
 export const REPO_ROOT = path.resolve(here, "..", "..", "..");
 export const LOG_DIR = process.env.MAO_LOG_DIR ?? path.join(REPO_ROOT, "logs");
+
+// A separate stream per lead process avoids matching workers by prompt text or reading old logs.
+export function reportTask(event: Record<string, unknown>) {
+  reportTasks([event]);
+}
+
+export function reportTasks(events: Record<string, unknown>[]) {
+  if (!process.env.MAO_TURN_ID || !/^[a-zA-Z0-9-]+$/.test(process.env.MAO_TURN_ID)) return;
+  mkdirSync(LOG_DIR, { recursive: true });
+  const at = Date.now();
+  appendFileSync(path.join(LOG_DIR, "tasks-" + process.env.MAO_TURN_ID + ".jsonl"), events.map((event) => JSON.stringify({ ...event, at }) + "\n").join(""));
+}
 
 export interface Usage {
   inputTokens?: number;
@@ -76,7 +89,8 @@ export interface RunSpec {
   meta?: Record<string, unknown>;
 }
 
-/** Delegation id of the bridge call that is running this agent (see index.ts track()). */
+/** Per-delegation scope shared by the scheduler and worker adapters. */
+export const isolatedScope = new AsyncLocalStorage<boolean>();
 export const delegationScope = new AsyncLocalStorage<string>();
 /** Running agent processes by delegation id: cancel_delegation stops them. */
 export const cancellers = new Map<string, (reason: string) => void>();
@@ -88,7 +102,9 @@ export async function runAgent(spec: RunSpec): Promise<AgentResult> {
   mkdirSync(LOG_DIR, { recursive: true });
   const started = new Date();
   const stamp = started.toISOString().replace(/[:.]/g, "-");
-  const logFile = path.join(LOG_DIR, `${stamp}_${spec.agent}.jsonl`);
+  const scope = delegationScope.getStore();
+  const logFile = path.join(LOG_DIR, stamp + "-" + randomBytes(4).toString("hex") + "_" + spec.agent + ".jsonl");
+  if (scope) reportTask({ k: "log", id: scope, who: spec.agent, file: path.basename(logFile) });
   const scrub = (s: string) => {
     let out = s;
     for (const sec of spec.secrets ?? []) if (sec && sec.length >= 8) out = out.split(sec).join("***");
@@ -102,16 +118,28 @@ export async function runAgent(spec: RunSpec): Promise<AgentResult> {
     }
   };
 
-  log({ kind: "call", agent: spec.agent, cwd: spec.cwd, timeoutSec: spec.timeoutSec, command: spec.command, args: spec.args, task: spec.task, ...spec.meta });
+  log({
+    kind: "call",
+    delegationId: scope,
+    isolated: !!isolatedScope.getStore(),
+    agent: spec.agent,
+    cwd: spec.cwd,
+    timeoutSec: spec.timeoutSec,
+    command: spec.command,
+    args: spec.args,
+    task: spec.task,
+    ...spec.meta,
+  });
 
-  const before = snapshot(spec.cwd);
+  // Isolated tasks already have their own complete manifest. A read-only worker
+  // cannot claim a concurrent editor's writes as its own.
+  const before = spec.meta?.mode === "read-only" || isolatedScope.getStore() ? undefined : await snapshot(spec.cwd);
   let stderr = "";
   let buf = "";
   let timedOut = false;
   let aborted = "";
   let cancelled = "";
   let sessionId: string | undefined;
-  const scope = delegationScope.getStore();
   if (scope && preCancelled.has(scope)) cancelled = preCancelled.get(scope) || "cancelled";
 
   const exit = await new Promise<{ code: number | null; spawnError?: string }>((resolve) => {
@@ -121,9 +149,16 @@ export async function runAgent(spec: RunSpec): Promise<AgentResult> {
     }
     let child;
     try {
+      const env = { ...(spec.env ?? process.env) };
+      for (const k of Object.keys(env)) if (k.startsWith("MAO_")) delete env[k];
+      if (isolatedScope.getStore()) {
+        env.PWD = spec.cwd;
+        delete env.OLDPWD;
+        delete env.INIT_CWD;
+      }
       child = spawn(spec.command, spec.args, {
         cwd: spec.cwd,
-        env: spec.env ?? process.env,
+        env,
         windowsHide: true,
         windowsVerbatimArguments: spec.windowsVerbatimArguments,
         stdio: ["pipe", "pipe", "pipe"],
@@ -198,7 +233,7 @@ export async function runAgent(spec: RunSpec): Promise<AgentResult> {
     child.stdin.end(spec.task, "utf8");
   });
 
-  const after = snapshot(spec.cwd);
+  const after = before ? await snapshot(spec.cwd) : undefined;
   const durationSec = Math.round((Date.now() - started.getTime()) / 100) / 10;
   const errors = spec.parser.errors().map(scrub);
   if (exit.spawnError) errors.push(`spawn error: ${exit.spawnError}`);
@@ -221,7 +256,7 @@ export async function runAgent(spec: RunSpec): Promise<AgentResult> {
     ok: status === "completed",
     status,
     finalAnswer: scrub(spec.parser.finalAnswer()),
-    filesChanged: diffSnapshots(before, after),
+    filesChanged: before && after ? diffSnapshots(before, after) : { added: [], modified: [], deleted: [] },
     durationSec,
     usage,
     // unknown unless the parser can tell the size of the last call (summed usage would overstate it many times)

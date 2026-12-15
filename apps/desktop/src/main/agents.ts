@@ -75,17 +75,25 @@ export class AgentStore extends EventEmitter {
   /** Read agents.json. A file that can't be parsed is kept as a backup instead of being overwritten. */
   private load(): boolean {
     let list: AgentDef[] = [];
+    let damaged = false;
     try {
-      if (existsSync(AGENTS_FILE)) list = JSON.parse(readFileSync(AGENTS_FILE, "utf8").replace(/^﻿/, ""));
-      if (!Array.isArray(list)) throw new Error("not a list");
+      const raw = existsSync(AGENTS_FILE) ? JSON.parse(readFileSync(AGENTS_FILE, "utf8").replace(/^\uFEFF/, "")) : [];
+      if (Array.isArray(raw)) {
+        list = raw.filter((a) => typeof a?.id === "string" && a.id && typeof a.name === "string" && (a.cli?.args == null || typeof a.cli.args === "string"));
+        damaged = list.length !== raw.length;
+      } else damaged = true;
     } catch {
+      damaged = true;
+    }
+    if (damaged) {
+      // Keep valid entries on initial load. Ignore an incomplete external
+      // edit when a working list already exists in memory.
       try {
         copyFileSync(AGENTS_FILE, AGENTS_FILE.replace(/\.json$/, `.unreadable-${Date.now()}.json`));
       } catch {
-        /* nothing to keep */
+        /* the following save may fail too */
       }
-      if (this.list.length) return false; // keep what is in memory
-      list = [];
+      if (this.list.length) return false;
     }
     // Built-ins always exist (editable, not deletable); keep the user's edits.
     // 1.3.35: Gemini is built in (Antigravity CLI only; the API-key Gemini CLI way is gone). A Gemini the user
@@ -230,6 +238,7 @@ export class AgentStore extends EventEmitter {
     // undefined / null = keep the current value
     const m = model == null ? (a.type === "openai" ? (a.openai?.model ?? "") : (a.defaultModel ?? "")) : model.trim();
     const e = effort == null ? (a.defaultEffort ?? "") : effort.trim();
+    if (a.builtin === "deepseek" && m && !/^[\w.\-:]+$/.test(m)) throw new Error("DeepSeek 模型名只能包含字母、数字和 . : - _");
     if (m && !/^[\w.:\/@-]{1,120}$/.test(m)) throw new Error("模型名只能包含字母、数字和 . : / @ - _");
     if (e && !/^[a-z]{1,20}$/.test(e)) throw new Error("思考等级无效");
     if (a.type === "openai") {

@@ -1,13 +1,15 @@
-// Tails the bridge's per-call JSONL logs (<runDir>/<stamp>_codex.jsonl / _deepseek.jsonl)
-// while a run is active, and turns them into short "what is the worker doing now" lines.
-import { closeSync, existsSync, openSync, readSync, readdirSync, statSync } from "node:fs";
+// The bridge announces per-task log files in a turn-specific stream.
+// Never enumerate the run directory or match a prompt against historical tasks.
+import { closeSync, openSync, readSync, fstatSync } from "node:fs";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import type { RunEventBody, Worker } from "../shared/types";
 
 type Emit = (body: RunEventBody) => void;
-
 const clip = (s: string, n = 220) => {
-  const one = String(s ?? "").replace(/\s+/g, " ").trim();
+  const one = String(s ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
   return one.length > n ? one.slice(0, n) + "…" : one;
 };
 
@@ -20,75 +22,94 @@ function codexCommand(cmd: string): string {
   return clip(cmd);
 }
 
+class Cursor {
+  offset = 0;
+  decoder = new StringDecoder("utf8");
+  partial = "";
+  read(file: string, accept: (line: string) => void, drain = false) {
+    let fd;
+    try {
+      fd = openSync(file, "r");
+      const size = fstatSync(fd).size;
+      while (this.offset < size) {
+        const bytes = Buffer.allocUnsafe(Math.min(size - this.offset, 512 * 1024));
+        const n = readSync(fd, bytes, 0, bytes.length, this.offset);
+        if (!n) break;
+        this.offset += n;
+        const lines = (this.partial + this.decoder.write(bytes.subarray(0, n))).split("\n");
+        this.partial = lines.pop() ?? "";
+        for (const line of lines) if (line) accept(line);
+        if (!drain) break;
+      }
+    } catch (err: any) {
+      if (err.code !== "ENOENT") throw err;
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+    }
+  }
+}
 interface FileState {
-  offset: number;
-  partial: string;
+  cursor: Cursor;
   who: Worker;
-  delegateId?: string;
-  task?: string;
+  delegateId: string;
   tokens?: number;
 }
 
 export class WorkerTail {
+  private stream = new Cursor();
   private files = new Map<string, FileState>();
   private timer: NodeJS.Timeout | null = null;
-
-  constructor(
-    private runDir: string,
-    private emit: Emit,
-    /** returns the Claude tool_use id of the pending delegation with this worker + task */
-    private resolve: (who: Worker, task: string) => string | undefined,
-  ) {}
-
-  start() {
-    if (!this.timer) this.timer = setInterval(() => this.tick(), 700);
+  private runDir: string;
+  private emit: Emit;
+  private turn: string;
+  constructor(runDir: string, emit: Emit, turn: string) {
+    this.runDir = runDir;
+    this.emit = emit;
+    this.turn = turn;
   }
-
+  start() {
+    this.timer = setInterval(() => this.flush(), 350);
+  }
   stop() {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
-    this.tick(); // final flush
+    this.flush(true);
   }
 
-  private tick() {
-    let names: string[] = [];
+  flush(final = false) {
     try {
-      names = existsSync(this.runDir) ? readdirSync(this.runDir) : [];
-    } catch {
-      return;
-    }
-    for (const name of names) {
-      const m = name.match(/_([a-z0-9][a-z0-9-]*)\.jsonl$/);
-      if (!m) continue;
-      const full = path.join(this.runDir, name);
-      let st = this.files.get(full);
-      if (!st) {
-        st = { offset: 0, partial: "", who: m[1] as Worker };
-        this.files.set(full, st);
-      }
-      this.read(full, st);
+      this.stream.read(
+        path.join(this.runDir, "tasks-" + this.turn + ".jsonl"),
+        (line) => {
+          let ev;
+          try {
+            ev = JSON.parse(line);
+          } catch {
+            return;
+          }
+          if (typeof ev.id !== "string") return;
+          if (ev.k === "log") {
+            if (typeof ev.file === "string" && path.basename(ev.file) === ev.file && ev.file.endsWith(".jsonl"))
+              this.files.set(ev.file, { cursor: new Cursor(), who: ev.who, delegateId: ev.id });
+            return;
+          }
+          if (!["delegate", "task_started", "delegate_detached", "delegate_result", "task_review", "verification"].includes(ev.k)) return;
+          if (ev.k === "delegate_result") this.logs(true, ev.id);
+          this.emit(ev);
+        },
+        true,
+      );
+      this.logs(final);
+    } catch (e) {
+      this.emit({ k: "stderr", text: "任务日志读取失败 " + String(e) });
     }
   }
 
-  private read(file: string, st: FileState) {
-    let size: number;
-    try {
-      size = statSync(file).size;
-    } catch {
-      return;
-    }
-    if (size <= st.offset) return;
-    const fd = openSync(file, "r");
-    try {
-      const buf = Buffer.alloc(size - st.offset);
-      readSync(fd, buf, 0, buf.length, st.offset);
-      st.offset = size;
-      const text = st.partial + buf.toString("utf8");
-      const lines = text.split("\n");
-      st.partial = lines.pop() ?? "";
-      for (const l of lines) if (l.trim()) this.line(st, l);
-    } finally {
-      closeSync(fd);
+  private logs(final: boolean, id?: string) {
+    for (const [name, st] of this.files) {
+      if (id && st.delegateId !== id) continue;
+      st.cursor.read(path.join(this.runDir, name), (line) => this.line(st, line), final);
+      if (final) this.files.delete(name);
     }
   }
 
@@ -99,13 +120,6 @@ export class WorkerTail {
     } catch {
       return;
     }
-    if (rec.kind === "call") {
-      const raw = String(rec.task ?? "");
-      st.task = raw.includes("[Subtask]\n") ? raw.split("[Subtask]\n").slice(1).join("[Subtask]\n") : raw;
-      st.delegateId = this.resolve(st.who, st.task);
-      return;
-    }
-    if (!st.delegateId && st.task) st.delegateId = this.resolve(st.who, st.task);
     const id = st.delegateId;
     if (!id) return;
     const out = (kind: "cmd" | "tool" | "say" | "file" | "error", text: string) => text && this.emit({ k: "worker", id, who: st.who, kind, text });
@@ -119,7 +133,7 @@ export class WorkerTail {
       return out("cmd", `✓ ${c}`);
     }
     if (rec.kind === "abort") return out("error", `已终止 DeepSeek：${clip(String(rec.reason ?? ""), 200)}`);
-    if (rec.kind === "sandbox_acl") return out("error", "沙箱无法在这个项目文件夹准备：需要「完全控制」权限（点卡片上的「授予 DeepSeek 沙箱权限」）");
+    if (rec.kind === "sandbox_acl") return out("error", "DeepSeek 无法在隔离副本中准备沙箱，命令未执行");
     // Registry agents (not codex / deepseek): show plain output lines as they come.
     if (st.who !== "codex" && st.who !== "deepseek") {
       if (rec.kind === "stdout") out("say", clip(rec.line));

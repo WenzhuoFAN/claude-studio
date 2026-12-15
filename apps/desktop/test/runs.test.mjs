@@ -1,0 +1,441 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { syncBuiltinESMExports } from "node:module";
+import { main, calls, registrations, stageBlob, studio, settings, opts, project, agents, fail, finish } from "./run-fixture.mjs";
+
+test("failed attachment validation never creates a phantom running conversation or changes an existing one", async () => {
+  const app = studio();
+  const [file] = (await stageBlob("file.txt", "text/plain", Buffer.from("message"))).files;
+  fs.unlinkSync(file.path);
+  const count = app.list().length;
+  await assert.rejects(app.start("first", project, "p", opts, [file]), /附件/);
+  assert.equal(app.list().length, count);
+  const m = await app.start("second", project, "p", opts);
+  finish(calls[0]);
+  await assert.rejects(app.send(m.id, "follow-up", [file]), /附件/);
+  assert.equal(app.meta(m.id).status, "done");
+});
+
+test("a failed Claude result cannot be marked done on process exit code zero", async () => {
+  const app = studio();
+  const m = await app.start("中文", project, "p", opts);
+  finish(calls[0], fail);
+  assert.equal(app.meta(m.id).status, "failed");
+  await app.send(m.id, "请重试");
+  finish(calls[1], { type: "result", subtype: "error_max_turns", result: "限制" });
+  assert.equal(app.meta(m.id).status, "failed");
+  await app.send(m.id, "再试一次");
+  finish(calls[2]);
+  assert.equal(app.meta(m.id).status, "done");
+});
+
+test("presence counts actual active leads when multiple groups run at the same time", async () => {
+  const app = studio();
+  await app.start("一", project, "p", { ...opts, groupId: "second" });
+  await app.start("二", project, "p", opts);
+  const active = app.activity();
+  finish(calls[0], { type: "turn.completed" });
+  finish(calls[1]);
+  assert.equal(active.claude, 1);
+  assert.equal(active.codex, 1);
+  assert.equal(app.activity().claude, 0);
+});
+
+test("quota handoff preserves the end of a long user instruction", async () => {
+  const app = studio();
+  const m = await app.start("检查", project, "p", opts);
+  finish(calls[0]);
+  const long = "详细说明".repeat(1650) + "最后要求保留全部文档";
+  await app.send(m.id, long);
+  finish(calls[1], { ...fail, result: "usage limit reached" });
+  assert.equal(calls[2]?.command, "fake-codex");
+  finish(calls[2], { type: "turn.completed" });
+  assert.equal(calls[2].input.includes(long), true);
+  assert.equal(app.meta(m.id).status, "done");
+});
+
+test("a project error mentioning quota.json does not trigger another group", async () => {
+  const app = studio();
+  const m = await app.start("检查", project, "p", opts);
+  finish(calls[0], { ...fail, result: "Cannot parse quota.json in this project" });
+  assert.equal(calls.length, 1);
+  assert.equal(app.meta(m.id).status, "failed");
+});
+
+test("handoff of a queued follow-up does not repeat the previous completed request", async () => {
+  const app = studio();
+  const m = await app.start("已完成的上一项工作", project, "p", opts);
+  await app.steer(m.id, "只检查当前接口", [], "queue");
+  finish(calls[0]);
+  finish(calls[1], { ...fail, result: "quota exceeded" });
+  assert.equal(calls[2]?.command, "fake-codex");
+  finish(calls[2], { type: "turn.completed" });
+  assert.ok(calls[2].input.includes("只检查当前接口"));
+  assert.ok(!calls[2].input.includes("已完成的上一项工作"));
+});
+
+test("quota detection recognizes provider errors but ignores project filenames and status chatter", async () => {
+  const { isUsageLimit } = await import(new URL("memberstatus.ts", main).href);
+  for (const s of [
+    "You've hit your 5-hour limit",
+    "Usage limit reached",
+    "You exceeded your current quota",
+    "quota exceeded",
+    "RESOURCE_EXHAUSTED",
+    "insufficient_quota",
+    "rate_limit_error",
+    "额度已用尽",
+    "余额不足",
+  ]) {
+    assert.equal(isUsageLimit(s), true, s);
+  }
+  for (const s of ["Cannot parse quota.json", "rate-limit.ts: failed tests", "额度设置读取失败", "invalid credit balance column"]) {
+    assert.equal(isUsageLimit(s), false, s);
+  }
+});
+
+const gemini = { id: "gemini", builtin: "gemini", name: "Gemini", type: "cli", enabled: true };
+const agyGroup = { ...settings, groupPresets: [{ id: "g", name: "Gemini 组长", lead: "gemini", members: [] }] };
+const agyOptions = { ...opts, groupId: "g" };
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+test("parallel Gemini leads share async setup and removing the bridge cannot race the next turn", async () => {
+  const app = studio(agyGroup, [gemini]);
+  const a = await app.start("检查", project, "p", agyOptions);
+  const b = await app.start("补充", project, "p", agyOptions);
+  await tick();
+  assert.equal(calls.length, 0, "the CLI must wait for MCP registration to succeed");
+  assert.equal(app.isRunning(a.id), true);
+  assert.equal(app.activity().gemini, 2);
+  assert.deepEqual(
+    registrations.map((x) => x.action),
+    ["add"],
+  );
+  app.stop(a.id);
+  registrations[0].finish(null);
+  await tick();
+  assert.equal(app.meta(a.id).status, "stopped");
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].input.includes("补充"));
+  finish(calls[0], { event: "result", result: { status: "SUCCESS" } });
+  await tick();
+  assert.equal(app.meta(b.id).status, "done");
+  await app.send(b.id, "再试一次");
+  await tick();
+  assert.deepEqual(
+    registrations.map((x) => x.action),
+    ["add", "remove"],
+  );
+  registrations[1].finish(null);
+  await tick();
+  assert.equal(registrations[2].action, "add");
+  registrations[2].finish(new Error("registration failed"));
+  await tick();
+  assert.equal(app.meta(b.id).status, "failed");
+  assert.equal(app.isRunning(b.id), false);
+  assert.equal(calls.length, 1);
+});
+
+test("a disabled group lead cannot silently start Gemini or send it the task", async () => {
+  const app = studio(agyGroup, [{ ...gemini, enabled: false }]);
+  const m = await app.start("工作", project, "p", agyOptions);
+  await tick();
+  assert.equal(registrations.length, 0);
+  assert.equal(calls.length, 0);
+  assert.equal(app.meta(m.id).status, "failed");
+});
+
+test("a relayed message queued during Gemini setup is delivered exactly once after the first turn", async () => {
+  const app = studio(agyGroup, [gemini]);
+  const a = await app.start("任务1", project, "p", agyOptions);
+  await app.steer(a.id, "下一项2", [], "queue");
+  await tick();
+  registrations[0].finish(null);
+  await tick();
+  assert.ok(!calls[0].input.includes("下一项2"));
+  finish(calls[0], { event: "result", result: { status: "SUCCESS", conversation_id: "session-test" } });
+  await tick();
+  for (const reg of registrations.slice(1)) {
+    reg.finish(null);
+    await tick();
+  }
+  if (registrations.length === 3 && calls.length === 1) {
+    registrations[2].finish(null);
+    await tick();
+  }
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].input.split("下一项2").length, 2);
+  finish(calls[1], { event: "result", result: { status: "SUCCESS" } });
+  assert.equal(app.meta(a.id).status, "done");
+});
+
+test("a successful quota switch never notifies subscribers that the task has failed midway", async () => {
+  const app = studio();
+  const published = [];
+  app.on("runs", (list) => published.push(list));
+  const m = await app.start("开始", project, "p", opts);
+  await tick();
+  finish(calls[0], { ...fail, result: "usage limit reached" });
+  await tick();
+  finish(calls[1], { type: "turn.completed" });
+  await tick();
+  const states = published.map((list) => list.find((r) => r.id === m.id)?.status);
+  assert.ok(!states.includes("failed"), states.join(", "));
+  assert.equal(states.at(-1), "done");
+  assert.ok(states.includes("running"));
+});
+
+test("a restarted conversation reads a split UTF-8 first message and resumes after the last complete record", async (t) => {
+  const app = studio();
+  const m = await app.start("检查", project, "p", opts);
+  finish(calls[0]);
+  const dir = app.runDir(m.id);
+  const file = path.join(dir, "events.jsonl");
+  const text = "长段落".repeat(11000) + "末尾";
+  const first = JSON.stringify({ k: "user", seq: 1, text });
+  const end = JSON.stringify({ k: "text", seq: 601, text });
+  fs.writeFileSync(file, first + "\n" + end + '\n{"seq":602,"k":"text"');
+  const next = studio();
+  assert.equal(next.firstMessage(m.id), text);
+  next.pushExternal(m.id, { k: "notice", text: "new" });
+  assert.deepEqual(
+    next.events(m.id).map((e) => e.seq),
+    [1, 601, 602],
+  );
+});
+
+test("title generation for a Codex-only group never forwards the first message outside that group", async () => {
+  const app = studio();
+  const m = await app.start("检查这份仅供本工作组使用的项目设计说明及测试记录", project, "p", { ...opts, groupId: "second" });
+  finish(calls[0], { type: "turn.completed" });
+  await tick();
+  const sent = calls.map((call) => call.command);
+  if (calls[1]) finish(calls[1], { result: "项目设计检查" });
+  await tick();
+  assert.deepEqual(sent, ["fake-codex"]);
+  assert.equal(app.meta(m.id).titleBy, "auto");
+});
+
+test("an eligible title model still works but a manual rename always wins", async () => {
+  const app = studio();
+  const m = await app.start("这是需要概括的长对话，请整理接口说明和使用方式", project, "p", opts);
+  finish(calls[0]);
+  await tick();
+  assert.equal(calls[1].command, "fake-claude");
+  app.rename(m.id, "用户指定的名字");
+  finish(calls[1], { result: "整理接口说明" });
+  await tick();
+  assert.equal(app.meta(m.id).title, "用户指定的名字");
+  assert.equal(app.meta(m.id).titleBy, "user");
+});
+
+test("a resumed lead receives this turn's members, permission, hard rules and split preference", async () => {
+  const config = structuredClone(settings);
+  const app = studio(config);
+  const options = { ...opts, groupId: "second" };
+  const m = await app.start("列出问题", project, "p", options);
+  calls[0].line({ type: "thread.started", thread_id: "test-session" });
+  finish(calls[0], { type: "turn.completed" });
+  config.groupPresets[0].members.push({ id: "claude", role: "组员" });
+  config.hardRules = { custom: ["Use local test fixtures only."] };
+  config.smartSplit = false;
+  app.setOptions(m.id, { ...options, permission: "plan" });
+  await app.send(m.id, "继续检查");
+  finish(calls[1], { type: "turn.completed" });
+  assert.ok(calls[1].args.includes("test-session"));
+  const text = calls[1].input;
+  assert.ok(text.includes("计划模式"));
+  assert.ok(text.includes("Use local test fixtures only."));
+  assert.ok(text.includes('agentId="claude"'));
+  assert.ok(text.includes("整体"));
+  config.groupPresets[0].members.length = 0;
+  await app.send(m.id, "再继续");
+  finish(calls[2], { type: "turn.completed" });
+  assert.ok(calls[2].input.includes("没有可委派的组员"));
+  assert.ok(!calls[2].input.includes('agentId="claude"'));
+});
+
+test("a fast delegation appears before the lead's summary even between log polls", async () => {
+  const app = studio();
+  const m = await app.start("检查任务顺序", project, "p", opts);
+  const lead = calls[0];
+  const config = lead.args[lead.args.indexOf("--mcp-config") + 1];
+  const { env } = JSON.parse(fs.readFileSync(config, "utf8")).mcpServers["mao-bridge"];
+  const file = path.join(env.MAO_LOG_DIR, "tasks-" + env.MAO_TURN_ID + ".jsonl");
+  const task = { id: "d0000000000000001", who: "codex" };
+  fs.writeFileSync(
+    file,
+    [
+      { ...task, k: "delegate", task: "检查" },
+      { ...task, k: "task_started" },
+      { ...task, k: "delegate_result", ok: true, status: "completed", tokens: 10 },
+    ]
+      .map((e) => JSON.stringify(e) + "\n")
+      .join(""),
+  );
+  lead.line({ type: "assistant", message: { content: [{ type: "text", text: "检查完成" }] } });
+  finish(lead);
+  const order = app.events(m.id).map((e) => e.k);
+  assert.ok(order.indexOf("delegate_result") >= 0);
+  assert.ok(order.indexOf("delegate_result") < order.indexOf("text"), order.join(","));
+});
+
+test("startup skips mismatched run ids and damaged metadata without modifying another run or its history", async (t) => {
+  const app = studio();
+  const good = await app.start("正常记录", project, "p", opts);
+  finish(calls[0]);
+  const target = app.runDir(good.id);
+  const file = path.join(target, "meta.json");
+  const before = fs.readFileSync(file, "utf8");
+  const bogus = { ...JSON.parse(before), title: "不属于这个对话", status: "running" };
+  for (const [i, meta] of [bogus, null, {}].entries()) {
+    const other = app.runDir("broken-" + i);
+    fs.mkdirSync(other);
+    t.after(() => fs.rmSync(other, { recursive: true, force: true }));
+    fs.writeFileSync(path.join(other, "meta.json"), JSON.stringify(meta));
+    const next = studio();
+    assert.equal(fs.readFileSync(file, "utf8"), before);
+    assert.equal(next.meta("broken-" + i), null);
+    assert.equal(next.events(good.id).filter((e) => e.k === "exit").length, 1);
+  }
+});
+
+test("a malformed agent entry is backed up without dropping valid members or breaking startup", async (t) => {
+  const { AgentStore, AGENTS_FILE } = await import(new URL("agents.ts", main));
+  const dir = path.dirname(AGENTS_FILE);
+  fs.mkdirSync(dir, { recursive: true });
+  const original = JSON.stringify([null, { id: "custom", name: "local tool", type: "cli", cli: { exe: "local", args: "" }, enabled: true }]);
+  fs.writeFileSync(AGENTS_FILE, original);
+  t.after(() => fs.unwatchFile(AGENTS_FILE));
+  const store = new AgentStore();
+  assert.ok(store.get("custom"));
+  assert.ok(store.get("codex"));
+  assert.ok(
+    fs
+      .readdirSync(dir)
+      .filter((n) => n.startsWith("agents.unreadable-"))
+      .some((n) => fs.readFileSync(path.join(dir, n), "utf8") === original),
+  );
+});
+
+test("paging keeps a live or pending-review delegation from beyond the page boundary", async () => {
+  const app = studio();
+  const m = await app.start("长任务", project, "p", opts);
+  const lead = calls[0];
+  const config = lead.args[lead.args.indexOf("--mcp-config") + 1];
+  const { env } = JSON.parse(fs.readFileSync(config, "utf8")).mcpServers["mao-bridge"];
+  const file = path.join(env.MAO_LOG_DIR, "tasks-" + env.MAO_TURN_ID + ".jsonl");
+  const task = { id: "d0000000000000001", who: "codex" };
+  const append = (events) => {
+    fs.appendFileSync(file, events.map((e) => JSON.stringify({ ...task, ...e }) + "\n").join(""));
+    lead.line({ type: "assistant", message: { content: [{ type: "text", text: "检查进度" }] } });
+    for (let i = 0; i < 251; i++) app.pushExternal(m.id, { k: "text", text: "补充信息" });
+  };
+  append([{ k: "delegate", task: "检查", queued: true }, { k: "task_started" }]);
+  const first = await app.historyPage(m.id);
+  assert.ok(first.olderCursor);
+  assert.deepEqual(
+    first.events.slice(0, 2).map((e) => e.k),
+    ["delegate", "task_started"],
+  );
+  append([{ k: "delegate_result", status: "completed", ok: true, reviewId: "r123" }]);
+  const next = await app.historyPage(m.id);
+  assert.equal(next.events[2].reviewId, "r123");
+  append([{ k: "task_review", approved: true }]);
+  assert.equal(
+    (await app.historyPage(m.id)).events.some((e) => e.k === "delegate"),
+    false,
+  );
+  finish(lead);
+});
+
+test("image streaming serializes a rapid live follow-up with the initial message", async () => {
+  const app = studio();
+  const data = Buffer.alloc(1024 * 1024 + 7, 31);
+  const [image] = (await stageBlob("大图.png", "image/png", data)).files;
+  const m = await app.start("首条消息", project, "p", opts, [image]);
+  const child = calls[0];
+  await app.steer(m.id, "引导消息", [], "steer");
+  for (let i = 0; i < 150 && !child.input.includes("引导消息"); i++) await new Promise((r) => setTimeout(r, 10));
+  const lines = child.input.trim().split("\n").map(JSON.parse);
+  assert.equal(lines.length, 2);
+  assert.equal(lines[0].message.content[0].source.data, data.toString("base64"));
+  assert.ok(lines[0].message.content[1].text.includes("首条消息"));
+  assert.ok(lines[1].message.content[0].text.includes("引导消息"));
+  const record = { ...lines[0], isReplay: true };
+  child.line(record);
+  child.line({ ...lines[1], isReplay: true });
+  finish(child);
+  assert.equal(app.events(m.id).filter((e) => e.k === "steer_ack").length, 1);
+  assert.ok(fs.statSync(path.join(app.runDir(m.id), "claude.jsonl")).size < 20000);
+});
+
+test("while an attachment is copying the same conversation cannot start twice or lose newer settings", async () => {
+  const app = studio();
+  const m = await app.start("已完成", project, "p", opts);
+  finish(calls[0]);
+  const [doc] = (await stageBlob("大文档.txt", "text/plain", Buffer.from("text"))).files;
+  const pending = app.send(m.id, "接着做", [doc]);
+  await assert.rejects(app.send(m.id, "重复请求"), /附件|发送/);
+  app.rename(m.id, "保留此名字");
+  await pending;
+  assert.equal(app.meta(m.id).title, "保留此名字");
+  assert.equal(calls.length, 2);
+  assert.ok(calls[1].input.includes("大文档.txt"));
+  finish(calls[1]);
+});
+
+test("a turn finishing during an attachment copy delivers the new request once as a follow-up", async () => {
+  const app = studio();
+  const m = await app.start("已完成", project, "p", opts);
+  const [doc] = (await stageBlob("继续.txt", "text/plain", Buffer.from("text"))).files;
+  const pending = app.steer(m.id, "读取新文档", [doc], "steer");
+  finish(calls[0]);
+  await pending;
+  assert.equal(calls.length, 2);
+  assert.ok(calls[1].input.includes("读取新文档"));
+  assert.ok(!calls[0].input.includes("读取新文档"));
+  finish(calls[1]);
+});
+
+test("interrupted runs stream worker logs backwards and retain resumable session IDs without reopening finished work", async (t) => {
+  const { resumeMessage } = await import(new URL("resume.ts", main).href);
+  const app = studio();
+  const m = await app.start("恢复记录", project, "p", opts);
+  finish(calls[0]);
+  const dir = app.runDir(m.id);
+  const call = (agent, name) => ({ t: new Date().toISOString(), kind: "call", agent, task: name });
+  const store = (file, events) => fs.writeFileSync(path.join(dir, file), events.map((e) => JSON.stringify(e)).join("\n") + "\n{");
+  store("1_claude.jsonl", [
+    call("claude", "恢复检查"),
+    { kind: "event", ev: { session_id: "session-claude" } },
+    { kind: "event", ev: { data: "中".repeat(55000) } },
+  ]);
+  store("2_codex.jsonl", [call("codex", "恢复编码"), { kind: "event", ev: { thread_id: "thread-1234" } }, { kind: "event", ev: { thread_id: "thread-child" } }]);
+  store("3_gemini.jsonl", [call("gemini", "已经完成的检查"), { kind: "result" }]);
+  store("4_gemini.jsonl", [call("gemini", "恢复界面"), { kind: "event", ev: { step_update: { conversation_id: "gemini-1234" } } }]);
+  store("5_codex.jsonl", [
+    { ...call("codex", "隔离任务"), isolated: true, cwd: project },
+    { kind: "event", ev: { thread_id: "thread-hidden" } },
+  ]);
+  const original = fs.readFileSync;
+  let fullReads = 0;
+  const stub = t.mock.method(fs, "readFileSync", (...args) => {
+    if (String(args[0]).endsWith(".jsonl")) fullReads++;
+    return original(...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    stub.mock.restore();
+    syncBuiltinESMExports();
+  });
+  const msg = resumeMessage(m, [{ k: "user", t: m.startedAt, text: "最新要求" }]);
+  assert.match(msg, /session-claude/);
+  assert.match(msg, /thread-1234/);
+  assert.match(msg, /gemini-1234/);
+  assert.match(msg, /隔离任务/);
+  assert.doesNotMatch(msg, /已经完成的检查|thread-hidden|thread-child/);
+  assert.equal(fullReads, 0);
+});

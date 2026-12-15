@@ -9,7 +9,7 @@ import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { freshUserEnv, locateAgy } from "./locate.js";
-import { runAgent, type AgentResult, type Parser, type Usage } from "./runner.js";
+import { isolatedScope, delegationScope, cancellers, preCancelled, reportTask, runAgent, type AgentResult, type Parser, type Usage } from "./runner.js";
 import { grantDir, grantsNote, hardRulesNote, pathGrants } from "./agents.js";
 
 export interface AgentDef {
@@ -53,12 +53,9 @@ export function fillArgs(template: string, vars: { cwd: string; task: string; mo
       if (out.length && out[out.length - 1].startsWith("-")) out.pop();
       continue;
     }
-    const v = tok
-      .replace(/\{cwd\}/g, vars.cwd)
-      .replace(/\{model\}/g, vars.model)
-      .replace(/\{effort\}/g, vars.effort)
-      .replace(/\{dirs\}/g, vars.dirs ?? "")
-      .replace(/\{task\}/g, vars.task);
+    // Replace once. Task text may contain replacement patterns such as $&
+    // and directory names may themselves contain a template placeholder.
+    const v = tok.replace(/\{(cwd|model|effort|dirs|task)\}/g, (_, key: keyof typeof vars) => vars[key] ?? "");
     if (v !== "") out.push(v);
   }
   return out;
@@ -217,7 +214,7 @@ export async function runCliAgent(def: AgentDef, task: string, cwd: string, time
     // Antigravity follows the conversation's permission like the lead: 计划 (or a read-only discussion) = plan,
     // otherwise auto (edits and commands, checked by agy's own safety review; headless accept-edits would deny commands)
     if (agy) {
-      if (process.env.MAO_PERMISSION === "full") args.unshift("--dangerously-skip-permissions");
+      if (process.env.MAO_PERMISSION === "full" && !isolatedScope.getStore()) args.unshift("--dangerously-skip-permissions");
       if (conversation) args.unshift("--conversation", conversation);
       const mode = process.env.MAO_PERMISSION === "plan" || readOnly ? "plan" : "auto";
       const i = args.indexOf("--mode");
@@ -238,6 +235,7 @@ export async function runCliAgent(def: AgentDef, task: string, cwd: string, time
       windowsVerbatimArguments: isScript,
       cwd,
       task: stdin,
+      meta: { mode: readOnly ? "read-only" : "workspace-write" },
       timeoutSec,
       parser: new GenericParser(c.output, c.answerField),
     });
@@ -279,12 +277,30 @@ export async function runOpenAiAgent(def: AgentDef, task: string, cwd: string, t
     logFile: "",
   };
   if (!url || !token) return { ...base, status: "spawn_error", errors: ["API 类智能体只能在桌面版里使用（需要应用保管的密钥）"] };
+  const id = delegationScope.getStore();
+  const abort = new AbortController();
+  if (id && preCancelled.has(id)) return { ...base, status: "cancelled" };
+  if (id) {
+    cancellers.set(id, () => abort.abort());
+    reportTask({ k: "log", id, who: def.id, file: id + "_" + def.id + ".jsonl" });
+  }
   try {
     const res = await fetch(`${url}/agent/run`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-      body: JSON.stringify({ agentId: def.id, task, cwd, timeoutSec, model, logDir: process.env.MAO_LOG_DIR }),
-      signal: AbortSignal.timeout((timeoutSec + 15) * 1000),
+      // readAgents has merged this conversation's overrides. The desktop relay
+      // only knows the shared registry, so pass both resolved choices with the call.
+      body: JSON.stringify({
+        agentId: def.id,
+        delegationId: id,
+        task,
+        cwd,
+        timeoutSec,
+        model: model || def.openai?.model,
+        effort: def.defaultEffort,
+        logDir: process.env.MAO_LOG_DIR,
+      }),
+      signal: AbortSignal.any([abort.signal, AbortSignal.timeout((timeoutSec + 15) * 1000)]),
     });
     const j: any = await res.json();
     return {
@@ -300,7 +316,10 @@ export async function runOpenAiAgent(def: AgentDef, task: string, cwd: string, t
       logFile: String(j.logFile ?? ""),
     };
   } catch (e: any) {
+    if (abort.signal.aborted) return { ...base, status: "cancelled" };
     return { ...base, durationSec: Math.round((Date.now() - started) / 100) / 10, errors: [String(e?.message ?? e)] };
+  } finally {
+    if (id) cancellers.delete(id);
   }
 }
 

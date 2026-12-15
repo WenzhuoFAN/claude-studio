@@ -7,11 +7,50 @@ import logoDeepseek from "./brand/deepseek.svg";
 import { marked } from "marked";
 import DOMPurify from "dompurify";
 import { PERMISSIONS } from "../../shared/types";
+import { DEFAULT_OPTS, modelChoice, savedModelOptions, setModelChoice } from "../../shared/models";
 import { shown } from "./privacy";
+import { previewOf, stageInput } from "./attachments";
+import { MAX_COUNT } from "../../shared/attachmentLimits";
 import { DEFAULT_GROUP_ID, allGroups, newGroupId, resolveGroup, type GroupPresets } from "../../shared/groups";
-import type { Permission, SetupInfo, WorkGroup, Activity, AgentDef, Attachment, AuthInfo, Settings, StageResult, Board, CodexModel, EnvStatus, MaoApi, PathGrant, Project, Quota, RunEvent, RunMeta, RunOptions, PathCheck, SubQuota, UpdateStatus } from "../../shared/types";
+import type {
+  Permission,
+  WorkGroup,
+  Activity,
+  AgentDef,
+  Attachment,
+  AuthInfo,
+  Settings,
+  StageResult,
+  Board,
+  CodexModel,
+  EnvStatus,
+  MaoApi,
+  PathGrant,
+  Project,
+  Quota,
+  RunEvent,
+  RunMeta,
+  RunOptions,
+  PathCheck,
+  SubQuota,
+  UpdateStatus,
+} from "../../shared/types";
 import { SettingsPage } from "./Settings";
-import { ACT_ICON, AGENT_ORDER, EFFORT_TEXT, isAgyWho, deriveCards, deriveLead, fmtSec, fmtTokens, setRegistry, WHO, who, type Activity as WorkerAct, type Card } from "./derive";
+import { ComposerInput } from "./ComposerInput";
+import {
+  ACT_ICON,
+  AGENT_ORDER,
+  EFFORT_TEXT,
+  deriveCards,
+  taskState,
+  deriveLead,
+  fmtSec,
+  fmtTokens,
+  setRegistry,
+  who,
+  type Activity as WorkerAct,
+  type Card,
+} from "./derive";
 
 /** Short role labels for the built-ins (the registry text is longer, used in tooltips). */
 const WHO_SHORT: Record<string, string> = { claude: "组长 · 规划 / 审查 / 测试", codex: "组员", deepseek: "组员 · 改动需审查" };
@@ -42,7 +81,7 @@ const STATUS_TEXT: Record<RunMeta["status"], string> = {
   interrupted: "已中断",
 };
 
-const DELEGATE_STATUS: Record<string, string> = { timeout: "超时", spawn_error: "启动失败", error: "出错", failed: "失败", cancelled: "已取消（因引导）" };
+const DELEGATE_STATUS: Record<string, string> = { timeout: "超时", spawn_error: "启动失败", error: "出错", failed: "失败", cancelled: "已取消" };
 
 export function Avatar({ who: id, size = 26 }: { who: Who; size?: number }) {
   const info = who(id);
@@ -65,14 +104,14 @@ export function leadWaiting(events: RunEvent[]): boolean {
   let lastIsWait = false;
   const open = new Set<string>();
   for (const e of events) {
-    if (e.k === "user" && !e.steer) {
+    if (e.k === "exit" || (e.k === "user" && !e.steer)) {
       open.clear();
       lastIsWait = false;
     } else if (e.k === "delegate") {
       open.add(e.id);
-      lastIsWait = true;
+      lastIsWait = e.blocking!==false;
     } else if (e.k === "delegate_result") open.delete(e.id);
-    else if (e.k === "tool") lastIsWait = /(^|__)(wait_delegation|wait_for_files)$/.test(e.name);
+    else if (e.k === "tool") lastIsWait = /(^|__)(wait_delegation|wait_for_files|wait_any|wait_all)$/.test(e.name);
     else if (e.k === "text") lastIsWait = false;
   }
   return open.size > 0 && lastIsWait;
@@ -196,6 +235,10 @@ const MsgTime = ({ t }: { t?: number }) =>
 const runTokens = (r: RunMeta) => Object.values(r.tokens ?? {}).reduce((a, b) => a + (b ?? 0), 0);
 
 const TOOL_LABEL: Record<string, string> = {
+  submit_tasks: "批量委派",
+  submit_task: "委派",
+  wait_all: "等待全部",
+  wait_any: "等待任一",
   browser_navigate: "🌐 打开网页",
   tabs_context_mcp: "🌐 查看标签页",
   tabs_create_mcp: "🌐 新标签页",
@@ -461,14 +504,6 @@ function ConfirmModal(props: { title: string; children: ReactNode; confirm: stri
 // ------------------------------------------------------------------ sidebar
 /** Presence of an agent: off (not available) / on (available) / busy (working in some run). */
 function quotaTip(w: Who, q: Quota): string {
-  const fmt = (s?: SubQuota) => {
-    if (!s || (!s.weekly && !s.short)) return "\n额度：订阅（暂无数据）";
-    const r = (ms: number) => new Date(ms).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
-    return (
-      (s.weekly ? `\n每周额度：已用 ${s.weekly.usedPercent}%（${r(s.weekly.resetsAt)} 重置）` : "") +
-      (s.short ? `\n${s.shortLabel}额度：已用 ${s.short.usedPercent}%（${r(s.short.resetsAt)} 重置）` : "")
-    );
-  };
   // subscription usage is not shown (it changes all the time); the lead still weighs it when dispatching
   if (w !== "deepseek") return "";
   const d = q.deepseek;
@@ -902,7 +937,7 @@ type ChatItem =
   | { type: "verdict"; ev: RunEvent & { k: "verdict" } }
   | { type: "note"; ev: RunEvent & { k: "note" } }
   | { type: "result"; ev: RunEvent & { k: "result" } }
-  | { type: "stderr"; lines: string[]; failed?: boolean }
+  | { type: "stderr"; seq: number; lines: string[] }
   | { type: "notice"; ev: RunEvent & { k: "notice" } }
   | { type: "exit"; ev: RunEvent & { k: "exit" }; stderr: string[] };
 
@@ -912,6 +947,7 @@ function buildChat(events: RunEvent[]): ChatItem[] {
   const delIdx = new Map<string, ChatItem & { type: "delegate" }>();
   const steerIdx = new Map<string, { acked: boolean }>();
   const stderrTail: string[] = [];
+  let gotResult = false;
   for (const ev of events) {
     const last = out[out.length - 1];
     switch (ev.k) {
@@ -924,6 +960,11 @@ function buildChat(events: RunEvent[]): ChatItem[] {
       case "steer_ack": {
         const u = steerIdx.get(ev.sid);
         if (u) u.acked = true;
+        break;
+      }
+      case "task_started": {
+        const d=delIdx.get(ev.id);
+        if(d)d.ev={...d.ev,queued:false,t:ev.t};
         break;
       }
       case "delegate_detached": {
@@ -972,6 +1013,7 @@ function buildChat(events: RunEvent[]): ChatItem[] {
         out.push({ type: "note", ev });
         break;
       case "result":
+        gotResult = true;
         out.push({ type: "result", ev });
         break;
       case "notice":
@@ -983,7 +1025,7 @@ function buildChat(events: RunEvent[]): ChatItem[] {
         stderrTail.push(ev.text);
         if (stderrTail.length > 12) stderrTail.shift();
         if (last?.type === "stderr") last.lines.push(ev.text);
-        else out.push({ type: "stderr", lines: [ev.text] });
+        else out.push({ type: "stderr", seq: ev.seq, lines: [ev.text] });
         break;
       case "exit":
         // delegations still running when claude exited were killed with it
@@ -991,8 +1033,11 @@ function buildChat(events: RunEvent[]): ChatItem[] {
           d.ended = ev.redirect ? "已打断" : ev.stopped ? "已停止" : "已中断";
           d.endedT = ev.t;
         }
-        if (ev.stopped || (ev.code !== 0 && ev.code !== null) || !events.some((e) => e.k === "result" && e.seq < ev.seq))
-          out.push({ type: "exit", ev, stderr: ev.stopped ? [] : [...stderrTail] });
+        if (ev.stopped || (ev.code !== 0 && ev.code !== null) || !gotResult) out.push({ type: "exit", ev, stderr: ev.stopped ? [] : [...stderrTail] });
+        delIdx.clear();
+        toolIdx.clear();
+        stderrTail.length = 0;
+        gotResult = false;
         break;
     }
   }
@@ -1074,26 +1119,38 @@ function Welcome({ projects, project, onPick, onNewProject }: WelcomeProps) {
 
 // ------------------------------------------------------------------ attachments
 const fmtSize = (n: number) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
-const previewCache = new Map<string, Promise<string | null>>();
-const previewOf = (p: string) => {
-  let v = previewCache.get(p);
-  if (!v) previewCache.set(p, (v = mao.attachmentPreview(p)));
-  return v;
-};
-
 function Thumb({ a, onOpen }: { a: Attachment; onOpen: (src: string) => void }) {
   const [src, setSrc] = useState<string | null>(null);
+  const ref = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     let live = true;
-    previewOf(a.path).then((s) => live && setSrc(s));
+    const observer = new IntersectionObserver((entries) => {
+      if (!entries.some((e) => e.isIntersecting)) return;
+      observer.disconnect();
+      previewOf(mao, a.path).then((s) => live && setSrc(s));
+    }, { rootMargin: "240px" });
+    observer.observe(ref.current!);
     return () => {
       live = false;
+      observer.disconnect();
     };
   }, [a.path]);
-  return src ? <img className="att-thumb" src={src} alt={a.name} title={`${a.name}（${fmtSize(a.size)}）— 点击放大`} onClick={() => onOpen(src)} /> : <span className="att-thumb ph">🖼</span>;
+  return (
+    <button
+      ref={ref}
+      type="button"
+      className="att-preview"
+      title={a.name + "（" + fmtSize(a.size) + "）— 点击放大"}
+      aria-label={"查看原图 " + a.name}
+      onClick={() => onOpen("studio-attachment://image/?path=" + encodeURIComponent(a.path))}
+    >
+      {src ? <img className="att-thumb" src={src} alt={a.name} /> : <span className="att-thumb ph">🖼</span>}
+    </button>
+  );
 }
 
 function Lightbox({ src, onClose }: { src: string; onClose: () => void }) {
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
     const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", k);
@@ -1101,7 +1158,7 @@ function Lightbox({ src, onClose }: { src: string; onClose: () => void }) {
   }, []);
   return (
     <div className="lightbox" onClick={onClose}>
-      <img src={src} alt="" />
+      {failed ? <span role="alert">无法打开原图，点击关闭</span> : <img src={src} alt="附件原图" onError={() => setFailed(true)} />}
     </div>
   );
 }
@@ -1144,16 +1201,43 @@ function Attachments({ list, onRemove }: { list: Attachment[]; onRemove?: (a: At
   );
 }
 
-function ChatView(props: { events: RunEvent[]; running: boolean; meta: RunMeta | null; project: Project | null; welcome: Omit<WelcomeProps, "project">; authWait?: (id: string) => boolean; annots?: Annot[]; onAnnotate?: (a: { seq: number; quote: string; note: string }) => void }) {
+type EarlierPage = { cursor: number; state: "ready" | "loading" | "failed" };
+
+function ChatView(props: { refreshTail: (stillFollowing: () => boolean) => void; earlier: EarlierPage | null; loadEarlier: (remember: () => void) => void; cards: Card[]; events: RunEvent[]; running: boolean; meta: RunMeta | null; project: Project | null; welcome: Omit<WelcomeProps, "project">; authWait?: (id: string) => boolean; annots?: Annot[]; onAnnotate?: (a: { seq: number; quote: string; note: string }) => void }) {
   const items = useMemo(() => buildChat(props.events), [props.events]);
+  const byId = useMemo(() => new Map(props.cards.map((c) => [c.id, c])), [props.cards]);
   const ref = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  const lastSeen = useRef<number | undefined>(undefined);
+  const last = props.events.at(-1)?.seq;
   useEffect(() => {
-    stick.current = true;
-  }, [props.meta?.id]);
-  useEffect(() => {
+    const previous = lastSeen.current;
+    lastSeen.current = last;
+    // Only a new live record may trigger compaction. Keep all manually loaded
+    // pages while the user is reading earlier messages or selecting a quote.
+    const following = () => stick.current && !!ref.current && !window.getSelection()?.toString();
+    if (props.events.length > 720 && last !== undefined && previous !== undefined && last > previous && following())
+      props.refreshTail(following);
+  }, [last]);
+  const anchor = useRef<{ node?: Element; top: number; height: number } | null>(null);
+  const remember = () => {
     const el = ref.current;
-    if (el && stick.current) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    const top = el.getBoundingClientRect().top;
+    const node = Array.from(el.children).find((c) => c.hasAttribute("data-seq") && c.getBoundingClientRect().bottom >= top);
+    anchor.current = { node, top: node?.getBoundingClientRect().top ?? 0, height: el.scrollHeight };
+  };
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const saved = anchor.current;
+    if (saved) {
+      anchor.current = null;
+      stick.current = false;
+      // Keep the first visible message in place. A grouped tool row may
+      // merge across the boundary, so also support a height-based fallback.
+      el.scrollTop += saved.node?.isConnected ? saved.node.getBoundingClientRect().top - saved.top : el.scrollHeight - saved.height;
+    } else if (stick.current) el.scrollTop = el.scrollHeight;
   }, [items]);
   const onScroll = () => {
     const el = ref.current;
@@ -1226,11 +1310,17 @@ function ChatView(props: { events: RunEvent[]; running: boolean; meta: RunMeta |
           )}
         </div>
       )}
-      {items.map((it, i) => {
+      {props.earlier && (
+        <button className="history-older linkbtn" disabled={props.earlier.state === "loading"} onClick={() => props.loadEarlier(remember)}>
+          {props.earlier.state === "loading" ? "正在读取…" : props.earlier.state === "failed" ? "读取失败，点此重试" : "加载更早的消息"}
+        </button>
+      )}
+      {items.map((it) => {
+        const seq = it.type === "tools" ? it.items[0].ev.seq : it.type === "stderr" ? it.seq : it.ev.seq;
         switch (it.type) {
           case "user":
             return (
-              <div key={i} className={"msg user" + (it.ev.steer ? " steer" : "")}>
+              <div key={seq} data-seq={seq} className={"msg user" + (it.ev.steer ? " steer" : "")}>
                 <div className="bubble">
                   {it.ev.steer && <SteerTag mode={it.ev.steer} acked={!!it.acked} live={props.running} />}
                   {it.ev.attachments?.length ? <Attachments list={it.ev.attachments} /> : null}
@@ -1242,7 +1332,7 @@ function ChatView(props: { events: RunEvent[]; running: boolean; meta: RunMeta |
           case "text": {
             const t = stripVerdict(it.ev.text);
             return t ? (
-              <div key={i} className={"msg claude" + (it.ev.who ? " lead-" + it.ev.who : "")} data-seq={it.ev.seq}>
+              <div key={seq} data-seq={seq} className={"msg claude" + (it.ev.who ? " lead-" + it.ev.who : "")}>
                 <Avatar who={it.ev.who ?? "claude"} size={30} />
                 <div className="body">
                   {it.ev.who && <div className="lead-label">{who(it.ev.who).name} · 组长</div>}
@@ -1262,7 +1352,7 @@ function ChatView(props: { events: RunEvent[]; running: boolean; meta: RunMeta |
           }
           case "tools":
             return (
-              <div key={i} className="tools">
+              <div key={seq} data-seq={seq} className="tools">
                 {it.items.map(({ ev, result }) => (
                   <Fragment key={ev.id}>
                     <div className={"toolline " + (result?.isError ? "err" : "")} title={result?.preview ?? ""}>
@@ -1279,31 +1369,33 @@ function ChatView(props: { events: RunEvent[]; running: boolean; meta: RunMeta |
             );
           case "delegate": {
             const r = it.result;
-            const st = it.ended ? "cancelled" : !r ? "running" : r.ok ? "done" : r.status === "cancelled" ? "cancelled" : "failed";
+            const card = byId.get(it.ev.id);
+            if (!card) return null;
+            const state = taskState(card);
+            const label = it.ended ?? (r && !r.ok ? DELEGATE_STATUS[r.status] : undefined) ?? state.label;
             const elapsed = r?.durationSec ?? (it.endedT ? (it.endedT - it.ev.t) / 1000 : undefined);
             return (
-              <div key={i} id={"del-" + it.ev.id} className={"delegate " + it.ev.who} style={acc(it.ev.who)}>
+              <div key={seq} data-seq={seq} id={"del-" + it.ev.id} className={"delegate " + it.ev.who} style={acc(it.ev.who)}>
                 <div className="dhead">
                   <Avatar who={it.ev.who} size={24} />
                   <span>
                     委派给 <b>{who(it.ev.who).name}</b>
                     {it.ev.mode ? <span className="mode">{it.ev.mode}</span> : null}
                   </span>
-                  <span className={"pill " + st}>{st === "running" ? "进行中" : st === "done" ? "完成" : it.ended ?? DELEGATE_STATUS[r!.status] ?? "失败"}</span>
+                  <span className={"pill " + state.tone}>{label}</span>
                   <span className="dmeta">
                     {elapsed !== undefined ? fmtSec(elapsed) : <Ticking since={it.ev.t} />}
                     {r ? ` · ${fmtTokens(r.tokens)} tokens · ${r.files.length} 个文件${r.model ? ` · ${r.model}` : ""}` : ""}
                   </span>
                   {r?.resumed && <span className="mtag resumed" title="续接了本对话中该成员的上一次会话">续接上次</span>}
                 </div>
-                {st === "running" && (
+                {card.status === "running" && (
                   <div className="live">
                     <span className="spinner" />
                     {it.detached ? <span className="act detached">⏸ 转到后台继续，Claude 正在看你的引导，决定继续等还是取消</span> : null}
-                    {props.authWait?.(it.ev.who) && !it.last ? (
+                    {it.ev.queued ? <span className="act">等待依赖任务或空闲成员</span> : props.authWait?.(it.ev.who) && !it.last ? (
                       <span className="act error">⏸ 等待 {who(it.ev.who).name} 登录，登录后自动继续</span>
-                    ) : false ? (
-                      <span className="act error">⏸ 等待 ChatGPT 登录，登录后自动继续</span>
+
                     ) : it.last ? (
                       <span className={"act " + it.last.kind}>
                         {ACT_ICON[it.last.kind]} {it.last.text}
@@ -1329,7 +1421,7 @@ function ChatView(props: { events: RunEvent[]; running: boolean; meta: RunMeta |
           }
           case "note":
             return (
-              <div key={i} className={"note-line " + it.ev.kind + (it.ev.mine ? " mine" : "")}>
+              <div key={seq} data-seq={seq} className={"note-line " + it.ev.kind + (it.ev.mine ? " mine" : "")}>
                 <span className="nl-head">
                   {it.ev.kind === "decision" ? "⚖ 优先级决定" : "✉ 留言"} · {it.ev.mine ? "本对话发出" : `来自「${it.ev.fromTitle}」`}
                 </span>
@@ -1338,35 +1430,42 @@ function ChatView(props: { events: RunEvent[]; running: boolean; meta: RunMeta |
             );
           case "verdict":
             return (
-              <div key={i} className={"verdict-line " + (it.ev.pass ? "pass" : "fail")}>
+              <div key={seq} data-seq={seq} className={"verdict-line " + (it.ev.pass ? "pass" : "fail")}>
+                {it.ev.id && <span title={it.ev.id}>{it.ev.id.slice(0, 7)} · </span>}
                 {it.ev.pass ? "✓ 审查通过" : "✗ 需返工"}
                 {it.ev.text ? ` — ${it.ev.text}` : ""}
               </div>
             );
           case "result":
             return (
-              <div key={i} className={"resultbar " + (it.ev.ok ? "ok" : "bad")}>
+              <div key={seq} data-seq={seq} className={"resultbar " + (it.ev.ok ? "ok" : "bad")}>
                 {it.ev.ok ? "本轮完成" : "本轮出错"} · 用时 {fmtSec(it.ev.durationSec ?? 0)} · {it.ev.turns ?? 0} 轮{it.ev.tokens ? ` · ${who(it.ev.who ?? "claude").name} ${fmtTokens(it.ev.tokens)} tokens` : ""}
               </div>
             );
           case "notice":
             return (
-              <div key={i} className={"notice-line" + (it.ev.warn ? " warn" : "")}>
+              <div key={seq} data-seq={seq} className={"notice-line" + (it.ev.warn ? " warn" : "")}>
                 {it.ev.text}
               </div>
             );
           case "stderr":
             return (
-              <details key={i} className="stderr">
+              <details key={seq} data-seq={seq} className="stderr">
                 <summary>诊断输出（{it.lines.length}）</summary>
                 <pre>{it.lines.join("\n")}</pre>
               </details>
             );
           case "exit":
             return (
-              <div key={i} className="exitbox">
+              <div key={seq} data-seq={seq} className="exitbox">
                 <div className={"resultbar " + (it.ev.redirect ? "steer" : "bad")}>
-                  {it.ev.redirect ? "已打断这一轮，按你的新消息继续" : it.ev.stopped ? "已手动停止（整个进程树已结束）" : it.ev.code === null ? "claude 没能启动" : `claude 异常退出（代码 ${it.ev.code}）`}
+                  {it.ev.redirect
+                    ? "已打断这一轮，按你的新消息继续"
+                    : it.ev.stopped
+                      ? "已手动停止（整个进程树已结束）"
+                      : it.ev.code === null
+                        ? "组长进程未正常结束"
+                        : `组长进程异常退出（代码 ${it.ev.code}）`}
                 </div>
                 {it.stderr.length > 0 && <pre className="exit-stderr">{it.stderr.join("\n")}</pre>}
               </div>
@@ -1375,7 +1474,7 @@ function ChatView(props: { events: RunEvent[]; running: boolean; meta: RunMeta |
       })}
       {props.running &&
         (leadWaiting(props.events) ? (
-          <div className="waiting-lead" title="组长没有在思考，只是在等成员把委派的活做完：这段时间不消耗组长的 token">⏳ 组长在等成员完成委派（不消耗组长 token）</div>
+          <div className="waiting-lead" title="委派结果返回后组长将继续处理">⏳ 组长在等成员完成委派</div>
         ) : (
           <div className="typing" title="组长正在思考或执行操作（消耗 token）">
             <span />
@@ -1465,42 +1564,8 @@ export function DeepseekBalance({ q }: { q?: Quota["deepseek"] }) {
   );
 }
 
-function SandboxGrant({ projectId }: { projectId?: string }) {
-  const [st, setSt] = useState<"idle" | "busy" | "ok" | "err">("idle");
-  const [msg, setMsg] = useState("");
-  if (!projectId) return null;
-  return (
-    <div className="sandbox-grant">
-      {st === "ok" ? (
-        <span className="ok">✓ {msg}。让 Claude 重新委派就能跑命令了。</span>
-      ) : (
-        <>
-          <button
-            className="btn small"
-            disabled={st === "busy"}
-            title="给当前 Windows 用户这个项目文件夹的「完全控制」权限（icacls /grant），DeepSeek 的沙箱需要它；不影响其他文件夹"
-            onClick={async () => {
-              setSt("busy");
-              try {
-                const r = await mao.grantSandbox(projectId);
-                setSt(r.ok ? "ok" : "err");
-                setMsg(r.output);
-              } catch (e) {
-                setSt("err");
-                setMsg(cleanError(e));
-              }
-            }}
-          >
-            {st === "busy" ? "授予中…" : "授予 DeepSeek 沙箱权限"}
-          </button>
-          {st === "err" && <span className="err"> {msg}</span>}
-        </>
-      )}
-    </div>
-  );
-}
-
-function CardView({ c, now, quota, convRunning, authWait, projectId }: { c: Card; now: number; quota: Quota; convRunning: boolean; authWait?: boolean; projectId?: string }) {
+function CardView({ c, now, quota, convRunning, authWait }: { c: Card; now: number; quota: Quota; convRunning: boolean; authWait?: boolean }) {
+  const state = taskState(c);
   const elapsed = c.durationSec ?? ((c.endedAt ?? now) - c.startedAt) / 1000;
   const [showFiles, setShowFiles] = useState(false);
   const [showLog, setShowLog] = useState(false);
@@ -1514,7 +1579,7 @@ function CardView({ c, now, quota, convRunning, authWait, projectId }: { c: Card
           <b>{c.label}</b>
           <span className="card-role">{c.mode === "discuss" ? "副组长 · 讨论" : (WHO_SHORT[c.who] ?? "组员")}</span>
         </div>
-        <span className={"pill " + c.status}>{c.status === "running" ? (c.detached ? "后台进行中" : "进行中") : c.status === "done" ? "完成" : c.status === "cancelled" ? "已取消（因引导）" : "失败"}</span>
+        <span className={"pill " + state.tone}>{state.label}</span>
         {c.model && <span className="mtag" title="使用的模型">{c.model}</span>}
         {c.resumed && <span className="mtag resumed" title="续接了本对话中该成员的上一次会话">续接上次</span>}
       </div>
@@ -1539,11 +1604,11 @@ function CardView({ c, now, quota, convRunning, authWait, projectId }: { c: Card
       {c.status === "running" && (
         <div className="live">
           <span className="spinner" />
-          <span className={"act " + (authWait ? "error" : (last?.kind ?? ""))}>{authWait ? "⏸ 等待 ChatGPT 登录，登录后自动继续" : last ? `${ACT_ICON[last.kind]} ${last.text}` : "启动中…"}</span>
+          <span className={"act " + (authWait ? "error" : (last?.kind ?? ""))}>{c.queued?"等待依赖任务或空闲成员":authWait ? "⏸ 等待登录，登录后自动继续" : last ? `${ACT_ICON[last.kind]} ${last.text}` : "启动中…"}</span>
         </div>
       )}
-      {c.error && <div className="card-error">{c.error.replace(/^[sS]*?SANDBOX_ACL: /, "")}</div>}
-      {c.who === "deepseek" && /SANDBOX_ACL/.test(c.error ?? "") && <SandboxGrant projectId={projectId} />}
+      {c.error && <div className="card-error">{c.error}</div>}
+
       <div className="card-links">
         {c.activity.length > 0 && (
           <button className="linkbtn" onClick={() => setShowLog(!showLog)}>
@@ -1577,10 +1642,11 @@ function CardView({ c, now, quota, convRunning, authWait, projectId }: { c: Card
           ))}
         </ul>
       )}
+      {c.verification && <div className={"verdict "+(c.verification.passed?"pass":"fail")}><b>{c.verification.command}</b> {c.verification.summary}</div>}
       <div className={"verdict " + (c.verdict ? (c.verdict.pass ? "pass" : "fail") : c.status === "running" ? "wait" : "pending")}>
-        <span className="vlabel">Claude 审查</span>
+        <span className="vlabel">组长审查</span>
         <span>
-          {c.verdict
+          {c.expired?"未批准，已丢弃":c.approved===false?"已拒绝":c.reviewId?"等待批准":c.verdict
             ? (c.verdict.pass ? "✓ 通过" : "✗ 需返工") + (c.verdict.text ? ` — ${c.verdict.text}` : "")
             : c.status === "running"
               ? "等待结果"
@@ -1610,20 +1676,25 @@ function DispatchTree(props: { project: Project | null; meta: RunMeta; cards: Ca
   }, [props.events, props.meta.title]);
   const { meta, cards } = props;
   const roots = cards.filter((c) => !c.parentId);
-  const kids = (id: string) => cards.filter((c) => c.parentId === id);
+  const children = new Map<string, Card[]>();
+  for (const c of cards)
+    if (c.parentId) {
+      if (!children.has(c.parentId)) children.set(c.parentId, []);
+      children.get(c.parentId)!.push(c);
+    }
   const node = (c: Card, depth: number): ReactNode => (
     <li key={c.id}>
-      <button className={"tnode " + c.status} onClick={() => jump(c.id)} title={c.task.slice(0, 300)}>
+      <button className={"tnode " + taskState(c).tone} onClick={() => jump(c.id)} title={c.task.slice(0, 300)}>
         <Avatar who={c.who} size={18} />
         <span className="tlabel">{c.label}</span>
         {c.model && <span className="tmodel">{c.model}</span>}
-        <span className={"tdot " + c.status} />
-        {c.status === "cancelled" && <span className="tcancel">已取消（因引导）</span>}
+        <span className={"tdot " + taskState(c).tone} title={taskState(c).label} />
+        {c.status === "cancelled" && <span className="tcancel">已取消</span>}
         {c.detached && c.status === "running" && <span className="tcancel">后台</span>}
         <span className="tmeta">{fmtSec(c.durationSec ?? ((c.endedAt ?? props.now) - c.startedAt) / 1000)}</span>
         {c.verdict && <span className={"tverdict " + (c.verdict.pass ? "pass" : "fail")}>{c.verdict.pass ? "✓" : "✗"}</span>}
       </button>
-      {kids(c.id).length > 0 && <ul>{kids(c.id).map((k) => node(k, depth + 1))}</ul>}
+      {children.has(c.id) && <ul>{children.get(c.id)!.map((k) => node(k, depth + 1))}</ul>}
     </li>
   );
   const others = props.runs.filter((r) => r.projectId && r.projectId === meta.projectId && r.id !== meta.id && r.status === "running");
@@ -1733,8 +1804,8 @@ function WorkGroupCard({ project, meta, agents, running, presets, onManage }: { 
   return (
     <div className="card wgcard">
       <div className="wg-head">
-        <b>工作组</b>
-        <select value={groups.some((g) => g.id === curId) ? curId : DEFAULT_GROUP_ID} onChange={(e) => pick(e.target.value)} title={meta ? (running ? "改了从下一条消息开始生效" : "这个对话接下来由哪个工作组完成") : "新对话用哪个工作组"}>
+        <b>{running && meta?.turnLead && meta.turnLead !== cur.lead ? "下一轮" : "工作组"}</b>
+        <select value={groups.some((g) => g.id === curId) ? curId : DEFAULT_GROUP_ID} onChange={(e) => pick(e.target.value)} title={meta ? (running ? "改动从下一轮生效" : "这个对话接下来由哪个工作组完成") : "新对话用哪个工作组"}>
           {groups.map((g) => (
             <option key={g.id} value={g.id}>
               {g.name.includes(nameOf(g.lead)) ? g.name : `${g.name}（${nameOf(g.lead)} 组长）`}
@@ -1768,18 +1839,107 @@ function WorkGroupCard({ project, meta, agents, running, presets, onManage }: { 
           ))}
         </details>
       )}
-      {meta && running && <div className="muted small">换工作组从下一条消息开始生效</div>}
+      {meta && running && (
+        <div className="muted small">
+          {meta.turnLead && meta.turnLead !== cur.lead
+            ? `本轮由 ${nameOf(meta.turnLead)} 带队，下一轮切换为 ${nameOf(cur.lead)}`
+            : "工作组变更从下一轮生效"}
+        </div>
+      )}
       {err && <div className="small bad-text">{err}</div>}
     </div>
   );
 }
 
-function Panel(props: { meta: RunMeta | null; project: Project | null; events: RunEvent[]; running: boolean; board?: Board; runs: RunMeta[]; quota: Quota; auth: AuthInfo | null; agents: AgentDef[]; presets: GroupPresets | null; onManageGroups: () => void; onOpenRun: (id: string) => void }) {
+function TaskView({ cards, runId, running, partial }: { partial: boolean; cards: Card[]; runId: string; running: boolean }) {
+  const [cancelling, setCancelling] = useState<string[]>([]);
+  const [error, setError] = useState("");
+  const index = new Map(cards.map((c, i) => [c.id, i + 1]));
+  const cancel = async (id: string) => {
+    setError("");
+    setCancelling((prev) => [...prev, id]);
+    try {
+      await mao.cancelTask(runId, id);
+    } catch (e) {
+      setError(cleanError(e));
+      setCancelling((prev) => prev.filter((x) => x !== id));
+    }
+  };
+  const completed = cards.filter((c) => taskState(c).tone === "done").length;
+  const count = cards.filter((c) => c.status === "running" && !c.queued).length;
+  const waiting = cards.filter((c) => c.queued).length;
+  if (!cards.length) return <div className="empty-small pad">{partial ? "已加载的消息中没有委派任务" : running ? "组长正在处理，尚未分派任务" : "本次对话没有委派任务"}</div>;
+  return (
+    <section className="card task-list">
+      <div className="ov-head">
+        <b>任务进度</b>
+        <span>
+          {completed} / {cards.length} 已完成
+        </span>
+      </div>
+      <div className="task-meter" aria-hidden="true">
+        <div style={{ width: (completed / cards.length) * 100 + "%" }} />
+      </div>
+      <div className="task-summary">
+        {count} 运行中 · {waiting} 排队 · {cards.filter((c) => c.reviewId).length} 待合并
+      </div>
+      {error && (
+        <div role="alert" className="card-error">
+          {error}
+        </div>
+      )}
+      {cards.map((c, i) => {
+        const blocked = c.dependsOn?.filter((id) => {
+          const dep = cards[(index.get(id) ?? 0) - 1];
+          return !dep || dep.status !== "done" || dep.reviewId || dep.approved === false || dep.expired;
+        });
+        const state = taskState(c);
+        const status = c.queued && blocked?.length ? "等待 " + blocked.map((id) => "#" + (index.get(id) ?? id)).join(" · ") : state.label;
+        return (
+          <div key={c.id} className="task-row">
+            <button
+              className="task-jump"
+              title={c.task + " · " + c.id + (c.verification ? "\n" + c.verification.command + " · " + c.verification.summary : "")}
+              onClick={() => jump(c.id)}
+            >
+              <Avatar who={c.who} size={26} />
+              <span>
+                <b>
+                  #{i + 1} {c.task.split("\n")[0]}
+                </b>
+                <small>
+                  {who(c.who).name} · <em className={state.tone}>{status}</em>
+                  {c.verification &&
+                    (c.verification.passed
+                      ? " · " + (c.verification.command === "隔离副本预检" ? "预检通过" : "验证通过")
+                      : state.tone === "waiting"
+                        ? " · 检查异常"
+                        : "")}
+                  {c.durationSec !== undefined ? " · " + fmtSec(c.durationSec) : ""}
+                </small>
+              </span>
+            </button>
+            {running && c.status === "running" && /^d[a-f0-9]{16}$/.test(c.id) && (
+              <button className="task-cancel" title="取消这一项并阻止依赖任务启动" disabled={cancelling.includes(c.id)} onClick={() => cancel(c.id)}>
+                {cancelling.includes(c.id) ? "取消中" : "取消"}
+              </button>
+            )}
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+
+function Panel(props: { partial: boolean; cards: Card[]; meta: RunMeta | null; project: Project | null; events: RunEvent[]; running: boolean; board?: Board; runs: RunMeta[]; quota: Quota; auth: AuthInfo | null; agents: AgentDef[]; presets: GroupPresets | null; onManageGroups: () => void; onOpenRun: (id: string) => void }) {
   const now = useNow(props.running);
-  const cards = useMemo(() => deriveCards(props.events), [props.events]);
+  const cards = props.cards;
   const lead = useMemo(() => deriveLead(props.events), [props.events]);
-  const [view, setView] = useState<"cards" | "tree">(() => (sessionStorage.getItem("panelView") === "cards" ? "cards" : "tree"));
-  const setV = (v: "cards" | "tree") => {
+  const [view, setView] = useState<"cards" | "tree" | "tasks">(() => {
+    const view = sessionStorage.getItem("panelView");
+    return view === "tree" || view === "cards" ? view : "tasks";
+  });
+  const setV = (v: "cards" | "tree" | "tasks") => {
     setView(v);
     try {
       sessionStorage.setItem("panelView", v);
@@ -1789,64 +1949,54 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
   };
   const m = props.meta;
   const elapsed = m ? ((m.endedAt ?? now) - m.startedAt) / 1000 : 0;
-  type Part = { n: number; tok: number; sec: number; running: number; failed: number; pass: number; fail: number };
-  const blank = (): Part => ({ n: 0, tok: 0, sec: 0, running: 0, failed: 0, pass: 0, fail: 0 });
+  type Part = {
+    n: number;
+    tok: number;
+    sec: number;
+    running: number;
+    queued: number;
+    review: number;
+    cancelled: number;
+    failed: number;
+    pass: number;
+    fail: number;
+  };
+  const blank = (): Part => ({ n: 0, tok: 0, sec: 0, running: 0, queued: 0, review: 0, cancelled: 0, failed: 0, pass: 0, fail: 0 });
   const parts: Record<string, Part> = {};
   for (const c of cards) {
     const p = (parts[c.who] ??= blank());
     p.n++;
     p.tok += c.tokens ?? c.liveTokens ?? 0;
     p.sec += c.durationSec ?? ((c.endedAt ?? now) - c.startedAt) / 1000;
-    if (c.status === "running") p.running++;
-    if (c.status === "failed") p.failed++;
+    if (c.queued) p.queued++;
+    else if (c.reviewId) p.review++;
+    else if (c.status === "running") p.running++;
+    if (taskState(c).tone === "failed") p.failed++;
+    if (c.status === "cancelled") p.cancelled++;
     if (c.verdict?.pass) p.pass++;
     if (c.verdict && !c.verdict.pass) p.fail++;
   }
   const passed = Object.values(parts).reduce((a, p) => a + p.pass, 0);
   const rework = Object.values(parts).reduce((a, p) => a + p.fail, 0);
-  // each member's model · effort in this task: what its runs reported, else the effective setting
   const grp = m && props.project ? resolveGroup(props.presets, m.options?.groupId, props.agents) : null;
-  const [defaults, setDefaults] = useState<{ codex?: { model?: string; effort?: string }; deepseek?: { model?: string } } | null>(null);
-  useEffect(() => {
-    mao.toolDefaults().then(setDefaults).catch(() => {});
-  }, []);
   const roleOf = (w: string) => (grp?.deputy === w ? "副组长" : "组员");
-  const modelLine = (w: string): string => {
-    const eff = (e?: string) => (e ? (EFFORT_TEXT[e] ?? e) : "");
-    if (w === "claude") {
-      const model = lead.model || (m?.options?.claudeModel ? (CLAUDE_MODEL_TEXT[m.options.claudeModel] ?? m.options.claudeModel) : "默认");
-      return `${model} · ${eff(m?.options?.claudeEffort) || "默认强度"}`;
-    }
-    // (a result handed over to another member (⚡) reports that member's model, not this one's)
-    const used = [...props.events].reverse().find((e) => e.k === "delegate_result" && e.who === w && e.model && !e.answer.startsWith("⚡"));
-    const usedModel = used && used.k === "delegate_result" ? used.model : undefined;
-    if (w === "codex") {
-      // "默认" means Codex's own config (~/.codex/config.toml): show what that is
-      const dm = defaults?.codex?.model;
-      const de = defaults?.codex?.effort;
-      if (usedModel && !usedModel.startsWith("默认")) return usedModel.replace(/ · (\w+)$/, (_x, e) => ` · ${eff(e)}`);
-      const model = m?.options?.codexModel || (dm ? `${dm}（默认）` : "默认模型");
-      return `${model} · ${eff(m?.options?.codexEffort) || (de ? `${eff(de)}（默认）` : "默认强度")}`;
-    }
-    const a = props.agents.find((x) => x.id === w);
-    if (!a) return "—";
-    if (a.type === "openai") return `${a.openai?.model || "—"} · ${eff(a.defaultEffort) || "—"}`;
-    // nothing chosen in the app: what the program itself uses
-    const own = a.builtin === "deepseek" && defaults?.deepseek?.model ? `${defaults.deepseek.model}（默认）` : /(^|[\\/])agy(\.exe)?$/i.test(a.cli?.exe ?? "") ? "自动选择（Antigravity 默认）" : "默认模型";
-    const model = usedModel && !usedModel.startsWith("默认") ? usedModel : a.defaultModel || own;
-    const supports = a.builtin === "deepseek" || (a.cli?.args ?? "").includes("{effort}");
-    return `${model} · ${supports ? eff(a.defaultEffort) || "默认强度" : "—"}`;
-  };
   // the lead of this conversation's work group (Claude, or Codex / Gemini)
-  const leadId = m && props.project ? resolveGroup(props.presets, m.options?.groupId, props.agents).lead : "claude";
-  const claudeTokens = m?.tokens?.[leadId] ?? 0;
-  const totalTokens = claudeTokens + Object.values(parts).reduce((a, p) => a + p.tok, 0);
+  const leadId = m?.turnLead ?? grp?.lead ?? "claude";
+  // Meta contains cumulative completed usage in both roles. Adding the current
+  // lead to all worker cards again loses prior leads and double-counts promoted workers.
+  const leadTokens = props.partial
+    ? props.events.reduce((n, e) => n + (e.k === "result" && (e.who ?? "claude") === leadId ? (e.tokens ?? 0) : 0), 0)
+    : Math.max(0, (m?.tokens?.[leadId] ?? 0) - (parts[leadId]?.tok ?? 0));
+  const totalTokens = m?.tokens
+    ? Object.values(m.tokens).reduce((n, v) => n + v, 0) + cards.reduce((n, c) => n + (c.status === "running" ? (c.liveTokens ?? 0) : 0), 0)
+    : Object.values(parts).reduce((n, p) => n + p.tok, 0);
   return (
     <aside className="panel">
       {/* only the view switch: the conversation's name is already in the middle column's title bar */}
       <div className="panel-head">
         {m && (
           <div className="viewtoggle">
+            <button className={view==="tasks"?"on":""} onClick={()=>setV("tasks")} aria-label="任务" title="任务进度与依赖">任务</button>
             <button className={view === "cards" ? "on" : ""} onClick={() => setV("cards")} title="卡片" aria-label="卡片">
               <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round">
                 <rect x="2" y="2" width="12" height="5" rx="1.5" />
@@ -1869,6 +2019,8 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
         <div className="empty-small pad">开始对话后，这里会显示每个子任务由谁负责、实时进度和组长的审查结论。</div>
       ) : (
         <div className="panel-body">
+          {props.partial && <div className="history-scope">任务和成员明细仅统计已加载的消息。总用量和总耗时涵盖整个对话。</div>}
+          {view==="tasks" && <TaskView partial={props.partial} key={m.id} runId={m.id} cards={cards} running={props.running}/>}
           <div className={"card overview" + (props.running ? " working" : "")}>
             <div className="ov-head">
               <b>本次任务</b>
@@ -1912,7 +2064,7 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
                     )}
                   </div>
                   <div className="part-stats">
-                    {claudeTokens ? `${fmtTokens(claudeTokens)} tokens` : "— tokens"} · 工具 {lead.tools} 次 · 审查 {passed}✓{rework ? ` ${rework}✗` : ""}
+                    {leadTokens ? `${fmtTokens(leadTokens)} tokens` : "— tokens"} · 工具 {lead.tools} 次 · 审查 {passed}✓{rework ? ` ${rework}✗` : ""}
                   </div>
                 </div>
               </div>
@@ -1927,7 +2079,7 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
                 })
                 .map((w) => {
                   const p = parts[w];
-                  const st = p.running ? "running" : p.failed === p.n ? "failed" : "done";
+                  const st = p.running ? "running" : p.queued || p.review ? "waiting" : p.failed ? "failed" : p.cancelled ? "cancelled" : "done";
                   return (
                     <div key={w} className={"part " + w + (p.running ? " busy" : "")} style={acc(w)}>
                       <Avatar who={w} size={34} />
@@ -1935,10 +2087,27 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
                         <div className="part-top">
                           <b>{shortName(w)}</b>
                           <span className="card-role">{roleOf(w)}</span>
-                          <span className={"pill " + st}>{st === "running" ? "进行中" : st === "done" ? "完成" : "失败"}</span>
+                          <span className={"pill " + st}>
+                            {st === "running"
+                              ? "进行中"
+                              : st === "waiting"
+                                ? p.review
+                                  ? "待合并"
+                                  : "排队中"
+                                : st === "done"
+                                  ? "完成"
+                                  : st === "cancelled"
+                                    ? p.cancelled === p.n
+                                      ? "已取消"
+                                      : "部分取消"
+                                    : p.failed === p.n
+                                      ? "未通过"
+                                      : "部分未通过"}
+                          </span>
                         </div>
                         <div className="part-stats">
-                          委派 {p.n} 次{p.failed ? `（失败 ${p.failed}）` : ""} · {p.tok ? fmtTokens(p.tok) : "—"} tokens · {fmtSec(p.sec)}
+                          委派 {p.n} 次{p.failed ? `（未通过 ${p.failed}）` : ""}
+                          {p.cancelled ? `（取消 ${p.cancelled}）` : ""} · {p.tok ? fmtTokens(p.tok) : "—"} tokens · {fmtSec(p.sec)}
                           {p.pass || p.fail ? ` · 审查 ${p.pass}✓${p.fail ? ` ${p.fail}✗` : ""}` : ""}
                         </div>
                         {w === "deepseek" ? <DeepseekBalance q={props.quota.deepseek} /> : null}
@@ -1949,13 +2118,13 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
             </div>
           </div>
           <ProjectFeed meta={m} board={props.board} runs={props.runs} />
-          {view === "tree" ? (
+          {view==="tasks"?null:view === "tree" ? (
             <DispatchTree lead={leadId} events={props.events} project={props.project} meta={m} cards={cards} running={props.running} board={props.board} runs={props.runs} onOpenRun={props.onOpenRun} now={now} />
           ) : (
             <>
               {cards.length === 0 && <div className="empty-small pad">{props.running ? "还没有委派，Claude 正在规划…" : "这个对话没有委派。"}</div>}
               {cards.map((c) => (
-                <CardView key={c.id} c={c} now={now} quota={props.quota} projectId={props.meta?.projectId} convRunning={props.running} authWait={!!props.auth?.[c.who] && props.auth[c.who].state !== "ok"} />
+                <CardView key={c.id} c={c} now={now} quota={props.quota} convRunning={props.running} authWait={!!props.auth?.[c.who] && props.auth[c.who].state !== "ok"} />
               ))}
             </>
           )}
@@ -1966,24 +2135,36 @@ function Panel(props: { meta: RunMeta | null; project: Project | null; events: R
 }
 
 // ------------------------------------------------------------------ options
-const DEFAULT_OPTS: RunOptions = { splitSmall: false, codexModel: "", codexEffort: "" };
 const CLAUDE_MODELS = ["opus", "sonnet", "fable", "haiku"];
 const CLAUDE_MODEL_TEXT: Record<string, string> = { opus: "Opus", sonnet: "Sonnet", fable: "Fable", haiku: "Haiku" };
 const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
-const optsFromSettings = (s: Settings): RunOptions => ({ splitSmall: s.splitSmall, codexModel: s.codexModel, codexEffort: s.codexEffort, claudeModel: s.claudeModel, claudeEffort: s.claudeEffort });
 
 function loadOpts(): RunOptions {
   try {
-    const { paths: _p, permission: _m, allowOnce: _a, ...o } = JSON.parse(localStorage.getItem("runOptions") ?? "{}");
-    return { ...DEFAULT_OPTS, ...o };
+    return savedModelOptions(JSON.parse(localStorage.getItem("runOptions") ?? "{}"));
   } catch {
     return DEFAULT_OPTS;
   }
 }
 
-/** Composer options as compact chips: [Claude Opus · 中] [GPT … · 高] [☑ 拆分任务], each opening a small popover.
- *  On a narrow composer (container query) they collapse into one [⚙ 模型] chip with everything in one popover. */
-function OptionsChips({ opts, setOpts, models, midway, agents, group }: { opts: RunOptions; setOpts: (o: RunOptions) => void; models: CodexModel[]; midway?: boolean; agents: AgentDef[]; group: WorkGroup }) {
+/** Composer permission and model choices. Narrow layouts show only their icons. */
+function OptionsChips({
+  opts,
+  setOpts,
+  models,
+  midway,
+  agents,
+  group,
+  settings,
+}: {
+  settings: Partial<Settings>;
+  opts: RunOptions;
+  setOpts: (o: RunOptions) => void;
+  models: CodexModel[];
+  midway?: boolean;
+  agents: AgentDef[];
+  group: WorkGroup;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState<null | string>(null);
   const [lists, setLists] = useState<Record<string, string[]>>({});
@@ -2000,13 +2181,7 @@ function OptionsChips({ opts, setOpts, models, midway, agents, group }: { opts: 
       document.removeEventListener("keydown", k);
     };
   }, [open]);
-  const model = models.find((m) => m.slug === opts.codexModel);
-  const efforts = model?.efforts ?? ["low", "medium", "high", "xhigh"];
-  const cm = opts.claudeModel ? (CLAUDE_MODEL_TEXT[opts.claudeModel] ?? opts.claudeModel) : "默认";
-  const ce = opts.claudeEffort ? (EFFORT_TEXT[opts.claudeEffort] ?? opts.claudeEffort) : "";
-  const xm = model?.name ?? (opts.codexModel || "默认");
-  const xe = opts.codexEffort ? (EFFORT_TEXT[opts.codexEffort] ?? opts.codexEffort) : "";
-  const later = midway ? "（改了从下一条消息开始生效）" : "";
+  const later = midway ? "（改动从下一轮生效）" : "";
   // Labels when the row has room: 2 = agents' model · effort and the feature names, 1 = agents only, 0 = icons.
   // Two hidden rows hold the level-2 and level-1 versions to measure; a margin keeps it from flipping back and forth.
   const [level, setLevel] = useState(0);
@@ -2042,142 +2217,135 @@ function OptionsChips({ opts, setOpts, models, midway, agents, group }: { opts: 
   const awide = level >= 1;
   const toggle = (w: string) => setOpen((o) => (o === w ? null : w));
   // the work group's agents, lead first, in group order
-  const memberIds = [group.lead, ...group.members.map((m) => m.id)].filter((x, i, l) => l.indexOf(x) === i && (x === "claude" || agents.some((a) => a.id === x && a.enabled)));
+  const memberIds = [group.lead, ...group.members.map((m) => m.id)].filter(
+    (x, i, l) => l.indexOf(x) === i && (x === "claude" || agents.some((a) => a.id === x && a.enabled)),
+  );
   const other = (id: string) => agents.find((a) => a.id === id);
   useEffect(() => {
     if (!open?.startsWith("agent:")) return;
     const id = open.slice(6);
-    if (!lists[id]) mao.agentModels(id).then((r) => setLists((x) => ({ ...x, [id]: r.models })), () => setLists((x) => ({ ...x, [id]: [] })));
-  }, [open]);
-  const am = (id: string) => opts.agentModels?.[id] ?? {};
-  const setAm = (id: string, p: { model?: string; effort?: string }) => {
-    const next = { ...(opts.agentModels ?? {}), [id]: { ...am(id), ...p } };
-    if (!next[id].model && !next[id].effort) delete next[id];
-    setOpts({ ...opts, agentModels: next });
-  };
-  const effortsOf = (a: AgentDef) => (a.builtin === "deepseek" ? ["off", "low", "medium", "high"] : a.type === "openai" ? ["low", "medium", "high"] : isAgy(a) ? ["low", "medium", "high", "xhigh"] : ["low", "medium", "high"]);
-  const agentPop = (a: AgentDef) => {
-    const cur = am(a.id);
-    const list = [...new Set([...(lists[a.id] ?? []), ...(cur.model ? [cur.model] : [])])];
-    const defM = a.type === "openai" ? a.openai?.model : a.defaultModel;
-    return (
-      <div className="pop-group">
-        <div className="pop-title">{a.name}</div>
-        <label className="sel">
-          模型
-          <select value={cur.model ?? ""} onChange={(e) => setAm(a.id, { model: e.target.value })}>
-            <option value="">默认{defM ? `（${defM}）` : "（设置里的）"}</option>
-            {!lists[a.id] && (
-              <option value="" disabled>
-                正在读取可选模型…
-              </option>
-            )}
-            {list.map((m) => (
-              <option key={m} value={m}>
-                {m}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="sel">
-          思考
-          <select value={cur.effort ?? ""} onChange={(e) => setAm(a.id, { effort: e.target.value })}>
-            <option value="">默认{a.defaultEffort ? `（${EFFORT_TEXT[a.defaultEffort] ?? a.defaultEffort}）` : ""}</option>
-            {effortsOf(a).map((x) => (
-              <option key={x} value={x}>
-                {EFFORT_TEXT[x] ?? x}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
+    if (id === "claude" || id === "codex" || lists[id] || !modelChoice(id, opts, settings, other(id)).modelOk) return;
+    mao.agentModels(id).then(
+      (r) => setLists((x) => ({ ...x, [id]: r.models })),
+      () => setLists((x) => ({ ...x, [id]: [] })),
     );
+  }, [open]);
+  const choice = (id: string) => modelChoice(id, opts, settings, other(id));
+  const agentName = (id: string) => (id === "claude" ? "Claude" : id === "codex" ? "ChatGPT" : (other(id)?.name ?? id));
+  const modelName = (id: string, value: string) => {
+    if (!value) return "由工具决定";
+    if (id === "claude") return CLAUDE_MODEL_TEXT[value] ?? value;
+    if (id === "codex") return models.find((m) => m.slug === value)?.name ?? value;
+    return value;
   };
-  const agentText = (id: string): [string, string, boolean] =>
-    id === "claude"
-      ? [cm, ce, !!(opts.claudeModel || opts.claudeEffort)]
-      : id === "codex"
-        ? [xm, xe, !!(opts.codexModel || opts.codexEffort)]
-        : [am(id).model || "默认", am(id).effort ? (EFFORT_TEXT[am(id).effort!] ?? am(id).effort!) : "", !!(am(id).model || am(id).effort)];
-  const agentShort = (id: string) => {
-    const [m, e] = agentText(id);
-    return m + (e ? " · " + e : "");
+  const effortName = (value: string) => (value === "off" ? "关闭思考" : (EFFORT_TEXT[value] ?? (value || "由工具决定")));
+  const describe = (id: string) => {
+    const v = choice(id);
+    const parts = [v.modelOk ? modelName(id, v.model) : "", v.effortOk ? effortName(v.effort) : ""];
+    return parts.filter(Boolean).join(" · ") || "由工具决定";
   };
+  const agentShort = (id: string) => (choice(id).custom ? describe(id) : "默认");
   const agentChip = (id: string) => {
-    const a = other(id);
-    const name = id === "claude" ? "Claude" : id === "codex" ? "ChatGPT" : (a?.name ?? id);
-    const custom = agentText(id)[2];
-    const label = `${name}${id === group.lead ? "（组长）" : ""}：${agentShort(id)}`;
-    const tip = label + later;
+    const custom = choice(id).custom;
+    const label = agentName(id) + (id === group.lead ? "（组长）" : "") + " · " + (custom ? "" : "默认 · ") + describe(id);
     return (
-      <button key={id} className={"chip ichip" + (awide ? " wide" : "") + (open === "agent:" + id ? " open" : "")} onClick={() => toggle("agent:" + id)} title={tip} aria-label={label}>
-        <AgentLogo id={id} a={a} />
+      <button
+        key={id}
+        data-agent={id}
+        className={"chip ichip" + (awide ? " wide" : "") + (open === "agent:" + id ? " open" : "")}
+        onClick={() => toggle("agent:" + id)}
+        title={label + later}
+        aria-label={label}
+        aria-expanded={open === "agent:" + id}
+      >
+        <AgentLogo id={id} a={other(id)} />
         {awide && <span className="ichip-label">{agentShort(id)}</span>}
         {custom && <span className="ichip-dot" aria-hidden />}
       </button>
     );
   };
-
-  const claude = (
-    <div className="pop-group">
-      <div className="pop-title">Claude{group.lead === "claude" ? "（组长）" : ""}</div>
-      <label className="sel">
-        模型
-        <select value={opts.claudeModel ?? ""} onChange={(e) => setOpts({ ...opts, claudeModel: e.target.value })}>
-          <option value="">默认（Claude Code 设置）</option>
-          {[...new Set([...CLAUDE_MODELS, ...(opts.claudeModel ? [opts.claudeModel] : [])])].map((m) => (
-            <option key={m} value={m}>
-              {CLAUDE_MODEL_TEXT[m] ?? m}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className="sel">
-        思考
-        <select value={opts.claudeEffort ?? ""} onChange={(e) => setOpts({ ...opts, claudeEffort: e.target.value })}>
-          <option value="">默认</option>
-          {CLAUDE_EFFORTS.map((x) => (
-            <option key={x} value={x}>
-              {EFFORT_TEXT[x] ?? x}
-            </option>
-          ))}
-        </select>
-      </label>
-    </div>
-  );
-  const codex = (
-    <div className="pop-group">
-      <div className="pop-title">ChatGPT（GPT）</div>
-      <label className="sel">
-        模型
-        <select value={opts.codexModel} onChange={(e) => setOpts({ ...opts, codexModel: e.target.value, codexEffort: "" })}>
-          <option value="">默认（Codex 命令行的设置）</option>
-          {models.map((m) => (
-            <option key={m.slug} value={m.slug} title={m.description}>
-              {m.name}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className="sel">
-        推理
-        <select value={opts.codexEffort} onChange={(e) => setOpts({ ...opts, codexEffort: e.target.value })}>
-          <option value="">默认{model?.defaultEffort ? `（${EFFORT_TEXT[model.defaultEffort] ?? model.defaultEffort}）` : ""}</option>
-          {efforts.map((e) => (
-            <option key={e} value={e}>
-              {EFFORT_TEXT[e] ?? e}
-            </option>
-          ))}
-        </select>
-      </label>
-    </div>
-  );
-  const split = (
-    <label className="check pop-check" title={SPLIT_TIP}>
-      <input type="checkbox" checked={opts.splitSmall} onChange={(e) => setOpts({ ...opts, splitSmall: e.target.checked })} />
-      拆分任务
-    </label>
-  );
+  const agentPop = (id: string) => {
+    const a = other(id);
+    const v = choice(id);
+    const source = id === "claude" ? CLAUDE_MODELS : id === "codex" ? models.map((m) => m.slug) : lists[id];
+    const list = [...new Set([...(source ?? []), v.defaultModel, v.customModel].filter(Boolean))];
+    const supported =
+      id === "claude"
+        ? CLAUDE_EFFORTS
+        : id === "codex"
+          ? (models.find((m) => m.slug === v.model)?.efforts ?? ["low", "medium", "high", "xhigh"])
+          : a?.builtin === "deepseek"
+            ? ["off", "low", "medium", "high"]
+            : a && isAgy(a)
+              ? ["low", "medium", "high", "xhigh"]
+              : ["low", "medium", "high"];
+    const efforts = [...new Set([...supported, v.customEffort].filter(Boolean))];
+    return (
+      <div className="pop-group">
+        <div className="model-head">
+          <span className="pop-title">
+            {agentName(id)}
+            {group.lead === id ? "（组长）" : ""}
+          </span>
+          {(v.modelOk || v.effortOk) && (
+            <button
+              className="model-default"
+              type="button"
+              aria-pressed={!v.custom}
+              title="同时使用设置中的模型和强度，今后跟随设置变化"
+              onClick={() => setOpts(setModelChoice(opts, id))}
+            >
+              {!v.custom && <span aria-hidden>✓ </span>}默认
+            </button>
+          )}
+        </div>
+        <label className="sel">
+          模型
+          <select
+            value={v.customModel}
+            disabled={!v.modelOk}
+            title={v.modelOk ? modelName(id, v.model) : "参数模板中没有 {model}"}
+            onChange={(e) => setOpts(setModelChoice(opts, id, { model: e.target.value, ...(id === "codex" ? { effort: "" } : {}) }))}
+          >
+            <option value="">{v.modelOk ? "默认（" + modelName(id, v.defaultModel) + "）" : "不支持"}</option>
+            {v.modelOk && !source && (
+              <option disabled value="loading">
+                正在读取可选模型…
+              </option>
+            )}
+            {list.map((m) => (
+              <option key={m} value={m}>
+                {modelName(id, m)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="sel">
+          {id === "codex" ? "推理" : "思考"}
+          <select
+            value={v.customEffort}
+            disabled={!v.effortOk}
+            title={v.effortOk ? effortName(v.effort) : "参数模板中没有 {effort}"}
+            onChange={(e) => setOpts(setModelChoice(opts, id, { effort: e.target.value }))}
+          >
+            <option value="">{v.effortOk ? "默认（" + effortName(v.defaultEffort) + "）" : "不支持"}</option>
+            {efforts.map((x) => (
+              <option key={x} value={x}>
+                {effortName(x)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="muted small">
+          {!v.modelOk && !v.effortOk
+            ? "该智能体的命令行模板不支持切换模型和强度。"
+            : v.custom
+              ? "点「默认」让模型和强度都跟随设置。"
+              : "模型和强度跟随「设置 → 各智能体默认模型」。"}
+        </div>
+      </div>
+    );
+  };
   const perm: Permission = opts.permission ?? "whitelist";
   const full = perm === "full";
   const pickPerm = (p: Permission) => {
@@ -2187,7 +2355,12 @@ function OptionsChips({ opts, setOpts, models, midway, agents, group }: { opts: 
     setOpts({ ...opts, permission: p });
   };
   const permChip = (
-    <button className={"chip ichip perm" + wc + (full ? " danger" : "") + (open === "perm" ? " open" : "")} onClick={() => toggle("perm")} title={`权限：${PERM_INFO[perm].name}｜${PERM_INFO[perm].tip}${later}`} aria-label={`权限：${PERM_INFO[perm].name}`}>
+    <button
+      className={"chip ichip perm" + wc + (full ? " danger" : "") + (open === "perm" ? " open" : "")}
+      onClick={() => toggle("perm")}
+      title={`权限：${PERM_INFO[perm].name}｜${PERM_INFO[perm].tip}${later}`}
+      aria-label={`权限：${PERM_INFO[perm].name}`}
+    >
       <Icon name={perm === "full" ? "warn" : perm === "auto" ? "bolt" : perm === "plan" ? "plan" : "shield"} />
       {wide && <span className="ichip-label">{PERM_INFO[perm].name}</span>}
     </button>
@@ -2197,7 +2370,10 @@ function OptionsChips({ opts, setOpts, models, midway, agents, group }: { opts: 
       <div className="pop-title">权限{midway ? "（这个对话）" : "（这个项目的新对话）"}</div>
       {PERMISSIONS.map((p) => (
         <button key={p} className={"perm-opt" + (p === perm ? " on" : "") + (p === "full" ? " danger" : "")} onClick={() => pickPerm(p)}>
-          <b>{p === "full" ? "⚠ " : ""}{PERM_INFO[p].name}</b>
+          <b>
+            {p === "full" ? "⚠ " : ""}
+            {PERM_INFO[p].name}
+          </b>
           <span className="muted small">{PERM_INFO[p].tip}</span>
         </button>
       ))}
@@ -2218,9 +2394,9 @@ function OptionsChips({ opts, setOpts, models, midway, agents, group }: { opts: 
     <div className="optchips-measure" ref={r} aria-hidden>
       {lbl(all ? PERM_INFO[perm].name : null)}
       <span className="ichip-sep" />
-      {memberIds.map((id) => <Fragment key={id}>{lbl(agentsToo ? agentShort(id) : null)}</Fragment>)}
-      <span className="ichip-sep" />
-      {lbl(all ? "拆分任务" : null)}
+      {memberIds.map((id) => (
+        <Fragment key={id}>{lbl(agentsToo ? agentShort(id) : null)}</Fragment>
+      ))}
     </div>
   );
   return (
@@ -2231,16 +2407,11 @@ function OptionsChips({ opts, setOpts, models, midway, agents, group }: { opts: 
       {permChip}
       <span className="ichip-sep" aria-hidden />
       {memberIds.map(agentChip)}
-      <span className="ichip-sep" aria-hidden />
-      <button className={"chip ichip" + wc + (opts.splitSmall ? " active" : "")} onClick={() => setOpts({ ...opts, splitSmall: !opts.splitSmall })} title={SPLIT_TIP + (opts.splitSmall ? "（已开）" : "（已关）")} aria-label="拆分任务" aria-pressed={opts.splitSmall}>
-        <Icon name="split" />
-        {wide && <span className="ichip-label">拆分任务</span>}
-      </button>
       {open === "perm" && <div className="optpop perm">{permPop}</div>}
       {open?.startsWith("agent:") && (
         <div className="optpop agent">
-          {open === "agent:claude" ? claude : open === "agent:codex" ? codex : other(open.slice(6)) ? agentPop(other(open.slice(6))!) : null}
-          {midway && <div className="muted small">改了从下一条消息开始生效</div>}
+          {agentPop(open.slice(6))}
+          {midway && <div className="muted small">改动从下一轮生效</div>}
         </div>
       )}
     </div>
@@ -2264,13 +2435,12 @@ function AgentLogo({ id, a }: { id: string; a?: AgentDef }) {
   return k ? <img className="chip-logo" src={LOGOS[k]} alt="" /> : <Avatar who={id} size={18} />;
 }
 /** Line icons for the composer toolbar (currentColor). */
-function Icon({ name }: { name: "shield" | "bolt" | "plan" | "warn" | "split" }) {
+function Icon({ name }: { name: "shield" | "bolt" | "plan" | "warn" }) {
   const p: Record<string, ReactNode> = {
     shield: <path d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6l7-3z" />,
     bolt: <path d="M13 3L5 14h6l-1 7 8-11h-6l1-7z" />,
     plan: <><rect x="5" y="4" width="14" height="17" rx="2" /><path d="M9 4V3h6v1M8.5 10h7M8.5 14h7M8.5 18h4" /></>,
     warn: <><path d="M12 3.5L2.5 20h19L12 3.5z" /><path d="M12 10v4.5M12 17.2v.3" /></>,
-    split: <><rect x="3.5" y="4" width="7" height="7" rx="1.5" /><rect x="13.5" y="4" width="7" height="7" rx="1.5" /><rect x="3.5" y="14" width="7" height="6" rx="1.5" /><rect x="13.5" y="14" width="7" height="6" rx="1.5" /></>,
   };
   return (
     <svg className="ico" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
@@ -2278,8 +2448,6 @@ function Icon({ name }: { name: "shield" | "bolt" | "plan" | "warn" | "split" })
     </svg>
   );
 }
-
-const SPLIT_TIP = "拆分任务：让组长把 ChatGPT 的工作拆成几分钟能完成的小单元，每个单元审查通过后再委派下一个";
 
 /** 「+」: attach files (copied) or hand paths to the agents in place. */
 function AddMenu(props: { disabled: boolean; onFiles: () => void; onPaths: (kind: "dir" | "file") => void; onTyped: (p: string) => void }) {
@@ -2412,7 +2580,28 @@ function AppInner() {
   const [boards, setBoards] = useState<Record<string, Board>>({});
   const [sel, setSel] = useState<Selection>(null);
   const [events, setEvents] = useState<RunEvent[]>([]);
-  const [draft, setDraft] = useState("");
+  const [earlier, setEarlier] = useState<EarlierPage | null>(null);
+  const refreshing = useRef<symbol | null>(null);
+  // Captured keys keep asynchronous attachments and send completions in the originating conversation.
+  type Draft = {
+    text: string;
+    files: Attachment[];
+    paths: PathGrant[];
+    height?: number;
+    delivery?: "queue" | "steer" | "redirect";
+    sending?: boolean;
+    staging?: number;
+    attachmentError?: string;
+    sendError?: string;
+  };
+  const [drafts,setDrafts]=useState<Record<string,Draft>>({});
+  const draftKey=sel?.kind==="run"?"run:"+sel.id:sel?.kind==="new"?"new:"+sel.projectId:"idle";
+  const empty:Draft={text:"",files:[],paths:[]};
+  const current=drafts[draftKey]??empty;
+  const {text:draft,files:att}=current;
+  const editDraft=(change:(d:Draft)=>Draft)=>setDrafts(all=>({...all,[draftKey]:change(all[draftKey]??empty)}));
+  const setAtt=(update:(files:Attachment[])=>Attachment[])=>editDraft(d=>({...d,files:update(d.files),attachmentError:undefined}));
+  const setDraft=(text:string)=>editDraft(d=>({...d,text}));
   // 局部标注 (remembered per conversation in this browser profile)
   const [annots, setAnnotsState] = useState<Annot[]>(() => {
     try {
@@ -2431,18 +2620,19 @@ function AppInner() {
       }
       return n;
     });
-  const [att, setAtt] = useState<Attachment[]>([]);
   const [dragOver, setDragOver] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const busy = !!current.sending || !!current.staging;
+  const navigation = useRef(0);
   const [opts, setOptsState] = useState<RunOptions>(loadOpts);
+  const [modelSettings, setModelSettings] = useState<Partial<Settings>>({});
   const [models, setModels] = useState<CodexModel[]>([]);
   const [modal, setModal] = useState<ReactNode>(null);
   const [activity, setActivity] = useState<Activity>({ claude: 0, codex: 0, deepseek: 0 });
   const [quota, setQuota] = useState<Quota>({});
   const [auth, setAuth] = useState<AuthInfo | null>(null);
   const [agents, setAgents] = useState<AgentDef[]>([]);
-  const [, setRegVer] = useState(0);
+  const [regVer, setRegVer] = useState(0);
   const [showSettings, setShowSettings] = useState<boolean | "groups">(false);
   const [presets, setPresets] = useState<GroupPresets | null>(null);
   // Collapsible side columns (remembered); on a narrow window the right panel starts hidden and opens on demand.
@@ -2508,11 +2698,12 @@ function AppInner() {
   selRef.current = selected;
 
   const setOpts = (o: RunOptions) => {
-    setOptsState(o);
+    editDraft((d) => ({ ...d, paths: o.paths ?? [] }));
+    setOptsState({ ...o, paths: undefined });
     try {
       // permission is per project (Project.permission), never carried over globally
       const { paths: _p, permission: _m, allowOnce: _a, ...keep } = o;
-      localStorage.setItem("runOptions", JSON.stringify(keep));
+      localStorage.setItem("runOptions", JSON.stringify({ version: 2, overrides: keep }));
     } catch {
       /* ignore */
     }
@@ -2525,20 +2716,16 @@ function AppInner() {
     mao.codexModels().then(setModels);
     mao.listProjects().then(async (ps) => {
       setProjects(ps);
-      const bs: Record<string, Board> = {};
-      for (const p of ps) bs[p.id] = await mao.getBoard(p.id);
-      setBoards(bs);
+      const entries = await Promise.all(ps.map(async (p) => [p.id, await mao.getBoard(p.id)] as const));
+      // Live updates received during startup already supersede the initial snapshot.
+      setBoards((current) => ({ ...Object.fromEntries(entries), ...current }));
     });
     mao.getActivity().then(setActivity);
     mao.getQuota().then(setQuota);
     mao.getGroupPresets().then(setPresets);
     mao.getAuth().then(setAuth);
     loadAgents();
-    // New conversations start from the defaults in 设置 unless the user changed them here before.
-    // (Choices saved before 1.1.1 have no Claude fields: take those from 设置.)
-    mao.getSettings().then((s) =>
-      setOptsState((o) => (!localStorage.getItem("runOptions") ? optsFromSettings(s) : { ...o, claudeModel: o.claudeModel ?? s.claudeModel, claudeEffort: o.claudeEffort ?? s.claudeEffort })),
-    );
+    mao.getSettings().then(setModelSettings);
     // Dropping a file anywhere else must not navigate the window to it.
     const stopDrop = (e: DragEvent) => {
       if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
@@ -2584,14 +2771,68 @@ function AppInner() {
     return () => offs.forEach((f) => f());
   }, []);
 
+  const showTail = (page: { events: RunEvent[]; olderCursor?: number }) => {
+    setEarlier(page.olderCursor === undefined ? null : { cursor: page.olderCursor, state: "ready" });
+    setEvents((prev) => {
+      const last = page.events.at(-1)?.seq ?? 0;
+      return [...page.events, ...prev.filter((e) => e.seq > last)];
+    });
+  };
+  const refreshTail = async (stillFollowing: () => boolean) => {
+    if (!selected || earlier?.state === "loading" || refreshing.current) return;
+    const request = navigation.current;
+    const token = Symbol();
+    refreshing.current = token;
+    try {
+      const page = await mao.getRun(selected);
+      if (request === navigation.current && refreshing.current === token && page?.olderCursor !== undefined && stillFollowing()) showTail(page);
+    } catch {
+      // A failed background refresh leaves the complete live view in place.
+    } finally {
+      if (refreshing.current === token) refreshing.current = null;
+    }
+  };
   const selectRun = async (id: string) => {
+    refreshing.current = null;
+    const request = ++navigation.current;
+    if (selRef.current !== id) setEvents([]);
+    setEarlier(null);
     setSel({ kind: "run", id });
     selRef.current = id;
     setError(null);
-    const r = await mao.getRun(id);
-    if (selRef.current === id) setEvents(r?.events ?? []);
+    try {
+      const r = await mao.getRun(id);
+      if (request !== navigation.current) return;
+      if (!r) throw new Error("对话已不存在");
+      showTail(r);
+    } catch (e) {
+      if (request === navigation.current) setError("读取对话记录失败，重新选择该对话可重试。" + cleanError(e));
+    }
+  };
+  const loadEarlier = async (remember: () => void) => {
+    if (!selected || !earlier || earlier.state === "loading") return;
+    const request = navigation.current;
+    refreshing.current = null;
+    setEarlier({ ...earlier, state: "loading" });
+    try {
+      const page = await mao.getRun(selected, earlier.cursor);
+      if (request !== navigation.current) return;
+      if (!page) throw new Error("对话已不存在");
+      remember();
+      setEvents((live) => {
+        // Pending delegations can be present on both sides of the cursor.
+        const all = new Map(page.events.map((e) => [e.seq, e]));
+        for (const e of live) all.set(e.seq, e);
+        return [...all.values()].sort((a, b) => a.seq - b.seq);
+      });
+      setEarlier(page.olderCursor === undefined ? null : { cursor: page.olderCursor, state: "ready" });
+    } catch {
+      if (request === navigation.current) setEarlier({ ...earlier, state: "failed" });
+    }
   };
   const newConversation = (projectId: string) => {
+    navigation.current++;
+    setEarlier(null);
     setSel({ kind: "new", projectId });
     selRef.current = null;
     setEvents([]);
@@ -2618,36 +2859,37 @@ function AppInner() {
   const isNew = !meta;
   const othersRunning = runs.filter((r) => r.projectId && r.projectId === projectId && r.status === "running" && r.id !== meta?.id);
 
-  const addStaged = (r: StageResult) => {
-    if (r.files.length) setAtt((l) => [...l, ...r.files]);
-    setError(r.errors.length ? r.errors.join("；") : null);
-  };
-  /** Pasted or dropped File objects: by path when they have one (Explorer), else their bytes (screenshots). */
-  const addFiles = async (files: File[]) => {
-    if (!files.length) return;
-    const paths: string[] = [];
-    const res: StageResult = { files: [], errors: [] };
-    for (const f of files) {
-      const p = mao.pathForFile(f);
-      if (p) paths.push(p);
-      else if (f.size > 50 * 1024 * 1024) res.errors.push(`「${f.name || "粘贴的内容"}」太大了`);
-      else {
-        const r = await mao.stageBlob(f.name, f.type, new Uint8Array(await f.arrayBuffer()));
-        res.files.push(...r.files);
-        res.errors.push(...r.errors);
-      }
+  const stage = async (work: () => Promise<StageResult>) => {
+    if (current.sending) return;
+    if (att.length >= MAX_COUNT) {
+      editDraft((d) => ({ ...d, attachmentError: "每条消息最多附加 " + MAX_COUNT + " 个文件，请先移除部分附件" }));
+      return;
     }
-    if (paths.length) {
-      const r = await mao.stageFiles(paths);
-      res.files.push(...r.files);
-      res.errors.push(...r.errors);
+    editDraft((d) => ({ ...d, staging: (d.staging ?? 0) + 1, attachmentError: undefined, sendError: undefined }));
+    let result: StageResult;
+    try {
+      result = await work();
+    } catch (error) {
+      result = { files: [], errors: [cleanError(error)] };
     }
-    addStaged(res);
+    editDraft((d) => {
+      const errors = [...result.errors];
+      const files = [...d.files, ...result.files];
+      if (files.length > MAX_COUNT) errors.push("每条消息最多附加 " + MAX_COUNT + " 个文件，多余的文件未添加");
+      return {
+        ...d,
+        files: files.slice(0, MAX_COUNT),
+        attachmentError: [d.attachmentError, ...errors].filter(Boolean).join("；") || undefined,
+        staging: Math.max(0, (d.staging ?? 1) - 1),
+      };
+    });
   };
-  const canAttach = !!project;
+  const addFiles = (files: File[]) => files.length && stage(() => stageInput(mao, files));
+  const canAttach = !!project && !current.sending;
   // Options shown under the input: the draft choice for a new conversation, the conversation's own otherwise.
   // A new conversation starts with the project's permission; choosing one there makes it the project's default.
-  const shownOpts: RunOptions = isNew || !meta ? { ...opts, permission: project?.permission ?? "whitelist" } : { ...DEFAULT_OPTS, ...meta.options };
+  const shownOpts: RunOptions =
+    isNew || !meta ? { ...opts, paths: current.paths, permission: project?.permission ?? "whitelist" } : { ...DEFAULT_OPTS, ...meta.options };
   const changeOpts = (o: RunOptions) => {
     if (isNew || !meta) {
       if (project && o.permission && o.permission !== (project.permission ?? "whitelist")) mao.setProjectPermission(project.id, o.permission).catch((e) => setError(cleanError(e)));
@@ -2672,12 +2914,10 @@ function AppInner() {
     if (errs.length) setError(errs.join("；"));
     if (cur.length !== grants.length) setGrants(cur);
   };
-  // The latest DeepSeek result of this conversation says its sandbox could not be prepared in the project folder.
-  const lastDs = [...events].reverse().find((e) => e.k === "delegate_result" && e.who === "deepseek");
-  const needGrant = !!lastDs && lastDs.k === "delegate_result" && /SANDBOX_ACL/.test(lastDs.error ?? "");
-
   const hasAnnots = !!meta && annots.some((a) => a.runId === meta.id && !a.sent);
-  const send = async (mode: "steer" | "redirect" = "steer") => {
+  const liveLead = (meta?.turnLead ?? resolveGroup(presets, meta?.options?.groupId, agents).lead) === "claude";
+  const delivery = current.delivery === "redirect" ? "redirect" : !liveLead || current.delivery === "queue" ? "queue" : "steer";
+  const send = async () => {
     // queued 局部标注 go first, as quotes, so the lead knows which part each comment is about
     const pending = meta ? annots.filter((a) => a.runId === meta.id && !a.sent) : [];
     const quoted = pending.length
@@ -2686,25 +2926,33 @@ function AppInner() {
     const text = (quoted + draft.trim()).trim();
     if ((!text && !att.length) || busy) return;
     setError(null);
-    setBusy(true);
+    const origin = navigation.current;
+    editDraft((d) => ({ ...d, sending: true, sendError: undefined }));
     try {
       if (running && meta) {
-        await mao.steerRun(meta.id, text, att, mode);
+        await mao.steerRun(meta.id, text, att, delivery);
       } else if (!isNew) {
         await mao.sendMessage(meta!.id, text, att);
       } else if (isNew) {
         if (!project) throw new Error("请先在左侧选择或新建一个项目");
-        const m = await mao.startRun(text, project.id, { ...opts, permission: project.permission ?? "whitelist", groupId: newGroupId(presets) }, att);
-        setOptsState((o) => ({ ...o, paths: [] }));
-        await selectRun(m.id);
+        const m = await mao.startRun(
+          text,
+          project.id,
+          { ...opts, paths: current.paths, permission: project.permission ?? "whitelist", groupId: newGroupId(presets) },
+          att,
+        );
+
+        // An accepted message is independent of the subsequent history read.
+        if (origin === navigation.current) void selectRun(m.id);
       }
-      setDraft("");
-      setAtt([]);
+      editDraft((d) => ({
+        text: d.text === draft ? "" : d.text,
+        files: d.files.filter((x) => !att.includes(x)),
+        paths: d.paths === current.paths ? [] : d.paths,
+      }));
       if (pending.length) setAnnots((l) => l.map((a) => (pending.some((p) => p.id === a.id) ? { ...a, sent: true } : a)));
     } catch (e) {
-      setError(cleanError(e));
-    } finally {
-      setBusy(false);
+      editDraft((d) => ({ ...d, sending: false, sendError: cleanError(e) }));
     }
   };
 
@@ -2718,6 +2966,8 @@ function AppInner() {
         onConfirm={async () => {
           await mao.removeProject(p.id);
           if (projectId === p.id) {
+            navigation.current++;
+            selRef.current = null;
             setSel(null);
             setEvents([]);
           }
@@ -2739,11 +2989,23 @@ function AppInner() {
     : isNew
       ? "描述你的任务，例如：用 TypeScript 写一个命令行待办事项工具，支持 add/list/done，并配上单元测试"
       : running
-        ? `随时补充需求或纠正方向，发出去后${leadNow}做完当前这一步就会看到（Enter 发送，Shift+Enter 换行）`
+        ? delivery === "queue"
+          ? `本轮结束后交给${leadNow}处理`
+          : delivery === "redirect"
+            ? "发送后立即停止本轮，按新要求继续"
+            : "补充需求，Claude 做完当前这一步后接收"
         : `继续对${leadNow}说（会接着这个对话的上下文）`;
 
-  return (
-    <div className={"app" + (leftOpen ? "" : " left-closed") + (showRight ? "" : " right-closed")}>
+  // Draft text, selection and height change on every keystroke. Reuse the
+  // surrounding panes until their own inputs change, including avatar updates.
+  const cards = useMemo(() => deriveCards(events), [events, regVer]);
+  const chat = useMemo(() => (
+        <ChatView key={navigation.current} refreshTail={refreshTail} earlier={earlier} loadEarlier={loadEarlier} cards={cards} events={events} running={running} meta={meta} project={project} annots={meta ? annots.filter((a) => a.runId === meta.id) : []} onAnnotate={meta ? (a) => setAnnots((l) => [...l, { ...a, id: Math.random().toString(36).slice(2), runId: meta.id }]) : undefined} welcome={{ projects, onPick: newConversation, onNewProject: openNewProject }} authWait={(id) => !!auth?.[id] && auth[id].state !== "ok" && auth[id].state !== "missing" && auth[id].state !== "signed_out"} />
+  ), [earlier, cards, events, running, meta, project, annots, projects, auth]);
+  const panel = useMemo(() => (
+      <Panel partial={!!earlier} cards={cards} meta={meta} project={project} events={events} running={running} board={board} runs={runs} quota={quota} auth={auth} agents={agents} presets={presets} onManageGroups={() => setShowSettings("groups")} onOpenRun={selectRun} />
+  ), [earlier, cards, meta, project, events, running, board, runs, quota, auth, agents, presets]);
+  const sidebar = useMemo(() => (
       <Sidebar
         projects={projects}
         runs={runs}
@@ -2760,6 +3022,11 @@ function AppInner() {
         onRemove={removeProject}
         env={env}
       />
+  ), [projects, runs, boards, activity, quota, auth, sel, env, projectId, regVer]);
+
+  return (
+    <div className={"app" + (leftOpen ? "" : " left-closed") + (showRight ? "" : " right-closed")}>
+      {sidebar}
       <main className="center">
         <header className="topbar">
           <button className="side-toggle" onClick={toggleLeft} title={`${leftOpen ? "收起" : "展开"}左侧栏（${MOD}+B）`} aria-label="左侧栏">
@@ -2795,7 +3062,7 @@ function AppInner() {
         />
         <AuthBanner auth={auth} />
         <UpdateBanner />
-        <ChatView events={events} running={running} meta={meta} project={project} annots={meta ? annots.filter((a) => a.runId === meta.id) : []} onAnnotate={meta ? (a) => setAnnots((l) => [...l, { ...a, id: Math.random().toString(36).slice(2), runId: meta.id }]) : undefined} welcome={{ projects, onPick: newConversation, onNewProject: openNewProject }} authWait={(id) => !!auth?.[id] && auth[id].state !== "ok" && auth[id].state !== "missing" && auth[id].state !== "signed_out"} />
+        {chat}
         <div
           className={"composer" + (dragOver ? " drag" : "")}
           onDragOver={(e) => {
@@ -2812,38 +3079,40 @@ function AppInner() {
             if (canAttach) addFiles(Array.from(e.dataTransfer.files));
           }}
         >
-          {error && <div className="composer-error">⚠ {error}</div>}
-          {othersRunning.length > 0 && !running && (
-            <div className="composer-warn">
-              ⚠ 这个项目里还有 {othersRunning.length} 个对话正在运行（{othersRunning.map((r) => `「${r.title}」`).join("、")}），它们和这里共用同一个文件夹。
-              Claude 会先查看项目看板、占用要改的文件；如果和别的对话冲突，由 Claude 判断优先级（排队、先做别的或协商），决定会显示在右侧「项目动态」里。
-            </div>
-          )}
-          {needGrant && project && (
-            <div className="composer-warn">
-              ⚠ DeepSeek 的沙箱在这个项目文件夹里跑不了命令：需要你对 {project.folder} 有「完全控制」权限（其他磁盘上的文件夹常见）。授予后，让 Claude 重新委派即可。
-              <SandboxGrant projectId={project.id} />
-            </div>
-          )}
-          <GrantChips list={grants} onChange={setGrants} />
-          {meta && annots.some((a) => a.runId === meta.id && !a.sent) && (
-            <div className="annot-chips">
-              {annots
-                .filter((a) => a.runId === meta.id && !a.sent)
-                .map((a) => (
-                  <div key={a.id} className="annot-chip" title={a.quote}>
-                    <span className="aq">「{a.quote.length > 40 ? a.quote.slice(0, 40) + "…" : a.quote}」</span>
-                    <input value={a.note} placeholder="写点意见（可选）" onChange={(e) => setAnnots((l) => l.map((x) => (x.id === a.id ? { ...x, note: e.target.value } : x)))} />
-                    <button onClick={() => setAnnots((l) => l.filter((x) => x.id !== a.id))} aria-label="删除标注" title="删除这条标注">
-                      ×
-                    </button>
-                  </div>
-                ))}
-              <span className="muted small">会随下一条消息一起发送</span>
-            </div>
-          )}
-          {att.length > 0 && <Attachments list={att} onRemove={(a) => setAtt((l) => l.filter((x) => x.path !== a.path))} />}
-          <textarea
+          <div className="composer-extras">
+            {(error || current.sendError || current.attachmentError) && (
+              <div role="alert" className="composer-error">⚠ {error || current.sendError || current.attachmentError}</div>
+            )}
+            {!!current.staging && <div role="status" className="attachment-progress">正在准备附件，可以继续编辑…</div>}
+            {othersRunning.length > 0 && !running && (
+              <div className="composer-warn">
+                ⚠ 这个项目里还有 {othersRunning.length} 个对话正在运行（{othersRunning.map((r) => `「${r.title}」`).join("、")}），它们和这里共用同一个文件夹。
+                Claude 会先查看项目看板、占用要改的文件；如果和别的对话冲突，由 Claude 判断优先级（排队、先做别的或协商），决定会显示在右侧「项目动态」里。
+              </div>
+            )}
+            <GrantChips list={grants} onChange={setGrants} />
+            {meta && annots.some((a) => a.runId === meta.id && !a.sent) && (
+              <div className="annot-chips">
+                {annots
+                  .filter((a) => a.runId === meta.id && !a.sent)
+                  .map((a) => (
+                    <div key={a.id} className="annot-chip" title={a.quote}>
+                      <span className="aq">「{a.quote.length > 40 ? a.quote.slice(0, 40) + "…" : a.quote}」</span>
+                      <input value={a.note} placeholder="写点意见（可选）" onChange={(e) => setAnnots((l) => l.map((x) => (x.id === a.id ? { ...x, note: e.target.value } : x)))} />
+                      <button onClick={() => setAnnots((l) => l.filter((x) => x.id !== a.id))} aria-label="删除标注" title="删除这条标注">
+                        ×
+                      </button>
+                    </div>
+                  ))}
+                <span className="muted small">会随下一条消息一起发送</span>
+              </div>
+            )}
+            {att.length > 0 && <Attachments list={att} onRemove={(a) => setAtt((l) => l.filter((x) => x.path !== a.path))} />}
+          </div>
+          <ComposerInput
+            key={draftKey}
+            height={current.height}
+            onHeightChange={(height) => editDraft((d) => ({ ...d, height }))}
             value={draft}
             disabled={!project}
             placeholder={placeholder}
@@ -2858,19 +3127,21 @@ function AppInner() {
               // Enter sends (mid-task: straight into the running task); Shift+Enter = new line; not while an input method is composing
               if (e.key === "Enter" && !e.shiftKey && !e.altKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                 e.preventDefault();
-                send("steer");
+                send();
               }
             }}
           />
           <div className="composer-actions">
             <AddMenu
               disabled={!canAttach}
-              onFiles={() => mao.pickAttachments().then(addStaged)}
+              onFiles={() => stage(() => mao.pickAttachments())}
               onPaths={(k) => mao.pickPaths(k).then(addGrants)}
               onTyped={(p) => mao.checkPath(p.replace(/^["']|["']$/g, "")).then((c) => addGrants([c]))}
             />
             {project && (
               <OptionsChips
+                key={draftKey}
+                settings={modelSettings}
                 opts={shownOpts}
                 setOpts={changeOpts}
                 models={models}
@@ -2882,22 +3153,28 @@ function AppInner() {
             <span className="hint" title={`Enter 发送，Shift+Enter 换行；可以 ${MOD}+V 粘贴或拖入图片和文件`}>Enter 发送</span>
             {running ? (
               <>
-                <button className="btn primary" onClick={() => send("steer")} disabled={(!draft.trim() && !att.length && !hasAnnots) || busy} title="不用停下任务：组长做完当前这一步就会看到这条消息，并据此调整（正在进行的委派会转到后台，由组长决定继续等还是取消）。要立刻停下，点旁边的 ■">
-                  发送
+                <select aria-label="消息发送方式" className="delivery" value={delivery}
+                  onChange={e=>{const next=e.target.value as Draft["delivery"];editDraft(d=>({...d,delivery:next}));}}>
+                  {liveLead&&<option value="steer">补充要求</option>}
+                  <option value="queue">下一轮执行</option>
+                  <option value="redirect">立即改向</option>
+                </select>
+                <button className={"btn "+(delivery==="redirect"?"danger":"primary")} onClick={()=>send()} disabled={(!draft.trim()&&!att.length&&!hasAnnots)||busy}>
+                  {delivery==="redirect"?"打断并发送":delivery==="queue"?"排队发送":"发送"}
                 </button>
-                <button className="btn danger" onClick={() => meta && mao.stopRun(meta.id)} title="停止任务">
+                <button className="btn danger" onClick={() => meta && mao.stopRun(meta.id)} title="停止本轮全部任务" aria-label="停止本轮全部任务">
                   ■
                 </button>
               </>
             ) : (
               <button className="btn primary" onClick={() => send()} disabled={(!draft.trim() && !att.length && !hasAnnots) || busy}>
-                {busy ? "启动中…" : isNew ? "开始" : "继续"}
+                {current.staging ? "准备中…" : current.sending ? "启动中…" : isNew ? "开始" : "继续"}
               </button>
             )}
           </div>
         </div>
       </main>
-      <Panel meta={meta} project={project} events={events} running={running} board={board} runs={runs} quota={quota} auth={auth} agents={agents} presets={presets} onManageGroups={() => setShowSettings("groups")} onOpenRun={selectRun} />
+      {panel}
       {modal}
       {showSettings && (
         <SettingsPage
@@ -2907,9 +3184,7 @@ function AppInner() {
           focus={showSettings === "groups" ? "groups" : undefined}
           onClose={() => {
             setShowSettings(false);
-            mao.getSettings().then((s) => {
-              if (!localStorage.getItem("runOptions")) setOptsState(optsFromSettings(s));
-            });
+            mao.getSettings().then(setModelSettings);
           }}
         />
       )}

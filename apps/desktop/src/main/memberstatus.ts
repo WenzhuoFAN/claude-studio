@@ -11,6 +11,8 @@ export interface MemberState {
   ok: boolean;
   /** short note for the lead ("额度紧张" or "额度用尽") */
   note: string;
+  /** Only a specifically assigned Codex delegation may wait for an active sign-in. */
+  waitingForLogin?: boolean;
 }
 
 interface Limit {
@@ -54,7 +56,8 @@ export function resetFrom(text: string, now = Date.now()): number {
 }
 
 // "You've hit your 5-hour limit · resets 5:40am", "You've reached your weekly limit", "usage limit reached", "quota exceeded", 余额不足 …
-const LIMIT_RE = /(?:hit|reached|exceeded) your [^.\n]{0,40}\blimit|usage limit|limit reached|rate.?limit|quota|resource.?exhausted|credit balance|out of (?:extra )?(?:usage|credits)|insufficient (?:balance|quota)|余额不足|额度/i;
+// A bare "quota" (e.g. a path or a diagnostic) must not reassign the user's task.
+const LIMIT_RE = /(?:hit|reached|exceeded) your [^.\n]{0,40}\blimit|(?:usage|rate)[ _-]?limit(?:s?[ _-](?:exceeded|reached|error|hit|exhausted)|ed\b)|\b(?:usage|rate) limit\b(?!\.)|quota[ _-](?:exceeded|exhausted|depleted|reached|limit)|(?:exceeded|exhausted) (?:your |the )?(?:current |available )?quota|resource[ _-]?exhausted|credit balance (?:is )?too low|out of (?:extra )?(?:usage|credits|quota)|insufficient[ _-](?:balance|quota|credits)|(?:余额|额度|配额)(?:已|已经)?(?:不足|耗尽|用尽|用完|超限|达到上限)|(?:超出|超过)(?:了)?(?:可用)?(?:额度|配额)/i;
 /** The text of a failure says: out of quota / balance. */
 export const isUsageLimit = (text: string) => LIMIT_RE.test(text);
 
@@ -126,13 +129,17 @@ export function memberState(id: string, src: StatusSources): MemberState {
   }
   if (id === "codex") {
     const a = src.auth().codex;
+    if (a?.state === "logging_in" || a?.state === "simulated") {
+      const limits = subState(src.quota().codex);
+      return limits.ok ? { ok: false, note: "正在登录", waitingForLogin: true } : limits;
+    }
     if (a && a.state !== "ok") return { ok: false, note: "未登录" };
     return subState(src.quota().codex);
   }
   if (id === "deepseek") {
     if (!src.hasKey("deepseek")) return { ok: false, note: "缺 API Key" };
     const d = src.quota().deepseek;
-    if (d && d.available === false) return { ok: false, note: "余额不足" };
+    if (d && !d.error && Date.now() - d.at < CODEX_FRESH_MS && d.available === false) return { ok: false, note: "余额不足" };
     return { ok: true, note: "" };
   }
   if (src.isAgy(id)) {
@@ -144,13 +151,15 @@ export function memberState(id: string, src: StatusSources): MemberState {
 }
 
 /** Members that cannot take work now, with the reason (for the bridge's /status). */
-export function unavailable(ids: string[], src: StatusSources): Record<string, string> {
-  const out: Record<string, string> = {};
+export function delegationStatus(ids: string[], src: StatusSources) {
+  const unavailable: Record<string, string> = {};
+  const waitingForLogin: Record<string, boolean> = {};
   for (const id of ids) {
     const s = memberState(id, src);
-    if (!s.ok) out[id] = s.note;
+    if (!s.ok) unavailable[id] = s.note;
+    if (s.waitingForLogin) waitingForLogin[id] = true;
   }
-  return out;
+  return { unavailable, waitingForLogin };
 }
 
 /**

@@ -9,6 +9,12 @@ export interface Card {
   status: "running" | "done" | "failed" | "cancelled";
   /** moved to the background so Claude could read a steering message */
   detached?: boolean;
+  queued?: boolean;
+  dependsOn?: string[];
+  reviewId?: string;
+  verification?: Extract<RunEvent, { k: "verification" }>;
+  approved?: boolean;
+  expired?: boolean;
   startedAt: number;
   endedAt?: number;
   durationSec?: number;
@@ -28,6 +34,20 @@ export interface Card {
   resumed?: boolean;
   /** set when this delegation re-sends an earlier one for fixes */
   parentId?: string;
+}
+
+/** All task views and completion counts use the same precedence. */
+export function taskState(c: Card): { tone: Card["status"] | "waiting"; label: string } {
+  if (c.expired) return { tone: "failed", label: "未合并" };
+  if (c.approved === false) return { tone: "failed", label: "已拒绝" };
+  if (c.reviewId) return { tone: "waiting", label: "待合并" };
+  if (c.queued) return { tone: "waiting", label: "排队中" };
+  if (c.status === "running") return { tone: "running", label: c.detached ? "后台进行中" : "运行中" };
+  if (c.status === "cancelled") return { tone: "cancelled", label: "已取消" };
+  if (c.status === "failed") return { tone: "failed", label: "失败" };
+  if (c.verification?.passed === false) return { tone: "failed", label: "验证失败" };
+  if (c.verdict?.pass === false) return { tone: "failed", label: "需返工" };
+  return { tone: "done", label: c.verdict ? "已通过" : "已完成" };
 }
 
 export interface Activity {
@@ -50,31 +70,77 @@ export interface LeadStats {
 export function deriveCards(events: RunEvent[]): Card[] {
   const cards: Card[] = [];
   const byId = new Map<string, Card>();
+  const rootCounts = new Map<string, number>();
+  const retryCounts = new Map<string, number>();
+  const runningRetries = new Set<string>();
+  const eligible = new Map<string, Card>();
+  let turnStart = 0;
   for (const ev of events) {
     if (ev.k === "delegate") {
-      // A re-send for fixes: same worker, after an earlier card of theirs was rejected or failed,
-      // or the task itself says it is a fix.
-      const sameWorker = cards.filter((x) => x.who === ev.who && x.mode !== "discuss");
-      const rejected = [...sameWorker].reverse().find((x) => (x.verdict && !x.verdict.pass) || x.status === "failed");
+      // Modern delegates carry an explicit retry id. Only historical logs
+      // require the old best-effort "fix" association.
       const saysFix = /\b(fix|fixes|rework|revise)\b|修复|返工|修改上次|修正/i.test(ev.task.slice(0, 400));
-      const parent = rejected ?? (saysFix ? sameWorker[sameWorker.length - 1] : undefined);
+      let parent = ev.parentId ? byId.get(ev.parentId) : undefined;
+      if (!ev.parentId && ev.queued === undefined) {
+        for (let i = cards.length - 1; i >= 0; i--) {
+          const old = cards[i];
+          if (old.who !== ev.who || old.mode === "discuss") continue;
+          if (saysFix) parent ??= old;
+          if (old.verdict?.pass === false || old.status === "failed") {
+            parent = old;
+            break;
+          }
+        }
+      }
       let label: string;
       let parentId: string | undefined;
       if (ev.mode === "discuss") {
         label = "组长·副组长 讨论";
-      } else if (parent && !cards.some((x) => x.parentId === parent.id && x.status === "running")) {
+      } else if (parent && (ev.parentId || !runningRetries.has(parent.id))) {
         const root = parent.parentId ? (byId.get(parent.parentId) ?? parent) : parent;
         parentId = root.id;
-        const n = cards.filter((x) => x.parentId === root.id).length + 2;
+        const n = (retryCounts.get(root.id) ?? 1) + 1;
+        retryCounts.set(root.id, n);
+        runningRetries.add(root.id);
         // 修复 = Claude's review rejected the work; 重试 = the previous attempt failed to run (timeout, login …)
         const rejectedByReview = !!(parent.verdict && !parent.verdict.pass) || saysFix;
         label = `${ev.who === "codex" ? "GPT" : who(ev.who).name} ${rejectedByReview ? "修复" : "重试"} #${n}`;
       } else {
-        label = `${ev.who === "codex" ? "GPT" : who(ev.who).name} ${ev.who === "codex" ? "单元" : "任务"} ${sameWorker.filter((x) => !x.parentId).length + 1}`;
+        const count = (rootCounts.get(ev.who) ?? 0) + 1;
+        rootCounts.set(ev.who, count);
+        label = `${ev.who === "codex" ? "GPT" : who(ev.who).name} ${ev.who === "codex" ? "单元" : "任务"} ${count}`;
       }
-      const c: Card = { id: ev.id, who: ev.who, task: ev.task, mode: ev.mode, status: "running", startedAt: ev.t, files: [], activity: [], label, parentId };
+      const c: Card = {
+        id: ev.id,
+        who: ev.who,
+        queued: ev.queued,
+        dependsOn: ev.dependsOn,
+        task: ev.task,
+        mode: ev.mode,
+        status: "running",
+        startedAt: ev.t,
+        files: [],
+        activity: [],
+        label,
+        parentId,
+      };
       cards.push(c);
       byId.set(ev.id, c);
+    } else if (ev.k === "task_started") {
+      const c = byId.get(ev.id);
+      if (c) {
+        c.queued = false;
+        c.startedAt = ev.t;
+      }
+    } else if (ev.k === "verification") {
+      const c = byId.get(ev.id);
+      if (c) c.verification = ev;
+    } else if (ev.k === "task_review") {
+      const c = byId.get(ev.id);
+      if (c) {
+        c.reviewId = undefined;
+        c.approved = ev.approved;
+      }
     } else if (ev.k === "delegate_detached") {
       const c = byId.get(ev.id);
       if (c) c.detached = true;
@@ -86,9 +152,13 @@ export function deriveCards(events: RunEvent[]): Card[] {
     } else if (ev.k === "delegate_result") {
       const c = byId.get(ev.id);
       if (!c) continue;
+      if (c.parentId) runningRetries.delete(c.parentId);
+      if (c.mode !== "discuss" && !c.verdict) eligible.set(c.id, c);
       Object.assign(c, {
         status: ev.ok ? "done" : ev.status === "cancelled" ? "cancelled" : "failed",
         detached: false,
+        queued: false,
+        reviewId: ev.reviewId,
         endedAt: ev.t,
         durationSec: ev.durationSec,
         tokens: ev.tokens,
@@ -99,15 +169,29 @@ export function deriveCards(events: RunEvent[]): Card[] {
         resumed: ev.resumed,
       });
     } else if (ev.k === "verdict") {
-      // Attach to the most recent finished card that has no verdict yet.
-      for (let i = cards.length - 1; i >= 0; i--) {
-        if (cards[i].status !== "running" && !cards[i].verdict && cards[i].mode !== "discuss") {
-          cards[i].verdict = { pass: ev.pass, text: ev.text };
-          break;
-        }
+      const c = ev.id ? eligible.get(ev.id) : eligible.size === 1 ? eligible.values().next().value : undefined;
+      if (c) {
+        c.verdict = { pass: ev.pass, text: ev.text };
+        eligible.delete(c.id);
       }
     } else if (ev.k === "exit") {
-      for (const c of cards) if (c.status === "running") Object.assign(c, { status: "failed", endedAt: ev.t, error: ev.redirect ? "已打断（打断并改向）" : ev.stopped ? "已手动停止" : "主进程已退出，委派被中断" });
+      for (let i = turnStart; i < cards.length; i++) {
+        const c = cards[i];
+        if (c.reviewId) {
+          c.reviewId = undefined;
+          c.expired = true;
+        }
+        if (c.status === "running")
+          Object.assign(c, {
+            status: ev.stopped ? "cancelled" : "failed",
+            queued: false,
+            endedAt: ev.t,
+            error: ev.redirect ? "已打断（打断并改向）" : ev.stopped ? "已手动停止" : "主进程已退出，委派被中断",
+          });
+      }
+      turnStart = cards.length;
+      eligible.clear();
+      runningRetries.clear();
     }
   }
   return cards;

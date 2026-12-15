@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { deepseekKey, locateCodex, locateDsh } from "./locate.js";
 import { codexLoggedIn, ensureCodexLogin, looksLikeAuthError } from "./auth.js";
-import { LOG_DIR, runAgent, type AgentResult, type Parser, type Usage } from "./runner.js";
+import { isolatedScope, LOG_DIR, runAgent, type AgentResult, type Parser, type Usage } from "./runner.js";
 import { readAgents } from "./registry.js";
 import { classifyCommand, formatCommands, type CmdRecord } from "./cmdpolicy.js";
 
@@ -17,7 +17,6 @@ export function checkCwd(cwd: string): string {
   return abs;
 }
 
-/** This conversation's attachments folder (set by the desktop app), if it exists. */
 /** Paths the user attached to the conversation in place (MAO_PATH_GRANTS, set by the app). */
 export interface PathGrant {
   path: string;
@@ -25,6 +24,7 @@ export interface PathGrant {
   write: boolean;
 }
 export function pathGrants(): PathGrant[] {
+  if (isolatedScope.getStore()) return [];
   try {
     const l = JSON.parse(process.env.MAO_PATH_GRANTS || "[]");
     return Array.isArray(l) ? l.filter((g) => g && typeof g.path === "string" && path.isAbsolute(g.path) && existsSync(g.path)) : [];
@@ -53,6 +53,7 @@ export function grantsNote(): string {
 }
 
 export function attachDir(): string | null {
+  if (isolatedScope.getStore()) return null;
   const d = process.env.MAO_ATTACH_DIR;
   return d && path.isAbsolute(d) && existsSync(d) && statSync(d).isDirectory() ? path.resolve(d) : null;
 }
@@ -77,7 +78,8 @@ const WORKER_PREAMBLE =
   "[Role] You are a worker engineer. A lead engineer delegated the subtask below to you. " +
   "Do it yourself, directly, in the current working directory. Do not delegate, do not plan for other agents, " +
   "and ignore any orchestration / division-of-labour instructions you may find in CLAUDE.md or AGENTS.md files. " +
-  "Do not create or modify files outside the working directory. When done, reply with a short report: what you did, files touched, and how you verified it.\n\n[Subtask]\n";
+  "Do not create or modify files outside the working directory. Follow the subtask’s requested output format exactly. " +
+  "Otherwise give a short report of your work, changed files and verification.\n\n[Subtask]\n";
 
 // ---------------------------------------------------------------- Claude (as a member)
 /** How to run Claude Code as a member: written by the app per conversation (program, model, permission arguments). */
@@ -85,6 +87,7 @@ interface ClaudeMember {
   exe: string;
   model: string;
   edit: string[];
+  isolated?: string[];
   read: string[];
 }
 export function claudeMember(): ClaudeMember | undefined {
@@ -132,8 +135,17 @@ export async function delegateToClaude(a: { task: string; cwd: string; readOnly:
   const cwd = checkCwd(a.cwd);
   const c = claudeMember();
   if (!c) throw new Error("这个对话里没有 Claude 组员");
+  const permissions = a.readOnly ? c.read : isolatedScope.getStore() ? c.isolated : c.edit;
+  if (!permissions) throw new Error("缺少 Claude 的隔离任务配置，请更新桌面应用");
   if (a.model && !/^[\w.\-:\[\]]+$/.test(a.model)) throw new Error(`invalid Claude model name: ${a.model}`);
   if (a.resumeId && !/^[\w-]{8,80}$/.test(a.resumeId)) throw new Error(`invalid Claude session id: ${a.resumeId}`);
+  // A model requested for this task overrides the desktop's choice without adding a second --model.
+  const flags = [...permissions];
+  if (a.model) {
+    const i = flags.indexOf("--model");
+    if (i < 0) flags.push("--model", a.model);
+    else flags[i + 1] = a.model;
+  }
   const env = { ...process.env };
   // ours (the bridge runs on Electron's Node), not for Claude and the programs it starts
   delete env.ELECTRON_RUN_AS_NODE;
@@ -142,7 +154,7 @@ export async function delegateToClaude(a: { task: string; cwd: string; readOnly:
     const r = await runAgent({
       agent: "claude",
       command: c.exe,
-      args: ["-p", "--output-format", "stream-json", "--verbose", "--strict-mcp-config", "--no-chrome", ...(resume ? ["--resume", resume] : []), ...(a.readOnly ? c.read : c.edit), ...(a.model ? ["--model", a.model] : [])],
+      args: ["-p", "--output-format", "stream-json", "--verbose", "--strict-mcp-config", "--no-chrome", ...(resume ? ["--resume", resume] : []), ...flags],
       env,
       cwd,
       task: hardRulesNote() + (resume ? (a.autoResume ? "[继续同一会话：下面是新的子任务，之前的上下文仍可参考]\n[Subtask]\n" : "[继续之前被中断的工作] ") : grantsNote() + WORKER_PREAMBLE) + a.task,
@@ -170,7 +182,6 @@ class CodexParser implements Parser {
   private errs: string[] = [];
   private u: Usage = {};
   private hasUsage = false;
-  private lastInputTokens?: number;
   private done = false;
   private failed = false;
   onEvent(ev: any) {
@@ -184,7 +195,6 @@ class CodexParser implements Parser {
     } else if (ev?.type === "turn.completed") {
       this.done = true;
       const us = ev.usage ?? {};
-      this.lastInputTokens = typeof us.input_tokens === "number" ? us.input_tokens : undefined;
       this.hasUsage = true;
       this.u.inputTokens = (this.u.inputTokens ?? 0) + (us.input_tokens ?? 0);
       this.u.cachedInputTokens = (this.u.cachedInputTokens ?? 0) + (us.cached_input_tokens ?? 0);
@@ -260,7 +270,7 @@ async function delegateToCodexOnce(a: {
   const perm = process.env.MAO_PERMISSION;
   // 「计划」 conversation: analysis only, so Codex never gets write access
   if (perm === "plan") a = { ...a, mode: "read-only", allowNetwork: false };
-  const sandbox = a.mode === "workspace-write" && perm === "full" ? "danger-full-access" : a.mode;
+  const sandbox = a.mode === "workspace-write" && perm === "full" && !isolatedScope.getStore() ? "danger-full-access" : a.mode;
   // `exec resume` has no -s / -C / --add-dir: the sandbox goes in as config, the folder is the process cwd
   if (resume) args.push("--json", "--skip-git-repo-check", "-c", `sandbox_mode="${sandbox}"`);
   else args.push("--json", "--skip-git-repo-check", "-s", sandbox, "-C", cwd);
@@ -269,7 +279,7 @@ async function delegateToCodexOnce(a: {
   // Writable user paths become extra writable roots; read-only ones need nothing (Codex can read them).
   if (!resume && a.mode === "workspace-write") for (const g of pathGrants()) if (g.write) args.push("--add-dir", grantDir(g));
   // workspace-write also makes %TEMP% writable: a read-only path inside it would be writable too, so drop that root then.
-  if (a.mode === "workspace-write" && pathGrants().some((g) => !g.write && inTemp(g.path)))
+  if (a.mode === "workspace-write" && (isolatedScope.getStore() || pathGrants().some((g) => !g.write && inTemp(g.path))))
     args.push("-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true", "-c", "sandbox_workspace_write.exclude_slash_tmp=true");
   // Model / effort: explicit argument, else the defaults the launcher put in the env, else Codex's own config.
   const model = a.model || process.env.MAO_CODEX_MODEL;
@@ -372,9 +382,6 @@ const DSH_NO_COMMANDS = "[Commands] Do not run any shell commands in this task (
 
 // `dsh --profile headless --json` events: session, status{phase, usage}, thinking, text,
 // tool_call, tool_result, final { reason: { kind }, text }.
-/** dsh's sandbox could not be prepared for the workspace (the app offers a fix for this marker). */
-export const SANDBOX_ACL_MARK = "SANDBOX_ACL";
-
 class DshParser implements Parser {
   private cmds: CmdRecord[] = [];
   private pendingLog: Record<string, unknown>[] = [];
@@ -427,7 +434,7 @@ class DshParser implements Parser {
         break;
       case "tool_result":
         if (ev.error?.code === "SANDBOX_PREPARATION_FAILED" && !this.abortWhy) {
-          this.abortWhy = `${SANDBOX_ACL_MARK}: DeepSeek 的 Windows 沙箱无法在 ${this.cwd} 准备（当前用户对这个文件夹没有「完全控制」权限），命令没有执行。请用户在应用里点「授予 DeepSeek 沙箱权限」；在那之前把需要跑命令的步骤交给 Codex 或你自己运行。`;
+          this.abortWhy = "DeepSeek 无法在隔离副本中准备沙箱，命令未执行。请检查临时目录，或由组长运行检查。";
           this.pendingLog.push({ kind: "sandbox_acl", cwd: this.cwd });
         }
         break;
@@ -506,6 +513,7 @@ function dshModelPatch(dsh: string, model: string | undefined, effort: string | 
 
 export async function delegateToDeepseek(a: { task: string; cwd: string; timeoutSec?: number; model?: string }): Promise<AgentResult> {
   const cwd = checkCwd(a.cwd);
+  if (process.env.MAO_PERMISSION === "plan") throw new Error("计划模式下 DeepSeek 不支持只读执行");
   const dsh = locateDsh();
   const def = deepseekDefaults();
   const model = a.model || def.model;
@@ -516,8 +524,8 @@ export async function delegateToDeepseek(a: { task: string; cwd: string; timeout
   if (key) env.DEEPSEEK_API_KEY = key;
   // dsh's file tools may also write under os.tmpdir(): a read-only path inside %TEMP% would be writable,
   // so give it a temp folder of its own then.
-  if (pathGrants().some((g) => !g.write && inTemp(g.path))) {
-    const t = path.join(LOG_DIR, "dsh-tmp");
+  if (isolatedScope.getStore() || pathGrants().some((g) => !g.write && inTemp(g.path))) {
+    const t = isolatedScope.getStore() ? path.join(cwd, ".cache", "tmp") : path.join(LOG_DIR, "dsh-tmp");
     mkdirSync(t, { recursive: true });
     env.TEMP = env.TMP = env.TMPDIR = t;
   }

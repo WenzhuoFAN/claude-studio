@@ -12,7 +12,10 @@ export interface Settings {
   claudeEffort: string;
   codexModel: string;
   codexEffort: string;
-  splitSmall: boolean;
+  parallelTasks?: number;
+  strategy?: "balanced" | "speed" | "economy";
+  /** Global, read on every turn. Encourage splitting only when it reduces handoffs or helps independent verification. */
+  smartSplit: boolean;
   /** Let DeepSeek run commands in its sandbox, supervised (default on). */
   dshCommands: boolean;
   delegateTimeoutSec: number;
@@ -92,9 +95,13 @@ export type RunEventBody =
   | { k: "text"; text: string; who?: string }
   | { k: "tool"; id: string; name: string; summary: string; /** full command (Bash / PowerShell) */ cmd?: string }
   | { k: "tool_result"; id: string; isError: boolean; preview: string }
-  | { k: "delegate"; id: string; who: Worker; task: string; mode?: string }
+  | { k: "delegate"; id: string; who: Worker; task: string; mode?: string; queued?:boolean;blocking?:boolean; dependsOn?:string[]; parentId?:string }
+  | {k:"task_started";id:string;who:Worker}
+  | {k:"verification";id:string;command:string;passed:boolean;summary:string}
+  | {k:"task_review";id:string;approved:boolean}
   | {
       k: "delegate_result";
+      reviewId?:string;
       id: string;
       who: Worker;
       status: string; // completed | failed | timeout | spawn_error | error | cancelled
@@ -109,7 +116,7 @@ export type RunEventBody =
       /** true when the member continued its previous session in this conversation */
       resumed?: boolean;
     }
-  | { k: "verdict"; pass: boolean; text: string }
+  | { k: "verdict"; id?:string; pass: boolean; text: string }
   /** A note / priority decision from another conversation of the same project. */
   | { k: "note"; from: string; fromTitle: string; to: string; kind: "note" | "decision"; text: string; mine: boolean }
   /** Live activity of a worker, tailed from the bridge's per-call log. */
@@ -127,11 +134,9 @@ export type RunEvent = RunEventBody & { seq: number; t: number /* epoch ms */ };
 export type RunStatus = "running" | "done" | "failed" | "stopped" | "interrupted";
 
 export interface RunOptions {
-  /** Tell Claude to split Codex work into small, separately reviewed units. */
-  splitSmall: boolean;
-  /** Codex model slug; empty = Codex's own default. */
+  /** Codex model slug; empty follows Settings, then the CLI. */
   codexModel: string;
-  /** Codex reasoning effort; empty = model default. */
+  /** Codex reasoning effort; empty follows Settings, then the CLI. */
   codexEffort: string;
   /** Claude (lead) model alias or id; empty = Settings default, then Claude Code's own. */
   claudeModel?: string;
@@ -202,8 +207,15 @@ export interface Attachment {
   image: boolean;
 }
 
-/** Result of staging files: the accepted ones plus a message per rejected one. */
+/** A continuation ID is valid only for the next chunk of the same file. */
+export interface BlobPart {
+  total: number;
+  offset: number;
+  upload?: string;
+}
+/** Completed files, individual errors or a continuation for an incomplete paste. */
 export interface StageResult {
+  upload?: string;
   files: Attachment[];
   errors: string[];
 }
@@ -252,6 +264,8 @@ export interface RunMeta {
   /** last activity (a message from the user, or a turn ending): the sidebar sorts by it */
   lastAt?: number;
   status: RunStatus;
+  /** Current or most recent actual lead. The group selection may already refer to the next turn. */
+  turnLead?: string;
   /** Claude's API-equivalent cost as reported by claude -p. Not money spent on a subscription; kept for reference only. */
   costUsd?: number;
   /** tokens used in this conversation, per agent */
@@ -390,7 +404,7 @@ export interface MaoApi {
   defaultWorkdir(): Promise<string>;
   pickDir(current?: string): Promise<string | null>;
   listRuns(): Promise<RunMeta[]>;
-  getRun(id: string): Promise<{ meta: RunMeta; events: RunEvent[] } | null>;
+  getRun(id: string, before?: number): Promise<{ meta: RunMeta; events: RunEvent[]; olderCursor?: number } | null>;
   listProjects(): Promise<Project[]>;
   createProject(name: string, folder: string): Promise<Project>;
   renameProject(id: string, name: string): Promise<void>;
@@ -444,7 +458,8 @@ export interface MaoApi {
   startRun(task: string, projectId: string, options: RunOptions, attachments?: Attachment[]): Promise<RunMeta>;
   sendMessage(runId: string, text: string, attachments?: Attachment[]): Promise<void>;
   /** Message while Claude is working: steer = into the running turn, redirect = stop the turn and resume with it. */
-  steerRun(runId: string, text: string, attachments: Attachment[] | undefined, mode: "steer" | "redirect"): Promise<void>;
+  cancelTask(runId: string, taskId: string): Promise<void>;
+  steerRun(runId: string, text: string, attachments: Attachment[] | undefined, mode: "steer" | "redirect" | "queue"): Promise<void>;
   /** Change a conversation's model / effort options; used from its next message on. */
   setRunOptions(runId: string, options: RunOptions): Promise<void>;
   /** rename a conversation */
@@ -476,7 +491,7 @@ export interface MaoApi {
   /** Copy files (by path) into the attachments staging folder. */
   stageFiles(paths: string[]): Promise<StageResult>;
   /** Save a pasted image / file that has no path (e.g. a screenshot) into staging. */
-  stageBlob(name: string, mime: string, data: Uint8Array): Promise<StageResult>;
+  stageBlob(name: string, mime: string, data: Uint8Array, part?: BlobPart): Promise<StageResult>;
   /** File picker, then stage. */
   pickAttachments(): Promise<StageResult>;
   /** 「添加文件路径」: pick folders / files (paths only, nothing is copied). */
@@ -486,10 +501,6 @@ export interface MaoApi {
   attachmentPreview(path: string): Promise<string | null>;
   /** Path of a dropped / pasted File object (Electron webUtils); "" when it has none. */
   pathForFile(f: File): string;
-  /** Does the current user have Full Control on a project folder (needed by DeepSeek's sandbox)? */
-  sandboxAccess(projectId: string): Promise<{ folder: string; ok: boolean }>;
-  /** Grant the current user Full Control on the project folder (icacls), so DeepSeek's sandbox can run there. */
-  grantSandbox(projectId: string): Promise<{ ok: boolean; output: string }>;
   stopRun(runId: string): Promise<void>;
   openPath(p: string): Promise<void>;
   openRunLogs(runId: string): Promise<void>;

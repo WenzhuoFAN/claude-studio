@@ -1,0 +1,116 @@
+// Offline renderer smoke test. Start with electron test/renderer.cjs after building.
+const { app, BrowserWindow } = require("electron");
+const fs = require("node:fs"),
+  path = require("node:path"),
+  os = require("node:os");
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "studio-render-"));
+app.setPath("userData", dir);
+app.dock?.hide();
+app
+  .whenReady()
+  .then(async () => {
+    const win = new BrowserWindow({
+      show: false,
+      width: 1380,
+      height: 880,
+      webPreferences: {
+        preload: path.join(__dirname, "renderer-preload.cjs"),
+        contextIsolation: false,
+        backgroundThrottling: false,
+      },
+    });
+    const js = (source) => win.webContents.executeJavaScript(source);
+    win.webContents.on("console-message", (info) => {
+      if (info.level === "error") console.error(info.message);
+    });
+    await win.loadFile(path.join(__dirname, "../out/renderer/index.html"));
+    if (process.argv.includes("--bench")) return require("./typing-bench.cjs")(win);
+    await js(`(async()=>{
+    const wait=()=>new Promise(r=>setTimeout(r,120));
+    const check=(ok,msg)=>{if(!ok)throw new Error(msg+" "+document.body.innerText.slice(0,300))};
+    const draft=()=>document.querySelector("textarea");
+    const type=text=>{
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(draft(),text);
+      draft().dispatchEvent(new Event("input",{bubbles:true}));
+    };
+    await wait();
+    window.choose("a");await wait();
+    type("请重点检查空输入。");await wait();
+    window.choose("b");await wait();
+    check(draft().value==="","Draft leaked");
+    window.choose("a");await wait();
+    check(draft().value==="请重点检查空输入。","Lost original draft");
+    check(document.querySelector(".wgcard").innerText.includes("本轮由 Claude 带队"),"Missing actual lead");
+    check(document.querySelectorAll(".task-row").length===2,"Missing task view");
+    check(document.querySelector(".task-row").innerText.includes("运行中"),"Missing active state");
+    check(document.querySelectorAll(".task-row")[1].innerText.includes("等待"),"Missing dependency state");
+    document.querySelector(".composer-expand").click();await wait();
+    const expanded=draft().offsetHeight;
+    document.querySelector(".task-cancel").click();await wait();
+    check(window.cancelled==="d0000000000000001","Cancel targeted wrong member");
+    check(document.querySelector('[aria-label="消息发送方式"] option[value="steer"]'),"Live steering unavailable");
+    window.choose("b");await wait();
+    check(!document.querySelector('[aria-label="消息发送方式"] option[value="steer"]'),"Promised unsupported live delivery");
+    check(draft().offsetHeight<expanded && !!document.querySelector(".composer-expand"),"Manual height leaked into another conversation");
+    check(!document.querySelector('[aria-label="拆分任务"]'),"Split toggle still visible");
+    const selectAgent=async id=>{document.querySelector('.optchips [data-agent="'+id+'"]').click();await wait()};
+    for(const [id,model,effort] of [["claude","Sonnet","高"],["codex","gpt-test","中"],["gemini","flash","中"]]){
+      await selectAgent(id);
+      const reset=document.querySelector(".optpop .model-default");
+      check(reset?.getAttribute("aria-pressed")==="false","Missing default action for "+id);
+      reset.click(); await wait();
+      const fields=[...document.querySelectorAll(".optpop.agent select")];
+      check(fields.length===2&&fields.every(x=>x.value===""),"Partial reset for "+id);
+      check(fields[0].selectedOptions[0].text.includes(model)&&fields[1].selectedOptions[0].text.includes(effort),"Wrong default displayed for "+id);
+      check(document.querySelector(".model-default").getAttribute("aria-pressed")==="true","Default not active");
+      check(window.lastOptions.permission==="plan","Permission changed");
+      if(id==="claude")check(window.lastOptions.codexModel==="custom-x"&&window.lastOptions.agentModels.gemini.effort==="high","Reset leaked to other members");
+    }
+    await selectAgent("fixed");
+    check(document.querySelectorAll(".optpop.agent select:disabled").length===2,"Unsupported controls enabled");
+    await selectAgent("fixed");
+    type("next");await wait();
+    document.querySelector(".composer-actions .primary").click();await wait();
+    check(window.sent==="queue","Wrong delivery mode");
+    window.choose("a");await wait();
+    check(draft().offsetHeight===expanded,"Lost preferred height on switch");
+    document.querySelector(".composer-auto").click();await wait();
+  })()`);
+    await require("./composer-check.cjs")(win);
+    await require("./status-check.cjs")(win);
+    await require("./settings-check.cjs")(win);
+    await require("./navigation-check.cjs")(win);
+    await require("./history-check.cjs")(win);
+    await require("./attachment-check.cjs")(win);
+    if (process.env.STUDIO_TEST_CAPTURE) {
+      await js(`(async()=>{
+        const wait=()=>new Promise(r=>setTimeout(r,160));
+        window.choose("b");await wait();
+        const input=document.querySelector(".composer textarea");
+        const draft=[
+          "补充测试范围","",
+          "请把空输入、重复提交和网络中断分开验证，记录每次请求的返回值。","",
+          "一、空输入",
+          "分别输入空字符串、空格和换行，确认提示能说明需要补充哪一项。","",
+          "二、重复提交",
+          "连续点两次保存，只应生成一条记录。保留草稿，方便我检查内容。","",
+          "三、网络中断",
+          "模拟保存过程中断网，恢复连接后重试。检查输入内容是否完整。"
+        ].join("\\n");
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(input,draft);
+        input.dispatchEvent(new Event("input",{bubbles:true}));await wait();
+        document.querySelector(".composer-expand").click();await wait();
+        document.querySelector('[data-agent="claude"]').click();await wait();
+      })()`);
+      fs.writeFileSync(process.env.STUDIO_TEST_CAPTURE, (await win.webContents.capturePage()).toPNG());
+    }
+    console.log("Renderer smoke passed");
+  })
+  .then(
+    () => app.exit(0),
+    (e) => {
+      console.error(e);
+      app.exit(1);
+    },
+  );
+app.on("quit", () => fs.rmSync(dir, { recursive: true, force: true }));
