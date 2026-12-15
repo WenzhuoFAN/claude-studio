@@ -10,6 +10,10 @@ on:
         description: "Release tag to upload to, e.g. v1.2.0 (empty = build only, files kept as a workflow artifact)"
         required: false
         default: ""
+      mac_intel:
+        description: "Use an Intel Mac runner if the Arm queue is full (still builds a universal app)"
+        type: boolean
+        default: false
   # release.yml: build only (tag ""), its publish job uploads the files together with the Windows ones
   workflow_call:
     inputs:
@@ -17,13 +21,16 @@ on:
         type: string
         required: false
         default: ""
+      mac_intel:
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.mac_intel && 'macos-15-intel' || 'macos-latest' }}
     timeout-minutes: 60
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
