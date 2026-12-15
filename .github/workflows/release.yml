@@ -14,6 +14,10 @@ on:
         description: "Release notes (empty = default text)"
         required: false
         default: ""
+      mac_intel:
+        description: "Use an Intel Mac runner if the Arm queue is full (still builds a universal app)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -44,6 +48,7 @@ jobs:
     uses: ./.github/workflows/mac.yml
     with:
       tag: ""
+      mac_intel: ${{ inputs.mac_intel }}
     secrets: inherit
 
   publish:
