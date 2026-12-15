@@ -76,8 +76,11 @@ app
     check(draft().offsetHeight===expanded,"Lost preferred height on switch");
     document.querySelector(".composer-auto").click();await wait();
   })()`);
+    await require("./layout-check.cjs")(win);
     await require("./composer-check.cjs")(win);
+    await require("./compact-check.cjs")(win);
     await require("./status-check.cjs")(win);
+    await require("./update-banner-check.cjs")(win);
     await require("./settings-check.cjs")(win);
     await require("./navigation-check.cjs")(win);
     await require("./history-check.cjs")(win);
@@ -104,6 +107,13 @@ app
       })()`);
       fs.writeFileSync(process.env.STUDIO_TEST_CAPTURE, (await win.webContents.capturePage()).toPNG());
     }
+    await win.loadFile(path.join(__dirname, "../out/renderer/index.html"), { hash: "blocked" });
+    await js(`(async () => {
+      await new Promise(r => setTimeout(r, 120));
+      window.choose("a");
+      await new Promise(r => setTimeout(r, 120));
+      if (!document.querySelector(".task-row")) throw new Error("Session storage errors must default to task view");
+    })()`);
     console.log("Renderer smoke passed");
   })
   .then(

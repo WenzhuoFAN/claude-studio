@@ -424,7 +424,7 @@ export interface MaoApi {
   agentAvatars(): Promise<Record<string, string>>;
   getUpdate(): Promise<UpdateStatus>;
   checkUpdate(): Promise<UpdateStatus>;
-  installUpdate(): Promise<void>;
+  installUpdate(state: UpdateStatus["state"], version?: string): Promise<void>;
   onUpdate(cb: (s: UpdateStatus) => void): () => void;
   /** Tray menu 「新对话」. */
   onTrayNew(cb: () => void): () => void;

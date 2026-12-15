@@ -37,7 +37,7 @@ import { edgeEvent } from "./history";
 import { geminiBackground, loadSettings, saveSettings } from "./settings";
 import { Updater } from "./updater";
 import { applyAgentPaths, refreshAgentPaths, detectAgentPath, diagnostics, testAgentPath } from "./agentpaths";
-import { markQuitting, trayTest, notifyAway, onWindowClose, refreshTray, requestQuit, setupTray, showWindow } from "./tray";
+import { markQuitting, trayTest, notifyAway, onWindowClose, refreshTray, requestQuit, requestUpdate, setupTray, showWindow, updateTray } from "./tray";
 // One instance per data folder: opening the shortcut again shows the window that is already running (maybe in the tray).
 if (!app.requestSingleInstanceLock()) app.exit(0);
 app.on("second-instance", () => showWindow());
@@ -326,7 +326,7 @@ function createWindow() {
     // (macOS: ⌘Q comes from the app menu and goes through before-quit)
     if (process.platform === "win32" && i.type === "keyDown" && i.control && !i.alt && !i.shift && i.key.toLowerCase() === "q") {
       e.preventDefault();
-      requestQuit(false);
+      requestQuit();
     }
   });
   // Never open external pages inside the app: links (also a plain click on a link in a message, which
@@ -381,7 +381,7 @@ function registerIpc() {
   ipcMain.handle("agentPresets", () => agentPresets());
   ipcMain.handle("getUpdate", () => updater.status);
   ipcMain.handle("checkUpdate", () => updater.check());
-  ipcMain.handle("installUpdate", () => (updater.status.state === "available" ? updater.install() : requestQuit(true)));
+  ipcMain.handle("installUpdate", (_event, state, version) => requestUpdate(state, version));
   ipcMain.handle("saveAgent", (_e, def: AgentDef, apiKey?: string | null) => agents.upsert(def, apiKey));
   ipcMain.handle("removeAgent", (_e, id: string) => agents.remove(id));
   ipcMain.handle("setAgentDefaults", (_e, id: string, model?: string | null, effort?: string | null) => agents.setDefaults(id, model == null ? null : String(model), effort == null ? null : String(effort)));
@@ -1008,12 +1008,7 @@ function watchForNotifications() {
       authWas[id] = s.state;
     }
   });
-  updater.on("changed", (s: { state: string; version?: string }) => {
-    refreshTray();
-    if (s.state === "ready" && process.platform !== "darwin") notifyAway("新版本已下载", `v${s.version} 已准备好：右键托盘图标选「重启并更新」，或下次退出时自动安装。`);
-    if (s.state === "available") notifyAway("有新版本", `v${s.version} 已发布：点菜单栏图标 →「下载新版本」，下载后拖进「应用程序」替换旧版。`);
-    if (s.state === "ready" && process.platform === "darwin") notifyAway("新版本已下载", `v${s.version} 已准备好：点窗口上方的「立即重启」完成更新，或下次退出时自动安装。`);
-  });
+  updater.on("changed", updateTray);
 }
 
 // will-quit: after before-quit was not cancelled (the tray may ask first while tasks run).

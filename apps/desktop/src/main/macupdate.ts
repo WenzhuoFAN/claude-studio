@@ -8,7 +8,8 @@
 import { app } from "electron";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { accessSync, constants, createWriteStream, existsSync, mkdirSync, openSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants, createWriteStream, existsSync, mkdirSync, openSync, writeFileSync } from "node:fs";
+import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -58,9 +59,24 @@ export function pickZip(files: MacFile[] | undefined): MacFile | undefined {
  * `zipFile` (tests): use a local zip instead of downloading (no checksum then).
  */
 export async function prepareMacUpdate(version: string, file: MacFile | undefined, onPercent: (p: number) => void, signal?: AbortSignal, zipFile?: string): Promise<string> {
-  const dir = UPDATE_DIR();
-  rmSync(dir, { recursive: true, force: true });
-  mkdirSync(dir, { recursive: true });
+  const root = UPDATE_DIR();
+  await mkdir(root, { recursive: true });
+  // A previously verified application can still be installed if this download
+  // fails. Never clear it, the update log or an active installer script on entry.
+  const prior = (await readdir(root)).filter((name) => /^stage-[a-zA-Z0-9]{6}$/.test(name) || name === "new" || name === "update.zip");
+  const dir = await mkdtemp(path.join(root, "stage-"));
+  const discard = (folder: string) => rm(folder, { recursive: true, force: true }).catch(() => {});
+  try {
+    const ready = await unpack(dir, version, file, onPercent, signal, zipFile);
+    for (const name of prior) await discard(path.join(root, name));
+    return ready;
+  } catch (e) {
+    await discard(dir);
+    throw e;
+  }
+}
+
+async function unpack(dir: string, version: string, file: MacFile | undefined, onPercent: (p: number) => void, signal?: AbortSignal, zipFile?: string) {
   let zip = zipFile;
   if (!zip) {
     if (!file) throw new Error("发布里没有 mac 的 zip 文件");
@@ -83,9 +99,9 @@ export async function prepareMacUpdate(version: string, file: MacFile | undefine
     if (hash.digest("base64") !== file.sha512) throw new Error("校验失败（sha512 和 latest-mac.yml 不一致），已丢弃下载的文件");
   }
   const out = path.join(dir, "new");
-  mkdirSync(out, { recursive: true });
+  await mkdir(out);
   await run("/usr/bin/ditto", ["-x", "-k", zip, out]);
-  const name = readdirSync(out).find((n) => n.endsWith(".app"));
+  const name = (await readdir(out)).find((n) => n.endsWith(".app"));
   if (!name) throw new Error("更新包里没有 .app");
   const newApp = path.join(out, name);
   const id = await plist(newApp, "CFBundleIdentifier");
@@ -93,7 +109,7 @@ export async function prepareMacUpdate(version: string, file: MacFile | undefine
   if (id !== mine) throw new Error(`更新包的应用标识不对（${id}）`);
   const v = await plist(newApp, "CFBundleShortVersionString");
   if (!zipFile && v !== version) throw new Error(`更新包的版本是 ${v}，应该是 ${version}`);
-  if (!zipFile) rmSync(zip, { force: true });
+  if (!zipFile) await rm(zip, { force: true });
   return newApp;
 }
 

@@ -1,0 +1,45 @@
+// One stroke weight for navigation at both normal and compact window sizes.
+const paths = {
+  folder: "M3 7.5V6a2 2 0 0 1 2-2h5l2 2.5h7a2 2 0 0 1 2 2v9.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7.5zM3 10h18",
+  file: "M6 3h8l5 5v13H5V4a1 1 0 0 1 1-1ZM14 3v6h5M8 13h8m-8 4h5",
+  log: "M4 10a8.5 8.5 0 1 1 1 7M4 5v5h5M12 7.5V12l3 2",
+  search: "M17 10.5A6.5 6.5 0 1 1 4 10.5a6.5 6.5 0 0 1 13 0ZM15.3 15.3 21 21",
+  plus: "M12 5v14M5 12h14",
+  close: "m6 6 12 12M18 6 6 18",
+  right: "m9 5 7 7-7 7",
+  back: "m10 5-7 7 7 7M3 12h18",
+  send: "M12 20V4m-7 7 7-7 7 7",
+  down: "M12 4v16m-7-7 7 7 7-7",
+  edit: "m13.5 6.5 4 4m-14 10 4.5-.8L20.3 7.4a2.8 2.8 0 0 0-4-4L4.2 15.7z",
+  settings:
+    "m10 2-.5 2.6-2.1 1.2L5 5 2.8 8.7l2 1.8v2.9l-2 1.8L5 19l2.4-.9 2.1 1.3L10 22h4l.5-2.6 2.1-1.3 2.4.9 2.2-3.8-2-1.8v-2.9l2-1.8L19 5l-2.4.8-2.1-1.2L14 2zM15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0Z",
+  agents: "M12 7V4m-2 0h4M5 7h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2ZM8 12v2m8-2v2M1 12v3m22-3v3",
+  groups: "M13 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM2 20a7 6 0 0 1 14 0M16 4a4 4 0 0 1 0 8m1.6 2A6.5 6.5 0 0 1 22 20",
+  models: "M3 6h4m4 0h10M3 12h10m4 0h4M3 18h6m4 0h8M11 6a2 2 0 1 1-4 0 2 2 0 1 1 4 0ZM17 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0ZM13 18a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z",
+  appearance: "M5 4h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM12 17v3M8 21h8M7 8h4",
+  data: "M20 6c0 4-16 4-16 0s16-4 16 0ZM4 6v12c0 4 16 4 16 0V6M4 12c0 4 16 4 16 0",
+  rules: "m12 3 8 3v6c0 5-5 8-8 9-3-1-8-4-8-9V6l8-3Zm-4 9 2.5 2.5L16 9",
+  about: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 11v5m0-8v.1",
+  update: "M12 3v12M7 10l5 5 5-5M4 15v5h16v-5",
+  expand: "M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5",
+  collapse: "M4 9h5V4m6 0v5h5M4 15h5v5m6 0v-5h5",
+};
+
+export function WorkspaceIcon({ name, size = 16 }: { name: keyof typeof paths; size?: number }) {
+  return (
+    <svg
+      aria-hidden="true"
+      className="workspace-icon"
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      strokeWidth="1.75"
+      stroke="currentColor"
+      fill="none"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d={paths[name]} />
+    </svg>
+  );
+}

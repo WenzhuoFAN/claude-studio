@@ -99,7 +99,7 @@ export function setupTray(c: TrayCtx) {
   app.on("before-quit", (e) => {
     if (!quitting && running().length) {
       e.preventDefault();
-      requestQuit(false);
+      requestQuit();
       return;
     }
     markQuitting();
@@ -125,16 +125,43 @@ export function refreshTray() {
           ctx.win()?.webContents.send("trayNew");
         },
       },
-      ...(up.state === "ready" ? [{ type: "separator" as const }, { label: `重启并更新到 v${up.version}`, click: () => requestQuit(true) }] : []),
-      ...(up.state === "available" ? [{ type: "separator" as const }, { label: `下载新版本 v${up.version}…`, click: () => ctx.installUpdate() }] : []),
+      ...(up.state === "ready" ? [{ type: "separator" as const }, { label: `重启并更新到 v${up.version}`, click: () => requestUpdate("ready", up.version) }] : []),
+      ...(up.state === "available" ? [{ type: "separator" as const }, { label: `下载新版本 v${up.version}…`, click: () => requestUpdate("available", up.version) }] : []),
       { type: "separator" },
-      { label: "退出", click: () => requestQuit(false) },
+      { label: "退出", click: () => requestQuit() },
     ])),
   );
 }
 
+let menuUpdate = "";
+let lastNotice = "";
+
+/** Only terminal states have a tray action. Progress is for the window. */
+export function updateTray(s: UpdateStatus) {
+  const key = s.state === "ready" || s.state === "available" ? s.state + ":" + s.version : "";
+  if (key !== menuUpdate) {
+    menuUpdate = key;
+    refreshTray();
+  }
+  if (!key || key === lastNotice) return;
+  lastNotice = key;
+  if (s.state === "available") {
+    notifyAway("有新版本", `v${s.version} 已发布。点菜单栏图标，选择「下载新版本」。`);
+  } else {
+    notifyAway("新版本已下载", `v${s.version} 已准备好。从${PLACE}选择「重启并更新」，或下次退出时自动安装。`);
+  }
+}
+
+/** Ignore actions from an outdated window or a menu left open during a recheck. */
+export function requestUpdate(state: UpdateStatus["state"], version?: string) {
+  const current = ctx.update();
+  if (!version || current.version !== version || current.state !== state) return;
+  if (state === "available") return ctx.installUpdate();
+  if (state === "ready") return requestQuit(version);
+}
+
 /** Quit for real; asks first while tasks are running (they would be stopped). */
-export async function requestQuit(update: boolean) {
+export async function requestQuit(update?: string) {
   const n = running().length;
   if (n) {
     const w = ctx.win();
@@ -150,9 +177,15 @@ export async function requestQuit(update: boolean) {
     const r = w && w.isVisible() ? await dialog.showMessageBox(w, opts) : await dialog.showMessageBox(opts);
     if (r.response !== 0) return;
   }
-  markQuitting();
-  if (update) ctx.installUpdate();
-  else app.quit(); // a downloaded update is installed on quit (autoInstallOnAppQuit)
+  if (update) {
+    // A periodic refresh can finish while the native confirmation is open.
+    const current = ctx.update();
+    if (current.state !== "ready" || current.version !== update) return;
+    ctx.installUpdate();
+  } else {
+    markQuitting();
+    app.quit();
+  }
 }
 
 /** The window's X: hide to the tray (unless turned off). Returns true when the close was turned into a hide. */

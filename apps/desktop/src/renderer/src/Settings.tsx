@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { useMasonry } from "./masonry";
+import { WorkspaceIcon } from "./WorkspaceIcon";
+import { useUpdateStatus } from "./useUpdateStatus";
 import type { AgentDef, AgentTestResult, AppInfo, CodexModel, MaoApi, Quota, Settings, UpdateStatus, WorkGroup } from "../../shared/types";
 import { EFFORT_TEXT, who } from "./derive";
-import { Avatar, DeepseekBalance, IS_MAC } from "./App";
+import { Avatar, BUILTIN_AVATARS, DeepseekBalance, IS_MAC } from "./App";
 import { AgentPathsSection } from "./AgentPaths";
 import { AgentSetupSection } from "./AgentSetup";
 import { AvatarCrop } from "./AvatarCrop";
@@ -68,16 +69,11 @@ function Presets({ agents }: { agents: AgentDef[] }) {
   );
 }
 
-/** 设置 → 关于: update state and a 「检查更新」 button. */
 /** 工作组预设: shared by every project; the right panel of a conversation only picks one. */
-function GroupPresetsSection({ agents, presets, focus }: { agents: AgentDef[]; presets: GroupPresets | null; focus?: boolean }) {
+function GroupPresetsSection({ agents, presets }: { agents: AgentDef[]; presets: GroupPresets | null }) {
   const groups = allGroups(presets, agents);
   const [edit, setEdit] = useState<WorkGroup | null>(null);
   const [err, setErr] = useState("");
-  const ref = useRef<HTMLElement>(null);
-  useEffect(() => {
-    if (focus) ref.current?.scrollIntoView({ block: "start", behavior: "smooth" });
-  }, [focus]);
   const nameOf = (id: string) => (id === "claude" ? "Claude" : (agents.find((a) => a.id === id)?.name ?? id));
   const run = (f: () => Promise<unknown>) => {
     setErr("");
@@ -100,7 +96,7 @@ function GroupPresetsSection({ agents, presets, focus }: { agents: AgentDef[]; p
     members: memberPool(agents, "codex").map((a) => ({ id: a.id, role: "组员" })),
   });
   return (
-    <section className="s-full s-groups" ref={ref}>
+    <section className="s-full s-groups">
       <div className="sec-head">
         <h3>
           工作组预设
@@ -125,18 +121,18 @@ function GroupPresetsSection({ agents, presets, focus }: { agents: AgentDef[]; p
             <div key={g.id} className={"gp-row" + (newGroupId(presets) === g.id ? " cur" : "")}>
               <div className="gp-main">
                 <div className="gp-top">
-                  <b>{g.name}</b>
+                  <b title={g.name}>{g.name}</b>
                   <span className="tag" title="组长额度用完时，按这个顺序换到下一个工作组">第 {n + 1} 顺位</span>
                   {isDefault && <span className="tag">内置</span>}
                   {newGroupId(presets) === g.id && <span className="tag ok">新对话使用</span>}
                 </div>
                 <div className="gp-members">
                   <span className="wg-m lead">
-                    <Avatar who={g.lead} size={20} /> {nameOf(g.lead)} <span className="tag role r-lead">组长</span>
+                    <Avatar who={g.lead} size={20} /><span className="wg-name" title={nameOf(g.lead)}>{nameOf(g.lead)}</span><span className="tag role r-lead">组长</span>
                   </span>
                   {g.members.map((m) => (
                     <span key={m.id} className="wg-m">
-                      <Avatar who={m.id} size={20} /> {nameOf(m.id)} {m.id === g.deputy ? <span className="tag deputy role r-deputy">副组长</span> : null}
+                      <Avatar who={m.id} size={20} /><span className="wg-name" title={nameOf(m.id)}>{nameOf(m.id)}</span>{m.id === g.deputy ? <span className="tag deputy role r-deputy">副组长</span> : null}
                     </span>
                   ))}
                 </div>
@@ -261,7 +257,7 @@ function GroupPresetEditor({ agents, group, builtin, onClose }: { agents: AgentD
         <div className="gp-order">
           {g.members.map((m, i) => (
             <div key={m.id} className="gp-ord-row">
-              <Avatar who={m.id} size={20} /> {nameOf(m.id)} {m.id === g.deputy && <span className="tag deputy role r-deputy">副组长</span>}
+              <Avatar who={m.id} size={20} /><span className="wg-name" title={nameOf(m.id)}>{nameOf(m.id)}</span>{m.id === g.deputy && <span className="tag deputy role r-deputy">副组长</span>}
               <span className="grow" />
               <button className="btn small icon" disabled={i === 0} onClick={() => move(i, -1)} aria-label="上移">
                 ↑
@@ -361,38 +357,54 @@ function DshCommandsSection({ on, onChange }: { on: boolean; onChange: (v: boole
   );
 }
 
-function UpdateRow() {
-  const [s, setS] = useState<UpdateStatus | null>(null);
-  useEffect(() => {
-    mao.getUpdate().then(setS);
-    return mao.onUpdate(setS);
-  }, []);
+function UpdateRow({ status: s }: { status: UpdateStatus | null }) {
+  const [ipcError, setIpcError] = useState("");
   if (!s) return null;
-  const text: Record<UpdateStatus["state"], string> = {
-    idle: "",
-    checking: "正在检查…",
-    latest: "已是最新版本",
-    available: `新版本 v${s.version ?? ""} 已发布（Mac 版需要手动下载安装）`,
-    downloading: `正在下载 v${s.version ?? ""}（${s.percent ?? 0}%）`,
-    ready: `v${s.version} 已下载，重启即可更新`,
-    error: `检查失败：${s.error ?? ""}`,
+  const check = async () => {
+    setIpcError("");
+    try {
+      await mao.checkUpdate();
+    } catch (error) {
+      setIpcError(cleanError(error));
+    }
   };
+  const checking = s.state === "checking";
+  const downloading = s.state === "downloading";
+  const text: Record<UpdateStatus["state"], string> = {
+    idle: "可以检查是否有新版本",
+    checking: "正在检查最新版本…",
+    latest: "已是最新版本",
+    available: "v" + s.version + " 需手动安装",
+    downloading: "正在下载 v" + s.version + (s.percent != null && s.percent >= 0 ? " · " + s.percent + "%" : ""),
+    ready: "v" + s.version + " 已下载，重启即可安装",
+    error: "更新未完成",
+  };
+  const error = ipcError || s.error || s.reason;
+  const checked = s.checkedAt && new Date(s.checkedAt);
   return (
     <div className="update-row">
-      <button className="btn small" disabled={s.state === "checking" || s.state === "downloading"} onClick={() => mao.checkUpdate().then(setS)}>
-        检查更新
-      </button>
-      {s.state === "available" && (
-        <button className="btn small primary" onClick={() => mao.installUpdate()}>
-          去下载 v{s.version}
+      <div className="update-state" role="status">
+        <b>{text[s.state]}</b>
+        {downloading && <progress aria-label="更新下载进度" max={100} value={s.percent != null && s.percent >= 0 ? s.percent : undefined} />}
+        {error && (
+          <span className="bad-text">
+            {s.state === "ready" ? "未能获取最新版本，仍保留已下载的安装包。" : ""}
+            {error}
+          </span>
+        )}
+        {s.state === "available" && <span>请下载 dmg，退出工作室后把应用拖到「应用程序」替换旧版。</span>}
+        {!!checked && <time dateTime={checked.toISOString()}>上次检查 {checked.toLocaleString("zh-CN", { hour12: false })}</time>}
+      </div>
+      <div className="update-actions">
+        <button className="btn check-update" disabled={checking || downloading} onClick={check}>
+          {checking ? "正在检查…" : "检查更新"}
         </button>
-      )}
-      {s.state === "ready" && (
-        <button className="btn small primary" onClick={() => mao.installUpdate()}>
-          立即重启并更新
-        </button>
-      )}
-      <span className={"small " + (s.state === "error" ? "bad-text" : "muted")}>{text[s.state]}</span>
+        {(s.state === "available" || s.state === "ready") && (
+          <button className="btn primary" onClick={() => mao.installUpdate(s.state, s.version)}>
+            {s.state === "ready" ? "立即重启并更新" : "前往下载"}
+          </button>
+        )}
+      </div>
     </div>
   );
 }
@@ -724,7 +736,13 @@ function AgentModelsSection(props: { s: Settings; saveSettings: (p: Partial<Sett
   const [msg, setMsg] = useState<{ id: string; ok: boolean; text: string } | null>(null);
   const others = agents.filter((a) => a.builtin !== "codex");
   useEffect(() => {
-    for (const a of others) mao.agentModels(a.id).then((r) => setLists((x) => ({ ...x, [a.id]: r })));
+    let current = true;
+    for (const a of others) {
+      mao.agentModels(a.id).catch(error => ({ models: [], error: cleanError(error) })).then(result => {
+        if (current) setLists((old) => ({ ...old, [a.id]: result }));
+      });
+    }
+    return () => { current = false; };
   }, [others.map((a) => a.id + (a.openai?.baseUrl ?? "")).join("|")]);
 
   const done = (id: string, p: Promise<unknown>) =>
@@ -773,7 +791,7 @@ function AgentModelsSection(props: { s: Settings; saveSettings: (p: Partial<Sett
           return (
             <div key={a.id} className={"amodel" + (a.enabled ? "" : " off")}>
               <Avatar who={a.id} size={30} />
-              <b>{a.name}</b>
+              <b title={a.name}>{a.name}</b>
               <ModelPicker
                 value={model}
                 options={opts}
@@ -804,11 +822,44 @@ function AgentModelsSection(props: { s: Settings; saveSettings: (p: Partial<Sett
 }
 
 // ------------------------------------------------------------------ settings page
-export function SettingsPage({ agents, quota, presets, focus, onClose }: { agents: AgentDef[]; quota: Quota; presets: GroupPresets | null; focus?: "groups"; onClose: () => void }) {
+const settingsPages = [
+  ["agents", "智能体"],
+  ["groups", "工作组"],
+  ["models", "模型与调度"],
+  ["appearance", "外观与窗口"],
+  ["rules", "权限与规则"],
+  ["data", "数据与日志"],
+  ["about", "关于与更新"],
+] as const;
+type SettingsPageId = (typeof settingsPages)[number][0];
+
+export function SettingsPage({
+  agents,
+  quota,
+  presets,
+  focus,
+  onClose,
+}: {
+  agents: AgentDef[];
+  quota: Quota;
+  presets: GroupPresets | null;
+  focus?: "groups";
+  onClose: () => void;
+}) {
+  const [page, setPage] = useState<SettingsPageId>(focus ?? "agents");
+  const [visited, setVisited] = useState<SettingsPageId[]>([page]);
+  const body = useRef<HTMLDivElement>(null);
+  const open = (next: SettingsPageId) => {
+    setPage(next);
+    setVisited((previous) => (previous.includes(next) ? previous : [...previous, next]));
+    body.current?.scrollTo(0, 0);
+  };
+  const needsModels = visited.includes("models");
+
   // Esc closes the settings page (unless a dialog inside it is open)
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !document.querySelector(".modal-bg")) onClose();
+      if (e.key === "Escape" && !e.defaultPrevented && !e.isComposing && !document.querySelector(".modal-bg")) onClose();
     };
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
@@ -828,8 +879,14 @@ export function SettingsPage({ agents, quota, presets, focus, onClose }: { agent
   useEffect(() => {
     mao.getSettings().then(setS);
     mao.appInfo().then(setInfo);
-    mao.codexModels().then(setModels);
   }, []);
+  useEffect(() => {
+    if (needsModels)
+      mao
+        .codexModels()
+        .then(setModels)
+        .catch(() => setModels([]));
+  }, [needsModels]);
 
   // Scheduling edits are a draft. Auto-saved switches and model changes must
   // neither commit that draft early nor discard it with an older settings copy.
@@ -841,7 +898,7 @@ export function SettingsPage({ agents, quota, presets, focus, onClose }: { agent
     const next = await mao.saveSettings(patch);
     const keys = Object.keys(patch) as (keyof Settings)[];
     const savedFields = Object.fromEntries(keys.map((key) => [key, next[key]]));
-    setS((old) => old ? { ...old, ...savedFields } : next);
+    setS((old) => (old ? { ...old, ...savedFields } : next));
   };
   const saveSwitch = (patch: Partial<Settings>) => {
     setSaveError("");
@@ -853,7 +910,7 @@ export function SettingsPage({ agents, quota, presets, focus, onClose }: { agent
     setSaveError("");
     try {
       await saveNow(pending);
-      setPending((current) => current === pending ? {} : current);
+      setPending((current) => (current === pending ? {} : current));
       setSaved(true);
     } catch (e) {
       setSaveError(cleanError(e));
@@ -862,223 +919,318 @@ export function SettingsPage({ agents, quota, presets, focus, onClose }: { agent
     }
   };
 
-  const gridRef = useRef<HTMLDivElement>(null);
-  useMasonry(gridRef);
+  const update = useUpdateStatus();
+  const hasUpdate = update?.state === "ready" || update?.state === "available";
+  const dirty = Object.keys(pending).length > 0;
   return (
-    <div className="settings">
+    <div className="settings" role="dialog" aria-modal="true" aria-label="设置">
       <div className="settings-head">
-        {/* back sits right next to the title (not at the far edge) */}
-        <button className="btn back" onClick={onClose} title="返回（Esc）">
-          ← 返回
+        <button className="btn back" autoFocus onClick={onClose} title="返回（Esc）">
+          <WorkspaceIcon name="back" /> 返回
         </button>
         <h2>设置</h2>
-        {saveError && <span role="alert" className="bad-text small">保存失败，{saveError}</span>}
-      </div>
-      <div className="settings-body">
-        <section className="s-full">
-          <div className="sec-head">
-            <h3>
-              智能体
-              <Help>组长之外的成员都在这里。新增的成员会自动出现在组长的团队名单里（按「擅长」说明分派），不需要改任何代码。</Help>
-            </h3>
-            <button className="btn primary small" onClick={() => setEditing("new")}>
-              ＋ 添加智能体
-            </button>
-          </div>
-          <AgentSetupSection />
-          <Presets agents={agents} />
-
-          <div className="agent-list">
-            {agents.map((a) => {
-              const t = tests[a.id];
-              return (
-                <div key={a.id} className={"agent-row" + (a.enabled ? "" : " off")} style={{ ["--ac" as any]: a.color }}>
-                  <Avatar who={a.id} size={42} />
-                  <div className="ar-main">
-                    <div className="ar-top">
-                      <b>{a.name}</b>
-                      <span className="tag">{a.builtin ? "内置" : a.type === "openai" ? "OpenAI 兼容接口" : "命令行"}</span>
-                      {!a.enabled && <span className="tag">已停用</span>}
-                      {a.type === "openai" && <span className="tag">{a.openai?.model}</span>}
-                    </div>
-                    <div className="muted small ar-role">{a.role || "（没有填写擅长）"}</div>
-                    {t && <div className={"small " + (t === "running" ? "muted" : t.ok ? "ok-text" : "bad-text")}>{t === "running" ? "测试中…" : t.ok ? `✓ 连接正常（${t.durationSec}s）：${t.text.slice(0, 60)}` : `✗ ${t.error ?? "失败"}`}</div>}
-                  </div>
-                  <div className="ar-actions">
-                    {!a.builtin && (
-                      <button
-                        className="btn small"
-                        onClick={async () => {
-                          setTests((x) => ({ ...x, [a.id]: "running" }));
-                          const r = await mao.testAgent(a).catch((e) => ({ ok: false, text: "", error: cleanError(e), durationSec: 0 }));
-                          setTests((x) => ({ ...x, [a.id]: r }));
-                        }}
-                      >
-                        测试
-                      </button>
-                    )}
-                    <button className="btn small" onClick={() => setEditing(a)}>
-                      编辑
-                    </button>
-                    {!a.builtin && (
-                      <button
-                        className="btn small danger"
-                        onClick={async () => {
-                          if (!confirm(`删除智能体「${a.name}」？（只删除这条配置和它保存的 Key，不影响任何项目文件）`)) return;
-                          try {
-                            await mao.removeAgent(a.id);
-                          } catch (e) {
-                            setErr(cleanError(e));
-                          }
-                        }}
-                      >
-                        删除
-                      </button>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-          {err && <div className="modal-err">⚠ {err}</div>}
-          {s && (
-            <details className="adv-paths" id="agent-paths-details">
-              <summary>高级：手动指定程序路径</summary>
-              <AgentPathsSection s={s} saveSettings={saveNow} />
-            </details>
-          )}
-        </section>
-
-        <GroupPresetsSection agents={agents} presets={presets} focus={focus === "groups"} />
-
-        <div className="s-grid" ref={gridRef}>
-        {s && <AgentModelsSection s={s} saveSettings={saveNow} agents={agents} codexModels={models} />}
-
-        <section className="s-half s-defaults">
-          <h3>默认设置</h3>
-          {s && (
-            <div className="form-grid">
-              <label className="field">
-                <span>协作策略（组长提供多位候选时）</span>
-                <select value={s.strategy??"balanced"} onChange={e=>upd({strategy:e.target.value as Settings["strategy"]})}>
-                  <option value="balanced">均衡</option>
-                  <option value="speed">速度优先</option>
-                  <option value="economy">节省额度</option>
-                </select>
-              </label>
-              <label className="field">
-                <span>每轮并行成员上限（1–8）</span>
-                <input type="number" min={1} max={8} value={s.parallelTasks??3} onChange={e=>upd({parallelTasks:Number(e.target.value)})}/>
-              </label>
-              <label className="field">
-                <span>单次委派超时（秒）</span>
-                <input type="number" min={60} max={3600} value={s.delegateTimeoutSec} onChange={(e) => upd({ delegateTimeoutSec: Number(e.target.value) })} />
-              </label>
-              <label className="field">
-                <span>等待登录的时间（秒，默认 600 = 10 分钟）</span>
-                <input type="number" min={30} max={3600} value={s.loginWaitSec} onChange={(e) => upd({ loginWaitSec: Number(e.target.value) })} />
-              </label>
-              <label className="check">
-                <input type="checkbox" checked={s.smartSplit !== false} onChange={(e) => upd({ smartSplit: e.target.checked })} /> 按需拆分复杂任务
-                <Help>组长会优先拆分可独立验证、可并行的工作。小任务直接完成，相互依赖的修改尽量一起处理。保存后对所有对话的下一轮生效。</Help>
-              </label>
-            </div>
-          )}
-          <div className="row">
-            <button className="btn primary small" onClick={saveAll} disabled={saving || !s}>
-              保存设置
-            </button>
-            {saved && !Object.keys(pending).length && <span className="ok-text small">已保存，下一轮生效</span>}
-          </div>
-        </section>
-
-        {s && (
-          <section className="s-half s-look">
-            <h3>
-              外观
-              <Help>液态玻璃：圆润的半透明界面，Mac 上透出系统的毛玻璃材质，Windows 11 上用 Mica。经典：不透明的深色界面。切换后重新打开应用生效；系统开了「减少透明度」时自动变成不透明。</Help>
-            </h3>
-            <div className="seg" role="radiogroup" aria-label="外观">
-              {([
-                ["glass", "液态玻璃"],
-                ["classic", "经典"],
-              ] as const).map(([v, label]) => (
-                <button key={v} role="radio" aria-checked={(s.appearance ?? "glass") === v} className={(s.appearance ?? "glass") === v ? "on" : ""} onClick={() => saveSwitch({ appearance: v })}>
-                  {label}
-                </button>
-              ))}
-            </div>
-            <h3>
-              窗口
-              <Help wide>
-                <p>不睡眠：有任务在跑时阻止系统自动睡眠（屏幕仍会按设置关闭），任务全部结束后恢复；合上笔记本盖子仍会睡眠。</p>
-                <p>{IS_MAC ? "隐藏到菜单栏：点红色关闭按钮只是隐藏窗口，任务继续跑，完成或需要你处理时弹出通知；按 ⌘Q 退出。" : "最小化到托盘：点 × 只是隐藏到托盘，任务继续跑，完成或需要你处理时弹出通知；右键托盘图标 →「退出」或 Ctrl+Q 真正退出。"}</p>
-              </Help>
-            </h3>
-            <label className="check">
-              <input type="checkbox" checked={s.keepAwake !== false} onChange={(e) => saveSwitch({ keepAwake: e.target.checked })} /> 运行任务时不让电脑自动睡眠
-            </label>
-            <label className="check">
-              <input type="checkbox" checked={s.minimizeToTray !== false} onChange={(e) => saveSwitch({ minimizeToTray: e.target.checked })} /> {IS_MAC ? "关闭窗口时隐藏到菜单栏（任务继续运行）" : "关闭窗口时最小化到托盘"}
-            </label>
-          </section>
+        {saveError && (
+          <span role="alert" className="bad-text small">
+            保存失败，{saveError}
+          </span>
         )}
-
-        {s && <HardRulesSection s={s} onSave={(h) => saveSwitch({ hardRules: h })} />}
-        {s && <DshCommandsSection on={s.dshCommands !== false} onChange={(v) => saveSwitch({ dshCommands: v })} />}
-
-        <section className="s-half s-quota">
-          <h3>余额与用量</h3>
-          <div className="quota-table">
-            <div>
-              <Avatar who="deepseek" size={22} /> DeepSeek <DeepseekBalance q={quota.deepseek} />
-              <button className="btn small" onClick={() => mao.refreshBalance()}>
-                刷新
-              </button>
-            </div>
-            {s && agents.some((x) => x.builtin === "gemini") && (
-              <label className="pop-check small" title="启动时、每隔一段时间、每次委派 Gemini 之后，用 Antigravity CLI 读取 Gemini 的用量和登录状态">
-                <input type="checkbox" checked={geminiBg(s)} onChange={(e) => saveSwitch({ geminiBackground: e.target.checked })} />
-                后台读取 Gemini 用量（组长分派任务时参考）
-                <Help wide>Claude、ChatGPT、Gemini 的 5 小时 / 每周用量不再显示，只给组长分派任务时参考：优先派给剩余额度多的成员。Gemini 的用量要在后台运行 Antigravity CLI 才能读到，Windows 上默认关闭；关闭时组长不知道 Gemini 还剩多少，按其它信息分配。委派给 Gemini 干活不受影响。</Help>
-              </label>
-            )}
-          </div>
-        </section>
-
-        <section className="s-half s-data">
-          <h3>数据与日志</h3>
-          {info && (
-            <div className="paths">
-              {[
-                ["用户数据（项目、看板、智能体、设置）", info.dataDir],
-                ["对话记录（每次运行的完整日志）", info.runsDir],
-                [info.packaged ? "程序文件" : "源码目录（开发版）", info.resDir],
-              ].map(([label, p]) => (
-                <div key={label} className="path-row">
-                  <span className="muted small">{label}</span>
-                  <code title={p}>{p}</code>
-                  <button className="btn small" onClick={() => mao.openPath(p)}>
-                    打开
+        {dirty && page !== "models" && (
+          <button className="btn small save-pending" disabled={saving} onClick={saveAll}>
+            保存调度设置
+          </button>
+        )}
+      </div>
+      <div className="settings-shell">
+        <nav className="settings-nav" aria-label="设置分类">
+          {settingsPages.map(([id, name]) => (
+            <button key={id} data-page={id} aria-current={page === id ? "page" : undefined} onClick={() => open(id)}>
+              <WorkspaceIcon name={id} size={18} />
+              {name}
+              {id === "about" && hasUpdate && <i className="nav-update" aria-label="有新版本" />}
+              {id === "models" && dirty && <i className="nav-dirty" aria-label="有未保存的设置" />}
+            </button>
+          ))}
+        </nav>
+        <div className="settings-body" ref={body}>
+          {/* Load a section once, then keep its drafts and installation progress alive. */}
+          {visited.includes("agents") && (
+            <div className="settings-page" hidden={page !== "agents"}>
+              <section className="s-full">
+                <div className="sec-head">
+                  <h3>
+                    智能体
+                    <Help>组长之外的成员都在这里。新增的成员会自动出现在组长的团队名单里（按「擅长」说明分派），不需要改任何代码。</Help>
+                  </h3>
+                  <button className="btn primary small" onClick={() => setEditing("new")}>
+                    ＋ 添加智能体
                   </button>
                 </div>
-              ))}
+                <AgentSetupSection />
+                <Presets agents={agents} />
+
+                <div className="agent-list">
+                  {agents.map((a) => {
+                    const t = tests[a.id];
+                    return (
+                      <div key={a.id} className={"agent-row" + (a.enabled ? "" : " off")} style={{ ["--ac" as any]: a.color }}>
+                        <Avatar who={a.id} size={42} />
+                        <div className="ar-main">
+                          <div className="ar-top">
+                            <b title={a.name}>{a.name}</b>
+                            <span className="tag">{a.builtin ? "内置" : a.type === "openai" ? "OpenAI 兼容接口" : "命令行"}</span>
+                            {!a.enabled && <span className="tag">已停用</span>}
+                            {a.type === "openai" && <span className="tag">{a.openai?.model}</span>}
+                          </div>
+                          <div className="muted small ar-role">{a.role || "（没有填写擅长）"}</div>
+                          {t && (
+                            <div className={"small " + (t === "running" ? "muted" : t.ok ? "ok-text" : "bad-text")}>
+                              {t === "running" ? "测试中…" : t.ok ? `✓ 连接正常（${t.durationSec}s）：${t.text.slice(0, 60)}` : `✗ ${t.error ?? "失败"}`}
+                            </div>
+                          )}
+                        </div>
+                        <div className="ar-actions">
+                          {!a.builtin && (
+                            <button
+                              className="btn small"
+                              onClick={async () => {
+                                setTests((x) => ({ ...x, [a.id]: "running" }));
+                                const r = await mao.testAgent(a).catch((e) => ({ ok: false, text: "", error: cleanError(e), durationSec: 0 }));
+                                setTests((x) => ({ ...x, [a.id]: r }));
+                              }}
+                            >
+                              测试
+                            </button>
+                          )}
+                          <button className="btn small" onClick={() => setEditing(a)}>
+                            编辑
+                          </button>
+                          {!a.builtin && (
+                            <button
+                              className="btn small danger"
+                              onClick={async () => {
+                                if (!confirm(`删除智能体「${a.name}」？（只删除这条配置和它保存的 Key，不影响任何项目文件）`)) return;
+                                try {
+                                  await mao.removeAgent(a.id);
+                                } catch (e) {
+                                  setErr(cleanError(e));
+                                }
+                              }}
+                            >
+                              删除
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+                {err && <div className="modal-err">⚠ {err}</div>}
+                {s && (
+                  <details className="adv-paths" id="agent-paths-details">
+                    <summary>高级：手动指定程序路径</summary>
+                    <AgentPathsSection s={s} saveSettings={saveNow} />
+                  </details>
+                )}
+              </section>
             </div>
           )}
-        </section>
-
-        <section className="s-half s-about">
-          <h3>
-            关于
-            <Help>安装版每次启动和之后每 4 小时会到 GitHub 检查新版本，后台下载好后提示重启。只更新程序本身；项目、对话、智能体和设置留在各自的电脑上。</Help>
-          </h3>
-          {info && (
-            <p className="muted small">
-              Claude 的工作室 v{info.version}（{info.packaged ? "安装版" : "开发版"}） · Electron {info.electron}
-            </p>
+          {visited.includes("groups") && (
+            <div className="settings-page" hidden={page !== "groups"}>
+              <GroupPresetsSection agents={agents} presets={presets} />
+            </div>
           )}
-          <UpdateRow />
-        </section>
+          {visited.includes("models") && (
+            <div className="settings-page" hidden={page !== "models"}>
+              {s && <AgentModelsSection s={s} saveSettings={saveNow} agents={agents} codexModels={models} />}
+
+              <section className="s-half s-defaults">
+                <h3>默认设置</h3>
+                {s && (
+                  <div className="form-grid">
+                    <label className="field">
+                      <span>协作策略（组长提供多位候选时）</span>
+                      <select value={s.strategy ?? "balanced"} onChange={(e) => upd({ strategy: e.target.value as Settings["strategy"] })}>
+                        <option value="balanced">均衡</option>
+                        <option value="speed">速度优先</option>
+                        <option value="economy">节省额度</option>
+                      </select>
+                    </label>
+                    <label className="field">
+                      <span>每轮并行成员上限（1–8）</span>
+                      <input type="number" min={1} max={8} value={s.parallelTasks ?? 3} onChange={(e) => upd({ parallelTasks: Number(e.target.value) })} />
+                    </label>
+                    <label className="field">
+                      <span>单次委派超时（秒）</span>
+                      <input
+                        type="number"
+                        min={60}
+                        max={3600}
+                        value={s.delegateTimeoutSec}
+                        onChange={(e) => upd({ delegateTimeoutSec: Number(e.target.value) })}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>等待登录的时间（秒，默认 600 = 10 分钟）</span>
+                      <input type="number" min={30} max={3600} value={s.loginWaitSec} onChange={(e) => upd({ loginWaitSec: Number(e.target.value) })} />
+                    </label>
+                    <label className="check">
+                      <input type="checkbox" checked={s.smartSplit !== false} onChange={(e) => upd({ smartSplit: e.target.checked })} /> 按需拆分复杂任务
+                      <Help>组长会优先拆分可独立验证、可并行的工作。小任务直接完成，相互依赖的修改尽量一起处理。保存后对所有对话的下一轮生效。</Help>
+                    </label>
+                  </div>
+                )}
+                <div className="row">
+                  <button className="btn primary small" onClick={saveAll} disabled={saving || !s}>
+                    保存设置
+                  </button>
+                  {saved && !Object.keys(pending).length && <span className="ok-text small">已保存，下一轮生效</span>}
+                </div>
+              </section>
+
+              <section className="s-half s-quota">
+                <h3>余额与用量</h3>
+                <div className="quota-table">
+                  <div>
+                    <Avatar who="deepseek" size={22} /> DeepSeek <DeepseekBalance q={quota.deepseek} />
+                    <button className="btn small" onClick={() => mao.refreshBalance()}>
+                      刷新
+                    </button>
+                  </div>
+                  {s && agents.some((x) => x.builtin === "gemini") && (
+                    <label className="pop-check small" title="启动时、每隔一段时间、每次委派 Gemini 之后，用 Antigravity CLI 读取 Gemini 的用量和登录状态">
+                      <input type="checkbox" checked={geminiBg(s)} onChange={(e) => saveSwitch({ geminiBackground: e.target.checked })} />
+                      后台读取 Gemini 用量（组长分派任务时参考）
+                      <Help wide>
+                        Claude、ChatGPT、Gemini 的 5 小时 / 每周用量不再显示，只给组长分派任务时参考：优先派给剩余额度多的成员。Gemini 的用量要在后台运行
+                        Antigravity CLI 才能读到，Windows 上默认关闭；关闭时组长不知道 Gemini 还剩多少，按其它信息分配。委派给 Gemini 干活不受影响。
+                      </Help>
+                    </label>
+                  )}
+                </div>
+              </section>
+            </div>
+          )}
+          {visited.includes("appearance") && (
+            <div className="settings-page" hidden={page !== "appearance"}>
+              {s && (
+                <section className="s-half s-look">
+                  <h3>
+                    外观
+                    <Help>
+                      液态玻璃：圆润的半透明界面，Mac 上透出系统的毛玻璃材质，Windows 11 上用
+                      Mica。经典：不透明的深色界面。切换后重新打开应用生效；系统开了「减少透明度」时自动变成不透明。
+                    </Help>
+                  </h3>
+                  <div
+                    className="appearance-options"
+                    role="radiogroup"
+                    aria-label="外观"
+                    onKeyDown={(event) => {
+                      if (!["ArrowLeft", "ArrowUp", "ArrowRight", "ArrowDown"].includes(event.key)) return;
+                      event.preventDefault();
+                      const other = event.currentTarget.querySelector<HTMLButtonElement>('[aria-checked="false"]');
+                      other?.focus();
+                      other?.click();
+                    }}
+                  >
+                    {(
+                      [
+                        ["glass", "液态玻璃"],
+                        ["classic", "经典"],
+                      ] as const
+                    ).map(([v, label]) => (
+                      <button
+                        key={v}
+                        role="radio"
+                        tabIndex={(s.appearance ?? "glass") === v ? 0 : -1}
+                        aria-checked={(s.appearance ?? "glass") === v}
+                        className={(s.appearance ?? "glass") === v ? "on" : ""}
+                        onClick={() => saveSwitch({ appearance: v })}
+                      >
+                        <span className={"appearance-preview " + v} aria-hidden="true">
+                          <i />
+                          <i />
+                          <i />
+                        </span>
+                        <span>{label}</span>
+                      </button>
+                    ))}
+                  </div>
+                  <span className="small muted">重新打开应用后，所选外观生效。</span>
+                  <h3>
+                    窗口
+                    <Help wide>
+                      <p>不睡眠：有任务在跑时阻止系统自动睡眠（屏幕仍会按设置关闭），任务全部结束后恢复；合上笔记本盖子仍会睡眠。</p>
+                      <p>
+                        {IS_MAC
+                          ? "隐藏到菜单栏：点红色关闭按钮只是隐藏窗口，任务继续跑，完成或需要你处理时弹出通知；按 ⌘Q 退出。"
+                          : "最小化到托盘：点 × 只是隐藏到托盘，任务继续跑，完成或需要你处理时弹出通知；右键托盘图标 →「退出」或 Ctrl+Q 真正退出。"}
+                      </p>
+                    </Help>
+                  </h3>
+                  <label className="check">
+                    <input type="checkbox" checked={s.keepAwake !== false} onChange={(e) => saveSwitch({ keepAwake: e.target.checked })} />{" "}
+                    运行任务时不让电脑自动睡眠
+                  </label>
+                  <label className="check">
+                    <input type="checkbox" checked={s.minimizeToTray !== false} onChange={(e) => saveSwitch({ minimizeToTray: e.target.checked })} />{" "}
+                    {IS_MAC ? "关闭窗口时隐藏到菜单栏（任务继续运行）" : "关闭窗口时最小化到托盘"}
+                  </label>
+                </section>
+              )}
+            </div>
+          )}
+          {visited.includes("rules") && (
+            <div className="settings-page" hidden={page !== "rules"}>
+              {s && <HardRulesSection s={s} onSave={(h) => saveSwitch({ hardRules: h })} />}
+              {s && <DshCommandsSection on={s.dshCommands !== false} onChange={(v) => saveSwitch({ dshCommands: v })} />}
+            </div>
+          )}
+          {visited.includes("data") && (
+            <div className="settings-page" hidden={page !== "data"}>
+              <section className="s-half s-data">
+                <h3>数据与日志</h3>
+                {info && (
+                  <div className="paths">
+                    {[
+                      ["用户数据（项目、看板、智能体、设置）", info.dataDir],
+                      ["对话记录（每次运行的完整日志）", info.runsDir],
+                      [info.packaged ? "程序文件" : "源码目录（开发版）", info.resDir],
+                    ].map(([label, p]) => (
+                      <div key={label} className="path-row">
+                        <span className="muted small">{label}</span>
+                        <code title={p}>{p}</code>
+                        <button className="btn small" onClick={() => mao.openPath(p)}>
+                          打开
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            </div>
+          )}
+          {visited.includes("about") && (
+            <div className="settings-page" hidden={page !== "about"}>
+              <section className="s-about">
+                <div className="about-brand">
+                  <img src={BUILTIN_AVATARS.claude} alt="" width={54} height={54} />
+                  <div>
+                    <h3>Claude 的工作室</h3>
+                    {info && (
+                      <span className="muted">
+                        当前版本 v{info.version} · {info.packaged ? "安装版" : "开发版"} · Electron {info.electron}
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <UpdateRow status={update} />
+                <p className="muted small">
+                  安装版在启动时和之后每 4 小时检查更新。即使已有待安装的版本，也可以再次检查，直接下载最新版本。更新会保留项目、对话和设置。
+                </p>
+              </section>
+            </div>
+          )}
         </div>
       </div>
       {editing && <AgentEditor initial={editing === "new" ? null : editing} onClose={() => setEditing(null)} />}
