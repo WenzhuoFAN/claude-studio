@@ -39,60 +39,80 @@ export interface Board {
 
 const empty = (): Board => ({ conversations: {}, notes: [], readUpTo: {} });
 
-function sleepSync(ms: number) {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
-
-/** Run fn with an exclusive lock on the board file. Stale locks (>15s) are broken. */
-export function withBoard<T>(boardPath: string, fn: (b: Board) => T, write = true): T {
-  mkdirSync(path.dirname(boardPath), { recursive: true });
-  const lock = boardPath + ".lock";
-  const deadline = Date.now() + 10_000;
-  let fd: number | null = null;
-  while (fd === null) {
+// The desktop must never block its event loop waiting for a different process.
+// Acquire with the same protocol as the bridge, then finish the small transaction synchronously.
+export async function underLock<T>(lock: string, fn: () => T): Promise<T> {
+  const deadline = Date.now() + 10000;
+  for (;;) {
+    let fd: number;
     try {
       fd = openSync(lock, "wx");
-    } catch {
+    } catch (err: any) {
+      if (err.code !== "EEXIST" || Date.now() >= deadline) throw err;
       try {
-        if (Date.now() - statSync(lock).mtimeMs > 15_000) unlinkSync(lock);
-      } catch {
-        /* lock vanished */
-      }
-      if (Date.now() > deadline) throw new Error("project board is locked (timeout)");
-      sleepSync(25);
+        if (Date.now() - statSync(lock).mtimeMs > 15000) unlinkSync(lock);
+      } catch { /* released */ }
+      await new Promise(resolve => setTimeout(resolve, 25));
+      continue;
+    }
+    try { return fn(); }
+    finally {
+      closeSync(fd);
+      try { unlinkSync(lock); } catch { /* released */ }
     }
   }
-  try {
-    let b = empty();
-    if (existsSync(boardPath)) {
-      try {
-        b = { ...empty(), ...JSON.parse(readFileSync(boardPath, "utf8")) };
-      } catch {
-        b = empty();
-      }
-    }
-    const r = fn(b);
-    if (write) {
-      if (b.notes.length > 300) b.notes = b.notes.slice(-300);
-      const tmp = boardPath + ".tmp";
-      writeFileSync(tmp, JSON.stringify(b, null, 2));
-      renameSync(tmp, boardPath);
-    }
-    return r;
-  } finally {
-    closeSync(fd);
-    try {
-      unlinkSync(lock);
-    } catch {
-      /* ignore */
-    }
-  }
+}
+
+const queue = new Map<string, Promise<unknown>>();
+export function updateBoardAsync<T>(boardPath: string, fn: (b: Board) => T): Promise<T> {
+  const prev = queue.get(boardPath) ?? Promise.resolve();
+  const next = prev
+    .catch(() => {})
+    .then(() => {
+      mkdirSync(path.dirname(boardPath), { recursive: true });
+      return underLock(boardPath + ".lock", () => transact(boardPath, fn));
+    })
+    .finally(() => {
+      if (queue.get(boardPath) === next) queue.delete(boardPath);
+    });
+  queue.set(boardPath, next);
+  return next;
+}
+
+// Older boards may lack a whole section, but malformed entries must neither
+// reach the renderer nor be mistaken for a fresh, writable board.
+function readStored(boardPath: string): Board {
+  if (!existsSync(boardPath)) return empty();
+  const raw = JSON.parse(readFileSync(boardPath, "utf8"));
+  const record = (x: unknown) => !!x && typeof x === "object" && !Array.isArray(x);
+  const b: Board = { ...empty(), ...raw };
+  if (
+    !record(raw) ||
+    !record(b.conversations) ||
+    !record(b.readUpTo) ||
+    !Array.isArray(b.notes) ||
+    !Object.values(b.conversations).every((c) => Array.isArray(c?.claims) && c.claims.every((x) => typeof x?.path === "string")) ||
+    !b.notes.every((n) => typeof n?.text === "string" && Number.isFinite(n.at)) ||
+    !Object.values(b.readUpTo).every(Number.isFinite)
+  )
+    throw new Error("项目看板格式损坏，已保留原文件");
+  return b;
+}
+
+// Do not replace unreadable project state with an empty board on a failed read.
+function transact<T>(boardPath: string, fn: (b: Board) => T): T {
+  const b = readStored(boardPath);
+  const result = fn(b);
+  if (b.notes.length > 300) b.notes = b.notes.slice(-300);
+  const tmp = boardPath + ".tmp";
+  writeFileSync(tmp, JSON.stringify(b, null, 2));
+  renameSync(tmp, boardPath);
+  return result;
 }
 
 export function readBoard(boardPath: string): Board {
-  if (!existsSync(boardPath)) return empty();
   try {
-    return { ...empty(), ...JSON.parse(readFileSync(boardPath, "utf8")) };
+    return readStored(boardPath);
   } catch {
     return empty();
   }
@@ -101,17 +121,21 @@ export function readBoard(boardPath: string): Board {
 /** Normalize a path to project-relative, forward slashes, lower case (Windows is case-insensitive). */
 export function normPath(p: string, projectDir: string): string {
   let s = String(p).trim().replace(/\\/g, "/");
-  const root = path.resolve(projectDir).replace(/\\/g, "/").toLowerCase().replace(/\/$/, "") + "/";
-  if (s.toLowerCase().startsWith(root)) s = s.slice(root.length);
-  s = s.replace(/^\.\//, "").replace(/\/+/g, "/").replace(/\/$/, "");
-  return s.toLowerCase();
+  if (!s) return "";
+  const root = path.resolve(projectDir).replace(/\\/g, "/").replace(/\/$/, "").toLowerCase();
+  s = path.posix.normalize(s).replace(/\/$/, "").toLowerCase();
+  if (s.startsWith(root + "/")) s = s.slice(root.length + 1);
+  return s === "." || s === root ? "**" : s;
 }
 
 function globRe(g: string): RegExp {
-  const re = g
-    .split("**")
-    .map((part) => part.split("*").map((x) => x.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[^/]*"))
-    .join(".*");
+  let re = "";
+  for (const token of g.match(/\*\*\/|\*\*|\*|[^*]+/g) ?? []) {
+    if (token === "**/") re += "(?:.*/)?";
+    else if (token === "**") re += ".*";
+    else if (token === "*") re += "[^/]*";
+    else re += token.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
+  }
   return new RegExp("^" + re + "$");
 }
 

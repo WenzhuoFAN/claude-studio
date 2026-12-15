@@ -1,23 +1,25 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, powerSaveBlocker, shell } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, net, protocol, powerSaveBlocker, shell } from "electron";
+import { pathToFileURL } from "node:url";
 import { resumeMessage } from "./resume";
-import { clearLimit, earliestBack, memberState, noteDelegationError, noteDelegationOk, quotaLeft, unavailable, type StatusSources } from "./memberstatus";
+import { clearLimit, earliestBack, memberState, noteDelegationError, noteDelegationOk, quotaLeft, delegationStatus, type StatusSources } from "./memberstatus";
+import { validateModelOptions } from "../shared/models";
 import { allGroups, resolveGroup } from "../shared/groups";
 import { getPresets, migrateProjectGroups, orderPresets, presetEvents, savePreset, setDefaultOrder, setDefaultPreset } from "./grouppresets";
 import { checkPath, cleanGrants } from "./grants";
-import { execFile, execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { readBoard } from "../../../../packages/bridge/src/board";
 import path from "node:path";
 import { redactText } from "../shared/redact";
-import { agyCachedLogin, agyModels, agyStatus, antigravityAgent, isAntigravity, openAgyLogin, forgetAgyStatus, updateAgyIfDue } from "./antigravity";
-import { deepseekKey, freshUserEnv, locateAgy, locateCodex, locateDsh, killTree, loginShellEnv, quietAgyUpdater, useManagedPath, which } from "../../../../packages/bridge/src/locate";
+import { agyCachedLogin, agyModels, agyStatus, isAntigravity, openAgyLogin, forgetAgyStatus, updateAgyIfDue } from "./antigravity";
+import { deepseekKey, freshUserEnv, locateAgy, locateCodex, locateDsh, killTree, loginShellEnv, quietAgyUpdater, useManagedPath } from "../../../../packages/bridge/src/locate";
 import { applyKeys, keyInfo, setKey } from "./apikeys";
 import { ToolInstaller } from "./tools";
 import { browserMode, forgetVersions, setupInfo } from "./setup";
 import { chromeConnected, chromeInfo } from "./chrome";
 import { installGitHooks } from "./attribution";
-import type { Attachment, CodexModel, EnvStatus, RunOptions } from "../shared/types";
-import { cleanStaging, preview, stageBlob, stageFiles } from "./attachments";
+import type { Attachment, BlobPart, CodexModel, EnvStatus, RunOptions } from "../shared/types";
+import { cleanStaging, imagePath, preview, stageBlob, stageFiles } from "./attachments";
 
 // macOS: an app started from Finder has a minimal PATH and no shell variables (API keys): load the login shell's.
 loginShellEnv();
@@ -31,6 +33,7 @@ import { QuotaTracker } from "./quota";
 import { AuthManager } from "./auth";
 import { AGENTS_FILE, AgentStore } from "./agents";
 import { callOpenAi, setStatusProvider, startAppServer } from "./appserver";
+import { edgeEvent } from "./history";
 import { geminiBackground, loadSettings, saveSettings } from "./settings";
 import { Updater } from "./updater";
 import { applyAgentPaths, refreshAgentPaths, detectAgentPath, diagnostics, testAgentPath } from "./agentpaths";
@@ -41,10 +44,10 @@ app.on("second-instance", () => showWindow());
 
 let updater: Updater;
 import { spawn } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync } from "node:fs";
 import os from "node:os";
 import { extractAnswer, fillArgs, type AgentDef } from "../../../../packages/bridge/src/registry";
-import type { AgentTestResult, Permission, Settings, SetupInfo, WorkGroup } from "../shared/types";
+import type { AgentTestResult, Permission, Settings, WorkGroup } from "../shared/types";
 import { PERMISSIONS } from "../shared/types";
 
 let win: BrowserWindow | null = null;
@@ -63,7 +66,7 @@ const osUser = () => {
   }
 };
 /**
- * While Claude is working, keep the computer from going to sleep on its own (a sleeping Mac / PC suspends
+ * While any lead is working, keep the computer from going to sleep on its own (a sleeping Mac / PC suspends
  * the task and its network calls fail on wake). The display may still turn off. 设置 → 窗口 → 运行任务时不睡眠.
  */
 let awakeId: number | null = null;
@@ -368,9 +371,9 @@ function registerIpc() {
     return r.canceled ? null : r.filePaths[0] ?? null;
   });
   ipcMain.handle("listRuns", () => runs.list());
-  ipcMain.handle("getRun", (_e, id: string) => {
+  ipcMain.handle("getRun", async (_e, id: string, before?: number) => {
     const meta = runs.meta(id);
-    return meta ? { meta, events: runs.events(id) } : null;
+    return meta ? { meta, ...(await runs.historyPage(id, before)) } : null;
   });
   ipcMain.handle("listProjects", () => projects.list());
   ipcMain.handle("listAgents", () => agents.all());
@@ -423,7 +426,9 @@ function registerIpc() {
   ipcMain.handle("setApiKey", (_e, id: string, key: string) => {
     if (id !== "deepseek") throw new Error("未知的 Key");
     setKey(id, String(key ?? ""));
-    if (id === "deepseek") quota.refreshDeepseek();
+    clearLimit(id);
+    quota.forgetDeepseek();
+    quota.refreshDeepseek();
     win?.webContents.send("envChanged");
     pushSetup();
   });
@@ -446,6 +451,7 @@ function registerIpc() {
     if (s && typeof s === "object") for (const k of ["groupPresets", "defaultGroupId", "defaultMemberOrder"] as const) delete (s as any)[k];
     const before = JSON.stringify(loadSettings().agentPaths ?? {});
     const next = saveSettings(s);
+    if ("keepAwake" in s) keepAwake(Object.values(runs.activity()).some((count) => count > 0));
     if (s && "geminiBackground" in s) (geminiBackground() ? quota.refreshGemini() : quota.forgetGemini());
     if (JSON.stringify(next.agentPaths ?? {}) !== before) {
       applyAgentPaths(next);
@@ -479,7 +485,8 @@ function registerIpc() {
     const m = runs.meta(id);
     if (!m) throw new Error("没有这个对话");
     if (!m.sessionId) throw new Error("这个对话还没有可继续的会话：请直接重新描述任务");
-    runs.send(id, resumeMessage(m, runs.events(id)));
+    const last = edgeEvent(path.join(runs.runDir(id), "events.jsonl"), "lastUser");
+    return runs.send(id, resumeMessage(m, last ? [last] : []));
   });
   ipcMain.handle("renameProject", (_e, id: string, name: string) => projects.rename(id, name));
   ipcMain.handle("setProjectPermission", (_e, id: string, p: string) => {
@@ -537,22 +544,28 @@ function registerIpc() {
     if (!project || project.removed) throw new Error("请先选择一个项目");
     if (!existsSync(project.folder)) throw new Error(`项目文件夹不存在：${project.folder}`);
     const workdir = project.folder;
-    const st = envStatus();
-    if (!st.claude) throw new Error(process.platform === "win32" ? "找不到 Claude Code（claude.exe），无法开始。可以在「设置 → 智能体 → 程序路径」里指定它的位置。" : "找不到 Claude Code（claude），无法开始。可以在「设置 → 智能体 → 程序路径」里指定它的位置。");
-    if (!st.bridgeBuilt) throw new Error("bridge 还没编译，请先点上方提示里的「编译 bridge」。");
-    return runs.start(task.trim(), workdir, project.id, cleanOptions(options), Array.isArray(attachments) ? attachments : []);
+    const opts = cleanOptions(options);
+    const lead = resolveGroup(getPresets(), opts.groupId, agents.all()).lead;
+    if (lead === "claude" && !locateClaude())
+      throw new Error(
+        process.platform === "win32"
+          ? "找不到 Claude Code（claude.exe），无法开始。可以在「设置 → 智能体 → 程序路径」里指定它的位置。"
+          : "找不到 Claude Code（claude），无法开始。可以在「设置 → 智能体 → 程序路径」里指定它的位置。",
+      );
+    if (!existsSync(BRIDGE)) throw new Error("bridge 还没编译，请先点上方提示里的「编译 bridge」。");
+    return runs.start(task.trim(), workdir, project.id, opts, Array.isArray(attachments) ? attachments : []);
   });
   ipcMain.handle("renameRun", (_e, id: string, title: string) => runs.rename(String(id), String(title ?? "")));
   ipcMain.handle("retitleRun", (_e, id: string) => runs.retitle(String(id)));
   ipcMain.handle("archiveRun", (_e, id: string, on: boolean) => runs.archive(String(id), !!on));
   ipcMain.handle("setRunOptions", (_e, id: string, o: Partial<RunOptions>) => runs.setOptions(id, cleanOptions(o)));
   ipcMain.handle("stageFiles", (_e, paths: string[]) => stageFiles(Array.isArray(paths) ? paths.map(String) : []));
-  ipcMain.handle("stageBlob", (_e, name: string, mime: string, data: Uint8Array) => stageBlob(String(name ?? ""), String(mime ?? ""), data));
+  ipcMain.handle("stageBlob", (_e, name: string, mime: string, data: Uint8Array, part?: BlobPart) => stageBlob(String(name ?? ""), String(mime ?? ""), data, part));
   ipcMain.handle("pickAttachments", async () => {
     const r = await dialog.showOpenDialog(win!, { title: "选择要附加的文件", properties: ["openFile", "multiSelections"] });
     return r.canceled ? { files: [], errors: [] } : stageFiles(r.filePaths);
   });
-  ipcMain.handle("attachmentPreview", (_e, p: string) => preview(p));
+  ipcMain.handle("attachmentPreview", (_e, p: string) => preview(p, (file, size) => nativeImage.createThumbnailFromPath(file, size)));
   ipcMain.handle("pickPaths", async (_e, kind: string) => {
     const r = await dialog.showOpenDialog(win!, {
       title: kind === "file" ? "选择要交给智能体的文件（原地访问，不复制）" : "选择要交给智能体的文件夹（原地访问，不复制）",
@@ -561,17 +574,6 @@ function registerIpc() {
     return r.canceled ? [] : r.filePaths.map(checkPath);
   });
   ipcMain.handle("checkPath", (_e, p: string) => checkPath(String(p ?? "")));
-  ipcMain.handle("sandboxAccess", async (_e, projectId: string) => {
-    const p = projects.get(projectId);
-    if (!p) throw new Error("没有这个项目");
-    return { folder: p.folder, ok: await hasFullControl(p.folder) };
-  });
-  ipcMain.handle("grantSandbox", async (_e, projectId: string) => {
-    // Only a registered project's folder, never an arbitrary path from the renderer.
-    const p = projects.get(projectId);
-    if (!p || p.removed || !existsSync(p.folder)) throw new Error("项目文件夹不存在");
-    return grantFullControl(p.folder);
-  });
   ipcMain.handle("openRunLogs", (_e, id: string) => {
     const d = runs.runDir(id);
     if (existsSync(d)) shell.openPath(d);
@@ -580,8 +582,9 @@ function registerIpc() {
   ipcMain.handle("buildBridge", () => buildBridge());
   ipcMain.handle("sendMessage", (_e, id: string, text: string, attachments?: Attachment[]) => runs.send(id, text, attachments));
   ipcMain.handle("steerRun", (_e, id: string, text: string, attachments: Attachment[] | undefined, mode: string) =>
-    runs.steer(id, String(text ?? ""), attachments, mode === "redirect" ? "redirect" : "steer"),
+    runs.steer(id, String(text ?? ""), attachments, mode === "redirect" ? "redirect" : mode === "queue" ? "queue" : "steer"),
   );
+  ipcMain.handle("cancelTask", (_e, id: string, task: string) => runs.cancelTask(id, task));
   ipcMain.handle("stopRun", (_e, id: string) => runs.stop(id));
   ipcMain.handle("openPath", (_e, p: string) => {
     if (existsSync(p)) shell.openPath(p);
@@ -595,15 +598,13 @@ function cleanRules(r: unknown): string[] | undefined {
   return out.length ? [...new Set(out)].slice(0, 50) : undefined;
 }
 
-/** Validate run options from the renderer; missing Claude choices (older renderer) fall back to 设置. */
+/** Store only overrides. Resolve empty fields against the latest settings at the start of each turn. */
 function cleanOptions(options?: Partial<RunOptions>): RunOptions {
-  const s = loadSettings();
   const opts: RunOptions = {
-    splitSmall: !!options?.splitSmall,
     codexModel: String(options?.codexModel ?? ""),
     codexEffort: String(options?.codexEffort ?? ""),
-    claudeModel: String(options?.claudeModel ?? s.claudeModel ?? "").trim(),
-    claudeEffort: String(options?.claudeEffort ?? s.claudeEffort ?? ""),
+    claudeModel: String(options?.claudeModel ?? "").trim(),
+    claudeEffort: String(options?.claudeEffort ?? ""),
     paths: cleanGrants(options?.paths),
     permission: PERMISSIONS.includes(options?.permission as Permission) ? (options!.permission as Permission) : "whitelist",
     allowOnce: cleanRules(options?.allowOnce),
@@ -615,51 +616,13 @@ function cleanOptions(options?: Partial<RunOptions>): RunOptions {
     if (!/^[\w-]{1,40}$/.test(id) || !v || typeof v !== "object") continue;
     const model = String(v.model ?? "").trim();
     const effort = String(v.effort ?? "").trim();
-    if (model && !/^[\w.\-:\/]{1,100}$/.test(model)) throw new Error(`${id} 模型名称无效：${model}`);
+    if (model && !/^[\w.:\/@-]{1,120}$/.test(model)) throw new Error(`${id} 模型名称无效：${model}`);
     if (effort && !/^[a-z]{1,10}$/.test(effort)) throw new Error(`${id} 思考等级无效：${effort}`);
     if (model || effort) am[id] = { ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
   }
   if (Object.keys(am).length) opts.agentModels = am;
-  if (opts.claudeModel && !/^[\w.\-:\[\]]+$/.test(opts.claudeModel)) throw new Error(`Claude 模型名称无效：${opts.claudeModel}`);
-  if (opts.claudeEffort && !/^[a-z]+$/.test(opts.claudeEffort)) throw new Error(`Claude 思考等级无效：${opts.claudeEffort}`);
-  if (opts.codexModel && !/^[\w.\-:]+$/.test(opts.codexModel)) throw new Error(`Codex 模型名称无效：${opts.codexModel}`);
-  if (opts.codexEffort && !/^[a-z]+$/.test(opts.codexEffort)) throw new Error(`Codex 推理强度无效：${opts.codexEffort}`);
+  validateModelOptions(opts);
   return opts;
-}
-
-// ---------------------------------------------------------------- DeepSeek sandbox access
-// dsh's Windows sandbox re-labels the workspace before running a command, which needs Full Control
-// (WRITE_OWNER). Folders under the user profile have it; folders on other drives often only give
-// "Modify" to Authenticated Users. Granting the signed-in user Full Control on the project folder fixes it.
-const currentUser = () => `${process.env.USERDOMAIN ?? os.hostname()}\\${process.env.USERNAME ?? os.userInfo().username}`;
-
-function icacls(args: string[], timeoutMs = 300_000): Promise<{ code: number | null; out: string }> {
-  return new Promise((resolve) => {
-    execFile("icacls.exe", args, { windowsHide: true, timeout: timeoutMs, encoding: "buffer", maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {
-      // icacls prints in the OEM code page; the parts we look at (user names, rights) are ASCII.
-      const out = Buffer.concat([stdout as Buffer, stderr as Buffer]).toString("latin1");
-      resolve({ code: err ? ((err as any).code ?? 1) : 0, out });
-    });
-  });
-}
-
-async function hasFullControl(folder: string): Promise<boolean> {
-  if (!existsSync(folder)) return false;
-  if (process.platform !== "win32") return true; // the Windows sandbox ACL step does not exist elsewhere
-  const { code, out } = await icacls([folder], 20_000);
-  if (code !== 0) return false;
-  const user = (process.env.USERNAME ?? "").toLowerCase();
-  return out
-    .toLowerCase()
-    .split(/\r?\n/)
-    .some((l) => (l.includes(`\\${user}:`) || l.includes(` ${user}:`) || l.trimStart().startsWith(`${user}:`)) && /\(f\)/.test(l) && !/\(io\)/.test(l));
-}
-
-async function grantFullControl(folder: string): Promise<{ ok: boolean; output: string }> {
-  if (process.platform !== "win32") return { ok: true, output: "这个系统不需要额外授权" };
-  const { code, out } = await icacls([folder, "/grant", `${currentUser()}:(OI)(CI)(F)`]);
-  const ok = code === 0 && (await hasFullControl(folder));
-  return { ok, output: ok ? `已授予：${currentUser()} 对 ${folder} 的完全控制权限` : `授予失败（${code}）：${out.trim().slice(0, 400)}` };
 }
 
 /**
@@ -704,7 +667,7 @@ async function capture(shot: string) {
   writeFileSync(shot, img.toPNG());
 }
 
-function autorun() {
+async function autorun() {
   uiScript();
   // MAO_SHOW_RUN=<run id|latest> + MAO_SCREENSHOT: open an existing run and capture it (no new task).
   const show = process.env.MAO_SHOW_RUN;
@@ -723,8 +686,7 @@ function autorun() {
   const workdir = process.env.MAO_AUTORUN_WORKDIR || DEFAULT_WORKDIR;
   mkdirSync(workdir, { recursive: true });
   const project = projects.findByFolder(workdir) ?? projects.create(process.env.MAO_AUTORUN_PROJECT || path.basename(workdir), workdir);
-  const meta = runs.start(task, workdir, project.id, {
-    splitSmall: process.env.MAO_AUTORUN_SPLIT === "1",
+  const meta = await runs.start(task, workdir, project.id, {
     codexModel: process.env.MAO_AUTORUN_CODEX_MODEL ?? "",
     codexEffort: process.env.MAO_AUTORUN_CODEX_EFFORT ?? "",
     // MAO_AUTORUN_GROUP: a work group id of that project (tests of non-Claude leads)
@@ -738,8 +700,11 @@ function autorun() {
   const waitFor = new Set<string>([meta.id]);
   let focus = meta.id;
   if (task2) {
-    setTimeout(() => {
-      const m2 = runs.start(task2, workdir, project.id, { splitSmall: false, codexModel: process.env.MAO_AUTORUN_CODEX_MODEL ?? "", codexEffort: process.env.MAO_AUTORUN_CODEX_EFFORT ?? "" });
+    setTimeout(async () => {
+      const m2 = await runs.start(task2, workdir, project.id, {
+        codexModel: process.env.MAO_AUTORUN_CODEX_MODEL ?? "",
+        codexEffort: process.env.MAO_AUTORUN_CODEX_EFFORT ?? "",
+      });
       waitFor.add(m2.id);
       focus = m2.id;
       win?.webContents.send("selectRun", m2.id);
@@ -756,19 +721,20 @@ function autorun() {
       runs.on("event", onNote);
     }
   }
-  const onEv = async (id: string, ev: { k: string }) => {
-    if (!waitFor.has(id) || ev.k !== "exit") return;
-    waitFor.delete(id);
-    if (waitFor.size > 0 || (task2 && focus === meta.id)) return;
-    runs.off("event", onEv);
+  // A process exit is published before its final status, and can start a
+  // queued turn or a different lead. Observe the settled conversation instead.
+  const onSettled = async () => {
+    if ((task2 && focus === meta.id) || [...waitFor].some((id) => runs.meta(id)?.status === "running")) return;
+    runs.off("runs", onSettled);
     if (shot) {
       win?.webContents.send("selectRun", focus);
       await new Promise((r) => setTimeout(r, 1500));
       await capture(shot);
     }
-    if (process.env.MAO_AUTOQUIT === "1") app.quit();
+    if (process.env.MAO_AUTOQUIT === "1") setImmediate(() => app.quit());
   };
-  runs.on("event", onEv);
+  runs.on("runs", onSettled);
+  void onSettled();
   // MAO_SCREENSHOT_LIVE: also capture once a worker has been busy for a while (shows live progress).
   const live = process.env.MAO_SCREENSHOT_LIVE;
   if (live) {
@@ -794,32 +760,36 @@ function autorun() {
  * of the conversations they are addressed to (only those that are running or directly addressed).
  */
 function watchBoards() {
-  const seen = new Map<string, { mtime: number; lastNoteAt: number }>();
+  // A board first created *after* startup may already contain decisions on
+  // the very first poll. Skip only notes that predate this desktop session.
+  const openedAt = Date.now();
+  const seen = new Map<string, { mtime: number; ino: number; lastNoteAt: number }>();
   const tick = () => {
     for (const p of projects.list()) {
       const f = boardPath(p.id);
-      let mtime = 0;
+      let stat;
       try {
-        mtime = statSync(f).mtimeMs;
+        stat = statSync(f, { throwIfNoEntry: false });
       } catch {
         continue;
       }
       const s = seen.get(p.id);
-      if (s && s.mtime === mtime) continue;
+      if (!stat || (s && s.mtime === stat.mtimeMs && s.ino === stat.ino)) continue;
       const b = readBoard(f);
-      const maxAt = b.notes.reduce((m, n) => Math.max(m, n.at), 0);
-      if (s) {
-        for (const n of b.notes.filter((n) => n.at > s.lastNoteAt)) {
+      const since = s?.lastNoteAt ?? openedAt - 1;
+      const notes = b.notes.filter((n) => n.at > since);
+      if (notes.length) {
+        const conversations = runs.list().filter((r) => r.projectId === p.id);
+        for (const n of notes) {
           const fromTitle = n.from === "app" ? "系统" : (b.conversations[n.from]?.title ?? n.from);
-          for (const r of runs.list()) {
-            if (r.projectId !== p.id) continue;
+          for (const r of conversations) {
             const mine = r.id === n.from;
             const addressed = n.to === r.id || (n.to === "all" && r.status === "running");
             if (mine || addressed) runs.pushExternal(r.id, { k: "note", from: n.from, fromTitle, to: n.to, kind: n.kind, text: n.text, mine });
           }
         }
       }
-      seen.set(p.id, { mtime, lastNoteAt: Math.max(maxAt, s?.lastNoteAt ?? 0) });
+      seen.set(p.id, { mtime: stat.mtimeMs, ino: stat.ino, lastNoteAt: notes.reduce((at, n) => Math.max(at, n.at), since) });
       win?.webContents.send("boardChanged", p.id, b);
     }
   };
@@ -845,7 +815,14 @@ app.whenReady().then(async () => {
   applyKeys(); // DEEPSEEK_API_KEY / GEMINI_API_KEY saved in Settings
   installer = new ToolInstaller();
   installer.on("changed", () => pushSetup());
-  cleanStaging();
+  void cleanStaging();
+  // Lightbox only. Keep original images out of renderer IPC and JS strings.
+  protocol.handle("studio-attachment", async (req) => {
+    const url = new URL(req.url);
+    const file = req.method === "GET" && url.hostname === "image" && await imagePath(url.searchParams.get("path") ?? "");
+    if (!file) return new Response(null, { status: 404 });
+    return net.fetch(pathToFileURL(file).href);
+  });
   agents = new AgentStore();
   const appSrv = await startAppServer(agents);
   agents.on("changed", (list) => win?.webContents.send("agentsChanged", list));
@@ -882,7 +859,18 @@ app.whenReady().then(async () => {
       return !!a && isAntigravity(a);
     },
   };
-  setStatusProvider(() => unavailable(["claude", ...agents.all().filter((a) => a.enabled).map((a) => a.id)], statusSrc));
+  setStatusProvider(() =>
+    delegationStatus(
+      [
+        "claude",
+        ...agents
+          .all()
+          .filter((a) => a.enabled)
+          .map((a) => a.id),
+      ],
+      statusSrc,
+    ),
+  );
   runs = new RunManager({
     agents: () => agents.all(),
     settings: loadSettings,
@@ -909,9 +897,9 @@ app.whenReady().then(async () => {
   migrateLegacyRuns();
   runs.on("event", (id, ev) => win?.webContents.send("runEvent", id, ev));
   runs.on("runs", (list) => win?.webContents.send("runsChanged", list));
-  runs.on("activity", (a) => {
+  runs.on("activity", (a: Record<string, number>) => {
     win?.webContents.send("activity", a);
-    keepAwake((a.claude ?? 0) > 0);
+    keepAwake(Object.values(a).some((count) => count > 0));
   });
   auth = new AuthManager();
   auth.findAgent = (id) => agents.get(id);
@@ -928,13 +916,15 @@ app.whenReady().then(async () => {
     /* the prompt rule still applies */
   }
   quota = new QuotaTracker();
-  quota.on("changed", (q) => {
+  quota.on("changed", (q, source) => {
     win?.webContents.send("quota", q);
     // a fresh reading with room left ends a usage limit noted from a failed delegation
     const c = q.codex;
-    if (c && Date.now() - c.at < 60_000 && [c.short, c.weekly].every((w) => !w || w.usedPercent < 100 || w.resetsAt <= Date.now())) clearLimit("codex");
+    if (source === "codex" && c && Date.now() - c.at < 60_000 && [c.short, c.weekly].every((w) => !w || w.usedPercent < 100 || w.resetsAt <= Date.now()))
+      clearLimit("codex");
+    if (source === "deepseek" && q.deepseek?.available && !q.deepseek.error) clearLimit("deepseek");
     const g = q.gemini;
-    if (g && Date.now() - g.at < 60_000 && [g.short, g.weekly].every((w) => !w || w.usedPercent < 100 || w.resetsAt <= Date.now()))
+    if (source === "gemini" && g && Date.now() - g.at < 60_000 && [g.short, g.weekly].every((w) => !w || w.usedPercent < 100 || w.resetsAt <= Date.now()))
       for (const a of agents.all()) if (isAntigravity(a)) clearLimit(a.id);
   });
   quota.watchCodexAccount(() => clearLimit("codex"));
@@ -945,7 +935,14 @@ app.whenReady().then(async () => {
     else if (who === "deepseek") quota.refreshDeepseek();
     else if (a && isAntigravity(a) && geminiBackground()) quota.refreshGemini();
   });
-  quota.seedClaudeFromLogs(runs.list().slice(0, 10).map((r) => path.join(runs.runDir(r.id), "claude.jsonl")));
+  void quota
+    .seedClaudeFromLogs(
+      runs
+        .list()
+        .slice(0, 10)
+        .map((r) => path.join(runs.runDir(r.id), "claude.jsonl")),
+    )
+    .catch(() => {});
   quota.refreshCodex();
   quota.refreshDeepseek();
   if (geminiBackground()) quota.refreshGemini();
@@ -999,13 +996,6 @@ function watchForNotifications() {
       else if (r.status === "failed") notifyAway("任务失败", `「${r.title}」没能完成，点这里查看原因。`, r.id);
     }
     refreshTray();
-  });
-  // DeepSeek needs the sandbox grant (a button in the conversation).
-  runs.on("event", (id: string, ev: { k: string; who?: string; error?: string }) => {
-    if (ev.k === "delegate_result" && ev.who === "deepseek" && /SANDBOX_ACL/.test(ev.error ?? "")) {
-      const t = runs.list().find((r) => r.id === id)?.title ?? "";
-      notifyAway("DeepSeek 需要授权", `「${t}」：需要点「授予 DeepSeek 沙箱权限」才能在项目文件夹里跑命令。`, id);
-    }
   });
   // An agent needs the user to log in.
   const authWas: Record<string, string> = {};

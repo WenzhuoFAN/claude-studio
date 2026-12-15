@@ -5,7 +5,23 @@
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { delegationScope, preCancelled, cancellers } from "./runner.js";
 import { locateCodex } from "./locate.js";
+
+// Stop only this delegation's wait. Other conversations may still need the shared login.
+async function loginDelay() {
+  const id = delegationScope.getStore();
+  if (id && preCancelled.has(id)) return false;
+  return new Promise<boolean>((resolve) => {
+    const finish = (ok: boolean) => {
+      clearTimeout(timer);
+      if (id) cancellers.delete(id);
+      resolve(ok);
+    };
+    const timer = setTimeout(() => finish(true), 3000);
+    if (id) cancellers.set(id, () => finish(false));
+  });
+}
 
 /** Read at call time: the desktop app sets MAO_AUTH_DIR after this module is imported. */
 const authDir = () => process.env.MAO_AUTH_DIR ?? "";
@@ -66,7 +82,7 @@ export async function ensureAgentLogin(agentId: string, name: string, check: () 
     writeAuth(agentId, { state: "needed", reason: "需要登录", at: Date.now(), by: process.env.MAO_CONVERSATION_ID });
   const start = Date.now();
   while (Date.now() - start < waitSec * 1000) {
-    await new Promise((r) => setTimeout(r, 3000));
+    if (!(await loginDelay())) return "已取消等待登录";
     if (await check()) {
       writeAuth(agentId, { state: "ok", at: Date.now() });
       return null;
@@ -101,7 +117,7 @@ export async function ensureCodexLogin(waitSec: number, onWaiting?: () => void):
   onWaiting?.();
   const start = Date.now();
   while (Date.now() - start < waitSec * 1000) {
-    await new Promise((r) => setTimeout(r, 3000));
+    if (!(await loginDelay())) return "已取消等待登录";
     if (await codexLoggedIn()) {
       writeAuth("codex", { state: "ok", at: Date.now() });
       return null;

@@ -1,272 +1,239 @@
-// DeepSeek's changes wait for review. Before a DeepSeek delegation the project folder's files are stored
-// (content-addressed, each version once); afterwards its changes are collected as a change set and the
-// folder is put back as it was, so nothing unreviewed stays in the project. The lead (or a member it asks)
-// reviews the diff and calls review_changes: approve writes the change set into the folder — only into files
-// nobody touched since (compare-and-swap; a conflict is reported, not overwritten) — reject drops it.
-// When another delegation ran at the same time the folder is NOT put back (its edits would be lost too):
-// the change set is then reviewed in place, and reject restores DeepSeek's files (again only where unchanged).
-import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+// Only a private copy is handed to the worker. Reject never writes to the source.
+// Keep only bounded, immutable proposals in memory, never a shared store of project contents.
+import { randomBytes } from "node:crypto";
+import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { digest, diffSnapshots, snapshot, type Snapshot } from "./snapshot.js";
+import { underLock } from "./board.js";
 
-const SKIP = new Set([".git", "node_modules", "dist", "build", "out", "target", ".venv", "venv", "__pycache__", ".next", ".turbo", ".cache", "coverage", ".gradle", ".idea", ".DS_Store"]);
-const MAX_FILE = 10 * 1024 * 1024;
-const MAX_FILES = 30000;
-const STORE = path.join(os.tmpdir(), "claude-studio-review");
-
-type Manifest = Map<string, string>; // relPath -> sha1
-/** per folder: relPath -> "size:mtime" -> sha1, so unchanged files are not hashed again */
-const statCache = new Map<string, Map<string, { key: string; sha: string }>>();
-
-const blobPath = (sha: string) => path.join(STORE, sha.slice(0, 2), sha);
-function putBlob(full: string, sha: string) {
-  const p = blobPath(sha);
-  if (existsSync(p)) return;
-  mkdirSync(path.dirname(p), { recursive: true });
-  copyFileSync(full, p);
-}
-const readBlob = (sha: string) => readFileSync(blobPath(sha));
-const sha1 = (b: Buffer) => createHash("sha1").update(b).digest("hex");
-
-/** Hash (and store) every file of the folder. null when the folder is too big to stage. */
-function scan(root: string, store: boolean): Manifest | null {
-  const cache = statCache.get(root) ?? new Map<string, { key: string; sha: string }>();
-  statCache.set(root, cache);
-  const out: Manifest = new Map();
-  let tooBig = false;
-  const walk = (dir: string) => {
-    if (tooBig) return;
-    let entries;
-    try {
-      entries = readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const e of entries) {
-      if (SKIP.has(e.name)) continue;
-      const full = path.join(dir, e.name);
-      if (e.isDirectory()) walk(full);
-      else if (e.isFile()) {
-        let st;
-        try {
-          st = statSync(full);
-        } catch {
-          continue;
-        }
-        if (st.size > MAX_FILE) continue;
-        const rel = path.relative(root, full).replace(/\\/g, "/");
-        const key = `${st.size}:${st.mtimeMs}`;
-        let sha = cache.get(rel)?.key === key ? cache.get(rel)!.sha : "";
-        try {
-          if (!sha) {
-            sha = sha1(readFileSync(full));
-            cache.set(rel, { key, sha });
-          }
-          if (store) putBlob(full, sha);
-        } catch {
-          continue;
-        }
-        out.set(rel, sha);
-        if (out.size > MAX_FILES) {
-          tooBig = true;
-          return;
-        }
-      }
-    }
-  };
-  walk(root);
-  return tooBig ? null : out;
-}
-
-export interface Stage {
+interface Stage {
   root: string;
-  before: Manifest | null;
-  /** another delegation ran while this one did */
-  overlapped: boolean;
+  cwd: string;
+  before: Snapshot;
 }
-export interface Change {
+interface Change {
   path: string;
-  kind: "added" | "modified" | "deleted";
-  /** sha before (modified / deleted) */
   from?: string;
-  /** sha after (added / modified) */
-  to?: string;
+  to?: Buffer;
+  mode?: number;
 }
-export interface Pending {
+interface Pending {
   id: string;
   root: string;
   changes: Change[];
-  /** true: the folder was put back, the change set waits; false: the changes are in the folder already */
-  staged: boolean;
+  rejected: boolean;
 }
-
 const pending = new Map<string, Pending>();
-let nextId = 1;
-const active = new Set<Stage>();
-let othersRunning = 0;
-
-/** Before DeepSeek starts. */
-export function stageBefore(root: string): Stage {
-  const s: Stage = { root, before: null, overlapped: othersRunning > 0 };
-  try {
-    s.before = scan(root, true);
-  } catch {
-    s.before = null;
-  }
-  active.add(s);
-  return s;
-}
-/** Any other delegation starts / ends (to know whether DeepSeek's changes can be told apart). */
-export function otherStarted() {
-  othersRunning++;
-  for (const s of active) s.overlapped = true;
-}
-export const otherEnded = () => {
-  othersRunning = Math.max(0, othersRunning - 1);
-};
-
-/** After DeepSeek ended: collect its changes, put the folder back, return the review note (or ""). */
-export function stageAfter(s: Stage): string {
-  active.delete(s);
-  if (!s.before) return "\n\n⚠ 项目文件夹太大（超过 3 万个文件），DeepSeek 的改动没能暂存审查，已直接写入项目。请务必检查它改过的文件。";
-  const after = scan(s.root, true);
-  if (!after) return "";
-  const changes: Change[] = [];
-  for (const [p, sha] of after) {
-    const b = s.before.get(p);
-    if (b === undefined) changes.push({ path: p, kind: "added", to: sha });
-    else if (b !== sha) changes.push({ path: p, kind: "modified", from: b, to: sha });
-  }
-  for (const [p, sha] of s.before) if (!after.has(p)) changes.push({ path: p, kind: "deleted", from: sha });
-  if (!changes.length) return "";
-  changes.sort((a, b) => a.path.localeCompare(b.path));
-  const staged = !s.overlapped;
-  if (staged) for (const c of changes) restore(s.root, c);
-  const id = `r${nextId++}`;
-  pending.set(id, { id, root: s.root, changes, staged });
-  const list = changes.map((c) => `  ${c.kind === "added" ? "+" : c.kind === "deleted" ? "-" : "~"} ${c.path}`).join("\n");
-  return (
-    `\n\n🔒 DeepSeek 的改动需要审查（审查编号 ${id}，${changes.length} 个文件）。` +
-    (staged
-      ? "改动已暂存，项目文件夹里还是原样；批准后才会写入。"
-      : "这次委派期间还有别的成员在改文件，没法把它们分开，所以改动已经在项目里；拒绝时会把 DeepSeek 改过的文件恢复原样。") +
-    `\n${list}\n` +
-    // the instructions come before the diff / summary, so a long one can never push them out of view
-    `审查后调用 review_changes({ id: "${id}", decision: "approve" 或 "reject", files?: [只批准/拒绝其中一部分], note: "原因" })。` +
-    `只能由组长或副组长审查：组长自己审，需要第二意见时用 consult_deputy 把 diff 给副组长看；不要交给其他组员审。本轮结束前必须对每个审查编号做出决定；没决定的${staged ? "暂存改动会被丢弃" : "改动会保留在项目里"}。\n` +
-    diffText(s.root, changes)
-  );
-}
-
-function current(root: string, rel: string): string | null {
-  try {
-    return sha1(readFileSync(path.join(root, rel)));
-  } catch {
-    return null;
-  }
-}
-function write(root: string, rel: string, sha: string | undefined) {
-  const full = path.join(root, rel);
-  if (!sha) {
-    try {
-      unlinkSync(full);
-    } catch {
-      /* already gone */
-    }
-    return;
-  }
-  mkdirSync(path.dirname(full), { recursive: true });
-  writeFileSync(full, readBlob(sha));
-}
-/** Put a file back to its state before DeepSeek. */
-const restore = (root: string, c: Change) => write(root, c.path, c.from);
-
-/** review_changes: approve / reject a change set (or some of its files). */
-export function review(id: string, decision: "approve" | "reject", files?: string[]): string {
-  const p = pending.get(id);
-  if (!p) return `没有待审的审查编号 ${id}（可能已经处理过）。待审：${[...pending.keys()].join("、") || "无"}`;
-  const want = files?.length ? new Set(files.map((f) => f.replace(/\\/g, "/").replace(/^\.\//, ""))) : null;
-  const picked = p.changes.filter((c) => !want || want.has(c.path));
-  if (!picked.length) return `审查编号 ${id} 里没有这些文件。它包含：${p.changes.map((c) => c.path).join("、")}`;
-  const done: string[] = [];
-  const conflicts: string[] = [];
-  for (const c of picked) {
-    const now = current(p.root, c.path);
-    if (decision === "approve" && p.staged) {
-      // write only where the file is still what DeepSeek started from
-      if (now !== (c.from ?? null) && now !== (c.to ?? null)) conflicts.push(c.path);
-      else (write(p.root, c.path, c.to), done.push(c.path));
-    } else if (decision === "reject" && !p.staged) {
-      // put back only where the file is still DeepSeek's version
-      if (now !== (c.to ?? null) && now !== (c.from ?? null)) conflicts.push(c.path);
-      else (write(p.root, c.path, c.from), done.push(c.path));
-    } else done.push(c.path); // approve in place / reject staged: nothing to write
-  }
-  p.changes = p.changes.filter((c) => !picked.includes(c));
-  if (!p.changes.length) pending.delete(id);
-  const verb = decision === "approve" ? "已批准并写入" : "已拒绝并丢弃";
-  return (
-    `${id}：${verb} ${done.length} 个文件${done.length ? "：" + done.join("、") : ""}。` +
-    (conflicts.length ? `\n⚠ 冲突（这些文件在审查期间被别人改过，没有覆盖，请手动处理）：${conflicts.join("、")}` : "") +
-    (p.changes.length ? `\n还剩 ${p.changes.length} 个文件待审：${p.changes.map((c) => c.path).join("、")}` : "")
-  );
-}
-
-/** Review ids still open (for the end of a run). */
 export const openReviews = () => [...pending.values()];
+const copies = new Set<string>();
+export async function discardStage(s: { cwd: string }) {
+  await rm(s.cwd, { recursive: true, force: true, maxRetries: 3 });
+  copies.delete(s.cwd);
+}
+function cleanup() {
+  for (const cwd of copies)
+    try {
+      rmSync(cwd, { recursive: true, force: true });
+    } catch {
+      /* OS temp cleanup */
+    }
+}
+process.once("exit", cleanup);
+process.once("SIGTERM", () => process.exit(143));
 
-// ---------------------------------------------------------------- a small unified diff
-function lines(root: string, sha: string | undefined): string[] | null {
-  if (!sha) return [];
-  const b = readBlob(sha);
-  if (b.includes(0)) return null; // binary
-  const l = b.toString("utf8").split(/\r?\n/);
-  if (l.length && l[l.length - 1] === "") l.pop();
-  return l;
+export async function stageBefore(dir: string): Promise<Stage> {
+  const root = realpathSync(dir);
+  const cwd = realpathSync(await mkdtemp(path.join(os.tmpdir(), "studio-work-")));
+  copies.add(cwd);
+  try {
+    if (!path.relative(root, cwd).startsWith(".." + path.sep) && !path.isAbsolute(path.relative(root, cwd)))
+      throw new Error("工作目录不能包含系统临时目录，请选择项目子目录");
+    return { root, cwd, before: await snapshot(root, cwd, true) };
+  } catch (e) {
+    await discardStage({ cwd });
+    throw e;
+  }
 }
 
-function diffText(root: string, changes: Change[], limit = 8000): string {
-  const rows: string[] = [];
-  let full = "";
-  let total = 0;
+export async function stageAfter(s: Stage) {
+  try {
+    if (realpathSync(s.cwd) !== s.cwd) throw new Error("隔离目录被替换");
+    const after = await snapshot(s.cwd, undefined, true);
+    const files = diffSnapshots(s.before, after);
+    const changes: Change[] = [];
+    let bytes = 0;
+    for (const rel of [...files.added, ...files.modified, ...files.deleted]) {
+      const c: Change = { path: rel, from: s.before.get(rel) };
+      if (after.has(rel)) {
+        const full = path.join(s.cwd, rel);
+        c.to = await readFile(full);
+        c.mode = (await stat(full)).mode & 0o777;
+        if (digest(c.to) !== after.get(rel)) throw new Error("收集期间文件发生变化，请重试");
+        bytes += c.to.length;
+        if (bytes > 64 * 1024 ** 2) throw new Error("变更超过 64 MiB，已停止提交，请拆小任务");
+      }
+      changes.push(c);
+    }
+    if (!changes.length) return;
+    const id = "r" + randomBytes(6).toString("hex");
+    pending.set(id, { id, root: s.root, changes, rejected: false });
+    return { id, files, checks: checkChanges(changes) };
+  } finally {
+    await discardStage(s);
+  }
+}
+
+// Preflight is data-only. Never execute any program in an unapproved copy.
+function checkChanges(changes: Change[]) {
+  const issues: string[] = [];
   for (const c of changes) {
-    const a = lines(root, c.from);
-    const b = lines(root, c.to);
-    const binary = !a || !b;
-    let text = `--- ${c.kind === "added" ? "/dev/null" : "a/" + c.path}\n+++ ${c.kind === "deleted" ? "/dev/null" : "b/" + c.path}\n`;
-    let added = 0;
-    let removed = 0;
-    if (binary) text += "（二进制文件）\n";
-    else {
-      const body = hunks(a, b);
-      text += body;
-      for (const line of body.split("\n")) {
-        if (line.startsWith("+")) added++;
-        else if (line.startsWith("-")) removed++;
+    if (!c.to || c.to.includes(0)) continue;
+    const text = c.to.toString("utf8");
+    if (/^<<<<<<< .*$/m.test(text) && /^>>>>>>> .*$/m.test(text)) issues.push(c.path + " 可能含有未解决的合并标记");
+    if (/\.json$/i.test(c.path) && !/(?:^|\/)(?:tsconfig|jsconfig)(?:\..*)?\.json$/i.test(c.path)) {
+      try {
+        JSON.parse(text.replace(/^\uFEFF/, ""));
+      } catch {
+        issues.push(c.path + " JSON 语法检查失败");
       }
     }
-    total += text.length;
-    if (total <= limit) full += text; // a small diff is shown as is; past the limit only the counts are kept
-    if (c.kind === "deleted") rows.push(`${c.path}  (deleted)`);
-    else if (c.kind === "added") rows.push(binary ? `${c.path}  (new file, binary)` : `${c.path}  (new file, ${added} lines)`);
-    else rows.push(binary ? `${c.path}  (binary)` : `${c.path}  +${added} -${removed}`);
   }
-  if (total <= limit) return `----- diff -----\n${full.trimEnd()}\n----- end diff -----`;
-  // too long: list what changed instead of the full diff, and point at the stored copies
-  return (
-    `----- 改动摘要（diff 太长，没有完整列出）-----\n${rows.join("\n")}\n\n` +
-    `diff 太长（共 ${total} 字），只列出文件和改动行数；需要细看时直接读暂存文件 ${STORE}（每个版本按内容的 sha1 存放：前两位是子目录名，文件名就是 sha1），或用 git diff 查看对应文件。`
-  );
+  return issues;
 }
 
-/** Line diff: common prefix / suffix trimmed, LCS on the rest (capped), hunks with 2 lines of context. */
+// Never follow a link inserted since the copy was taken. Treat unreadable files as conflicts.
+function current(root: string, rel: string) {
+  if (realpathSync(root) !== root) throw new Error("project moved");
+  let full = root;
+  const parts = rel.split("/");
+  for (const part of parts) {
+    full = path.join(full, part);
+    const st = lstatSync(full, { throwIfNoEntry: false });
+    if (!st) return;
+    if (st.isSymbolicLink() || (full === path.join(root, rel) ? !st.isFile() : !st.isDirectory())) throw new Error("path changed");
+    if (st.isFile() && st.size > 32 * 1024 ** 2) throw new Error("file grew");
+  }
+  return readFileSync(full);
+}
+
+function apply(root: string, c: Change) {
+  const full = path.join(root, c.path);
+  const old = current(root, c.path);
+  if (c.to && old?.equals(c.to)) return true;
+  if ((old && digest(old)) !== c.from) return false;
+  if (!c.to) unlinkSync(full);
+  else {
+    mkdirSync(path.dirname(full), { recursive: true });
+    if (!old) writeFileSync(full, c.to, { flag: "wx", mode: c.mode });
+    else {
+      const tmp = full + ".studio-" + randomBytes(8).toString("hex");
+      try {
+        writeFileSync(tmp, c.to, { flag: "wx", mode: lstatSync(full).mode & 0o777 });
+        const check = current(root, c.path);
+        if (!check?.equals(old)) return false;
+        renameSync(tmp, full);
+      } finally {
+        try {
+          unlinkSync(tmp);
+        } catch {
+          /* renamed */
+        }
+      }
+    }
+  }
+  return true;
+}
+
+export async function review(id: string, decision: "approve" | "reject", files?: string[]) {
+  const p = pending.get(id);
+  if (!p) throw new Error("没有待审的审查编号 " + id);
+  // Root and subdirectory workers can propose the same file. Serialize their
+  // approvals on the project board's own volume, independent of each CLI's TMPDIR.
+  const board = process.env.MAO_BOARD_PATH;
+  if (board) mkdirSync(path.dirname(board), { recursive: true });
+  const lock = board ? board + ".merge.lock" : path.join(os.tmpdir(), "studio-merge-" + digest(Buffer.from(process.env.MAO_PROJECT_DIR || p.root)) + ".lock");
+  return underLock(lock, () => {
+    if (!pending.has(id)) throw new Error("这个审查已结束");
+    const pick = new Set(files?.map((f) => f.replace(/\\/g, "/").replace(/^\.\//, "")));
+    if (files && (!pick.size || [...pick].some((f) => !p.changes.some((c) => c.path === f)))) throw new Error("未选择文件或路径不在待审列表中");
+    const conflicts: string[] = [];
+    const done: string[] = [];
+    p.changes = p.changes.filter((c) => {
+      if (files && !pick.has(c.path)) return true;
+      if (decision === "approve") {
+        try {
+          if (!apply(p.root, c)) {
+            conflicts.push(c.path);
+            return true;
+          }
+        } catch {
+          conflicts.push(c.path);
+          return true;
+        }
+      } else p.rejected = true;
+      done.push(c.path);
+      return false;
+    });
+    if (!p.changes.length) pending.delete(id);
+    return {
+      complete: !p.changes.length,
+      approved: !p.rejected,
+      conflicts,
+      text:
+        id +
+        " 已" +
+        (decision === "approve" ? "批准" : "拒绝") +
+        " " +
+        done.length +
+        " 个文件 " +
+        done.join("、") +
+        (conflicts.length ? "。冲突，未覆盖，仍待审：" + conflicts.join("、") : "") +
+        (p.changes.length ? "。还剩 " + p.changes.length + " 个文件待审" : ""),
+    };
+  });
+}
+
+export function reviewText(id: string, file?: string, offset = 0) {
+  const p = pending.get(id);
+  if (!p) throw new Error("无此审查编号");
+  const lines = ["审查编号 " + id + "。仅在隔离副本内修改，调用 review_changes 批准或拒绝。"];
+  if (file) {
+    const c = p.changes.find((c) => c.path === file);
+    if (!c) throw new Error("无此文件");
+    if (!c.to) return "已删除";
+    if (c.to.includes(0)) return "二进制文件，" + c.to.length + " 字节";
+    const content = c.to.toString("utf8");
+    return content.slice(offset, offset + 8000) + (content.length > offset + 8000 ? "\n下一页 offset=" + (offset + 8000) : "");
+  }
+  let shown = 0;
+  for (const c of p.changes) {
+    let summary = (!c.from ? "+ " : c.to ? "~ " : "- ") + c.path;
+    if (c.to && c.to.length < 8000 && !c.to.includes(0) && shown < 8000) {
+      try {
+        const before = current(p.root, c.path);
+        if ((before?.length ?? 0) < 8000 && !before?.includes(0)) {
+          const a = before?.toString("utf8").split(/\r?\n/) ?? [];
+          const b = c.to.toString("utf8").split(/\r?\n/);
+          if (a.length + b.length < 2500) summary += "\n" + hunks(a, b);
+        }
+      } catch {
+        summary += "（基线已变化）";
+      }
+    }
+    shown += summary.length;
+    lines.push(summary);
+  }
+  return lines.join("\n") + "\n未展开的文件请用 read_change(id, file, offset) 分页查看提案。";
+}
+
 function hunks(a: string[], b: string[]): string {
   let s = 0;
   while (s < a.length && s < b.length && a[s] === b[s]) s++;
   let ea = a.length;
   let eb = b.length;
-  while (ea > s && eb > s && a[ea - 1] === b[eb - 1]) (ea--, eb--);
+  while (ea > s && eb > s && a[ea - 1] === b[eb - 1]) ea--, eb--;
   const A = a.slice(s, ea);
   const B = b.slice(s, eb);
   type Op = { t: " " | "-" | "+"; l: string };
@@ -279,7 +246,7 @@ function hunks(a: string[], b: string[]): string {
     let i = 0;
     let j = 0;
     while (i < n && j < m) {
-      if (A[i] === B[j]) (ops.push({ t: " ", l: A[i] }), i++, j++);
+      if (A[i] === B[j]) ops.push({ t: " ", l: A[i] }), i++, j++;
       else if (dp[i + 1][j] >= dp[i][j + 1]) ops.push({ t: "-", l: A[i++] });
       else ops.push({ t: "+", l: B[j++] });
     }
@@ -299,24 +266,8 @@ function hunks(a: string[], b: string[]): string {
   };
   for (const o of all) {
     if (o.t === " ") run.push(" " + o.l);
-    else (flush(false), body.push(o.t + o.l));
+    else flush(false), body.push(o.t + o.l);
   }
   flush(true);
   return `@@ -${Math.max(1, s - 1)} +${Math.max(1, s - 1)} @@\n${body.join("\n")}\n`;
-}
-
-/** Remove stored versions older than a week (called once per bridge start). */
-export function pruneStore() {
-  try {
-    const cut = Date.now() - 7 * 86400_000;
-    for (const d of readdirSync(STORE)) {
-      const dir = path.join(STORE, d);
-      for (const f of readdirSync(dir)) {
-        const p = path.join(dir, f);
-        if (statSync(p).atimeMs < cut && statSync(p).mtimeMs < cut) rmSync(p, { force: true });
-      }
-    }
-  } catch {
-    /* no store yet */
-  }
 }

@@ -12,7 +12,7 @@ const api: MaoApi = {
   defaultWorkdir: () => ipcRenderer.invoke("defaultWorkdir"),
   pickDir: (current) => ipcRenderer.invoke("pickDir", current),
   listRuns: () => ipcRenderer.invoke("listRuns"),
-  getRun: (id) => ipcRenderer.invoke("getRun", id),
+  getRun: (id, before) => ipcRenderer.invoke("getRun", id, before),
   listProjects: () => ipcRenderer.invoke("listProjects"),
   createProject: (name, folder) => ipcRenderer.invoke("createProject", name, folder),
   renameProject: (id, name) => ipcRenderer.invoke("renameProject", id, name),
@@ -82,13 +82,11 @@ const api: MaoApi = {
   setDefaultGroup: (id) => ipcRenderer.invoke("setDefaultGroup", id),
   setDefaultMemberOrder: (ids) => ipcRenderer.invoke("setDefaultMemberOrder", ids),
   stageFiles: (paths) => ipcRenderer.invoke("stageFiles", paths),
-  stageBlob: (name, mime, data) => ipcRenderer.invoke("stageBlob", name, mime, data),
+  stageBlob: (name, mime, data, part) => ipcRenderer.invoke("stageBlob", name, mime, data, part),
   pickAttachments: () => ipcRenderer.invoke("pickAttachments"),
   pickPaths: (kind) => ipcRenderer.invoke("pickPaths", kind),
   checkPath: (p) => ipcRenderer.invoke("checkPath", p),
   attachmentPreview: (p) => ipcRenderer.invoke("attachmentPreview", p),
-  sandboxAccess: (projectId) => ipcRenderer.invoke("sandboxAccess", projectId),
-  grantSandbox: (projectId) => ipcRenderer.invoke("grantSandbox", projectId),
   pathForFile: (f) => {
     try {
       return webUtils.getPathForFile(f);
@@ -96,6 +94,7 @@ const api: MaoApi = {
       return "";
     }
   },
+  cancelTask: (id, task) => ipcRenderer.invoke("cancelTask", id, task),
   stopRun: (id) => ipcRenderer.invoke("stopRun", id),
   openPath: (p) => ipcRenderer.invoke("openPath", p),
   openRunLogs: (id) => ipcRenderer.invoke("openRunLogs", id),

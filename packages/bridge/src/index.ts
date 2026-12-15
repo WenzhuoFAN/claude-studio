@@ -4,25 +4,23 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { DEFAULT_TIMEOUT_SEC, checkCwd, claudeMember, delegateToClaude, delegateToCodex, delegateToDeepseek, formatResult } from "./agents.js";
+import { DEFAULT_TIMEOUT_SEC, checkCwd, claudeMember, delegateToClaude, delegateToCodex, delegateToDeepseek } from "./agents.js";
 import { cliHealthy, isAgyAgent, readAgents, runCliAgent, runOpenAiAgent, type AgentDef } from "./registry.js";
-import { ensureAgentLogin } from "./auth.js";
-import { claimFiles, collabEnabled, delegationConflicts, postNote, projectStatus, readNotes, releaseFiles, takeUnread, waitForFiles } from "./collab.js";
-import { cancellers, delegationScope, preCancelled, type AgentResult } from "./runner.js";
+import { ensureAgentLogin, readAuth } from "./auth.js";
+import { claimFiles, collabEnabled, postNote, projectStatus, readNotes, releaseFiles, takeUnread, waitForFiles } from "./collab.js";
+import { isolatedScope, delegationScope, preCancelled, type AgentResult } from "./runner.js";
 import { markBusy, markIdle, pickSession, saveSession } from "./sessions.js";
-import { readFileSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { quietAgyUpdater, useManagedPath } from "./locate.js";
-import { otherEnded, otherStarted, pruneStore, review, stageAfter, stageBefore } from "./review.js";
+import { choose, getContext, setContext, stats } from "./coordination.js";
+import { Scheduler, type Request, type Outcome } from "./tasks.js";
+import { discardStage, review, reviewText, stageAfter, stageBefore } from "./review.js";
 import path from "node:path";
 
 const server = new McpServer({ name: "mao-bridge", version: "0.3.0" });
 
 const text = (t: string, isError = false) => ({ content: [{ type: "text" as const, text: t }], isError });
 
-const toolResult = (r: AgentResult) =>
-  // Text only: Claude Code shows structuredContent instead of text when both exist,
-  // and the formatted text already carries every field.
-  text(formatResult(r) + delegationConflicts(r.filesChanged) + takeUnread(), !r.ok);
 const toolError = (e: unknown) => text(`bridge error: ${e instanceof Error ? e.message : String(e)}`, true);
 
 /** 工作组 of this conversation (set by the desktop app): only its members may be delegated to. */
@@ -38,30 +36,44 @@ const GROUP: { name?: string; lead?: string; deputy?: string; members: { id: str
  * Ask the desktop app whether a member can take work now (logged in, key / balance, quota). An unavailable
  * one is refused at once — no process started, no tokens spent — with the members that are available.
  */
-async function unavailableReason(id: string): Promise<ToolOut | null> {
+async function unavailableMembers(assigned?: string): Promise<Record<string, string>> {
   const url = process.env.MAO_APP_URL;
-  if (!url || !process.env.MAO_APP_TOKEN) return null;
+  if (!url || !process.env.MAO_APP_TOKEN) return {};
   try {
-    const r = await fetch(`${url}/status`, { headers: { authorization: `Bearer ${process.env.MAO_APP_TOKEN}` }, signal: AbortSignal.timeout(3000) });
+    const r = await fetch(url + "/status", { headers: { authorization: "Bearer " + process.env.MAO_APP_TOKEN }, signal: AbortSignal.timeout(3000) });
     const j: any = await r.json();
-    const un: Record<string, string> = j?.unavailable ?? {};
-    if (!un[id]) return null;
-    const ok = readAgents()
-      .filter((a) => a.enabled && a.id !== id && !un[a.id] && inGroup(a.id))
-      .map((a) => {
-        const r = String(GROUP?.members.find((m) => m.id === a.id)?.role ?? a.role ?? "");
-        return `${a.id}（${r.length > 16 ? r.slice(0, 16) + "…" : r}）`;
-      });
-    return text(`bridge error: ${id} 现在不可用：${un[id]}。这次委派没有执行。${ok.length ? `可以改派给：${ok.join("、")}，或者自己做。` : "没有其他可用成员，自己做或告诉用户。"}`, true);
+    const unavailable = j?.unavailable ?? {};
+    // Allow one already assigned job to join an active sign-in. Automatic
+    // selection still skips it. A later cancel on disk wins over an old reply.
+    if (assigned === "codex" && j?.waitingForLogin?.codex && process.env.MAO_AUTH_DIR && readAuth("codex")?.state === "logging_in") delete unavailable.codex;
+    return unavailable;
   } catch {
-    return null; // app not reachable: let the delegation try
+    return {}; // app not reachable: let the delegation try
   }
+}
+function unavailableReason(id: string, un: Record<string, string>) {
+  if (!un[id]) return null;
+  const ok = readAgents()
+    .filter((a) => a.enabled && a.id !== id && !un[a.id] && inGroup(a.id))
+    .map((a) => {
+      const r = String(GROUP?.members.find((m) => m.id === a.id)?.role ?? a.role ?? "");
+      return `${a.id}（${r.length > 16 ? r.slice(0, 16) + "…" : r}）`;
+    });
+  return text(
+    `bridge error: ${id} 现在不可用：${un[id]}。这次委派没有执行。${ok.length ? `可以改派给：${ok.join("、")}，或者自己做。` : "没有其他可用成员，自己做或告诉用户。"}`,
+    true,
+  );
 }
 const inGroup = (id: string) => !GROUP || GROUP.members.some((m) => m.id === id);
 const notInGroup = (id: string) =>
-  text(`bridge error: ${id} 不在这个对话的工作组「${GROUP?.name ?? ""}」里。可以委派的成员：${GROUP?.members.map((m) => `${m.id}（${m.role}）`).join("、") || "（没有）"}`, true);
+  text(
+    `bridge error: ${id} 不在这个对话的工作组「${GROUP?.name ?? ""}」里。可以委派的成员：${GROUP?.members.map((m) => `${m.id}（${m.role}）`).join("、") || "（没有）"}`,
+    true,
+  );
 
-const guard = async (f: () => Promise<{ content: { type: "text"; text: string }[]; isError: boolean }> | { content: { type: "text"; text: string }[]; isError: boolean }) => {
+const guard = async (
+  f: () => Promise<{ content: { type: "text"; text: string }[]; isError: boolean }> | { content: { type: "text"; text: string }[]; isError: boolean },
+) => {
   try {
     return await f();
   } catch (e) {
@@ -69,111 +81,182 @@ const guard = async (f: () => Promise<{ content: { type: "text"; text: string }[
   }
 };
 
-// ---------------------------------------------------------------- steering-aware delegations
-// The app bumps steer.json (in this run's log folder) when the user sends a message mid-task.
-// Claude only sees that message after the current tool call returns, so a long delegation hands
-// control back early and keeps running in the background (wait_delegation / cancel_delegation).
-type ToolOut = { content: { type: "text"; text: string }[]; isError: boolean };
-interface Tracked {
-  id: string;
-  who: string;
-  promise: Promise<ToolOut>;
-  done: boolean;
-  result?: ToolOut;
-}
-const tracked = new Map<string, Tracked>();
-let nextDelegation = 1;
-const STEER_FILE = process.env.MAO_LOG_DIR ? path.join(process.env.MAO_LOG_DIR, "steer.json") : "";
-const steerSeq = () => {
-  if (!STEER_FILE) return 0;
-  try {
-    return Number(JSON.parse(readFileSync(STEER_FILE, "utf8")).seq) || 0;
-  } catch {
-    return 0;
+const scheduler = new Scheduler(runMember);
+const idsSchema = { ids: z.array(z.string()).min(1).max(40) };
+const keySchema = z.string().trim().min(1).max(80);
+const modeSchema = z.enum(["read-only", "workspace-write"]);
+const isPlan = process.env.MAO_PERMISSION === "plan";
+
+function validate(agentId: string, a: Request, registry = readAgents()) {
+  if (!inGroup(agentId)) throw new Error(notInGroup(agentId).content[0].text);
+  const def = registry.find((x) => x.id === agentId);
+  if (def?.enabled === false) throw new Error("成员已停用 " + agentId);
+  if (!def && !["codex", "deepseek"].includes(agentId)) throw new Error("未知成员 " + agentId);
+  if (isPlan || a.mode === "read-only") {
+    if (agentId === "deepseek" || def?.builtin === "deepseek" || (def?.type === "cli" && !isAgyAgent(def)))
+      throw new Error("该成员无法保证只读，计划或只读任务请改派给支持只读的成员");
+    a.mode = "read-only";
   }
+  if (a.mode === "workspace-write" && (def?.canEdit === false || def?.type === "openai")) {
+    throw new Error("该成员不能直接改文件，请改派只读分析任务或选择可以编辑的成员");
+  }
+  a.cwd = checkCwd(a.cwd);
+  if (process.env.MAO_PROJECT_DIR) {
+    const rel = path.relative(realpathSync(process.env.MAO_PROJECT_DIR), realpathSync(a.cwd));
+    if (rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) throw new Error("委派工作目录必须在本项目内");
+  }
+}
+
+async function wait(ids: string[], any = false, legacy = false) {
+  const r = await scheduler.wait(ids, any, legacy);
+  return text(r.text, r.isError);
+}
+
+function dispatch(agentId: string, a: Request, discuss = false) {
+  return guard(async () => {
+    validate(agentId, a);
+    return wait([scheduler.submit(agentId, a, true, discuss)], false, true);
+  });
+}
+
+const taskFields = {
+  agentId: z.string(),
+  alternatives: z.array(z.string()).max(8).optional().describe("Other equally qualified, authorized members. The scheduler may select any of these."),
+  task: z.string().min(1),
+  cwd: z.string(),
+  mode: modeSchema,
+  dependsOn: z.array(z.string()).max(20).optional(),
+  priority: z.number().int().min(0).max(10).optional(),
+  retryOf: z.string().optional(),
+  contextKeys: z.array(keySchema).max(6).optional(),
+  timeoutSec: z.number().int().positive().max(3600).optional(),
+  model: z.string().optional(),
+  allowNetwork: z.boolean().optional(),
+  fresh: z.boolean().optional(),
 };
-const withId = (id: string, r: ToolOut): ToolOut => ({ ...r, content: [{ type: "text", text: `delegation: ${id}\n${r.content.map((c) => c.text).join("\n")}` }] });
+const submission = z.object(taskFields);
 
-function track(who: string, run: () => Promise<ToolOut>): Promise<ToolOut> {
-  const id = `d${nextDelegation++}`;
-  const t: Tracked = { id, who, done: false, promise: undefined as unknown as Promise<ToolOut> };
-  t.promise = delegationScope.run(id, () => guard(run)).then((r) => {
-    t.done = true;
-    t.result = withId(id, r);
-    return t.result;
+async function enqueue(items: z.infer<typeof submission>[]) {
+  const registry = readAgents();
+  const pick = items.some((t) => t.alternatives?.length);
+  const unavailable = pick ? await unavailableMembers() : {};
+  const queue = pick
+    ? scheduler
+        .list()
+        .filter((t) => t.state === "running" || t.state === "queued")
+        .map((t) => t.agentId)
+    : [];
+  const entries = items.map(({ agentId, alternatives, ...args }) => {
+    let who = agentId;
+    if (alternatives?.length) {
+      if (args.model) throw new Error("指定模型的任务不能启用自动改派");
+      const candidates: string[] = [];
+      for (const id of new Set([agentId, ...alternatives])) {
+        try {
+          validate(id, { ...args }, registry);
+        } catch {
+          continue;
+        }
+        if (!unavailable[id]) candidates.push(id);
+      }
+      if (!candidates.length) throw new Error("候选成员中没有符合权限且可用的成员");
+      who = choose(candidates, queue);
+    }
+    validate(who, args, registry);
+    queue.push(who);
+    return { who, args };
   });
-  tracked.set(id, t);
-  return waitOrSteer(t);
+  const ids = scheduler.submitBatch(entries);
+  return text(
+    ids.map((id, i) => "delegation: " + id + " (" + entries[i].who + ")").join("\n") + "\n已提交。请用 wait_any / wait_all 收取结果，隔离改动须 review_changes。",
+  );
 }
 
-async function waitOrSteer(t: Tracked): Promise<ToolOut> {
-  if (!STEER_FILE) return t.promise;
-  const seq0 = steerSeq();
-  let timer: NodeJS.Timeout | undefined;
-  const steered = new Promise<"steer">((res) => {
-    timer = setInterval(() => steerSeq() > seq0 && res("steer"), 1000);
-  });
-  try {
-    const r = await Promise.race([t.promise, steered]);
-    if (r !== "steer") return r;
-    return text(
-      `DETACHED delegation: ${t.id}\n` +
-        `⏸ 用户刚发来一条任务中引导消息（紧跟在这条工具结果之后，你马上会看到）。为了让你立刻看到它，这次委派（${t.who}）已转到后台继续运行，还没有结束。\n` +
-        `读完引导后决定：\n` +
-        `- 引导不影响这项工作 → 调用 wait_delegation({ id: "${t.id}" }) 继续等它完成并拿到结果；\n` +
-        `- 引导让它过时或方向不对 → 调用 cancel_delegation({ id: "${t.id}", reason: "…" })，再按新要求重新委派。\n` +
-        `结束本轮回复前，后台委派必须都等完或取消。`,
-    );
-  } finally {
-    clearInterval(timer);
-  }
-}
-
+const queueGuide =
+  "Existing dependencies must finish and their changes be approved first. Writes are isolated, without .git, installed dependencies or external grants. Use review_changes and verify in the original project. Collect all results before ending this turn.";
 server.registerTool(
-  "wait_delegation",
-  {
-    title: "Wait for delegation",
-    description:
-      "Keep waiting for a delegation that was moved to the background because the user sent a steering message (its id is in the DETACHED notice). Returns its normal result.",
-    inputSchema: { id: z.string().describe('Delegation id, e.g. "d3"') },
-  },
-  ({ id }) =>
-    guard(async () => {
-      const t = tracked.get(id);
-      if (!t) return toolError(`没有编号为 ${id} 的委派`);
-      return t.done ? t.result! : waitOrSteer(t);
-    }),
+  "submit_task",
+  { description: "Queue one task and return its delegation id. For independent jobs use submit_tasks. " + queueGuide, inputSchema: taskFields },
+  (item) => guard(() => enqueue([item])),
 );
-
 server.registerTool(
-  "cancel_delegation",
+  "submit_tasks",
   {
-    title: "Cancel delegation",
     description:
-      "Stop a delegation running in the background (e.g. the user's steering message made it obsolete). Files it already changed stay changed: check them before re-delegating.",
-    inputSchema: {
-      id: z.string().describe('Delegation id, e.g. "d3"'),
-      reason: z.string().describe("Short reason, shown to the user"),
+      "Submit 2–8 independent tasks in ONE call. IDs are returned in input order. dependsOn can only reference previously submitted IDs. An invalid entry rejects the batch before launch. " +
+      queueGuide,
+    inputSchema: { tasks: z.array(submission).min(2).max(8) },
+  },
+  ({ tasks }) => guard(() => enqueue(tasks)),
+);
+server.registerTool(
+  "record_verification",
+  {
+    description:
+      "Record actual test results for completed task ids. A failed check blocks unstarted dependents. Verify again and resubmit blocked jobs after fixing. This tool does not execute commands.",
+    inputSchema: { ...idsSchema, command: z.string().min(1).max(500), passed: z.boolean(), summary: z.string().max(1500) },
+  },
+  ({ ids, command, passed, summary }) => guard(() => text(scheduler.verify(ids, command, passed, summary))),
+);
+server.registerTool("task_stats", { description: "Aggregate execution, review and non-cached token statistics by member.", inputSchema: {} }, () =>
+  guard(() => text(JSON.stringify(Object.fromEntries(stats())))),
+);
+for (const name of ["wait_any", "wait_all"])
+  server.registerTool(
+    name,
+    {
+      description:
+        "Wait for " +
+        (name === "wait_any" ? "one" : "all") +
+        " of the supplied outstanding ids. Handle required approvals (including ancestors). On PENDING (45 s or steering), wait again with the same IDs. Remove IDs only after collecting their results.",
+      inputSchema: idsSchema,
     },
+    ({ ids }) => guard(() => wait(ids, name === "wait_any")),
+  );
+server.registerTool("list_tasks", { description: "Current turn tasks, ids, dependencies and outstanding approvals.", inputSchema: {} }, () =>
+  text(JSON.stringify(scheduler.list())),
+);
+server.registerTool("wait_delegation", { description: "Continue waiting for a detached delegation.", inputSchema: { id: z.string() } }, ({ id }) =>
+  guard(() => wait([id], false, true)),
+);
+for (const name of ["cancel_task", "cancel_delegation"])
+  server.registerTool(
+    name,
+    {
+      description: "Cancel one queued or running task. Review already completed proposals separately.",
+      inputSchema: { id: z.string(), reason: z.string().min(1) },
+    },
+    ({ id, reason }) => guard(() => text(scheduler.cancel(id, reason))),
+  );
+server.registerTool(
+  "set_context",
+  {
+    description:
+      "Save a short team fact, interface contract, decision or validation result for this conversation. Use project: prefix ONLY for facts explicitly shared with all project conversations. Never save secrets. Empty value removes it.",
+    inputSchema: { key: keySchema, value: z.string().max(3000) },
   },
-  ({ id, reason }) =>
-    guard(async () => {
-      const t = tracked.get(id);
-      if (!t) return toolError(`没有编号为 ${id} 的委派`);
-      if (t.done) return text(`委派 ${id} 已经结束，无法取消。它的结果：\n${t.result!.content[0].text}`);
-      const why = `用户引导：${reason}`;
-      const c = cancellers.get(id);
-      if (c) c(why);
-      else preCancelled.set(id, why); // not started yet (e.g. waiting for a login)
-      const r = await Promise.race([t.promise, new Promise<null>((res) => setTimeout(() => res(null), 20_000))]);
-      return r ?? text(`已请求取消委派 ${id}（它还没启动，例如在等登录）；它不会再开始工作。`);
-    }),
+  ({ key, value }) => guard(async () => text(await setContext(key, value))),
+);
+server.registerTool(
+  "get_context",
+  {
+    description: "List conversation context keys, or get selected values. Use contextKeys in submit_task to share selected entries.",
+    inputSchema: { keys: z.array(keySchema).max(6).optional() },
+  },
+  ({ keys }) => guard(() => text(getContext(keys))),
+);
+server.registerTool(
+  "read_change",
+  {
+    description: "Read a page of an isolated file proposal by review id and exact project-relative file path.",
+    inputSchema: { id: z.string(), file: z.string(), offset: z.number().int().nonnegative().optional() },
+  },
+  ({ id, file, offset }) => guard(() => text(reviewText(id, file, offset))),
 );
 
-// The conversation ended (Claude exited): don't leave background workers running.
 process.stdin.on("close", () => {
-  for (const c of cancellers.values()) c("对话已结束");
-  setTimeout(() => process.exit(0), 1500).unref();
+  scheduler.close();
+  setTimeout(() => process.exit(0), 3000).unref();
 });
 
 server.registerTool(
@@ -188,11 +271,21 @@ server.registerTool(
       task: z.string().min(1).describe("Complete, self-contained instructions for Codex"),
       cwd: z.string().describe("Absolute path of the working directory Codex operates in"),
       mode: z.enum(["read-only", "workspace-write"]).describe("read-only for analysis/review, workspace-write to allow edits inside cwd"),
-      allowNetwork: z.boolean().optional().describe("workspace-write only: allow network inside Codex's sandbox (e.g. for npm install). Default true (same reach as the lead); pass false to keep a task offline"),
+      allowNetwork: z
+        .boolean()
+        .optional()
+        .describe(
+          "workspace-write only: allow network inside Codex's sandbox (e.g. for npm install). Default true (same reach as the lead); pass false to keep a task offline",
+        ),
       model: z.string().optional().describe("Codex model slug. Omit to use the user's configured default"),
       reasoningEffort: z.enum(["minimal", "low", "medium", "high", "xhigh", "max", "ultra"]).optional().describe("Codex reasoning effort. Omit for the default"),
       timeoutSec: z.number().int().positive().max(3600).optional().describe("Kill after this many seconds (default 900)"),
-      fresh: z.boolean().optional().describe("Start a new member session instead of continuing this member's previous one in this conversation (use when the task is unrelated to the previous one)"),
+      fresh: z
+        .boolean()
+        .optional()
+        .describe(
+          "Start a new member session instead of continuing this member's previous one in this conversation (use when the task is unrelated to the previous one)",
+        ),
       images: z
         .array(z.string())
         .max(10)
@@ -201,13 +294,12 @@ server.registerTool(
       resumeThreadId: z
         .string()
         .optional()
-        .describe("Continue an INTERRUPTED Codex delegation in its own thread (the id comes from the [中断后继续] message). task = what to do now, e.g. 'continue where you stopped and finish'. Falls back to a fresh run if the thread is gone."),
+        .describe(
+          "Continue an INTERRUPTED Codex delegation in its own thread (the id comes from the [中断后继续] message). task = what to do now, e.g. 'continue where you stopped and finish'. Falls back to a fresh run if the thread is gone.",
+        ),
     },
   },
-  async (args) => (!inGroup("codex") ? notInGroup("codex") : ((await unavailableReason("codex")) ?? track("Codex", async () => {
-          const r = await runMember("codex", { ...args, resumeId: args.resumeThreadId });
-          return typeof r === "string" ? toolError(r) : toolResult(r);
-        }))),
+  (args) => dispatch("codex", { ...args, resumeId: args.resumeThreadId }),
 );
 
 server.registerTool(
@@ -215,7 +307,7 @@ server.registerTool(
   {
     title: "Delegate to DeepSeek",
     description:
-      "Run a self-contained task with DeepSeek Harness (dsh headless) in a directory; it may edit files only inside cwd. " +
+      "Run DeepSeek Harness in a private copy. Review its proposal with review_changes. Not available for read-only work. " +
       "Cheaper: use for boilerplate, tests, docs and second-opinion reviews. " +
       "The task text must contain ALL context it needs. Returns final answer, files changed, duration and token usage. Always review the result.",
     inputSchema: {
@@ -225,10 +317,7 @@ server.registerTool(
       model: z.string().optional().describe("DeepSeek model (deepseek-flash / deepseek-v4-pro). Omit to use the user's default"),
     },
   },
-  async (args) => (!inGroup("deepseek") ? notInGroup("deepseek") : ((await unavailableReason("deepseek")) ?? track("DeepSeek", async () => {
-          const r = await runMember("deepseek", { ...args, mode: "workspace-write" });
-          return typeof r === "string" ? toolError(r) : toolResult(r);
-        }))),
+  (args) => dispatch("deepseek", { ...args, mode: "workspace-write" }),
 );
 
 // ---------------------------------------------------------------- registry-driven agents
@@ -240,64 +329,112 @@ server.registerTool(
   "list_agents",
   {
     title: "List agents",
-    description: "List every agent the user has registered (built-in Codex / DeepSeek plus any added later): id, name, strengths and abilities. Use the id with delegate_to_agent.",
+    description:
+      "List every agent the user has registered (built-in Codex / DeepSeek plus any added later): id, name, strengths and abilities. Use the id with delegate_to_agent.",
     inputSchema: {},
   },
   () =>
     guard(() =>
       text(
         readAgents()
-          .filter((a) => inGroup(a.id))
+          .filter((a) => inGroup(a.id) && (!isPlan || (a.builtin !== "deepseek" && (a.type !== "cli" || isAgyAgent(a)))))
           .map((a) => {
             const role = GROUP?.members.find((m) => m.id === a.id)?.role;
-            return agentSummary(role ? { ...a, role } : a);
+            return agentSummary({ ...a, role: role || a.role, ...(isPlan ? { canEdit: false, canRun: false } : {}) });
           })
           .join("\n") || "（没有可委派的成员）",
       ),
     ),
 );
 
-/** Run one delegation on one member. An error message (string) when it could not start at all. */
-async function runMember(agentId: string, a: { task: string; cwd: string; mode?: "read-only" | "workspace-write"; model?: string; timeoutSec?: number; resumeId?: string; fresh?: boolean; images?: string[]; allowNetwork?: boolean; reasoningEffort?: string }): Promise<AgentResult | string> {
+async function runMember(agentId: string, a: Request, asyncTask: boolean): Promise<Outcome> {
+  validate(agentId, a);
+  const unavailable = unavailableReason(agentId, await unavailableMembers(agentId));
+  if (unavailable) throw new Error(unavailable.content[0].text);
   const def = readAgents().find((x) => x.id === agentId);
-  if (agentId === "deepseek" || def?.builtin === "deepseek") {
-    // DeepSeek's edits wait for the lead's review (see review.ts)
-    const stage = stageBefore(path.resolve(a.cwd));
-    let r: AgentResult | undefined;
+  const deepseek = agentId === "deepseek" || def?.builtin === "deepseek";
+  const cancelled = () => preCancelled.has(delegationScope.getStore()!);
+  if (cancelled()) throw new Error("已取消");
+  const isolate = deepseek || (asyncTask && a.mode === "workspace-write" && def?.type !== "openai");
+  if (isolate) {
+    const stage = await stageBefore(a.cwd);
+    let r: AgentResult | string;
     try {
-      r = await delegateToDeepseek({ task: a.task, cwd: a.cwd, timeoutSec: a.timeoutSec, model: a.model });
-    } finally {
-      const note = stageAfter(stage);
-      if (r && note) r = { ...r, finalAnswer: r.finalAnswer + note };
+      if (cancelled()) throw new Error("已取消");
+      const task =
+        "[隔离任务] 只操作当前副本，使用相对路径。没有 .git 和已安装的依赖。不要访问原目录，最终集成测试由组长执行。\n" + a.task.replaceAll(a.cwd, stage.cwd);
+      r = await isolatedScope.run(true, () =>
+        deepseek
+          ? delegateToDeepseek({ task, cwd: stage.cwd, timeoutSec: a.timeoutSec, model: a.model })
+          : runOther(agentId, def, { ...a, cwd: stage.cwd, task }, false),
+      );
+      if (typeof r === "string") throw new Error(r);
+    } catch (err) {
+      await discardStage(stage);
+      throw err;
     }
-    return r;
+    if (!r.ok || cancelled()) {
+      await discardStage(stage);
+      return { result: r };
+    }
+    const proposal = await stageAfter(stage);
+    if (proposal && cancelled()) {
+      await review(proposal.id, "reject");
+      throw new Error("已取消");
+    }
+    if (proposal) r.filesChanged = proposal.files;
+    return { result: r, reviewId: proposal?.id, checks: proposal?.checks };
   }
   const codex = agentId === "codex" || def?.builtin === "codex";
   const claude = agentId === "claude";
-  const key = codex || claude || (def?.type === "cli" && isAgyAgent(def)) ? {
-    cwd: a.cwd,
-    mode: a.mode ?? "workspace-write",
-    model: a.model || (codex ? process.env.MAO_CODEX_MODEL : claude ? claudeMember()?.model : def?.defaultModel) || "",
-  } : undefined;
+  const key =
+    codex || claude || (def?.type === "cli" && isAgyAgent(def))
+      ? {
+          cwd: a.cwd,
+          mode: a.mode ?? "workspace-write",
+          model: a.model || (codex ? process.env.MAO_CODEX_MODEL : claude ? claudeMember()?.model : def?.defaultModel) || "",
+        }
+      : undefined;
   const autoResumeId = key && a.resumeId === undefined && !a.fresh ? pickSession(agentId, key) : undefined;
-  otherStarted();
   if (key) markBusy(agentId);
   try {
     const r = await runOther(agentId, def, { ...a, resumeId: a.resumeId ?? autoResumeId }, !!autoResumeId);
     if (key && typeof r !== "string") saveSession(agentId, key, r);
-    return r;
+    if (typeof r === "string") throw new Error(r);
+    return { result: r };
   } finally {
     if (key) markIdle(agentId);
-    otherEnded();
   }
 }
 
 async function runOther(agentId: string, def: AgentDef | undefined, a: Parameters<typeof runMember>[1], autoResume: boolean): Promise<AgentResult | string> {
   if (agentId === "codex" || def?.builtin === "codex")
-    return delegateToCodex({ task: a.task, cwd: a.cwd, mode: a.mode ?? "workspace-write", model: a.model, timeoutSec: a.timeoutSec, resumeThreadId: a.resumeId, autoResume, images: a.images, allowNetwork: a.allowNetwork, reasoningEffort: a.reasoningEffort });
+    return delegateToCodex({
+      task: a.task,
+      cwd: a.cwd,
+      mode: a.mode ?? "workspace-write",
+      model: a.model,
+      timeoutSec: a.timeoutSec,
+      resumeThreadId: a.resumeId,
+      autoResume,
+      images: a.images,
+      allowNetwork: a.allowNetwork,
+      reasoningEffort: a.reasoningEffort,
+    });
   if (agentId === "claude" && claudeMember())
-    return delegateToClaude({ task: a.task, cwd: a.cwd, readOnly: a.mode === "read-only", timeoutSec: a.timeoutSec, model: a.model, resumeId: a.resumeId, autoResume });
-  if (!def) return `没有 id 为 ${agentId} 的智能体。可用：${readAgents().map((x) => x.id).join(", ")}`;
+    return delegateToClaude({
+      task: a.task,
+      cwd: a.cwd,
+      readOnly: a.mode === "read-only",
+      timeoutSec: a.timeoutSec,
+      model: a.model,
+      resumeId: a.resumeId,
+      autoResume,
+    });
+  if (!def)
+    return `没有 id 为 ${agentId} 的智能体。可用：${readAgents()
+      .map((x) => x.id)
+      .join(", ")}`;
   if (!def.enabled) return `智能体 ${def.name} 已被用户停用`;
   const dir = checkCwd(a.cwd);
   const t = a.timeoutSec ?? DEFAULT_TIMEOUT_SEC;
@@ -321,34 +458,35 @@ server.registerTool(
       agentId: z.string().describe("Agent id from list_agents"),
       task: z.string().min(1).describe("Complete, self-contained instructions"),
       cwd: z.string().describe("Absolute path of the working directory"),
-      mode: z.enum(["read-only", "workspace-write"]).optional().describe("For Codex, Claude and Antigravity: read-only for analysis or review, workspace-write to allow edits"),
+      mode: z
+        .enum(["read-only", "workspace-write"])
+        .optional()
+        .describe("For Codex, Claude and Antigravity: read-only for analysis or review, workspace-write to allow edits"),
       model: z.string().optional().describe("Optional model override (if the agent supports {model})"),
       timeoutSec: z.number().int().positive().max(3600).optional(),
-      fresh: z.boolean().optional().describe("Start a new member session instead of continuing this member's previous one in this conversation (use when the task is unrelated to the previous one)"),
+      fresh: z
+        .boolean()
+        .optional()
+        .describe(
+          "Start a new member session instead of continuing this member's previous one in this conversation (use when the task is unrelated to the previous one)",
+        ),
       resumeId: z
         .string()
         .optional()
-        .describe("Continue an INTERRUPTED delegation in its own session: Codex thread id, Claude session id, or Gemini (Antigravity) conversation id, from the [中断后继续] message"),
+        .describe(
+          "Continue an INTERRUPTED delegation in its own session: Codex thread id, Claude session id, or Gemini (Antigravity) conversation id, from the [中断后继续] message",
+        ),
     },
   },
-  async ({ agentId, ...args }) =>
-    !inGroup(agentId)
-      ? notInGroup(agentId)
-      : ((await unavailableReason(agentId)) ??
-        track(agentId, async () => {
-          const r = await runMember(agentId, args);
-          return typeof r === "string" ? toolError(r) : toolResult(r);
-        })),
+  ({ agentId, ...args }) => dispatch(agentId, args),
 );
 
 server.registerTool(
   "review_changes",
   {
-    title: "Review DeepSeek changes",
+    title: "Review isolated changes",
     description:
-      "Decide on DeepSeek's changes (DeepSeek's edits wait for review; its delegation result shows a review id like r1 and the diff). " +
-      "approve = write them into the project folder (only files nobody changed since; conflicts are reported), reject = drop them. " +
-      "files: only these paths (relative, as listed); omit for all. Only the 组长 decides, optionally after showing the diff to the 副组长 (consult_deputy); never give DeepSeek's diff to other members to review.",
+      "Approve or reject an isolated proposal by review id, optionally only selected files. Conflicts remain pending. Only the lead or deputy may review DeepSeek proposals.",
     inputSchema: {
       id: z.string().describe('Review id, e.g. "r1"'),
       decision: z.enum(["approve", "reject"]),
@@ -356,7 +494,13 @@ server.registerTool(
       note: z.string().optional().describe("Short reason, shown to the user"),
     },
   },
-  ({ id, decision, files }) => guard(() => text(review(id, decision, files))),
+  ({ id, decision, files }) =>
+    guard(async () => {
+      if (isPlan) throw new Error("计划模式不能写入项目");
+      const r = await review(id, decision, files);
+      if (r.complete) scheduler.reviewed(id, r.approved);
+      return text(r.text, !!r.conflicts.length);
+    }),
 );
 
 // 副组长: the group's deputy. The 组长 talks a non-trivial task over with it before splitting the work.
@@ -375,16 +519,13 @@ if (DEPUTY) {
         cwd: z.string().describe("Absolute path of the project folder"),
       },
     },
-    async ({ topic, cwd }) =>
-      (await unavailableReason(DEPUTY)) ??
-      track(DEPUTY, async () => {
-        const task =
-          "[组长·副组长讨论] 你是这个工作组的副组长。组长想听听你的意见（分工前的方案讨论，或审查 DeepSeek 的改动）：请阅读需要的代码，然后用中文简短回答（300 字以内）：" +
-          "方案讨论 → 你同意的部分、风险或遗漏、更好的做法、建议的分工；审查改动 → 能不能批准、要拒绝哪些文件和原因。只读讨论：不要修改任何文件，也不要运行任何命令（命令会被拒绝并中断讨论）；看代码只用读文件、列目录、搜索这类工具。\n\n" +
-          topic;
-        const r = await runMember(DEPUTY, { task, cwd, mode: "read-only", timeoutSec: 600, fresh: true });
-        return typeof r === "string" ? toolError(r) : toolResult(r);
-      }),
+    ({ topic, cwd }) => {
+      const task =
+        "[组长·副组长讨论] 你是这个工作组的副组长。组长想听听你的意见（分工前的方案讨论，或审查 DeepSeek 的改动）：请阅读需要的代码，然后用中文简短回答（300 字以内）：" +
+        "方案讨论 → 你同意的部分、风险或遗漏、更好的做法、建议的分工；审查改动 → 能不能批准、要拒绝哪些文件和原因。只读讨论：不要修改任何文件，也不要运行任何命令（命令会被拒绝并中断讨论）；看代码只用读文件、列目录、搜索这类工具。\n\n" +
+        topic;
+      return dispatch(DEPUTY, { task, cwd, mode: "read-only", timeoutSec: 600, fresh: true }, true);
+    },
   );
 }
 
@@ -397,7 +538,7 @@ if (collabEnabled()) {
         "Show the other conversations working in this same project folder right now: their goal, progress, and which files they have claimed; plus recent notes and priority decisions. Call it at the start of every run.",
       inputSchema: {},
     },
-    () => guard(() => text(projectStatus() + takeUnread())),
+    () => guard(async () => text(projectStatus() + (await takeUnread()))),
   );
   server.registerTool(
     "claim_files",
@@ -411,7 +552,7 @@ if (collabEnabled()) {
         reason: z.string().describe("What you will do with them, shown to the other conversations"),
       },
     },
-    ({ paths, reason }) => guard(() => text(claimFiles(paths, reason) + takeUnread())),
+    ({ paths, reason }) => guard(async () => text((await claimFiles(paths, reason)) + (await takeUnread()))),
   );
   server.registerTool(
     "release_files",
@@ -420,7 +561,7 @@ if (collabEnabled()) {
       description: "Release claimed files when you are done with them (omit paths to release everything). Always release at the end of a run.",
       inputSchema: { paths: z.array(z.string()).optional() },
     },
-    ({ paths }) => guard(() => text(releaseFiles(paths) + takeUnread())),
+    ({ paths }) => guard(async () => text((await releaseFiles(paths)) + (await takeUnread()))),
   );
   server.registerTool(
     "wait_for_files",
@@ -434,7 +575,7 @@ if (collabEnabled()) {
         timeoutSec: z.number().int().positive().max(3000).optional().describe("Default 600"),
       },
     },
-    ({ paths, reason, timeoutSec }) => guard(async () => text((await waitForFiles(paths, timeoutSec ?? 600, reason)) + takeUnread())),
+    ({ paths, reason, timeoutSec }) => guard(async () => text((await waitForFiles(paths, timeoutSec ?? 600, reason)) + (await takeUnread()))),
   );
   server.registerTool(
     "post_note",
@@ -448,22 +589,22 @@ if (collabEnabled()) {
         kind: z.enum(["note", "decision"]).optional(),
       },
     },
-    ({ to, text: t, kind }) => guard(() => text(postNote(to, t, kind ?? "note") + takeUnread())),
+    ({ to, text: t, kind }) => guard(async () => text((await postNote(to, t, kind ?? "note")) + (await takeUnread()))),
   );
-  server.registerTool(
-    "read_notes",
-    { title: "Read notes", description: "Read unread messages from other conversations in this project.", inputSchema: {} },
-    () => guard(() => text(readNotes())),
+  server.registerTool("read_notes", { title: "Read notes", description: "Read unread messages from other conversations in this project.", inputSchema: {} }, () =>
+    guard(async () => text(await readNotes())),
   );
 }
 
 // Desktop app: API keys saved in Settings (DEEPSEEK_API_KEY / GEMINI_API_KEY) and the app-managed tools on PATH.
 useManagedPath();
-quietAgyUpdater(); // not inherited when the lead (e.g. Codex) filters the environment of its MCP servers
-pruneStore();
+quietAgyUpdater(); // MCP launchers may filter the parent environment.
 if (process.env.MAO_APP_URL && process.env.MAO_APP_TOKEN) {
   try {
-    const r = await fetch(`${process.env.MAO_APP_URL}/env`, { headers: { authorization: `Bearer ${process.env.MAO_APP_TOKEN}` }, signal: AbortSignal.timeout(5000) });
+    const r = await fetch(`${process.env.MAO_APP_URL}/env`, {
+      headers: { authorization: `Bearer ${process.env.MAO_APP_TOKEN}` },
+      signal: AbortSignal.timeout(5000),
+    });
     const j: any = await r.json();
     for (const [k, v] of Object.entries(j?.env ?? {})) if (/^(DEEPSEEK|GEMINI)_API_KEY$/.test(k) && typeof v === "string" && v) process.env[k] = v;
   } catch {

@@ -1,6 +1,7 @@
 // Project-coordination tools. Active only when the launcher passes MAO_BOARD_PATH,
 // MAO_PROJECT_DIR and MAO_CONVERSATION_ID (the desktop app does; the CLI does not).
-import { findConflicts, normPath, overlaps, readBoard, unreadNotes, withBoard, type Board, type Conflict, type Note } from "./board.js";
+import path from "node:path";
+import { findConflicts, normPath, overlaps, readBoard, unreadNotes, updateBoardAsync, type Board, type Note } from "./board.js";
 import type { FileChanges } from "./snapshot.js";
 
 export const COLLAB = {
@@ -22,9 +23,11 @@ function fmtNotes(b: Board, notes: Note[]): string {
 }
 
 /** Mark notes as read and return a block to append to any tool result (empty if none). */
-export function takeUnread(): string {
-  if (!collabEnabled()) return "";
-  return withBoard(COLLAB.board, (b) => {
+export async function takeUnread(): Promise<string> {
+  // Polls and completed workers usually have no new notes. Avoid locking or
+  // rewriting the board in that case. Recheck under the lock before marking read.
+  if (!collabEnabled() || !unreadNotes(readBoard(COLLAB.board), COLLAB.me).length) return "";
+  return updateBoardAsync(COLLAB.board, (b) => {
     const un = unreadNotes(b, COLLAB.me);
     if (!un.length) return "";
     b.readUpTo[COLLAB.me] = un[un.length - 1].at;
@@ -51,15 +54,14 @@ export function projectStatus(): string {
   return lines.join("\n");
 }
 
-export function claimFiles(paths: string[], reason: string): string {
+export function claimFiles(paths: string[], reason: string): Promise<string> {
   const norm = [...new Set(paths.map((p) => normPath(p, COLLAB.projectDir)).filter(Boolean))];
-  return withBoard(COLLAB.board, (b) => {
+  return updateBoardAsync(COLLAB.board, (b) => {
     const me = ensureMe(b);
     const conflicts = findConflicts(b, COLLAB.me, norm);
     const blocked = new Set(conflicts.map((c) => c.path));
     const granted = norm.filter((p) => !blocked.has(p));
-    for (const p of granted) if (!me.claims.some((c) => c.path === p)) me.claims.push({ path: p, reason, at: Date.now() });
-    me.updatedAt = Date.now();
+    addClaims(me, granted, reason);
     const out = [`已占用：${granted.length ? granted.join(", ") : "（无）"}`];
     if (conflicts.length) {
       out.push(`⚠ 冲突（这些文件已被其他对话占用，未授予）：`);
@@ -74,8 +76,8 @@ export function claimFiles(paths: string[], reason: string): string {
   });
 }
 
-export function releaseFiles(paths?: string[]): string {
-  return withBoard(COLLAB.board, (b) => {
+export function releaseFiles(paths?: string[]): Promise<string> {
+  return updateBoardAsync(COLLAB.board, (b) => {
     const me = ensureMe(b);
     if (!paths || !paths.length) {
       const n = me.claims.length;
@@ -89,8 +91,8 @@ export function releaseFiles(paths?: string[]): string {
   });
 }
 
-export function postNote(to: string, text: string, kind: "note" | "decision"): string {
-  return withBoard(COLLAB.board, (b) => {
+export function postNote(to: string, text: string, kind: "note" | "decision"): Promise<string> {
+  return updateBoardAsync(COLLAB.board, (b) => {
     ensureMe(b);
     if (to !== "all" && !b.conversations[to]) return `没有对话 ${to}。用 project_status 查看对话编号，或者用 "all"。`;
     b.notes.push({ id: Math.random().toString(36).slice(2, 10), from: COLLAB.me, to, kind, text, at: nextAt(b) });
@@ -98,48 +100,71 @@ export function postNote(to: string, text: string, kind: "note" | "decision"): s
   });
 }
 
-export function readNotes(): string {
-  const t = takeUnread();
+export async function readNotes(): Promise<string> {
+  const t = await takeUnread();
   return t ? t.trim() : "没有新消息。";
 }
 
-/** Block until none of `paths` is claimed by another active conversation (or timeout). */
+function addClaims(me: Board["conversations"][string], paths: string[], reason: string) {
+  const held = new Set(me.claims.map((c) => c.path));
+  for (const p of paths) if (!held.has(p)) me.claims.push({ path: p, reason, at: Date.now() });
+  me.updatedAt = Date.now();
+}
+
+/** A waiter acquires the entire set or none. A lock-free poll is only a hint:
+ * always check against the current board inside the claiming transaction. */
 export async function waitForFiles(paths: string[], timeoutSec: number, reason: string): Promise<string> {
-  const norm = paths.map((p) => normPath(p, COLLAB.projectDir));
+  const norm = [...new Set(paths.map((p) => normPath(p, COLLAB.projectDir)).filter(Boolean))];
+  if (!norm.length) throw new Error("没有可占用的文件");
   const start = Date.now();
-  let conflicts: Conflict[] = findConflicts(readBoard(COLLAB.board), COLLAB.me, norm);
-  if (!conflicts.length) return "这些文件现在没有被占用，可以直接 claim_files。";
-  withBoard(COLLAB.board, (b) => {
-    const me = ensureMe(b);
-    me.status = "waiting";
-    me.waitingFor = { conversationId: conflicts[0].heldBy, paths: norm, since: Date.now() };
-    me.planStep = `等待「${conflicts[0].title}」释放 ${norm.join(", ")}${reason ? `（${reason}）` : ""}`;
-    me.updatedAt = Date.now();
-  });
-  try {
-    while (Date.now() - start < timeoutSec * 1000) {
-      await new Promise((r) => setTimeout(r, 2000));
-      conflicts = findConflicts(readBoard(COLLAB.board), COLLAB.me, norm);
-      if (!conflicts.length) {
-        const granted = claimFiles(norm, reason || "等待后获得");
-        return `对方已释放，等了 ${Math.round((Date.now() - start) / 1000)} 秒。${granted}`;
-      }
+  const deadline = start + timeoutSec * 1000;
+  let waiting = false;
+  let previousStep = "";
+  const clear = (me: Board["conversations"][string]) => {
+    if (me.status === "waiting") {
+      me.status = "running";
+      me.planStep = previousStep;
     }
-    return `等待超时（${timeoutSec}s），仍被占用：${conflicts.map((c) => `${c.path} ← 「${c.title}」`).join("；")}。请重新判断：继续等、先做别的、或 post_note 协商。`;
+    delete me.waitingFor;
+    me.updatedAt = Date.now();
+  };
+  try {
+    for (;;) {
+      const conflicts = await updateBoardAsync(COLLAB.board, (b) => {
+        const me = ensureMe(b);
+        const blocked = findConflicts(b, COLLAB.me, norm);
+        if (!blocked.length) {
+          if (waiting) clear(me);
+          addClaims(me, norm, reason);
+        } else {
+          if (!waiting) previousStep = me.planStep;
+          me.status = "waiting";
+          me.waitingFor = { conversationId: blocked[0].heldBy, paths: norm, since: start };
+          me.planStep = "等待「" + blocked[0].title + "」释放 " + norm.join(", ") + "（" + reason + "）";
+          me.updatedAt = Date.now();
+        }
+        return blocked;
+      });
+      if (!conflicts.length) {
+        waiting = false;
+        return "已占用：" + norm.join(", ");
+      }
+      waiting = true;
+      while (Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, Math.min(500, deadline - Date.now())));
+        if (!findConflicts(readBoard(COLLAB.board), COLLAB.me, norm).length) break;
+      }
+      if (Date.now() >= deadline) throw new Error("等待超时，未取得占用：" + conflicts.map((c) => c.path + " ← " + c.title).join("；"));
+    }
   } finally {
-    withBoard(COLLAB.board, (b) => {
-      const me = ensureMe(b);
-      if (me.status === "waiting") me.status = "running";
-      delete me.waitingFor;
-      me.updatedAt = Date.now();
-    });
+    if (waiting) await updateBoardAsync(COLLAB.board, (b) => clear(ensureMe(b)));
   }
 }
 
 /** After a delegation: did the worker touch files another conversation has claimed? */
-export function delegationConflicts(fc: FileChanges): string {
+export function delegationConflicts(fc: FileChanges, cwd = COLLAB.projectDir): string {
   if (!collabEnabled()) return "";
-  const changed = [...fc.added, ...fc.modified, ...fc.deleted].map((p) => normPath(p, COLLAB.projectDir));
+  const changed = [...fc.added, ...fc.modified, ...fc.deleted].map((p) => normPath(path.resolve(cwd, p), COLLAB.projectDir));
   if (!changed.length) return "";
   const b = readBoard(COLLAB.board);
   const conflicts = findConflicts(b, COLLAB.me, changed);

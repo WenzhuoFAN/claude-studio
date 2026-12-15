@@ -1,8 +1,8 @@
 // Settings → 智能体 → 安装与登录: one card per command-line agent with its state
 // (未安装 / 安装中 / 未登录 / 就绪) and the buttons to get there without a terminal.
 import { useEffect, useState } from "react";
-import type { InstallJob, MaoApi, Quota, SetupInfo, SetupTool } from "../../shared/types";
-import { Avatar, IS_MAC } from "./App";
+import type { InstallJob, MaoApi, SetupInfo, SetupTool } from "../../shared/types";
+import { Avatar } from "./App";
 import { Help } from "./Help";
 import geminiAvatar from "./assets/avatars/gemini.png";
 
@@ -182,7 +182,7 @@ function BrowserModeSwitch({ t, onRecheck }: { t: SetupTool; onRecheck: () => vo
   );
 }
 
-function Card({ t: raw, jobs, onRecheck, quota }: { t: SetupTool; jobs: SetupInfo["jobs"]; onRecheck: () => void; quota?: Quota }) {
+function Card({ t: raw, jobs, onRecheck }: { t: SetupTool; jobs: SetupInfo["jobs"]; onRecheck: () => void }) {
   // Gemini (built in): Antigravity CLI's program, install job and Google sign-in.
   const t = raw;
   const isAgy = t.id === "gemini";
@@ -340,7 +340,7 @@ function Card({ t: raw, jobs, onRecheck, quota }: { t: SetupTool; jobs: SetupInf
 
 const SETUP_CACHE = "setupInfoCache.v1";
 
-export function AgentSetupSection({ quota }: { quota?: Quota } = {}) {
+export function AgentSetupSection() {
   // last known state shows at once (settings opens instantly); a quick pass, then a full one with versions, update it in place
   const [info, setInfoRaw] = useState<SetupInfo | null>(() => {
     try {
@@ -401,7 +401,7 @@ export function AgentSetupSection({ quota }: { quota?: Quota } = {}) {
       </h4>
       <div className="setup-grid">
         {info.tools.map((t) => (
-          <Card key={t.id} t={t} jobs={info.jobs} onRecheck={recheck} quota={quota} />
+          <Card key={t.id} t={t} jobs={info.jobs} onRecheck={recheck} />
         ))}
       </div>
       <div className="row sc-foot">

@@ -1,0 +1,583 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+
+async function setup(t, env = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "studio-mcp-"));
+  const cwd = path.join(dir, "project");
+  fs.mkdirSync(cwd);
+  const agent = path.join(dir, "member.mjs");
+  fs.writeFileSync(
+    agent,
+    `
+    import fs from "node:fs";
+    for await(const data of process.stdin){
+      const task=data.toString();
+      if(task.includes("DELAY")) await new Promise(r=>setTimeout(r,500));
+      if(task.includes("WRITE")) fs.writeFileSync("worker.txt","proposal");
+      if(task.includes("BAD_JSON")) fs.writeFileSync("broken.json","{");
+      if(task.includes("PRINT_ROOT")) console.log(process.env.MAO_PROJECT_DIR??"isolated");
+      if(task.includes("FAIL")) process.exit(1);
+      console.log("response "+task);
+    }`,
+  );
+  const registry = path.join(dir, "agents.json");
+  fs.writeFileSync(
+    registry,
+    JSON.stringify(
+      ["alice", "bob", "eve"].map((id) => ({
+        id,
+        name: id,
+        type: "cli",
+        enabled: true,
+        canEdit: true,
+        canRun: true,
+        cli: { exe: process.execPath, args: JSON.stringify(agent), input: "stdin", output: "text" },
+      })),
+    ),
+  );
+  const client = new Client({ name: "test", version: "1" });
+  t.after(async () => {
+    await client.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const logs = path.join(dir, "logs");
+  await client.connect(
+    new StdioClientTransport({
+      command: process.execPath,
+      args: [fileURLToPath(new URL("../dist/index.js", import.meta.url))],
+      env: { MAO_AGENTS_PATH: registry, MAO_LOG_DIR: logs, MAO_TURN_ID: "turn1", MAO_PROJECT_DIR: cwd, TMPDIR: dir, TEMP: dir, TMP: dir, ...env },
+    }),
+  );
+  const call = async (name, args = {}) => {
+    const result = await client.callTool({ name, arguments: args }, undefined, { timeout: 5000 });
+    return { text: result.content.map((x) => x.text).join("\n"), error: !!result.isError };
+  };
+  const submit = async (agentId, task, extra = {}) => {
+    const r = await call("submit_task", { agentId, task, cwd, mode: "workspace-write", ...extra });
+    assert.equal(r.error, false, r.text);
+    const id = r.text.match(/delegation: (d[\w-]+)/)?.[1];
+    assert.ok(id, r.text);
+    return id;
+  };
+  return { call, submit, cwd, logs };
+}
+
+test("plan mode refuses unsupported CLI and DeepSeek before spawn, including generic route", async (t) => {
+  const { call, cwd } = await setup(t, { MAO_PERMISSION: "plan", DSH_PATH: path.join(os.tmpdir(), "no-dsh-here") });
+  for (const agentId of ["alice", "deepseek"]) {
+    const r = await call("delegate_to_agent", { agentId, cwd, task: "WRITE" });
+    assert.equal(fs.existsSync(path.join(cwd, "worker.txt")), false);
+    assert.equal(r.error, true);
+    assert.match(r.text, /只读|计划/);
+  }
+  const ds = await call("delegate_to_deepseek", { cwd, task: "WRITE" });
+  assert.match(ds.text, /计划|只读/);
+});
+
+test("async tasks finish out of order, share selected context and report exactly once", async (t) => {
+  const { call, submit, logs } = await setup(t);
+  await call("set_context", { key: "api", value: "v3-contract" });
+  const slow = await submit("alice", "DELAY");
+  const fast = await submit("bob", "quick", { contextKeys: ["api"] });
+  const r = await call("wait_any", { ids: [slow, fast] });
+  assert.match(r.text, new RegExp(fast));
+  assert.match(r.text, /v3-contract/);
+  const all = await call("wait_all", { ids: [slow, fast] });
+  assert.match(all.text, new RegExp(slow));
+  const events = fs.readFileSync(path.join(logs, "tasks-turn1.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
+  assert.deepEqual(
+    events.filter((e) => e.k === "delegate_result").map((e) => e.id),
+    [fast, slow],
+  );
+});
+
+test("blocked dependencies wake only after approval and repeated waits cannot reapply changes", async (t) => {
+  const { call, submit, cwd } = await setup(t);
+  const a = await submit("alice", "WRITE");
+  const b = await submit("bob", "read", { dependsOn: [a] });
+  const r = await call("wait_all", { ids: [b] });
+  assert.equal(fs.existsSync(path.join(cwd, "worker.txt")), false);
+  const reviewId = r.text.match(/审查编号 (r[\w-]+)/)?.[1];
+  assert.ok(reviewId, r.text);
+  await call("review_changes", { id: reviewId, decision: "approve" });
+  assert.equal(fs.readFileSync(path.join(cwd, "worker.txt"), "utf8"), "proposal");
+  const out = await call("wait_all", { ids: [b] });
+  assert.match(out.text, /status: completed/);
+  fs.writeFileSync(path.join(cwd, "worker.txt"), "new");
+  await call("wait_all", { ids: [a] });
+  assert.equal(fs.readFileSync(path.join(cwd, "worker.txt"), "utf8"), "new");
+});
+
+test("queued and running cancellation propagate to dependents, never start blocked work", async (t) => {
+  const { call, submit } = await setup(t);
+  const id = await submit("alice", "DELAY");
+  const child = await submit("bob", "WRITE", { dependsOn: [id] });
+  const queued = await submit("alice", "WRITE");
+  await call("cancel_task", { id: queued, reason: "obsolete" });
+  await call("cancel_task", { id, reason: "obsolete" });
+  for (const x of [queued, id, child]) {
+    const r = await call("wait_all", { ids: [x] });
+    assert.equal(r.error, true);
+    assert.match(r.text, /cancelled|依赖/);
+  }
+});
+
+test("failed or unknown prerequisites do not release dependent work", async (t) => {
+  const { call, submit, cwd } = await setup(t);
+  const missing = await call("submit_task", { agentId: "alice", task: "WRITE", cwd, dependsOn: ["unknown"] });
+  assert.equal(missing.error, true);
+  const id = await submit("alice", "FAIL");
+  const child = await submit("bob", "WRITE", { dependsOn: [id] });
+  const r = await call("wait_all", { ids: [child] });
+  assert.equal(r.error, true);
+  assert.match(r.text, /依赖/);
+});
+
+test("economy policy picks a high-quota qualified candidate, never an unrelated member", async (t) => {
+  const { call, submit } = await setup(t, { MAO_STRATEGY: "economy", MAO_QUOTAS: JSON.stringify({ alice: "少", bob: "多", eve: "多" }) });
+  const id = await submit("alice", "quick", { alternatives: ["bob"] });
+  const r = await call("wait_all", { ids: [id] });
+  assert.match(r.text, /agent: bob/);
+});
+
+test("parallel limit, priority and execution history are respected", async (t) => {
+  const { call, submit, logs } = await setup(t, { MAO_PARALLEL: "1" });
+  const first = await submit("alice", "DELAY");
+  const last = await submit("bob", "ordinary");
+  const second = await submit("eve", "important", { priority: 9 });
+  await call("wait_all", { ids: [first, last, second] });
+  const events = fs.readFileSync(path.join(logs, "tasks-turn1.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
+  assert.deepEqual(
+    events.filter((e) => e.k === "task_started").map((e) => e.id),
+    [first, second, last],
+  );
+  const stats = await call("task_stats");
+  assert.equal(stats.error, false, stats.text);
+  assert.equal(JSON.parse(stats.text).alice.completed, 1);
+});
+
+test("rejected review prevents dependent tasks from running", async (t) => {
+  const { submit, call, cwd } = await setup(t);
+  const id = await submit("alice", "WRITE");
+  const next = await submit("bob", "DELAY", { dependsOn: [id] });
+  const result = await call("wait_all", { ids: [id, next] });
+  const reviewId = result.text.match(/审查编号 (r[\w-]+)/)?.[1];
+  const page = await call("read_change", { id: reviewId, file: "worker.txt" });
+  assert.equal(page.text, "proposal");
+  await call("review_changes", { id: reviewId, decision: "reject" });
+  const blocked = await call("wait_any", { ids: [next] });
+  assert.equal(blocked.error, true);
+  assert.match(blocked.text, /依赖/);
+  assert.equal(fs.existsSync(path.join(cwd, "worker.txt")), false);
+});
+
+test("worker cancellations from desktop stop the selected job, leaving siblings alive", async (t) => {
+  const { submit, call, logs } = await setup(t);
+  const a = await submit("alice", "DELAY");
+  const b = await submit("bob", "DELAY");
+  fs.writeFileSync(path.join(logs, "cancel-" + a), "cancel");
+  assert.match((await call("wait_delegation", { id: a })).text, /cancelled/);
+  assert.match((await call("wait_delegation", { id: b })).text, /completed/);
+});
+
+test("project facts are explicitly namespaced and survive a separate conversation", async (t) => {
+  const { call, logs } = await setup(t, {});
+  const board = path.join(logs, "board.json");
+  const a = await setup(t, { MAO_BOARD_PATH: board, MAO_CONVERSATION_ID: "a" });
+  const b = await setup(t, { MAO_BOARD_PATH: board, MAO_CONVERSATION_ID: "b" });
+  await a.call("set_context", { key: "project:api", value: "version 2" });
+  await a.call("set_context", { key: "draft", value: "private" });
+  assert.match((await b.call("get_context", { keys: ["project:api"] })).text, /version 2/);
+  assert.equal((await b.call("get_context", { keys: ["draft"] })).error, true);
+});
+
+test("DeepSeek synchronous entry stages only its work and rejects without touching the source", { skip: process.platform === "win32" }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "studio-dsh-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const dsh = path.join(dir, "dsh");
+  fs.writeFileSync(
+    dsh,
+    `#!/bin/sh
+cat >/dev/null
+printf 'private' > output.txt
+printf '%s\\n' '{"type":"final","text":"done","reason":{"kind":"completed"}}'
+`,
+    { mode: 0o700 },
+  );
+  const { call, cwd } = await setup(t, { DSH_PATH: dsh });
+  fs.writeFileSync(path.join(cwd, "output.txt"), "local");
+  const r = await call("delegate_to_deepseek", { task: "working", cwd });
+  assert.equal(r.error, false, r.text);
+  assert.equal(fs.readFileSync(path.join(cwd, "output.txt"), "utf8"), "local");
+  const reviewId = r.text.match(/审查编号 (r[\w-]+)/)?.[1];
+  assert.ok(reviewId);
+  const result = await call("review_changes", { id: reviewId, decision: "reject" });
+  assert.equal(result.error, false);
+  assert.equal(fs.readFileSync(path.join(cwd, "output.txt"), "utf8"), "local");
+});
+
+test("automatic file verification flags invalid JSON before merge, failed verification remains visible", async (t) => {
+  const { call, cwd, logs, submit } = await setup(t);
+  const id = await submit("alice", "BAD_JSON");
+  const result = await call("wait_all", { ids: [id] });
+  assert.match(result.text, /broken.json.*JSON.*失败/);
+  assert.equal(fs.existsSync(path.join(cwd, "broken.json")), false);
+  const testResult = await call("record_verification", { ids: [id], command: "node --test", passed: false, summary: "invalid config" });
+  assert.equal(testResult.error, false);
+  const events = fs.readFileSync(path.join(logs, "tasks-turn1.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
+  assert.ok(events.some((e) => e.k === "verification" && e.id === id && !e.passed && e.summary === "invalid config"));
+});
+
+test("review conflicts are errors and remain retryable while downstream stays pending", async (t) => {
+  const { call, cwd, submit } = await setup(t);
+  const id = await submit("alice", "WRITE");
+  const result = await call("wait_all", { ids: [id] });
+  const reviewId = result.text.match(/审查编号 (r[\w-]+)/)?.[1];
+  fs.writeFileSync(path.join(cwd, "worker.txt"), "editor");
+  const conflicting = await call("review_changes", { id: reviewId, decision: "approve" });
+  assert.equal(conflicting.error, true);
+  assert.equal((await call("read_change", { id: reviewId, file: "worker.txt" })).text, "proposal");
+  await call("review_changes", { id: reviewId, decision: "reject" });
+  assert.equal(fs.readFileSync(path.join(cwd, "worker.txt"), "utf8"), "editor");
+});
+
+test("asynchronous execution does not leak the original project or app-control environment", async (t) => {
+  const { call, submit, cwd } = await setup(t);
+  const id = await submit("alice", "PRINT_ROOT");
+  const r = await call("wait_all", { ids: [id] });
+  assert.ok(!r.text.includes(cwd), r.text);
+});
+
+test("the registered group applies to scheduling and the alternatives list", async (t) => {
+  const { call, cwd } = await setup(t, { MAO_GROUP: JSON.stringify({ members: [{ id: "alice", role: "dev" }] }) });
+  const r = await call("submit_task", { agentId: "eve", alternatives: ["bob"], task: "WRITE", cwd, mode: "workspace-write" });
+  assert.equal(r.error, true);
+  assert.equal(JSON.parse((await call("list_tasks")).text).length, 0);
+});
+
+test("an outdated queued task cannot change a newer interface contract by accident", async (t) => {
+  const { call, submit } = await setup(t);
+  await call("set_context", { key: "api", value: "version-one" });
+  await submit("alice", "DELAY");
+  const second = await submit("alice", "quick", { contextKeys: ["api"] });
+  await call("set_context", { key: "api", value: "version-two" });
+  const r = await call("wait_any", { ids: [second] });
+  assert.match(r.text, /version-one/);
+  assert.doesNotMatch(r.text, /version-two/);
+});
+
+test("cancelling a member waiting for login frees its slot without waiting for login timeout", async (t) => {
+  const auth = fs.mkdtempSync(path.join(os.tmpdir(), "studio-login-"));
+  t.after(() => fs.rmSync(auth, { recursive: true, force: true }));
+  const { submit, call } = await setup(t, { MAO_SIM_CODEX_LOGGED_OUT: auth, MAO_AUTH_DIR: auth, MAO_LOGIN_WAIT_SEC: "4", MAO_PARALLEL: "1" });
+  const id = await submit("codex", "login");
+  const next = await submit("bob", "next");
+  for (let i = 0; i < 50 && !fs.existsSync(path.join(auth, "codex.json")); i++) await new Promise((r) => setTimeout(r, 20));
+  assert.ok(fs.existsSync(path.join(auth, "codex.json")));
+  await call("cancel_task", { id, reason: "skip login" });
+  const out = await Promise.race([call("wait_all", { ids: [next] }), new Promise((r) => setTimeout(() => r({ text: "still blocked" }), 1300).unref())]);
+  assert.match(out.text, /status: completed/);
+});
+
+test("an isolated dsh sandbox failure never asks for project ACL access or adds the attachment directory", { skip: process.platform === "win32" }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "studio-dsh-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const dsh = path.join(dir, "dsh");
+  fs.writeFileSync(
+    dsh,
+    `#!/bin/sh
+cat > "${dir}/prompt"
+echo "$@" > "${dir}/args"
+echo '{"type":"tool_result","error":{"code":"SANDBOX_PREPARATION_FAILED"}}'
+`,
+    { mode: 0o700 },
+  );
+  const { call, cwd } = await setup(t, { DSH_PATH: dsh, MAO_ATTACH_DIR: dir });
+  const r = await call("delegate_to_deepseek", { task: "check", cwd });
+  assert.equal(r.error, true);
+  assert.doesNotMatch(r.text, /授予|SANDBOX_ACL/);
+  assert.match(r.text, /隔离副本/);
+  assert.doesNotMatch(fs.readFileSync(path.join(dir, "args"), "utf8"), /--add-dir/);
+});
+
+test("Claude receives isolated edit permissions instead of external grants or full access", { skip: process.platform === "win32" }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "studio-claude-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const exe = path.join(dir, "claude");
+  const config = path.join(dir, "config.json");
+  fs.writeFileSync(
+    exe,
+    `#!/bin/sh
+cat > "${dir}/prompt"
+echo "$@" > "${dir}/args"
+echo '{"type":"result","subtype":"success","result":"done"}'
+`,
+    { mode: 0o700 },
+  );
+  fs.writeFileSync(
+    config,
+    JSON.stringify({ exe, edit: ["--dangerously-skip-permissions", "--add-dir", dir], isolated: ["--permission-mode", "dontAsk"], read: [] }),
+  );
+  const { submit, call } = await setup(t, { MAO_CLAUDE_MEMBER: config, MAO_PERMISSION: "full" });
+  const id = await submit("claude", "check");
+  const result = await call("wait_all", { ids: [id] });
+  assert.equal(result.error, false, result.text);
+  const args = fs.readFileSync(path.join(dir, "args"), "utf8");
+  assert.match(args, /dontAsk/);
+  assert.match(fs.readFileSync(path.join(dir, "prompt"), "utf8"), /requested output format/);
+  assert.doesNotMatch(args, /--add-dir|skip-permissions/);
+});
+
+test("a subdirectory proposal detects claims relative to the project and marks its logs as isolated", async (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "studio-board-"));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const board = path.join(base, "board.json");
+  fs.writeFileSync(
+    board,
+    JSON.stringify({ conversations: { other: { status: "running", title: "other", claims: [{ path: "src/worker.txt", reason: "reserved" }] } } }),
+  );
+  const { cwd, call, submit, logs } = await setup(t, { MAO_BOARD_PATH: board, MAO_CONVERSATION_ID: "mine" });
+  const sub = path.join(cwd, "src");
+  fs.mkdirSync(sub);
+  const id = await submit("alice", "WRITE", { cwd: sub });
+  const result = await call("wait_all", { ids: [id] });
+  assert.match(result.text, /CONFLICT.*\n.*src\/worker.txt/);
+  const file = fs.readdirSync(logs).find((f) => f.endsWith("_alice.jsonl"));
+  assert.equal(JSON.parse(fs.readFileSync(path.join(logs, file), "utf8").split("\n")[0]).isolated, true);
+});
+
+function sharedBoard(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "studio-board-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return path.join(dir, "board.json");
+}
+
+test("wait_for_files claims the full set immediately or times out without partial ownership", async (t) => {
+  const board = sharedBoard(t);
+  const one = await setup(t, { MAO_BOARD_PATH: board, MAO_CONVERSATION_ID: "one" });
+  const two = await setup(t, { MAO_BOARD_PATH: board, MAO_CONVERSATION_ID: "two" });
+  const request = { paths: ["src/main.ts", "test.ts"], reason: "implement", timeoutSec: 1 };
+  const first = await one.call("wait_for_files", request);
+  assert.equal(first.error, false, first.text);
+  assert.equal(fs.existsSync(board), true);
+  assert.equal(JSON.parse(fs.readFileSync(board)).conversations.one?.claims.length, 2);
+  const other = await two.call("claim_files", { paths: ["src/util/../main.ts"], reason: "also edit" });
+  assert.match(other.text, /冲突/);
+  const fail = await two.call("wait_for_files", { ...request, paths: ["test.ts", "new.ts"] });
+  assert.match(fail.text, /超时/);
+  assert.equal(fail.error, true);
+  const state = JSON.parse(fs.readFileSync(board));
+  assert.equal(state.conversations.two.status, "running");
+  assert.deepEqual(state.conversations.two.claims, []);
+  assert.ok(!state.conversations.two.waitingFor);
+  assert.doesNotMatch(state.conversations.two.planStep, /等待/);
+});
+
+test("two MCP processes competing for one file acquire it one at a time, then transfer the entire set", async (t) => {
+  const board = sharedBoard(t);
+  const clients = await Promise.all(["a", "b"].map((id) => setup(t, { MAO_BOARD_PATH: board, MAO_CONVERSATION_ID: id })));
+  const claims = clients.map(({ call }, idx) =>
+    call("wait_for_files", { paths: [idx ? "src/./main.ts" : "src/main.ts", "test" + idx + ".ts"], reason: "implement", timeoutSec: 4 }).then((out) => ({
+      idx,
+      out,
+    })),
+  );
+  const { idx, out } = await Promise.race(claims);
+  assert.ok(!out.error, out.text);
+  const winner = idx === 0 ? "a" : "b";
+  const waiter = idx === 0 ? "b" : "a";
+  const state = () => JSON.parse(fs.readFileSync(board)).conversations;
+  const until = Date.now() + 2000;
+  while (!state()[waiter]?.waitingFor && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 10));
+  const during = state();
+  assert.equal(during[winner].claims.length, 2);
+  assert.equal(during[waiter].waitingFor?.conversationId, winner);
+  assert.deepEqual(during[waiter].claims, []);
+  assert.equal((await clients[idx].call("release_files")).error, false);
+  const second = (await claims[1 - idx]).out;
+  assert.ok(!second.error, second.text);
+  const after = state();
+  assert.deepEqual(after[winner].claims, []);
+  assert.equal(after[waiter].claims.length, 2);
+  assert.equal(after[waiter].status, "running");
+  assert.ok(!after[waiter].waitingFor);
+});
+
+test("board contention does not block cancellation, scheduling or task queries", async (t) => {
+  const board = sharedBoard(t);
+  const { call } = await setup(t, { MAO_BOARD_PATH: board, MAO_CONVERSATION_ID: "a" });
+  fs.writeFileSync(board + ".lock", "");
+  const claim = call("claim_files", { paths: ["a"], reason: "test" });
+  const first = await Promise.race([call("list_tasks").then(() => "tasks"), new Promise((resolve) => setTimeout(() => resolve("blocked"), 600))]);
+  fs.unlinkSync(board + ".lock");
+  assert.equal((await claim).error, false);
+  assert.equal(first, "tasks");
+});
+
+test("a read-only project_status does not rewrite an unchanged board or trigger refreshes", async (t) => {
+  const board = sharedBoard(t);
+  const { call } = await setup(t, { MAO_BOARD_PATH: board, MAO_CONVERSATION_ID: "a" });
+  await call("claim_files", { paths: ["src"], reason: "test" });
+  const at = new Date(1700000000000);
+  fs.utimesSync(board, at, at);
+  await call("project_status");
+  await call("read_notes");
+  assert.equal(fs.statSync(board).mtimeMs, at.getTime());
+});
+
+test("a failed verification blocks dependent jobs until a passing rerun, never revives a rejected proposal", async (t) => {
+  const { call, submit } = await setup(t);
+  const id = await submit("alice", "proposal WRITE");
+  const result = await call("wait_all", { ids: [id] });
+  const review = result.text.match(/审查编号 (r[\w-]+)/)?.[1];
+  const child = await submit("bob", "must wait", { dependsOn: [id] });
+  const verify = (parent, passed) => call("record_verification", { ids: [parent], command: "test", passed, summary: "check" });
+  await verify(id, false);
+  await call("review_changes", { id: review, decision: "approve" });
+  const blocked = await call("wait_all", { ids: [child] });
+  assert.equal(blocked.error, true, blocked.text);
+  assert.match(blocked.text, /依赖/);
+  assert.equal((await call("wait_any", { ids: [id] })).error, true);
+  await verify(id, true);
+  const retry = await submit("bob", "rerun", { dependsOn: [id], retryOf: child });
+  assert.equal((await call("wait_all", { ids: [retry] })).error, false);
+  const bad = await submit("alice", "FAIL");
+  await call("wait_all", { ids: [bad] });
+  await verify(bad, true);
+  const invalid = await submit("bob", "not allowed", { dependsOn: [bad] });
+  assert.equal((await call("wait_all", { ids: [invalid] })).error, true);
+});
+
+test("known preflight failure cannot release downstream work on approval alone", async (t) => {
+  const { call, submit } = await setup(t);
+  const id = await submit("alice", "BAD_JSON");
+  const result = await call("wait_all", { ids: [id] });
+  const review = result.text.match(/审查编号 (r[\w-]+)/)?.[1];
+  await call("review_changes", { id: review, decision: "approve" });
+  const child = await submit("bob", "quick", { dependsOn: [id] });
+  assert.equal((await call("wait_all", { ids: [child] })).error, true);
+});
+
+test("a candidate list needs only one availability snapshot and one final check at launch", async (t) => {
+  const http = await import("node:http");
+  let statusReads = 0;
+  const server = http.createServer((req, res) => {
+    if (req.url === "/status") statusReads++;
+    res.end(JSON.stringify({ unavailable: { alice: "busy", bob: "busy" } }));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const { call, submit } = await setup(t, { MAO_APP_TOKEN: "test", MAO_APP_URL: "http://127.0.0.1:" + server.address().port });
+  const id = await submit("alice", "test", { alternatives: ["bob", "eve"] });
+  const out = await call("wait_all", { ids: [id] });
+  assert.match(out.text, /agent: eve/);
+  assert.ok(statusReads <= 2, "status checks: " + statusReads);
+});
+
+test("an explicitly selected member without editing capability cannot receive an async file task", async (t) => {
+  const { call, cwd } = await setup(t);
+  const registry = path.join(path.dirname(cwd), "agents.json");
+  const agents = JSON.parse(fs.readFileSync(registry));
+  agents[0].canEdit = false;
+  fs.writeFileSync(registry, JSON.stringify(agents));
+  const r = await call("submit_task", { agentId: "alice", task: "WRITE", mode: "workspace-write", cwd });
+  assert.equal(r.error, true);
+  assert.match(r.text, /改文件|编辑/);
+});
+
+test("CLI templates preserve literal task text, dollar sequences and brace placeholders in paths", async () => {
+  const { fillArgs } = await import("../dist/registry.js");
+  const task = "账单 $$ 和正则替换 $& 的说明";
+  assert.deepEqual(fillArgs("-C {cwd} --task {task} --model {model}", { task, cwd: "a/{model}/", model: "v1", effort: "" }), [
+    "-C",
+    "a/{model}/",
+    "--task",
+    task,
+    "--model",
+    "v1",
+  ]);
+});
+
+test("explicit Codex work may wait for an active login, alternatives skip it and cancellation stays final", async (t) => {
+  const auth = fs.mkdtempSync(path.join(os.tmpdir(), "studio-wait-auth-"));
+  t.after(() => fs.rmSync(auth, { recursive: true, force: true }));
+  const file = path.join(auth, "codex.json");
+  fs.writeFileSync(file, JSON.stringify({ state: "logging_in", at: Date.now() }));
+  const http = await import("node:http");
+  const server = http.createServer((_, res) => res.end(JSON.stringify({ unavailable: { codex: "未登录" }, waitingForLogin: { codex: true } })));
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const { submit, call } = await setup(t, {
+    MAO_SIM_CODEX_LOGGED_OUT: auth,
+    MAO_AUTH_DIR: auth,
+    MAO_LOGIN_WAIT_SEC: "5",
+    MAO_APP_TOKEN: "test",
+    MAO_APP_URL: "http://127.0.0.1:" + server.address().port,
+  });
+  const chosen = await submit("codex", "test", { alternatives: ["bob"] });
+  assert.match((await call("wait_all", { ids: [chosen] })).text, /agent: bob/);
+  const id = await submit("codex", "login");
+  await new Promise((resolve) => setTimeout(resolve, 180));
+  const list = await call("list_tasks");
+  assert.match(list.text, /running/);
+  await call("cancel_task", { id, reason: "stop" });
+  assert.equal((await call("wait_all", { ids: [id] })).error, true);
+  fs.writeFileSync(file, JSON.stringify({ state: "cancelled", at: Date.now() }));
+  const cancelled = await submit("codex", "cancelled");
+  const blocked = await call("wait_all", { ids: [cancelled] });
+  assert.equal(blocked.error, true);
+  assert.match(blocked.text, /未登录/);
+  assert.equal(JSON.parse(fs.readFileSync(file)).state, "cancelled");
+});
+
+test("one batch submits all IDs before scheduling, considers load, and respects per-member limits", async (t) => {
+  const { call, cwd, logs } = await setup(t);
+  const base = { agentId: "alice", cwd, mode: "workspace-write", task: "DELAY" };
+  const tasks = [base, { ...base, alternatives: ["bob"] }, { ...base, task: "quick" }];
+  const submitted = await call("submit_tasks", { tasks });
+  assert.ok(!submitted.error, submitted.text);
+  const ids = [...submitted.text.matchAll(/delegation: (d[0-9a-f]+)/g)].map((m) => m[1]);
+  assert.equal(new Set(ids).size, 3);
+  assert.equal((await call("wait_all", { ids })).error, false);
+  const log = fs.readFileSync(path.join(logs, "tasks-turn1.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
+  assert.deepEqual(
+    log.slice(0, 3).map((e) => [e.k, e.id]),
+    ids.map((id) => ["delegate", id]),
+  );
+  assert.deepEqual(
+    log.filter((e) => e.k === "task_started").map((e) => e.who),
+    ["alice", "bob", "alice"],
+  );
+  assert.ok(log.findIndex((e) => e.k === "delegate_result" && e.id === ids[0]) < log.findIndex((e) => e.k === "task_started" && e.id === ids[2]));
+});
+
+test("a malformed, unauthorised or unresolved item in a batch prevents any launch", async (t) => {
+  const { call, cwd } = await setup(t, { MAO_GROUP: JSON.stringify({ members: [{ id: "alice" }] }) });
+  const base = { agentId: "alice", cwd, mode: "workspace-write", task: "WRITE" };
+  for (const extra of [{ agentId: "eve" }, { dependsOn: ["missing"] }, { retryOf: "missing" }, { mode: "read-only" }, { task: "" }]) {
+    const r = await call("submit_tasks", { tasks: [base, { ...base, ...extra }] });
+    assert.equal(r.error, true);
+    assert.equal(JSON.parse((await call("list_tasks")).text).length, 0);
+  }
+});
+
+test("priority applies from the first slot of a batch and proposal approval still gates later tasks", async (t) => {
+  const { call, cwd, logs } = await setup(t, { MAO_PARALLEL: "1" });
+  const base = { agentId: "alice", cwd, mode: "workspace-write", task: "ordinary" };
+  const result = await call("submit_tasks", { tasks: [base, { ...base, agentId: "bob", priority: 9, task: "WRITE" }] });
+  const ids = [...result.text.matchAll(/delegation: (d[0-9a-f]+)/g)].map((m) => m[1]);
+  assert.equal(ids.length, 2);
+  const review = await call("wait_all", { ids });
+  const id = review.text.match(/审查编号 (r[\w-]+)/)?.[1];
+  assert.ok(id);
+  assert.equal(fs.existsSync(path.join(cwd, "worker.txt")), false);
+  await call("review_changes", { id, decision: "reject" });
+  const events = fs.readFileSync(path.join(logs, "tasks-turn1.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
+  assert.equal(events.find((e) => e.k === "task_started").id, ids[1]);
+});

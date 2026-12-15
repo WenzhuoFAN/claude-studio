@@ -2,7 +2,8 @@
 // Built from what is on disk: the board's last step, the worker logs of delegations that never got a result
 // (with the Codex thread / Antigravity conversation they can be continued in), and the files in the
 // project folder that changed since the last turn started. Claude's own session is continued with --resume.
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { reverseLines } from "./history";
+import { readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { readBoard } from "../../../../packages/bridge/src/board";
 import type { RunEvent, RunMeta } from "../shared/types";
@@ -11,14 +12,13 @@ import { RUNS, boardPath } from "./paths";
 interface Cut {
   agent: string;
   task: string;
-  startedAt: number;
   resumeId?: string;
 }
 
 const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", "out", ".next", ".cache", ".venv", "venv", "__pycache__", "target", ".npm-cache"]);
 
 /** Delegations whose worker log has a call but no result / timeout / cancel record. */
-function interruptedDelegations(runDir: string): Cut[] {
+function interruptedDelegations(runDir: string, since: number): Cut[] {
   const out: Cut[] = [];
   let files: string[] = [];
   try {
@@ -28,31 +28,45 @@ function interruptedDelegations(runDir: string): Cut[] {
   }
   for (const f of files.sort()) {
     let call: any = null;
-    let ended = false;
     let resumeId: string | undefined;
+    let claudeSession: string | undefined;
     try {
-      for (const line of readFileSync(path.join(runDir, f), "utf8").split("\n")) {
-        if (!line) continue;
+      const file = path.join(runDir, f);
+      if (statSync(file).mtimeMs < since) continue;
+      // Most worker logs are already finished. Their last record is enough.
+      for (const line of reverseLines(file)) {
         let j: any;
         try {
           j = JSON.parse(line);
         } catch {
           continue;
         }
-        if (j.kind === "call") call = j;
-        else if (j.kind === "result" || j.kind === "timeout" || j.kind === "cancelled") ended = true;
-        else if (j.kind === "event") {
+        if (j?.kind === "call") {
+          call = j;
+          break;
+        }
+        if (j?.kind === "result" || j?.kind === "timeout" || j?.kind === "cancelled") break;
+        if (j?.kind === "event") {
           const ev = j.ev ?? {};
           // Codex: {"type":"thread.started","thread_id":…}; Antigravity: {"event":"init","conversation_id":…}
-          const id = ev.thread_id ?? ev.conversation_id ?? ev.init?.conversation_id ?? ev.step_update?.conversation_id ?? (call?.agent === "claude" ? ev.session_id : undefined);
-          if (typeof id === "string" && /^[\w-]{8,80}$/.test(id)) resumeId ??= id;
+          const id = ev.thread_id ?? ev.conversation_id ?? ev.init?.conversation_id ?? ev.step_update?.conversation_id;
+          // Scanning backwards, the earliest valid session wins.
+          if (typeof id === "string" && /^[\w-]{8,80}$/.test(id)) resumeId = id;
+          if (typeof ev.session_id === "string" && /^[\w-]{8,80}$/.test(ev.session_id)) claudeSession = ev.session_id;
         }
       }
     } catch {
       continue;
     }
-    if (!call || ended) continue;
-    out.push({ agent: String(call.agent ?? "?"), task: String(call.task ?? ""), startedAt: Date.parse(call.t) || 0, resumeId });
+    if (!call || !(Date.parse(call.t) >= since)) continue;
+    if (call.agent === "claude") resumeId ??= claudeSession;
+    // An isolated worker session refers to a disposable working directory. Never resume it in the original project.
+    const task = String(call.task ?? "");
+    out.push({
+      agent: String(call.agent ?? "?"),
+      task: call.isolated ? task.replaceAll(String(call.cwd), "当前工作目录") : task,
+      resumeId: call.isolated ? undefined : resumeId,
+    });
   }
   return out;
 }
@@ -102,7 +116,7 @@ export function resumeMessage(meta: RunMeta, events: RunEvent[], head = "[中断
   // start of the turn that was cut off: the last user message (or steering) before the end
   const lastUser = [...events].reverse().find((e) => e.k === "user") as any;
   const turnStart = Number(lastUser?.t) || meta.startedAt;
-  const cuts = interruptedDelegations(runDir).filter((c) => c.startedAt >= turnStart - 60_000);
+  const cuts = interruptedDelegations(runDir, turnStart - 60_000);
   let step = "";
   try {
     if (meta.projectId) step = readBoard(boardPath(meta.projectId)).conversations?.[meta.id]?.planStep ?? "";

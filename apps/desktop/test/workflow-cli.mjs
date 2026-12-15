@@ -1,0 +1,72 @@
+// Executed only by workflow.mjs under a temporary CLI name.
+import fs from "node:fs";
+import path from "node:path";
+import assert from "node:assert/strict";
+import { createInterface } from "node:readline";
+import { createRequire } from "node:module";
+
+const program = path.basename(process.argv[1]);
+const verb = process.argv[2];
+if (program === "claude" && verb === "auth") console.log('{"loggedIn":true}');
+else if (program === "codex" && (verb === "login" || verb === "app-server")) process.exitCode = 0;
+else if (program === "codex" && verb === "exec") {
+  const args = process.argv;
+  assert.ok(args.includes("model-test") && args.includes('model_reasoning_effort="medium"'));
+  const message = fs.readFileSync(0, "utf8");
+  if (args.includes("workspace-write")) {
+    assert.ok(message.includes("构建本地样例"));
+    fs.writeFileSync("fixture.json", JSON.stringify({ result: "回归测试" }));
+  } else {
+    assert.ok(args.includes("read-only"));
+    assert.equal(JSON.parse(fs.readFileSync("fixture.json", "utf8")).result, "回归测试");
+  }
+  console.log(JSON.stringify({ type: "thread.started", thread_id: "fake-thread" }));
+  console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "组员执行成功" } }));
+  console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 60, output_tokens: 20 } }));
+} else if (program === "claude" && verb === "-p") {
+  const require = createRequire(new URL("../../../packages/bridge/package.json", import.meta.url));
+  const { Client } = require("@modelcontextprotocol/sdk/client/index.js");
+  const { StdioClientTransport } = require("@modelcontextprotocol/sdk/client/stdio.js");
+  const client = new Client({ name: "offline-check", version: "1" });
+  const line = (ev) => console.log(JSON.stringify(ev));
+  const cwd = process.cwd();
+  try {
+    const request = JSON.parse(await new Promise((r) => createInterface({ input: process.stdin }).once("line", r)));
+    line({ ...request, isReplay: true });
+    const args = process.argv;
+    assert.ok(args.includes("sonnet") && args.includes("high"));
+    assert.ok(args.find((a) => a.includes("[按需拆分]")));
+    const mcp = JSON.parse(fs.readFileSync(args[args.indexOf("--mcp-config") + 1], "utf8")).mcpServers["mao-bridge"];
+    await client.connect(new StdioClientTransport(mcp));
+    const call = async (name, params) => {
+      const r = await client.callTool({ name, arguments: params }, undefined, { timeout: 8000 });
+      const t = r.content.map((x) => x.text).join("\n");
+      assert.ok(!r.isError, t);
+      return t;
+    };
+    const submit = async (task, mode, dependsOn = []) =>
+      (await call("submit_task", { agentId: "codex", task, cwd, mode, dependsOn, allowNetwork: false })).match(/delegation: (d[\w-]+)/)[1];
+    await call("post_note", { to: "all", text: "开始本轮检查", kind: "decision" });
+    const first = await submit("构建本地样例", "workspace-write");
+    const second = await submit("检查样例", "read-only", [first]);
+    const review = (await call("wait_all", { ids: [second] })).match(/审查编号 (r[\w-]+)/)[1];
+    assert.ok(!fs.existsSync("fixture.json"));
+    await call("review_changes", { id: review, decision: "approve" });
+    assert.equal(JSON.parse(fs.readFileSync("fixture.json", "utf8")).result, "回归测试");
+    const done = await call("wait_all", { ids: [second] });
+    assert.ok(done.includes("组员执行成功"));
+    await call("record_verification", { ids: [first, second], command: "JSON.parse", passed: true, summary: "字段正确" });
+    // A new project's first decision must be visible in its conversation as well.
+    const history = path.join(mcp.env.MAO_LOG_DIR, "events.jsonl");
+    const deadline = Date.now() + 3000;
+    while (!fs.readFileSync(history, "utf8").includes("开始本轮检查") && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+    line({ type: "assistant", message: { content: [{ type: "text", text: "隔离提案与依赖任务均已验证" }] } });
+    line({ type: "result", subtype: "success", is_error: false, result: "验收完成", usage: { input_tokens: 80, output_tokens: 10 } });
+  } catch (error) {
+    console.error(error.message);
+    line({ type: "result", subtype: "error_during_execution", is_error: true, result: error.message });
+    process.exitCode = 1;
+  } finally {
+    await client.close();
+  }
+} else process.exitCode = 1;

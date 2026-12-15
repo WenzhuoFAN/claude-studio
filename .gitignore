@@ -2,6 +2,7 @@ node_modules/
 packages/bridge/dist/
 logs/*
 !logs/.gitkeep
+!logs/CHANGELOG.md
 sandbox/**/node_modules/
 sandbox/**/dist/
 .npm-cache/

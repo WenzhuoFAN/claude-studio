@@ -1,6 +1,6 @@
 // Conversation titles: a few words that sum up the user's first message, made once in the background.
 // Who writes it: DeepSeek flash when DeepSeek works in that conversation anyway and has a key (cheapest), else
-// Claude Haiku without tools, else a plain rule that skips headings and "你是一位…" boilerplate. Only the start of
+// Claude Haiku without tools if in the group, else a plain rule that skips headings and "你是一位…" boilerplate. Only the start of
 // the message is sent, and it is only ever material to sum up.
 import { spawn } from "node:child_process";
 import os from "node:os";
