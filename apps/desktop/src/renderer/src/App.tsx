@@ -33,9 +33,10 @@ import type {
   RunOptions,
   PathCheck,
   SubQuota,
-  UpdateStatus,
 } from "../../shared/types";
 import { SettingsPage } from "./Settings";
+import { WorkspaceIcon } from "./WorkspaceIcon";
+import { useUpdateStatus } from "./useUpdateStatus";
 import { ComposerInput } from "./ComposerInput";
 import {
   ACT_ICON,
@@ -212,6 +213,7 @@ function useNow(active: boolean) {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     if (!active) return;
+    setNow(Date.now());
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, [active]);
@@ -741,60 +743,145 @@ function Sidebar(props: {
         </button>
       );
   };
+  const [query, setSearch] = useState("");
+  const [foldedResults, setFoldedResults] = useState<Record<string, boolean>>({});
+  const setQuery = (text: string) => {
+    setSearch(text);
+    setFoldedResults({});
+  };
+  const toggleResult = (key: string) => setFoldedResults((old) => ({ ...old, [key]: !old[key] }));
+  const term = query.trim().toLocaleLowerCase();
+  // Keep search local to titles already loaded in the sidebar. Build the
+  // project index once per metadata change instead of scanning all runs per row.
+  const byProject = useMemo(() => {
+    const groups = new Map<string, RunMeta[]>();
+    for (const run of props.runs) {
+      if (!run.projectId) continue;
+      const list = groups.get(run.projectId);
+      if (list) list.push(run);
+      else groups.set(run.projectId, [run]);
+    }
+    return groups;
+  }, [props.runs]);
+  const matches = useMemo(
+    () =>
+      props.projects.flatMap((project) => {
+        const all = byProject.get(project.id) ?? [];
+        const whole = !term || project.name.toLocaleLowerCase().includes(term);
+        const runs = whole ? all : all.filter((r) => (r.title ?? "").toLocaleLowerCase().includes(term));
+        if (!whole && !runs.length) return [];
+        const convs = runs.filter((r) => !r.archivedAt);
+        const archived = runs.filter((r) => r.archivedAt).sort((a, b) => b.archivedAt! - a.archivedAt!);
+        return [{ project, convs, archived, nRunning: convs.filter((r) => r.status === "running").length }];
+      }),
+    [byProject, props.projects, term],
+  );
+  const team = ["claude", ...AGENT_ORDER].map((id) => ({ id, ...presence(id, env, props.activity, props.quota, props.auth ?? undefined) }));
+  const busy = team.filter((agent) => agent.state === "busy").length;
+  const online = team.filter((agent) => agent.state !== "off").length;
   const selRunId = props.sel?.kind === "run" ? props.sel.id : null;
   const selNewPid = props.sel?.kind === "new" ? props.sel.projectId : null;
   return (
-    <aside className="sidebar">
+    <aside className="sidebar" aria-label="项目与对话">
       <div className="brand">
-        <div className="presence">
-          {["claude", ...AGENT_ORDER].map((w) => {
-            const p = presence(w, env, props.activity, props.quota, props.auth ?? undefined);
-            return (
-              <span key={w} className={"pres " + w + " " + p.state} title={p.tip} style={acc(w)}>
-                <Avatar who={w} size={34} />
-                {w === "claude" && env && !env.bridgeBuilt && <i className="bridge-dot" />}
-              </span>
-            );
-          })}
-        </div>
+        <span className="brand-mark" aria-hidden="true">
+          <i />
+          <i />
+          <i />
+        </span>
+        <span className="brand-title">{APP_NAME}</span>
       </div>
-
-      <div className="row">
-        <button className="btn primary block" onClick={props.onNewProject}>
-          ＋ 新项目
+      <div className="project-search">
+        <WorkspaceIcon name="search" size={17} />
+        <input
+          id="project-search"
+          type="search"
+          aria-label="搜索项目或对话"
+          placeholder="搜索项目或对话"
+          value={query}
+          autoComplete="off"
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape" && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              if (query) setQuery("");
+              else e.currentTarget.blur();
+            }
+          }}
+        />
+        {query ? (
+          <button
+            aria-label="清除搜索"
+            onClick={() => {
+              setQuery("");
+              document.getElementById("project-search")?.focus();
+            }}
+          >
+            <WorkspaceIcon name="close" size={14} />
+          </button>
+        ) : (
+          <kbd>{MOD} K</kbd>
+        )}
+      </div>
+      <div className="projects-head">
+        <span>{term ? "搜索结果" : "项目"}</span>
+        <button
+          className="new-project"
+          onClick={() => {
+            setQuery("");
+            props.onNewProject();
+          }}
+        >
+          <WorkspaceIcon name="plus" size={15} /> 新项目
         </button>
       </div>
-
-      <div className="section-label">项目</div>
       <div className="history">
-        {props.projects.length === 0 && <div className="empty-small">还没有项目。点上面的「＋ 新项目」，给它起个名字、选一个文件夹。</div>}
-        {props.projects.map((p) => {
-          const mineAll = props.runs.filter((r) => r.projectId === p.id);
-          const convs = mineAll.filter((r) => !r.archivedAt);
-          const archived = mineAll.filter((r) => r.archivedAt).sort((a, b) => b.archivedAt! - a.archivedAt!);
-          const nRunning = convs.filter((r) => r.status === "running").length;
-          const isCollapsed = !!collapsed[p.id];
+        {matches.length === 0 && (
+          <div role="status" className="empty-small">
+            {term ? "未找到匹配的项目或对话" : "还没有项目"}
+          </div>
+        )}
+        {matches.map(({ project: p, convs, archived, nRunning }) => {
+          const isCollapsed = term ? !!foldedResults[p.id] : !!collapsed[p.id];
+          const archiveKey = p.id + ":archive";
+          const expandedArchive = term ? !foldedResults[archiveKey] : !!showArch[p.id];
           return (
             <div key={p.id} className="proj">
               <div className={"proj-row" + (selNewPid === p.id ? " active" : "")}>
-                <button className="proj-main" onClick={() => toggle(p.id)} title={p.folder}>
-                  <span className={"caret" + (isCollapsed ? "" : " open")}>▸</span>
+                <button className="proj-main" onClick={() => (term ? toggleResult(p.id) : toggle(p.id))} aria-expanded={!isCollapsed} title={p.folder}>
+                  <span className={"caret" + (isCollapsed ? "" : " open")}>
+                    <WorkspaceIcon name="right" size={13} />
+                  </span>
+                  <WorkspaceIcon name="folder" size={16} />
                   <span className="proj-name">{p.name}</span>
-                  {nRunning > 0 && <span className="proj-running" title={`${nRunning} 个对话运行中`}>{nRunning}</span>}
+                  {nRunning > 0 && (
+                    <span className="proj-running" title={`${nRunning} 个对话运行中`}>
+                      {nRunning}
+                    </span>
+                  )}
                 </button>
                 <span className="proj-actions">
                   <button title="打开项目文件夹" onClick={() => mao.openPath(p.folder)}>
-                    📁
+                    <WorkspaceIcon name="folder" size={14} />
                   </button>
                   <button title="重命名" onClick={() => props.onRename(p)}>
-                    ✎
+                    <WorkspaceIcon name="edit" size={14} />
                   </button>
                   <button title="从列表移除（不删除文件）" onClick={() => props.onRemove(p)}>
-                    ✕
+                    <WorkspaceIcon name="close" size={14} />
                   </button>
                 </span>
                 <button className="proj-new" title="新对话" aria-label="新对话" onClick={() => props.onNewConversation(p.id)}>
-                  <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                  <svg
+                    viewBox="0 0 16 16"
+                    width="15"
+                    height="15"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
                     <path d="M9.5 2.5h-6a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-6" />
                     <path d="M12.3 1.9a1.3 1.3 0 0 1 1.8 1.8L8.5 9.3l-2.3.5.5-2.3z" />
                   </svg>
@@ -806,10 +893,14 @@ function Sidebar(props: {
                   {convs.length === 0 && <div className="empty-small">{archived.length ? "对话都已归档" : "还没有对话"}</div>}
                   {archived.length > 0 && (
                     <>
-                      <button className="arch-head" onClick={() => setShowArch((x) => ({ ...x, [p.id]: !x[p.id] }))} aria-expanded={!!showArch[p.id]}>
-                        <span className={"caret" + (showArch[p.id] ? " open" : "")}>▸</span> 已归档（{archived.length}）
+                      <button
+                        className="arch-head"
+                        onClick={() => (term ? toggleResult(archiveKey) : setShowArch((x) => ({ ...x, [p.id]: !x[p.id] })))}
+                        aria-expanded={expandedArchive}
+                      >
+                        <span className={"caret" + (expandedArchive ? " open" : "")}>▸</span> 已归档（{archived.length}）
                       </button>
-                      {showArch[p.id] && archived.map((r) => conv(p, r))}
+                      {expandedArchive && archived.map((r) => conv(p, r))}
                     </>
                   )}
                 </div>
@@ -820,36 +911,55 @@ function Sidebar(props: {
       </div>
       {menu &&
         createPortal(
-        <div className="ctxmenu" style={{ left: menu.x, top: menu.y }} onMouseDown={(e) => e.stopPropagation()}>
-          <button
-            onClick={() => {
-              setRenaming(menu.run.id);
-              setMenu(null);
-            }}
-          >
-            重命名
-          </button>
-          <button
-            title="按第一条消息的内容重新起一个标题"
-            onClick={() => {
-              const id = menu.run.id;
-              setMenu(null);
-              mao.retitleRun(id).catch((e) => alert(cleanError(e)));
-            }}
-          >
-            重新生成标题
-          </button>
-          <button disabled={menu.run.status === "running"} title={menu.run.status === "running" ? "任务还在运行" : ""} onClick={() => archive(menu.run, !menu.run.archivedAt)}>
-            {menu.run.archivedAt ? "取消归档" : "归档"}
-          </button>
-        </div>,
-        document.body,
-      )}
+          <div className="ctxmenu" style={{ left: menu.x, top: menu.y }} onMouseDown={(e) => e.stopPropagation()}>
+            <button
+              onClick={() => {
+                setRenaming(menu.run.id);
+                setMenu(null);
+              }}
+            >
+              重命名
+            </button>
+            <button
+              title="按第一条消息的内容重新起一个标题"
+              onClick={() => {
+                const id = menu.run.id;
+                setMenu(null);
+                mao.retitleRun(id).catch((e) => alert(cleanError(e)));
+              }}
+            >
+              重新生成标题
+            </button>
+            <button
+              disabled={menu.run.status === "running"}
+              title={menu.run.status === "running" ? "任务还在运行" : ""}
+              onClick={() => archive(menu.run, !menu.run.archivedAt)}
+            >
+              {menu.run.archivedAt ? "取消归档" : "归档"}
+            </button>
+          </div>,
+          document.body,
+        )}
+      <div className="sidebar-team">
+        <div className="team-label">
+          <span>智能体</span>
+          <span>{busy ? busy + " 位工作中" : online + " 位在线"}</span>
+        </div>
+        <div className="presence">
+          {team.map(({ id, state, tip }) => (
+            <span key={id} className={"pres " + id + " " + state} title={tip} aria-label={tip} style={acc(id)}>
+              <Avatar who={id} size={30} />
+              {id === "claude" && env && !env.bridgeBuilt ? <i className="bridge-dot" /> : <i className="presence-dot" />}
+            </span>
+          ))}
+        </div>
+      </div>
       <button className="side-settings" title="设置（智能体、默认模型、数据目录…）" onClick={props.onSettings}>
-        <span className="gear-ico">⚙</span> 设置
+        <WorkspaceIcon name="settings" size={18} /> 设置 <WorkspaceIcon name="right" size={14} />
       </button>
     </aside>
   );
+
 }
 
 // ------------------------------------------------------------------ env banner
@@ -1048,43 +1158,59 @@ function stripVerdict(text: string) {
   return text.replace(/^.*审查结论[:：].*$/gm, "").trim();
 }
 
-/** "新版本已下载" banner: restart now, or later (installs when the app is closed). */
+/** A downloaded installer stays recheckable until the user installs or dismisses it. */
 function UpdateBanner() {
-  const [s, setS] = useState<UpdateStatus | null>(null);
-  const [later, setLater] = useState<string | null>(null);
-  useEffect(() => {
-    mao.getUpdate().then(setS);
-    return mao.onUpdate(setS);
-  }, []);
-  if (!s || (s.state !== "ready" && s.state !== "available") || later === s.version) return null;
-  if (s.state === "available")
-    return (
-      <div className="banner update">
-        <span>
-          新版本 v{s.version} 已发布（当前 v{s.current}）。{s.reason ? s.reason + "。" : ""}请手动安装：下载 dmg，把应用拖进「应用程序」替换旧版。
-        </span>
-        <button className="btn small primary" onClick={() => mao.installUpdate()}>
-          去下载
-        </button>
-        <button className="btn small" onClick={() => setLater(s.version ?? "")}>
-          稍后
-        </button>
-      </div>
-    );
+  const s = useUpdateStatus();
+  const [later, setLater] = useState<string>();
+  const [ipcError, setIpcError] = useState("");
+  if (!s?.version || later === s.version) return null;
+  const ready = s.state === "ready";
+  const manual = s.state === "available";
+  const busy = s.state === "checking" || s.state === "downloading";
+  if (!ready && !manual && !busy && s.state !== "error") return null;
+  const check = () => {
+    setIpcError("");
+    mao.checkUpdate().catch((error) => setIpcError(cleanError(error)));
+  };
+  const text =
+    s.state === "checking"
+      ? "正在检查最新版本…"
+      : s.state === "downloading"
+        ? "正在下载 v" + s.version + (s.percent != null && s.percent >= 0 ? " · " + s.percent + "%" : "")
+        : ready
+          ? (s.error ? "检查失败，仍可安装 v" : "已下载 v") + s.version
+          : manual
+            ? "v" + s.version + " 需手动安装"
+            : "下载 v" + s.version + " 失败";
   return (
-    <div className="banner update">
-      <span>新版本 v{s.version} 已下载，重启即可更新（当前 v{s.current}）。</span>
-      <button className="btn small primary" onClick={() => mao.installUpdate()}>
-        立即重启
-      </button>
-      <button className="btn small" title="先不重启：从托盘图标右键「退出」时会自动安装，托盘菜单里也可以随时「重启并更新」" onClick={() => setLater(s.version ?? "")}>
+    <div className="banner update" title={ipcError || s.error || s.reason}>
+      <span className="update-label" role="status">
+        <WorkspaceIcon name="update" size={17} />
+        <strong>{ipcError ? "检查失败，请稍后重试" : text}</strong>
+        <span className="update-current">当前 v{s.current}</span>
+      </span>
+      {!busy && (
+        <button className="btn small check-update" onClick={check}>
+          检查更新
+        </button>
+      )}
+      {(ready || manual) && (
+        <button className="btn small primary" onClick={() => mao.installUpdate(s.state, s.version)}>
+          {ready ? "立即重启" : "前往下载"}
+        </button>
+      )}
+      <button
+        className="btn small later"
+        title={ready ? "退出时自动安装，也可以从设置中再次检查更新" : "稍后从设置中检查更新"}
+        onClick={() => setLater(s.version)}
+      >
         稍后
       </button>
     </div>
   );
 }
 
-/** Empty state: a small project picker in the middle, the composer stays at the bottom (like a new Claude Code session). */
+/** Select a workspace before starting a conversation. */
 export interface WelcomeProps {
   projects: Project[];
   project: Project | null;
@@ -1097,21 +1223,33 @@ function Welcome({ projects, project, onPick, onNewProject }: WelcomeProps) {
     <div className="chat empty">
       <div className="welcome-min">
         <img className="mascot" src={BUILTIN_AVATARS.claude} alt="" draggable={false} />
+        <h1>{project ? "开始新对话" : projects.length ? "选择一个项目" : "欢迎来到 Claude 的工作室"}</h1>
+        <p className="whint">
+          {project
+            ? "在下方输入任务，或选择其他工作目录"
+            : projects.length
+              ? "选择工作目录后，就可以和团队一起开始任务"
+              : "为第一个项目选择一个文件夹，保存这次工作的文件"}
+        </p>
         <div className="wcard">
           {projects.map((p) => (
-            <button key={p.id} className={"wrow" + (project?.id === p.id ? " on" : "")} title={p.folder} onClick={() => onPick(p.id)}>
-              <span className="wicon">📁</span>
+            <button
+              key={p.id}
+              className={"wrow" + (project?.id === p.id ? " on" : "")}
+              aria-pressed={project?.id === p.id}
+              title={p.folder}
+              onClick={() => onPick(p.id)}
+            >
+              <WorkspaceIcon name="folder" size={18} />
               <span className="wname">{p.name}</span>
               <span className="wfolder">{p.folder}</span>
-              {project?.id === p.id && <span className="wcheck">✓</span>}
+              {project?.id === p.id ? <span className="wcheck">✓</span> : <WorkspaceIcon name="right" size={14} />}
             </button>
           ))}
           <button className="wrow add" onClick={onNewProject}>
-            <span className="wicon">＋</span>
-            <span className="wname">新项目</span>
+            <WorkspaceIcon name="plus" size={18} /> 新项目
           </button>
         </div>
-        <p className="whint">{project ? `在下面描述任务，Claude 会在「${project.name}」里开始工作` : projects.length ? "选一个项目，然后在下面描述任务" : "先新建一个项目：起个名字，选一个文件夹"}</p>
       </div>
     </div>
   );
@@ -1208,6 +1346,27 @@ function ChatView(props: { refreshTail: (stillFollowing: () => boolean) => void;
   const byId = useMemo(() => new Map(props.cards.map((c) => [c.id, c])), [props.cards]);
   const ref = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  const [readingHistory, setReadingHistory] = useState(false);
+  const follow = (enabled: boolean) => {
+    if (stick.current === enabled) return;
+    stick.current = enabled;
+    setReadingHistory(!enabled);
+  };
+  const following = () => {
+    const selection = window.getSelection();
+    return stick.current && !!ref.current && !(selection && !selection.isCollapsed && ref.current.contains(selection.anchorNode));
+  };
+  // The viewport shrinks when a draft expands, a banner appears or a side pane
+  // opens. Only readers already following the tail should move with it.
+  useLayoutEffect(() => {
+    const chat = ref.current;
+    if (!chat) return;
+    const observer = new ResizeObserver(() => {
+      if (following()) chat.scrollTop = chat.scrollHeight;
+    });
+    observer.observe(chat);
+    return () => observer.disconnect();
+  }, [props.meta?.id]);
   const lastSeen = useRef<number | undefined>(undefined);
   const last = props.events.at(-1)?.seq;
   useEffect(() => {
@@ -1215,7 +1374,6 @@ function ChatView(props: { refreshTail: (stillFollowing: () => boolean) => void;
     lastSeen.current = last;
     // Only a new live record may trigger compaction. Keep all manually loaded
     // pages while the user is reading earlier messages or selecting a quote.
-    const following = () => stick.current && !!ref.current && !window.getSelection()?.toString();
     if (props.events.length > 720 && last !== undefined && previous !== undefined && last > previous && following())
       props.refreshTail(following);
   }, [last]);
@@ -1233,15 +1391,15 @@ function ChatView(props: { refreshTail: (stillFollowing: () => boolean) => void;
     const saved = anchor.current;
     if (saved) {
       anchor.current = null;
-      stick.current = false;
+      follow(false);
       // Keep the first visible message in place. A grouped tool row may
       // merge across the boundary, so also support a height-based fallback.
       el.scrollTop += saved.node?.isConnected ? saved.node.getBoundingClientRect().top - saved.top : el.scrollHeight - saved.height;
-    } else if (stick.current) el.scrollTop = el.scrollHeight;
+    } else if (following()) el.scrollTop = el.scrollHeight;
   }, [items]);
   const onScroll = () => {
     const el = ref.current;
-    if (el) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    if (el) follow(el.scrollHeight - el.scrollTop - el.clientHeight < 80);
   };
 
   // 局部标注: select text in a reply → 复制 / 标注; annotations are highlighted in the reply
@@ -1277,7 +1435,7 @@ function ChatView(props: { refreshTail: (stillFollowing: () => boolean) => void;
 
   if (!props.meta) return <Welcome {...props.welcome} project={props.project} />;
 
-  return (
+  const conversation = (
     <div className="chat" ref={ref} onScroll={onScroll} onMouseUp={onMouseUp}>
       {selMenu && (
         <div className="selmenu" style={{ left: selMenu.x, top: selMenu.y }} onMouseDown={(e) => e.stopPropagation()} onMouseUp={(e) => e.stopPropagation()}>
@@ -1335,9 +1493,8 @@ function ChatView(props: { refreshTail: (stillFollowing: () => boolean) => void;
               <div key={seq} data-seq={seq} className={"msg claude" + (it.ev.who ? " lead-" + it.ev.who : "")}>
                 <Avatar who={it.ev.who ?? "claude"} size={30} />
                 <div className="body">
-                  {it.ev.who && <div className="lead-label">{who(it.ev.who).name} · 组长</div>}
-                  <Md text={t} />
                   <div className="msg-tools">
+                    <b>{who(it.ev.who ?? "claude").name}</b>
                     <MsgTime t={it.ev.t} />
                     <button onClick={() => copyText(t)} title="复制这条回复（Markdown 原文）">
                       复制
@@ -1346,6 +1503,7 @@ function ChatView(props: { refreshTail: (stillFollowing: () => boolean) => void;
                       复制纯文本
                     </button>
                   </div>
+                  <Md text={t} />
                 </div>
               </div>
             ) : null;
@@ -1375,11 +1533,11 @@ function ChatView(props: { refreshTail: (stillFollowing: () => boolean) => void;
             const label = it.ended ?? (r && !r.ok ? DELEGATE_STATUS[r.status] : undefined) ?? state.label;
             const elapsed = r?.durationSec ?? (it.endedT ? (it.endedT - it.ev.t) / 1000 : undefined);
             return (
-              <div key={seq} data-seq={seq} id={"del-" + it.ev.id} className={"delegate " + it.ev.who} style={acc(it.ev.who)}>
+              <div key={seq} data-seq={seq} id={"del-" + it.ev.id} className={"delegate " + it.ev.who} data-state={state.tone} style={acc(it.ev.who)}>
                 <div className="dhead">
                   <Avatar who={it.ev.who} size={24} />
-                  <span>
-                    委派给 <b>{who(it.ev.who).name}</b>
+                  <span className="delegate-name">
+                    <b>{who(it.ev.who).name}</b>
                     {it.ev.mode ? <span className="mode">{it.ev.mode}</span> : null}
                   </span>
                   <span className={"pill " + state.tone}>{label}</span>
@@ -1391,7 +1549,7 @@ function ChatView(props: { refreshTail: (stillFollowing: () => boolean) => void;
                 </div>
                 {card.status === "running" && (
                   <div className="live">
-                    <span className="spinner" />
+                    {!card.queued && <span className="spinner" />}
                     {it.detached ? <span className="act detached">⏸ 转到后台继续，Claude 正在看你的引导，决定继续等还是取消</span> : null}
                     {it.ev.queued ? <span className="act">等待依赖任务或空闲成员</span> : props.authWait?.(it.ev.who) && !it.last ? (
                       <span className="act error">⏸ 等待 {who(it.ev.who).name} 登录，登录后自动继续</span>
@@ -1484,6 +1642,24 @@ function ChatView(props: { refreshTail: (stillFollowing: () => boolean) => void;
         ))}
       {!props.running && props.meta.status === "interrupted" && <ResumeBar meta={props.meta} />}
     </div>
+  );
+  return (
+    <>
+      {conversation}
+      {readingHistory && (
+        <button
+          className="jump-latest"
+          onClick={() => {
+            const chat = ref.current;
+            if (!chat) return;
+            follow(true);
+            chat.scrollTop = chat.scrollHeight;
+          }}
+        >
+          <WorkspaceIcon name="down" size={15} /> 回到最新
+        </button>
+      )}
+    </>
   );
 }
 
@@ -1620,7 +1796,7 @@ function CardView({ c, now, quota, convRunning, authWait }: { c: Card; now: numb
             {showFiles ? "收起文件" : `文件（${c.files.length}）`}
           </button>
         )}
-        <button className="linkbtn" onClick={() => document.getElementById("del-" + c.id)?.scrollIntoView({ behavior: "smooth", block: "center" })}>
+        <button className="linkbtn" onClick={() => jump(c.id)}>
           在对话中定位
         </button>
       </div>
@@ -1660,11 +1836,12 @@ function CardView({ c, now, quota, convRunning, authWait }: { c: Card; now: numb
 }
 
 const jump = (id: string) => {
-  const card = document.getElementById("card-" + id);
-  card?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  card?.classList.add("flash");
-  setTimeout(() => card?.classList.remove("flash"), 1200);
-  document.getElementById("del-" + id)?.scrollIntoView({ behavior: "smooth", block: "center" });
+  const message = document.getElementById("del-" + id);
+  if (!message) return;
+  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  message.scrollIntoView({ behavior: reduced ? "instant" : "smooth", block: "center" });
+  message.classList.add("flash");
+  setTimeout(() => message.classList.remove("flash"), 1400);
 };
 
 /** 项目 > 对话 > Claude > 委派（修复嵌套在原委派下）; other running conversations as sibling branches. */
@@ -1785,16 +1962,33 @@ function ProjectFeed({ meta, board, runs }: { meta: RunMeta; board?: Board; runs
   );
 }
 
-/** 工作组 card (top of the right panel): pick a preset for this conversation (presets are edited in 设置 → 工作组预设). */
-function WorkGroupCard({ project, meta, agents, running, presets, onManage }: { project: Project; meta: RunMeta | null; agents: AgentDef[]; running: boolean; presets: GroupPresets | null; onManage: () => void }) {
+/** Select a group here. Edit presets in 设置 → 工作组. */
+const WorkGroupCard = memo(function WorkGroupCard({
+  project,
+  meta,
+  agents,
+  running,
+  presets,
+  onManage,
+}: {
+  project: Project;
+  meta: RunMeta | null;
+  agents: AgentDef[];
+  running: boolean;
+  presets: GroupPresets | null;
+  onManage: () => void;
+}) {
   const groups = allGroups(presets, agents);
   const curId = (meta ? meta.options?.groupId : newGroupId(presets)) || DEFAULT_GROUP_ID;
-  const cur = resolveGroup(presets, curId, agents);
+  const cur = groups.find((group) => group.id === curId) ?? groups[0];
+  const [expanded, setExpanded] = useState(false);
+  const members = expanded ? cur.members : cur.members.slice(0, 3);
   const [err, setErr] = useState("");
   const pick = async (id: string) => {
     setErr("");
     try {
       if (meta) await mao.setRunOptions(meta.id, { ...DEFAULT_OPTS, ...meta.options, groupId: id });
+      setExpanded(false);
       await mao.setDefaultGroup(id); // new conversations start with the one picked last
     } catch (e) {
       setErr(cleanError(e));
@@ -1805,7 +1999,12 @@ function WorkGroupCard({ project, meta, agents, running, presets, onManage }: { 
     <div className="card wgcard">
       <div className="wg-head">
         <b>{running && meta?.turnLead && meta.turnLead !== cur.lead ? "下一轮" : "工作组"}</b>
-        <select value={groups.some((g) => g.id === curId) ? curId : DEFAULT_GROUP_ID} onChange={(e) => pick(e.target.value)} title={meta ? (running ? "改动从下一轮生效" : "这个对话接下来由哪个工作组完成") : "新对话用哪个工作组"}>
+        <select
+          aria-label="选择工作组"
+          value={groups.some((g) => g.id === curId) ? curId : DEFAULT_GROUP_ID}
+          onChange={(e) => pick(e.target.value)}
+          title={meta ? (running ? "改动从下一轮生效" : "这个对话接下来由哪个工作组完成") : "新对话用哪个工作组"}
+        >
           {groups.map((g) => (
             <option key={g.id} value={g.id}>
               {g.name.includes(nameOf(g.lead)) ? g.name : `${g.name}（${nameOf(g.lead)} 组长）`}
@@ -1816,23 +2015,41 @@ function WorkGroupCard({ project, meta, agents, running, presets, onManage }: { 
           管理预设
         </button>
       </div>
-      <div className="wg-members">
+      <div className="wg-members" id="workgroup-members">
         <span className="wg-m lead" title="组长：规划、委派、审查">
-          <Avatar who={cur.lead} size={22} /> {nameOf(cur.lead)} <span className="tag role r-lead">组长</span>
+          <Avatar who={cur.lead} size={22} />
+          <span className="wg-name" title={nameOf(cur.lead)}>
+            {nameOf(cur.lead)}
+          </span>
+          <span className="tag role r-lead">组长</span>
         </span>
-        {cur.members.map((m) => (
+        {members.map((m) => (
           <span key={m.id} className="wg-m" title={m.id === cur.deputy ? "副组长：组长分工前和它讨论" : "组员：按各自擅长接组长派的活"}>
-            <Avatar who={m.id} size={22} /> {nameOf(m.id)} {m.id === cur.deputy ? <span className="tag deputy role r-deputy">副组长</span> : <span className="tag role r-member">组员</span>}
+            <Avatar who={m.id} size={22} />
+            <span className="wg-name" title={nameOf(m.id)}>
+              {nameOf(m.id)}
+            </span>
+            {m.id === cur.deputy ? <span className="tag deputy role r-deputy">副组长</span> : <span className="tag role r-member">组员</span>}
           </span>
         ))}
       </div>
+      {cur.members.length > 3 && (
+        <button className="linkbtn wg-more" aria-expanded={expanded} aria-controls="workgroup-members" onClick={() => setExpanded((value) => !value)}>
+          <WorkspaceIcon name="right" size={14} /> {expanded ? "收起成员" : "显示全部 " + (cur.members.length + 1) + " 位成员"}
+        </button>
+      )}
       {(project.allowRules?.length ?? 0) > 0 && (
         <details className="wg-rules">
           <summary className="small muted">本项目总是允许的命令（{project.allowRules!.length}）</summary>
           {project.allowRules!.map((r) => (
             <span key={r} className="wg-rule" title={r}>
               {r.replace(/^(\w+)\((.*):\*\)$/, "$2")}
-              <button className="tag-x" onClick={() => mao.setProjectRules(project.id, [r], false).catch((e) => setErr(cleanError(e)))} aria-label="取消" title="不再总是允许">
+              <button
+                className="tag-x"
+                onClick={() => mao.setProjectRules(project.id, [r], false).catch((e) => setErr(cleanError(e)))}
+                aria-label="取消"
+                title="不再总是允许"
+              >
                 ×
               </button>
             </span>
@@ -1841,20 +2058,43 @@ function WorkGroupCard({ project, meta, agents, running, presets, onManage }: { 
       )}
       {meta && running && (
         <div className="muted small">
-          {meta.turnLead && meta.turnLead !== cur.lead
-            ? `本轮由 ${nameOf(meta.turnLead)} 带队，下一轮切换为 ${nameOf(cur.lead)}`
-            : "工作组变更从下一轮生效"}
+          {meta.turnLead && meta.turnLead !== cur.lead ? `本轮由 ${nameOf(meta.turnLead)} 带队，下一轮切换为 ${nameOf(cur.lead)}` : "工作组变更从下一轮生效"}
         </div>
       )}
       {err && <div className="small bad-text">{err}</div>}
     </div>
   );
-}
+});
 
-function TaskView({ cards, runId, running, partial }: { partial: boolean; cards: Card[]; runId: string; running: boolean }) {
+const taskFilters = [
+  ["running", "运行中"],
+  ["waiting", "排队"],
+  ["review", "待合并"],
+  ["failed", "未通过"],
+  ["cancelled", "已取消"],
+] as const;
+type TaskFilter = (typeof taskFilters)[number][0];
+
+const TaskView = memo(function TaskView({ cards, runId, running, partial }: { partial: boolean; cards: Card[]; runId: string; running: boolean }) {
   const [cancelling, setCancelling] = useState<string[]>([]);
   const [error, setError] = useState("");
-  const index = new Map(cards.map((c, i) => [c.id, i + 1]));
+  const [filter, setFilter] = useState<TaskFilter | null>(null);
+  const { index, counts, rows } = useMemo(() => {
+    const index = new Map<string, number>();
+    const counts = { running: 0, waiting: 0, review: 0, failed: 0, cancelled: 0, done: 0 };
+    const rows = cards.map((card, i) => {
+      index.set(card.id, i + 1);
+      const state = taskState(card);
+      const category = state.tone === "waiting" && card.reviewId ? "review" : state.tone;
+      counts[category]++;
+      return { card, state, category };
+    });
+    return { index, counts, rows };
+  }, [cards]);
+  const active = filter && counts[filter] ? filter : null;
+  useEffect(() => {
+    if (filter && !active) setFilter(null);
+  }, [filter, active]);
   const cancel = async (id: string) => {
     setError("");
     setCancelling((prev) => [...prev, id]);
@@ -1865,10 +2105,9 @@ function TaskView({ cards, runId, running, partial }: { partial: boolean; cards:
       setCancelling((prev) => prev.filter((x) => x !== id));
     }
   };
-  const completed = cards.filter((c) => taskState(c).tone === "done").length;
-  const count = cards.filter((c) => c.status === "running" && !c.queued).length;
-  const waiting = cards.filter((c) => c.queued).length;
-  if (!cards.length) return <div className="empty-small pad">{partial ? "已加载的消息中没有委派任务" : running ? "组长正在处理，尚未分派任务" : "本次对话没有委派任务"}</div>;
+  const completed = counts.done;
+  if (!cards.length)
+    return <div className="empty-small pad">{partial ? "已加载的消息中没有委派任务" : running ? "组长正在处理，尚未分派任务" : "本次对话没有委派任务"}</div>;
   return (
     <section className="card task-list">
       <div className="ov-head">
@@ -1877,26 +2116,46 @@ function TaskView({ cards, runId, running, partial }: { partial: boolean; cards:
           {completed} / {cards.length} 已完成
         </span>
       </div>
-      <div className="task-meter" aria-hidden="true">
+      <div className="task-meter" role="progressbar" aria-label="已完成任务" aria-valuenow={completed} aria-valuemin={0} aria-valuemax={cards.length}>
         <div style={{ width: (completed / cards.length) * 100 + "%" }} />
       </div>
-      <div className="task-summary">
-        {count} 运行中 · {waiting} 排队 · {cards.filter((c) => c.reviewId).length} 待合并
-      </div>
+      {completed !== cards.length && (
+        <div className="task-summary" role="group" aria-label="按状态筛选任务">
+          {taskFilters.map(
+            ([key, label]) =>
+              counts[key] > 0 && (
+                <button
+                  key={key}
+                  className={key}
+                  title={active === key ? "显示全部任务" : "只看" + label + "的任务"}
+                  aria-pressed={active === key}
+                  onClick={() => setFilter(active === key ? null : key)}
+                >
+                  {counts[key]} {label}
+                </button>
+              ),
+          )}
+          {active && (
+            <button className="reset-filter" onClick={() => setFilter(null)}>
+              全部
+            </button>
+          )}
+        </div>
+      )}
       {error && (
         <div role="alert" className="card-error">
           {error}
         </div>
       )}
-      {cards.map((c, i) => {
+      {rows.map(({ card: c, state, category }, i) => {
+        if (active && category !== active) return null;
         const blocked = c.dependsOn?.filter((id) => {
           const dep = cards[(index.get(id) ?? 0) - 1];
           return !dep || dep.status !== "done" || dep.reviewId || dep.approved === false || dep.expired;
         });
-        const state = taskState(c);
         const status = c.queued && blocked?.length ? "等待 " + blocked.map((id) => "#" + (index.get(id) ?? id)).join(" · ") : state.label;
         return (
-          <div key={c.id} className="task-row">
+          <div key={c.id} className="task-row" data-state={state.tone}>
             <button
               className="task-jump"
               title={c.task + " · " + c.id + (c.verification ? "\n" + c.verification.command + " · " + c.verification.summary : "")}
@@ -1929,15 +2188,35 @@ function TaskView({ cards, runId, running, partial }: { partial: boolean; cards:
       })}
     </section>
   );
-}
+});
 
-function Panel(props: { partial: boolean; cards: Card[]; meta: RunMeta | null; project: Project | null; events: RunEvent[]; running: boolean; board?: Board; runs: RunMeta[]; quota: Quota; auth: AuthInfo | null; agents: AgentDef[]; presets: GroupPresets | null; onManageGroups: () => void; onOpenRun: (id: string) => void }) {
-  const now = useNow(props.running);
+function Panel(props: {
+  visible: boolean;
+  partial: boolean;
+  cards: Card[];
+  meta: RunMeta | null;
+  project: Project | null;
+  events: RunEvent[];
+  running: boolean;
+  board?: Board;
+  runs: RunMeta[];
+  quota: Quota;
+  auth: AuthInfo | null;
+  agents: AgentDef[];
+  presets: GroupPresets | null;
+  onManageGroups: () => void;
+  onOpenRun: (id: string) => void;
+}) {
+  const now = useNow(props.running && props.visible);
   const cards = props.cards;
   const lead = useMemo(() => deriveLead(props.events), [props.events]);
   const [view, setView] = useState<"cards" | "tree" | "tasks">(() => {
-    const view = sessionStorage.getItem("panelView");
-    return view === "tree" || view === "cards" ? view : "tasks";
+    try {
+      const view = sessionStorage.getItem("panelView");
+      return view === "tree" || view === "cards" ? view : "tasks";
+    } catch {
+      return "tasks";
+    }
   });
   const setV = (v: "cards" | "tree" | "tasks") => {
     setView(v);
@@ -1987,149 +2266,190 @@ function Panel(props: { partial: boolean; cards: Card[]; meta: RunMeta | null; p
   const leadTokens = props.partial
     ? props.events.reduce((n, e) => n + (e.k === "result" && (e.who ?? "claude") === leadId ? (e.tokens ?? 0) : 0), 0)
     : Math.max(0, (m?.tokens?.[leadId] ?? 0) - (parts[leadId]?.tok ?? 0));
+  const panelBody = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (panelBody.current) panelBody.current.scrollTop = 0;
+  }, [m?.id, view]);
   const totalTokens = m?.tokens
     ? Object.values(m.tokens).reduce((n, v) => n + v, 0) + cards.reduce((n, c) => n + (c.status === "running" ? (c.liveTokens ?? 0) : 0), 0)
     : Object.values(parts).reduce((n, p) => n + p.tok, 0);
   return (
-    <aside className="panel">
-      {/* only the view switch: the conversation's name is already in the middle column's title bar */}
+    <aside className="panel" aria-label="分工面板">
       <div className="panel-head">
+        <h3>分工面板</h3>
         {m && (
-          <div className="viewtoggle">
-            <button className={view==="tasks"?"on":""} onClick={()=>setV("tasks")} aria-label="任务" title="任务进度与依赖">任务</button>
-            <button className={view === "cards" ? "on" : ""} onClick={() => setV("cards")} title="卡片" aria-label="卡片">
-              <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round">
-                <rect x="2" y="2" width="12" height="5" rx="1.5" />
-                <rect x="2" y="9" width="12" height="5" rx="1.5" />
-              </svg>
-            </button>
-            <button className={view === "tree" ? "on" : ""} onClick={() => setV("tree")} title="树状图" aria-label="树状图">
-              <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                <rect x="1.5" y="1.5" width="5" height="4" rx="1" />
-                <rect x="9.5" y="6" width="5" height="4" rx="1" />
-                <rect x="9.5" y="11" width="5" height="3.5" rx="1" />
-                <path d="M4 5.5v7.25h5.5M4 8h5.5" />
-              </svg>
-            </button>
+          <div className="viewtoggle" role="group" aria-label="分工视图">
+            {(
+              [
+                ["tasks", "任务"],
+                ["cards", "卡片"],
+                ["tree", "树状图"],
+              ] as const
+            ).map(([id, label]) => (
+              <button key={id} className={view === id ? "on" : ""} onClick={() => setV(id)} aria-label={label} aria-pressed={view === id}>
+                {label}
+              </button>
+            ))}
           </div>
         )}
       </div>
-      {props.project && <WorkGroupCard project={props.project} meta={m} agents={props.agents} running={props.running} presets={props.presets} onManage={props.onManageGroups} />}
-      {!m ? (
-        <div className="empty-small pad">开始对话后，这里会显示每个子任务由谁负责、实时进度和组长的审查结论。</div>
-      ) : (
-        <div className="panel-body">
-          {props.partial && <div className="history-scope">任务和成员明细仅统计已加载的消息。总用量和总耗时涵盖整个对话。</div>}
-          {view==="tasks" && <TaskView partial={props.partial} key={m.id} runId={m.id} cards={cards} running={props.running}/>}
-          <div className={"card overview" + (props.running ? " working" : "")}>
-            <div className="ov-head">
-              <b>本次任务</b>
-              <span className={"pill " + (props.running ? "running" : m.status === "done" ? "done" : "failed")}>{props.running ? "进行中" : STATUS_TEXT[m.status]}</span>
-            </div>
-            <div className="stats">
-              <div>
-                <span>总耗时</span>
-                <b>{fmtSec(elapsed)}</b>
-              </div>
-              <div>
-                <span>总用量</span>
-                <b title="组长和各成员在这个对话里用的 tokens（Claude 含缓存读取，每轮结束后更新）">{totalTokens ? fmtTokens(totalTokens) : "—"}</b>
-              </div>
-              <div>
-                <span>审查</span>
-                <b>
-                  {passed}✓{rework ? ` ${rework}✗` : ""}
-                </b>
-              </div>
-            </div>
-            {(m.sessionResumed ?? 0) > 0 && (
-              <div className="ov-saved" title="成员接着自己在这个对话里的上一次会话做，不用重新读项目。续接时之前的上下文大多走缓存（便宜），省多少取决于原本要重新读多少文件">
-                <span>续接会话</span>
-                <b>{m.sessionResumed} 次</b>
-              </div>
+      <div className="panel-body" ref={panelBody}>
+        {props.project && (
+          <WorkGroupCard
+            key={m?.id ?? props.project.id}
+            project={props.project}
+            meta={m}
+            agents={props.agents}
+            running={props.running}
+            presets={props.presets}
+            onManage={props.onManageGroups}
+          />
+        )}
+        {!m ? (
+          <div className="empty-small pad">开始对话后，这里会显示每个子任务由谁负责、实时进度和组长的审查结论。</div>
+        ) : (
+          <>
+            {props.partial && <div className="history-scope">任务和成员明细仅统计已加载的消息。总用量和总耗时涵盖整个对话。</div>}
+            {view === "tasks" ? (
+              <TaskView partial={props.partial} key={m.id} runId={m.id} cards={cards} running={props.running} />
+            ) : view === "tree" ? (
+              <DispatchTree
+                lead={leadId}
+                events={props.events}
+                project={props.project}
+                meta={m}
+                cards={cards}
+                running={props.running}
+                board={props.board}
+                runs={props.runs}
+                onOpenRun={props.onOpenRun}
+                now={now}
+              />
+            ) : (
+              <>
+                {cards.length === 0 && <div className="empty-small pad">{props.running ? "组长正在规划，暂未委派任务" : "这个对话没有委派。"}</div>}
+                {cards.map((c) => (
+                  <CardView
+                    key={c.id}
+                    c={c}
+                    now={now}
+                    quota={props.quota}
+                    convRunning={props.running}
+                    authWait={!!props.auth?.[c.who] && props.auth[c.who].state !== "ok"}
+                  />
+                ))}
+              </>
             )}
-            <div className="parts">
-              <div className={"part " + leadId + (props.running ? " busy" : "")} style={acc(leadId)}>
-                <Avatar who={leadId} size={34} />
-                <div className="part-main">
-                  <div className="part-top">
-                    <b>{shortName(leadId)}</b>
-                    <span className="card-role">组长</span>
-                    {props.running && leadWaiting(props.events) ? (
-                      <span className="pill waiting" title="只在等委派结果，没有在思考：不消耗组长 token">等待中</span>
-                    ) : (
-                      <span className={"pill " + (props.running ? "running" : m.status === "done" ? "done" : "failed")} title={props.running ? "正在思考或执行操作：消耗组长 token" : undefined}>
-                        {props.running ? "工作中" : STATUS_TEXT[m.status]}
-                      </span>
-                    )}
-                  </div>
-                  <div className="part-stats">
-                    {leadTokens ? `${fmtTokens(leadTokens)} tokens` : "— tokens"} · 工具 {lead.tools} 次 · 审查 {passed}✓{rework ? ` ${rework}✗` : ""}
-                  </div>
+            <div className={"card overview" + (props.running ? " working" : "")}>
+              <div className="ov-head">
+                <b>对话概览</b>
+                <span className={"pill " + (props.running ? "running" : m.status === "done" ? "done" : "failed")}>
+                  {props.running ? "进行中" : STATUS_TEXT[m.status]}
+                </span>
+              </div>
+              <div className="stats">
+                <div>
+                  <span>总耗时</span>
+                  <b>{fmtSec(elapsed)}</b>
+                </div>
+                <div>
+                  <span>总用量</span>
+                  <b title="组长和各成员在这个对话里用的 tokens（Claude 含缓存读取，每轮结束后更新）">{totalTokens ? fmtTokens(totalTokens) : "—"}</b>
+                </div>
+                <div>
+                  <span>审查</span>
+                  <b>
+                    {passed}✓{rework ? ` ${rework}✗` : ""}
+                  </b>
                 </div>
               </div>
-              {Object.keys(parts)
-                // same order as the work group (drag-reordered there → here too)
-                .sort((a, b) => {
-                  const r = (w: string) => {
-                    const i = grp?.members.findIndex((x) => x.id === w) ?? -1;
-                    return i < 0 ? 999 : i;
-                  };
-                  return r(a) - r(b);
-                })
-                .map((w) => {
-                  const p = parts[w];
-                  const st = p.running ? "running" : p.queued || p.review ? "waiting" : p.failed ? "failed" : p.cancelled ? "cancelled" : "done";
-                  return (
-                    <div key={w} className={"part " + w + (p.running ? " busy" : "")} style={acc(w)}>
-                      <Avatar who={w} size={34} />
-                      <div className="part-main">
-                        <div className="part-top">
-                          <b>{shortName(w)}</b>
-                          <span className="card-role">{roleOf(w)}</span>
-                          <span className={"pill " + st}>
-                            {st === "running"
-                              ? "进行中"
-                              : st === "waiting"
-                                ? p.review
-                                  ? "待合并"
-                                  : "排队中"
-                                : st === "done"
-                                  ? "完成"
-                                  : st === "cancelled"
-                                    ? p.cancelled === p.n
-                                      ? "已取消"
-                                      : "部分取消"
-                                    : p.failed === p.n
-                                      ? "未通过"
-                                      : "部分未通过"}
-                          </span>
-                        </div>
-                        <div className="part-stats">
-                          委派 {p.n} 次{p.failed ? `（未通过 ${p.failed}）` : ""}
-                          {p.cancelled ? `（取消 ${p.cancelled}）` : ""} · {p.tok ? fmtTokens(p.tok) : "—"} tokens · {fmtSec(p.sec)}
-                          {p.pass || p.fail ? ` · 审查 ${p.pass}✓${p.fail ? ` ${p.fail}✗` : ""}` : ""}
-                        </div>
-                        {w === "deepseek" ? <DeepseekBalance q={props.quota.deepseek} /> : null}
-                      </div>
+              {(m.sessionResumed ?? 0) > 0 && (
+                <div
+                  className="ov-saved"
+                  title="成员接着自己在这个对话里的上一次会话做，不用重新读项目。续接时之前的上下文大多走缓存（便宜），省多少取决于原本要重新读多少文件"
+                >
+                  <span>续接会话</span>
+                  <b>{m.sessionResumed} 次</b>
+                </div>
+              )}
+              <div className="parts">
+                <div className={"part " + leadId + (props.running ? " busy" : "")} style={acc(leadId)}>
+                  <Avatar who={leadId} size={34} />
+                  <div className="part-main">
+                    <div className="part-top">
+                      <b>{shortName(leadId)}</b>
+                      <span className="card-role">组长</span>
+                      {props.running && leadWaiting(props.events) ? (
+                        <span className="pill waiting" title="只在等委派结果，没有在思考：不消耗组长 token">
+                          等待中
+                        </span>
+                      ) : (
+                        <span
+                          className={"pill " + (props.running ? "running" : m.status === "done" ? "done" : "failed")}
+                          title={props.running ? "正在思考或执行操作：消耗组长 token" : undefined}
+                        >
+                          {props.running ? "工作中" : STATUS_TEXT[m.status]}
+                        </span>
+                      )}
                     </div>
-                  );
-                })}
+                    <div className="part-stats">
+                      {leadTokens ? `${fmtTokens(leadTokens)} tokens` : "— tokens"} · 工具 {lead.tools} 次 · 审查 {passed}✓{rework ? ` ${rework}✗` : ""}
+                    </div>
+                  </div>
+                </div>
+                {Object.keys(parts)
+                  // same order as the work group (drag-reordered there → here too)
+                  .sort((a, b) => {
+                    const r = (w: string) => {
+                      const i = grp?.members.findIndex((x) => x.id === w) ?? -1;
+                      return i < 0 ? 999 : i;
+                    };
+                    return r(a) - r(b);
+                  })
+                  .map((w) => {
+                    const p = parts[w];
+                    const st = p.running ? "running" : p.queued || p.review ? "waiting" : p.failed ? "failed" : p.cancelled ? "cancelled" : "done";
+                    return (
+                      <div key={w} className={"part " + w + (p.running ? " busy" : "")} style={acc(w)}>
+                        <Avatar who={w} size={34} />
+                        <div className="part-main">
+                          <div className="part-top">
+                            <b>{shortName(w)}</b>
+                            <span className="card-role">{roleOf(w)}</span>
+                            <span className={"pill " + st}>
+                              {st === "running"
+                                ? "进行中"
+                                : st === "waiting"
+                                  ? p.review
+                                    ? "待合并"
+                                    : "排队中"
+                                  : st === "done"
+                                    ? "完成"
+                                    : st === "cancelled"
+                                      ? p.cancelled === p.n
+                                        ? "已取消"
+                                        : "部分取消"
+                                      : p.failed === p.n
+                                        ? "未通过"
+                                        : "部分未通过"}
+                            </span>
+                          </div>
+                          <div className="part-stats">
+                            委派 {p.n} 次{p.failed ? `（未通过 ${p.failed}）` : ""}
+                            {p.cancelled ? `（取消 ${p.cancelled}）` : ""} · {p.tok ? fmtTokens(p.tok) : "—"} tokens · {fmtSec(p.sec)}
+                            {p.pass || p.fail ? ` · 审查 ${p.pass}✓${p.fail ? ` ${p.fail}✗` : ""}` : ""}
+                          </div>
+                          {w === "deepseek" ? <DeepseekBalance q={props.quota.deepseek} /> : null}
+                        </div>
+                      </div>
+                    );
+                  })}
+              </div>
             </div>
-          </div>
-          <ProjectFeed meta={m} board={props.board} runs={props.runs} />
-          {view==="tasks"?null:view === "tree" ? (
-            <DispatchTree lead={leadId} events={props.events} project={props.project} meta={m} cards={cards} running={props.running} board={props.board} runs={props.runs} onOpenRun={props.onOpenRun} now={now} />
-          ) : (
-            <>
-              {cards.length === 0 && <div className="empty-small pad">{props.running ? "还没有委派，Claude 正在规划…" : "这个对话没有委派。"}</div>}
-              {cards.map((c) => (
-                <CardView key={c.id} c={c} now={now} quota={props.quota} convRunning={props.running} authWait={!!props.auth?.[c.who] && props.auth[c.who].state !== "ok"} />
-              ))}
-            </>
-          )}
-        </div>
-      )}
+            <ProjectFeed meta={m} board={props.board} runs={props.runs} />
+          </>
+        )}
+      </div>
     </aside>
   );
 }
@@ -2182,39 +2502,27 @@ function OptionsChips({
     };
   }, [open]);
   const later = midway ? "（改动从下一轮生效）" : "";
-  // Labels when the row has room: 2 = agents' model · effort and the feature names, 1 = agents only, 0 = icons.
-  // Two hidden rows hold the level-2 and level-1 versions to measure; a margin keeps it from flipping back and forth.
+  // Keep the permission visible before adding names to the model buttons.
+  // Measure offscreen, independently of which labels are currently visible.
   const [level, setLevel] = useState(0);
   const m2Ref = useRef<HTMLDivElement>(null);
   const m1Ref = useRef<HTMLDivElement>(null);
-  const m0Ref = useRef<HTMLDivElement>(null);
-  const [minW, setMinW] = useState(0);
   useLayoutEffect(() => {
-    const box = ref.current;
-    const m2 = m2Ref.current;
-    const m1 = m1Ref.current;
-    const m0 = m0Ref.current;
-    if (!box || !m2 || !m1 || !m0) return;
+    const box = ref.current!;
+    const m2 = m2Ref.current!;
+    const m1 = m1Ref.current!;
     const check = () => {
-      // icons only is the floor: the row never gets narrower than that (it would run under the send button)
-      setMinW(Math.ceil(m0.getBoundingClientRect().width));
-      const need = [0, m1.getBoundingClientRect().width, m2.getBoundingClientRect().width];
-      const have = box.clientWidth;
-      setLevel((cur) => {
-        let l = cur;
-        while (l > 0 && need[l] > have) l--;
-        while (l < 2 && need[l + 1] + 24 <= have) l++;
-        return l;
-      });
+      const available = box.clientWidth - 2;
+      setLevel(m2.offsetWidth <= available ? 2 : m1.offsetWidth <= available ? 1 : 0);
     };
     check();
     const ro = new ResizeObserver(check);
-    for (const el of [box, m2, m1, m0]) ro.observe(el);
+    for (const el of [box, m2, m1]) ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  const wide = level >= 2;
+  const wide = level >= 1;
   const wc = wide ? " wide" : "";
-  const awide = level >= 1;
+  const awide = level >= 2;
   const toggle = (w: string) => setOpen((o) => (o === w ? null : w));
   // the work group's agents, lead first, in group order
   const memberIds = [group.lead, ...group.members.map((m) => m.id)].filter(
@@ -2244,7 +2552,7 @@ function OptionsChips({
     const parts = [v.modelOk ? modelName(id, v.model) : "", v.effortOk ? effortName(v.effort) : ""];
     return parts.filter(Boolean).join(" · ") || "由工具决定";
   };
-  const agentShort = (id: string) => (choice(id).custom ? describe(id) : "默认");
+  const agentShort = (id: string) => (choice(id).custom ? describe(id) : agentName(id));
   const agentChip = (id: string) => {
     const custom = choice(id).custom;
     const label = agentName(id) + (id === group.lead ? "（组长）" : "") + " · " + (custom ? "" : "默认 · ") + describe(id);
@@ -2341,7 +2649,7 @@ function OptionsChips({
             ? "该智能体的命令行模板不支持切换模型和强度。"
             : v.custom
               ? "点「默认」让模型和强度都跟随设置。"
-              : "模型和强度跟随「设置 → 各智能体默认模型」。"}
+              : "模型和强度跟随「设置 → 模型与调度」。"}
         </div>
       </div>
     );
@@ -2358,6 +2666,7 @@ function OptionsChips({
     <button
       className={"chip ichip perm" + wc + (full ? " danger" : "") + (open === "perm" ? " open" : "")}
       onClick={() => toggle("perm")}
+      aria-expanded={open === "perm"}
       title={`权限：${PERM_INFO[perm].name}｜${PERM_INFO[perm].tip}${later}`}
       aria-label={`权限：${PERM_INFO[perm].name}`}
     >
@@ -2390,9 +2699,9 @@ function OptionsChips({
         <span className="ichip-label">{t}</span>
       </span>
     );
-  const measureRow = (all: boolean, r: typeof m2Ref, agentsToo = true) => (
+  const measureRow = (r: typeof m2Ref, agentsToo: boolean) => (
     <div className="optchips-measure" ref={r} aria-hidden>
-      {lbl(all ? PERM_INFO[perm].name : null)}
+      {lbl(PERM_INFO[perm].name)}
       <span className="ichip-sep" />
       {memberIds.map((id) => (
         <Fragment key={id}>{lbl(agentsToo ? agentShort(id) : null)}</Fragment>
@@ -2400,13 +2709,16 @@ function OptionsChips({
     </div>
   );
   return (
-    <div className={"optchips" + (level ? " labeled" : "")} ref={ref} style={{ minWidth: minW || undefined }}>
-      {measureRow(true, m2Ref)}
-      {measureRow(false, m1Ref)}
-      {measureRow(false, m0Ref, false)}
-      {permChip}
-      <span className="ichip-sep" aria-hidden />
-      {memberIds.map(agentChip)}
+    <div className="optchips" ref={ref}>
+      <div className="chip-measures" aria-hidden>
+        {measureRow(m2Ref, true)}
+        {measureRow(m1Ref, false)}
+      </div>
+      <div className="chip-options">
+        {permChip}
+        <span className="ichip-sep" aria-hidden />
+        {memberIds.map(agentChip)}
+      </div>
       {open === "perm" && <div className="optpop perm">{permPop}</div>}
       {open?.startsWith("agent:") && (
         <div className="optpop agent">
@@ -2416,6 +2728,7 @@ function OptionsChips({
       )}
     </div>
   );
+
 }
 const PERM_INFO: Record<Permission, { name: string; tip: string }> = {
   whitelist: { name: "白名单", tip: "只自动运行少数安全命令（npm、node、git status…）；别的命令会在对话里问你「允许一次 / 本项目总是允许」" },
@@ -2560,7 +2873,7 @@ function GrantChips({ list, onChange }: { list: PathGrant[]; onChange: (l: PathG
 
 // ------------------------------------------------------------------ app
 /** Below this window width the right panel is hidden until opened. */
-const NARROW_PX = 1100;
+const NARROW_PX = 1200;
 
 function SideIcon({ side, open }: { side: "left" | "right"; open: boolean }) {
   const x = side === "left" ? 5.5 : 10.5;
@@ -2652,7 +2965,6 @@ function AppInner() {
     window.addEventListener("resize", r);
     return () => window.removeEventListener("resize", r);
   }, []);
-  const showRight = narrow ? rightPeek : rightOpen;
   const keep = (k: string, v: boolean) => {
     try {
       localStorage.setItem(k, v ? "1" : "0");
@@ -2673,12 +2985,22 @@ function AppInner() {
     });
   };
   useEffect(() => {
-    // ⌘/Ctrl+B: left sidebar · ⌘/Ctrl+Shift+B: right panel
+    // Shortcuts never act on the workspace behind settings or an open dialog.
     const k = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.key.toLowerCase() !== "b") return;
-      e.preventDefault();
-      if (e.shiftKey) toggleRight();
-      else toggleLeft();
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.isComposing || showSettings || document.querySelector(".modal-bg")) return;
+      if (e.key.toLowerCase() === "k" && !e.shiftKey) {
+        e.preventDefault();
+        if (!leftOpen) toggleLeft();
+        requestAnimationFrame(() => {
+          const input = document.querySelector<HTMLInputElement>("#project-search");
+          input?.focus();
+          input?.select();
+        });
+      } else if (e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        if (!e.shiftKey) toggleLeft();
+        else if (project || meta) toggleRight();
+      }
     };
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
@@ -2854,6 +3176,7 @@ function AppInner() {
   const projectId = meta?.projectId ?? (sel?.kind === "new" ? sel.projectId : null);
   trayProject.current = projectId ?? projects.find((p) => !p.removed)?.id ?? null;
   const project = projects.find((p) => p.id === projectId) ?? null;
+  const showRight = !!(project || meta) && (narrow ? rightPeek : rightOpen);
   const board = projectId ? boards[projectId] : undefined;
   const running = meta?.status === "running";
   const isNew = !meta;
@@ -2999,13 +3322,50 @@ function AppInner() {
   // Draft text, selection and height change on every keystroke. Reuse the
   // surrounding panes until their own inputs change, including avatar updates.
   const cards = useMemo(() => deriveCards(events), [events, regVer]);
-  const chat = useMemo(() => (
-        <ChatView key={navigation.current} refreshTail={refreshTail} earlier={earlier} loadEarlier={loadEarlier} cards={cards} events={events} running={running} meta={meta} project={project} annots={meta ? annots.filter((a) => a.runId === meta.id) : []} onAnnotate={meta ? (a) => setAnnots((l) => [...l, { ...a, id: Math.random().toString(36).slice(2), runId: meta.id }]) : undefined} welcome={{ projects, onPick: newConversation, onNewProject: openNewProject }} authWait={(id) => !!auth?.[id] && auth[id].state !== "ok" && auth[id].state !== "missing" && auth[id].state !== "signed_out"} />
-  ), [earlier, cards, events, running, meta, project, annots, projects, auth]);
-  const panel = useMemo(() => (
-      <Panel partial={!!earlier} cards={cards} meta={meta} project={project} events={events} running={running} board={board} runs={runs} quota={quota} auth={auth} agents={agents} presets={presets} onManageGroups={() => setShowSettings("groups")} onOpenRun={selectRun} />
-  ), [earlier, cards, meta, project, events, running, board, runs, quota, auth, agents, presets]);
-  const sidebar = useMemo(() => (
+  const chat = useMemo(
+    () => (
+      <ChatView
+        key={navigation.current}
+        refreshTail={refreshTail}
+        earlier={earlier}
+        loadEarlier={loadEarlier}
+        cards={cards}
+        events={events}
+        running={running}
+        meta={meta}
+        project={project}
+        annots={meta ? annots.filter((a) => a.runId === meta.id) : []}
+        onAnnotate={meta ? (a) => setAnnots((l) => [...l, { ...a, id: Math.random().toString(36).slice(2), runId: meta.id }]) : undefined}
+        welcome={{ projects, onPick: newConversation, onNewProject: openNewProject }}
+        authWait={(id) => !!auth?.[id] && auth[id].state !== "ok" && auth[id].state !== "missing" && auth[id].state !== "signed_out"}
+      />
+    ),
+    [earlier, cards, events, running, meta, project, annots, projects, auth],
+  );
+  const panel = useMemo(
+    () => (
+      <Panel
+        visible={showRight && !showSettings}
+        partial={!!earlier}
+        cards={cards}
+        meta={meta}
+        project={project}
+        events={events}
+        running={running}
+        board={board}
+        runs={runs}
+        quota={quota}
+        auth={auth}
+        agents={agents}
+        presets={presets}
+        onManageGroups={() => setShowSettings("groups")}
+        onOpenRun={selectRun}
+      />
+    ),
+    [showRight, showSettings, earlier, cards, meta, project, events, running, board, runs, quota, auth, agents, presets],
+  );
+  const sidebar = useMemo(
+    () => (
       <Sidebar
         projects={projects}
         runs={runs}
@@ -3022,35 +3382,56 @@ function AppInner() {
         onRemove={removeProject}
         env={env}
       />
-  ), [projects, runs, boards, activity, quota, auth, sel, env, projectId, regVer]);
+    ),
+    [projects, runs, boards, activity, quota, auth, sel, env, projectId, regVer],
+  );
 
-  return (
-    <div className={"app" + (leftOpen ? "" : " left-closed") + (showRight ? "" : " right-closed")}>
+  const workspace = (
+    <div inert={!!showSettings} className={"app" + (leftOpen ? "" : " left-closed") + (showRight ? "" : " right-closed")}>
       {sidebar}
       <main className="center">
         <header className="topbar">
-          <button className="side-toggle" onClick={toggleLeft} title={`${leftOpen ? "收起" : "展开"}左侧栏（${MOD}+B）`} aria-label="左侧栏">
+          <button
+            className="side-toggle"
+            onClick={toggleLeft}
+            title={(leftOpen ? "收起" : "展开") + "左侧栏（" + MOD + "+B）"}
+            aria-label="左侧栏"
+            aria-expanded={leftOpen}
+          >
             <SideIcon side="left" open={leftOpen} />
           </button>
-          <div className="top-title">
-            {project && <span className="crumb">{project.name} ›</span>} {meta ? meta.title : project ? "新对话" : APP_NAME}
-          </div>
-          <div className="top-sub" title={meta?.workdir ?? project?.folder ?? ""}>
-            {(meta?.workdir ?? project?.folder) ? `📁 ${meta?.workdir ?? project?.folder}` : ""}
+          <div className="top-heading">
+            <div className="top-title" title={meta?.title}>
+              {meta ? meta.title : project ? "新对话" : "项目工作区"}
+            </div>
+            {project && (
+              <div className="top-sub" title={meta?.workdir ?? project.folder}>
+                <span className="crumb">{project.name}</span>
+                <span className="top-location">{meta?.workdir ?? project.folder}</span>
+              </div>
+            )}
           </div>
           {meta && (
-            <>
-              <button className="linkbtn" onClick={() => mao.openPath(meta.workdir)}>
-                打开目录
+            <div className="top-links">
+              <button className="top-action" onClick={() => mao.openPath(meta.workdir)} title="打开目录" aria-label="打开目录">
+                <WorkspaceIcon name="folder" /> <span>打开目录</span>
               </button>
-              <button className="linkbtn" onClick={() => mao.openRunLogs(meta.id)}>
-                运行记录
+              <button className="top-action" onClick={() => mao.openRunLogs(meta.id)} title="运行记录" aria-label="运行记录">
+                <WorkspaceIcon name="log" /> <span>运行记录</span>
               </button>
-            </>
+            </div>
           )}
-          <button className={"side-toggle right" + (!showRight && running ? " busy" : "")} onClick={toggleRight} title={`${showRight ? "收起" : "展开"}右侧分工面板（${MOD}+Shift+B）${!showRight && running ? "：任务进行中" : ""}`} aria-label="右侧面板">
-            <SideIcon side="right" open={showRight} />
-          </button>
+          {(project || meta) && (
+            <button
+              className={"side-toggle right" + (!showRight && running ? " busy" : "")}
+              onClick={toggleRight}
+              title={(showRight ? "收起" : "展开") + "分工面板（" + MOD + "+Shift+B）" + (!showRight && running ? " · 有任务进行中" : "")}
+              aria-label="右侧面板"
+              aria-expanded={showRight}
+            >
+              <SideIcon side="right" open={showRight} />
+            </button>
+          )}
         </header>
         <EnvBanner
           env={env}
@@ -3062,8 +3443,9 @@ function AppInner() {
         />
         <AuthBanner auth={auth} />
         <UpdateBanner />
-        {chat}
+        <div className="chat-frame">{chat}</div>
         <div
+          hidden={!project && !meta}
           className={"composer" + (dragOver ? " drag" : "")}
           onDragOver={(e) => {
             if (!canAttach || !e.dataTransfer.types.includes("Files")) return;
@@ -3081,9 +3463,15 @@ function AppInner() {
         >
           <div className="composer-extras">
             {(error || current.sendError || current.attachmentError) && (
-              <div role="alert" className="composer-error">⚠ {error || current.sendError || current.attachmentError}</div>
+              <div role="alert" className="composer-error">
+                ⚠ {error || current.sendError || current.attachmentError}
+              </div>
             )}
-            {!!current.staging && <div role="status" className="attachment-progress">正在准备附件，可以继续编辑…</div>}
+            {!!current.staging && (
+              <div role="status" className="attachment-progress">
+                正在准备附件，可以继续编辑…
+              </div>
+            )}
             {othersRunning.length > 0 && !running && (
               <div className="composer-warn">
                 ⚠ 这个项目里还有 {othersRunning.length} 个对话正在运行（{othersRunning.map((r) => `「${r.title}」`).join("、")}），它们和这里共用同一个文件夹。
@@ -3098,7 +3486,11 @@ function AppInner() {
                   .map((a) => (
                     <div key={a.id} className="annot-chip" title={a.quote}>
                       <span className="aq">「{a.quote.length > 40 ? a.quote.slice(0, 40) + "…" : a.quote}」</span>
-                      <input value={a.note} placeholder="写点意见（可选）" onChange={(e) => setAnnots((l) => l.map((x) => (x.id === a.id ? { ...x, note: e.target.value } : x)))} />
+                      <input
+                        value={a.note}
+                        placeholder="写点意见（可选）"
+                        onChange={(e) => setAnnots((l) => l.map((x) => (x.id === a.id ? { ...x, note: e.target.value } : x)))}
+                      />
                       <button onClick={() => setAnnots((l) => l.filter((x) => x.id !== a.id))} aria-label="删除标注" title="删除这条标注">
                         ×
                       </button>
@@ -3150,25 +3542,37 @@ function AppInner() {
                 group={resolveGroup(presets, (meta ? meta.options?.groupId : newGroupId(presets)) || undefined, agents)}
               />
             )}
-            <span className="hint" title={`Enter 发送，Shift+Enter 换行；可以 ${MOD}+V 粘贴或拖入图片和文件`}>Enter 发送</span>
             {running ? (
               <>
-                <select aria-label="消息发送方式" className="delivery" value={delivery}
-                  onChange={e=>{const next=e.target.value as Draft["delivery"];editDraft(d=>({...d,delivery:next}));}}>
-                  {liveLead&&<option value="steer">补充要求</option>}
+                <select
+                  aria-label="消息发送方式"
+                  className="delivery"
+                  value={delivery}
+                  onChange={(e) => {
+                    const next = e.target.value as Draft["delivery"];
+                    editDraft((d) => ({ ...d, delivery: next }));
+                  }}
+                >
+                  {liveLead && <option value="steer">补充要求</option>}
                   <option value="queue">下一轮执行</option>
                   <option value="redirect">立即改向</option>
                 </select>
-                <button className={"btn "+(delivery==="redirect"?"danger":"primary")} onClick={()=>send()} disabled={(!draft.trim()&&!att.length&&!hasAnnots)||busy}>
-                  {delivery==="redirect"?"打断并发送":delivery==="queue"?"排队发送":"发送"}
+                <button
+                  className={"btn send-action " + (delivery === "redirect" ? "danger" : "primary")}
+                  onClick={() => send()}
+                  disabled={(!draft.trim() && !att.length && !hasAnnots) || busy}
+                >
+                  {delivery === "redirect" ? "打断并发送" : delivery === "queue" ? "排队发送" : "发送"} <WorkspaceIcon name="send" size={15} />
                 </button>
-                <button className="btn danger" onClick={() => meta && mao.stopRun(meta.id)} title="停止本轮全部任务" aria-label="停止本轮全部任务">
-                  ■
+                <button className="btn danger stop-action" onClick={() => meta && mao.stopRun(meta.id)} title="停止本轮全部任务" aria-label="停止本轮全部任务">
+                  <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">
+                    <rect x="3" y="3" width="10" height="10" rx="2" />
+                  </svg>
                 </button>
               </>
             ) : (
-              <button className="btn primary" onClick={() => send()} disabled={(!draft.trim() && !att.length && !hasAnnots) || busy}>
-                {current.staging ? "准备中…" : current.sending ? "启动中…" : isNew ? "开始" : "继续"}
+              <button className="btn primary send-action" onClick={() => send()} disabled={(!draft.trim() && !att.length && !hasAnnots) || busy}>
+                {current.staging ? "准备中…" : current.sending ? "启动中…" : isNew ? "开始" : "继续"} <WorkspaceIcon name="send" size={15} />
               </button>
             )}
           </div>
@@ -3176,6 +3580,11 @@ function AppInner() {
       </main>
       {panel}
       {modal}
+    </div>
+  );
+  return (
+    <>
+      {workspace}
       {showSettings && (
         <SettingsPage
           agents={agents}
@@ -3184,12 +3593,17 @@ function AppInner() {
           focus={showSettings === "groups" ? "groups" : undefined}
           onClose={() => {
             setShowSettings(false);
+            requestAnimationFrame(() => {
+              const selector = showSettings === "groups" ? ".wg-head .linkbtn" : ".side-settings";
+              document.querySelector<HTMLButtonElement>(selector)?.focus({ preventScroll: true });
+            });
             mao.getSettings().then(setModelSettings);
           }}
         />
       )}
-    </div>
+    </>
   );
+
 }
 
 export default function App() {

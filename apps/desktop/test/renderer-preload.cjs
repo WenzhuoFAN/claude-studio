@@ -1,3 +1,5 @@
+// Simulate a workspace where the browser denies access to persisted panel choices.
+if (location.hash === "#blocked") Object.defineProperty(window, "sessionStorage", { configurable: true, get() { throw new DOMException("Blocked", "SecurityError"); } });
 const runs = ["a", "b"].map((id, i) => ({
   id,
   title: i ? "补充开发文档" : "接口与回归测试",
@@ -54,6 +56,8 @@ const data = {
   appInfo: { home: "", user: "" },
   getBoard: { conversations: {}, notes: [] },
 };
+const updateListeners = new Set();
+window.showUpdate = (next) => updateListeners.forEach((listener) => listener(next));
 window.mao = new Proxy(
   {
     saveSettings: async (patch) => {
@@ -64,6 +68,14 @@ window.mao = new Proxy(
     getRun: async (id) => ({
       events: id === "a" ? events : events.map((e) => (e.who === "codex" ? { ...e, who: "claude" } : e)),
     }),
+    onUpdate: (fn) => {
+      updateListeners.add(fn);
+      return () => updateListeners.delete(fn);
+    },
+    onAgentsChanged: (fn) => {
+      window.agentsChanged = fn;
+      return () => {};
+    },
     onEvent: (fn) => {
       window.liveEvent = fn;
       return () => {};

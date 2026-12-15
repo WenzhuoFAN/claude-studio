@@ -1,3 +1,4 @@
+import { WorkspaceIcon } from "./WorkspaceIcon";
 import { useLayoutEffect, useRef, useState, type ComponentPropsWithoutRef } from "react";
 
 type Props = ComponentPropsWithoutRef<"textarea"> & {
@@ -17,17 +18,19 @@ export function ComposerInput({ height, onHeightChange, ...props }: Props) {
 
   useLayoutEffect(() => {
     const input = field.current!;
-    const chat = input.closest(".center")!.querySelector<HTMLElement>(".chat")!;
+    // ChatView remounts when navigating, including when reopening the same
+    // conversation. Its outer frame stays attached for the life of this draft.
+    const frame = input.closest(".center")!.querySelector<HTMLElement>(".chat-frame")!;
     // The two panes share the space left by banners, attachments and the toolbar.
     const measure = () => {
       const now = input.offsetHeight;
-      const max = now + Math.max(0, chat.offsetHeight - parseFloat(getComputedStyle(chat).minHeight));
+      const max = now + Math.max(0, frame.offsetHeight - parseFloat(getComputedStyle(frame).minHeight));
       setSize((old) => (old.now === now && old.max === max ? old : { now, max }));
     };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(input);
-    observer.observe(chat);
+    observer.observe(frame);
     return () => observer.disconnect();
   }, []);
 
@@ -35,6 +38,7 @@ export function ComposerInput({ height, onHeightChange, ...props }: Props) {
   return (
     <>
       <div className="composer-resize" hidden={props.disabled}>
+        <span className="composer-hint">Enter 发送 · Shift + Enter 换行</span>
         <div
           className="composer-grip"
           role="separator"
@@ -99,6 +103,7 @@ export function ComposerInput({ height, onHeightChange, ...props }: Props) {
           }}
           onClick={() => onHeightChange(height === undefined ? size.max : undefined)}
         >
+          <WorkspaceIcon name={height === undefined ? "expand" : "collapse"} size={13} />
           {height === undefined ? "展开输入框" : "自动高度"}
         </button>
       </div>

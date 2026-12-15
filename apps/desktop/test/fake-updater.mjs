@@ -1,0 +1,74 @@
+// Test double for Electron / electron-updater. The tests run entirely offline.
+import { EventEmitter } from "node:events";
+export const app = new EventEmitter();
+export const autoUpdater = new EventEmitter();
+export const RELEASES = "https://github.com/WenzhuoFAN/claude-studio/releases";
+export const shell = {
+  openExternal(url) {
+    state.link = url;
+  },
+};
+export const state = {};
+export const markQuitting = () => {};
+export const cannotSelfUpdate = () => state.manual;
+export const pickZip = (files) => files.find((f) => f.url.endsWith(".zip"));
+export const spawnMacInstaller = (path) => state.installs.push(path);
+export function reset() {
+  app.removeAllListeners();
+  autoUpdater.removeAllListeners();
+  Object.assign(state, {
+    latest: "1.3.51",
+    checks: 0,
+    downloads: [],
+    installs: [],
+    failCheck: false,
+    failDownload: false,
+    manual: null,
+    gate: null,
+    pending: null,
+    link: null,
+  });
+  app.isPackaged = true;
+  app.getVersion = () => "1.3.50";
+  app.quit = () => app.emit("will-quit");
+}
+async function download(version, progress) {
+  state.downloads.push(version);
+  progress(43);
+  if (state.gate) await state.gate;
+  if (state.failDownload) throw new Error("network interrupted");
+  progress(100);
+  return version;
+}
+export async function prepareMacUpdate(version, file, progress) {
+  if (file.url !== version + ".zip") throw new Error("wrong archive");
+  return download(version, progress);
+}
+autoUpdater.checkForUpdates = async () => {
+  state.checks++;
+  autoUpdater.emit("checking-for-update");
+  if (state.failCheck) {
+    const err = new Error("offline");
+    autoUpdater.emit("error", err);
+    throw err;
+  }
+  const version = state.latest;
+  const updateInfo = { version, files: [{ url: version + ".zip" }] };
+  const isUpdateAvailable = version.localeCompare(app.getVersion(), "en", { numeric: true }) > 0;
+  autoUpdater.emit(isUpdateAvailable ? "update-available" : "update-not-available", updateInfo);
+  const downloadPromise = autoUpdater.autoDownload && isUpdateAvailable ? autoUpdater.downloadUpdate() : null;
+  return { updateInfo, isUpdateAvailable, downloadPromise };
+};
+autoUpdater.downloadUpdate = async () => {
+  // A new NSIS download can invalidate the previous cache before it finishes.
+  state.pending = null;
+  try {
+    state.pending = await download(state.latest, (percent) => autoUpdater.emit("download-progress", { percent }));
+    autoUpdater.emit("update-downloaded", { version: state.pending });
+    return [state.pending];
+  } catch (error) {
+    autoUpdater.emit("error", error);
+    throw error;
+  }
+};
+autoUpdater.quitAndInstall = () => state.installs.push(state.pending);
