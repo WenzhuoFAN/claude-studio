@@ -1,4 +1,4 @@
-import { Component, Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Component, Fragment, memo, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import logoClaude from "./brand/claude.svg";
 import logoOpenAI from "./brand/openai.svg";
@@ -11,7 +11,7 @@ import { DEFAULT_OPTS, modelChoice, savedModelOptions, setModelChoice } from "..
 import { shown } from "./privacy";
 import { previewOf, stageInput } from "./attachments";
 import { MAX_COUNT } from "../../shared/attachmentLimits";
-import { DEFAULT_GROUP_ID, allGroups, newGroupId, resolveGroup, type GroupPresets } from "../../shared/groups";
+import { newGroupId, resolveGroup, type GroupPresets } from "../../shared/groups";
 import type {
   Permission,
   WorkGroup,
@@ -32,8 +32,9 @@ import type {
   RunMeta,
   RunOptions,
   PathCheck,
-  SubQuota,
 } from "../../shared/types";
+import { Avatar, BUILTIN_AVATARS, STATUS_TEXT, Ticking, acc, cleanError } from "./display";
+import { DispatchPanel } from "./DispatchPanel";
 import { SettingsPage } from "./Settings";
 import { WorkspaceIcon } from "./WorkspaceIcon";
 import { useUpdateStatus } from "./useUpdateStatus";
@@ -43,22 +44,16 @@ import {
   AGENT_ORDER,
   EFFORT_TEXT,
   deriveCards,
+  deriveTasks,
+  dispatchUsage,
   taskState,
-  deriveLead,
+  leadWaiting,
   fmtSec,
   fmtTokens,
   setRegistry,
   who,
   type Activity as WorkerAct,
-  type Card,
 } from "./derive";
-
-/** Short role labels for the built-ins (the registry text is longer, used in tooltips). */
-const WHO_SHORT: Record<string, string> = { claude: "组长 · 规划 / 审查 / 测试", codex: "组员", deepseek: "组员 · 改动需审查" };
-import claudeAvatar from "./assets/avatars/claude.png";
-import codexAvatar from "./assets/avatars/codex.png";
-import deepseekAvatar from "./assets/avatars/deepseek.png";
-import geminiAvatar from "./assets/avatars/gemini.png";
 
 declare global {
   interface Window {
@@ -70,53 +65,7 @@ const mao = window.mao;
 export const APP_NAME = "Claude 的工作室";
 
 type Who = string;
-export const BUILTIN_AVATARS: Record<string, string> = { claude: claudeAvatar, codex: codexAvatar, deepseek: deepseekAvatar, gemini: geminiAvatar };
-/** CSS variable carrying the agent's colour (borders, rings, accents). */
-const acc = (id: string) => ({ ["--ac" as any]: who(id).color }) as React.CSSProperties;
-
-const STATUS_TEXT: Record<RunMeta["status"], string> = {
-  running: "运行中",
-  done: "完成",
-  failed: "失败",
-  stopped: "已停止",
-  interrupted: "已中断",
-};
-
 const DELEGATE_STATUS: Record<string, string> = { timeout: "超时", spawn_error: "启动失败", error: "出错", failed: "失败", cancelled: "已取消" };
-
-export function Avatar({ who: id, size = 26 }: { who: Who; size?: number }) {
-  const info = who(id);
-  const src = id === "claude" ? claudeAvatar : (info.avatar ?? BUILTIN_AVATARS[id]);
-  const style = { width: size, height: size, ...acc(id) };
-  if (!src)
-    return (
-      <span className={"avatar img letter " + id} title={info.name} style={{ ...style, background: info.color, fontSize: Math.max(10, size * 0.45) }}>
-        {info.name.slice(0, 1).toUpperCase()}
-      </span>
-    );
-  return <img className={"avatar img " + id} src={src} alt={info.name} title={info.name} style={style} draggable={false} />;
-}
-
-/**
- * Is the lead just waiting on delegated work (no model turn, no tokens) rather than working? True when a
- * delegation is still out and the lead's last action was that delegation or a wait tool.
- */
-export function leadWaiting(events: RunEvent[]): boolean {
-  let lastIsWait = false;
-  const open = new Set<string>();
-  for (const e of events) {
-    if (e.k === "exit" || (e.k === "user" && !e.steer)) {
-      open.clear();
-      lastIsWait = false;
-    } else if (e.k === "delegate") {
-      open.add(e.id);
-      lastIsWait = e.blocking!==false;
-    } else if (e.k === "delegate_result") open.delete(e.id);
-    else if (e.k === "tool") lastIsWait = /(^|__)(wait_delegation|wait_for_files|wait_any|wait_all)$/.test(e.name);
-    else if (e.k === "text") lastIsWait = false;
-  }
-  return open.size > 0 && lastIsWait;
-}
 
 /** 局部标注 on a reply: queued for the next message (sent = already sent, shown muted). */
 interface Annot {
@@ -152,9 +101,6 @@ function findRange(root: Element, quote: string): Range | null {
   r.setEnd(b.n, b.i + 1);
   return r;
 }
-
-/** Compact name for cards and chips: ChatGPT → GPT. */
-const shortName = (id: string) => (id === "codex" ? "GPT" : who(id).name);
 
 /** Copy to the clipboard as shown on screen (user-name paths redacted), with a short 「已复制」 toast. */
 async function copyText(t: string) {
@@ -202,23 +148,6 @@ const Md = memo(function Md({ text }: { text: string }) {
   };
   return <div className="md" ref={ref} onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />;
 });
-
-/** A running timer that re-renders only itself (not the whole chat) every second. */
-function Ticking({ since }: { since: number }) {
-  const now = useNow(true);
-  return <>{fmtSec((now - since) / 1000)}</>;
-}
-
-function useNow(active: boolean) {
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => {
-    if (!active) return;
-    setNow(Date.now());
-    const t = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(t);
-  }, [active]);
-  return now;
-}
 
 function timeLabel(ts: number) {
   const d = new Date(ts);
@@ -341,10 +270,6 @@ function denyReason(preview: string): string {
   if (/has been denied because Claude Code is running in don't ask mode/i.test(preview)) return "不在白名单内，没有运行";
   if (/denied/i.test(preview)) return "被拒绝：" + preview.slice(0, 80);
   return "出错：" + preview.slice(0, 100);
-}
-
-function cleanError(e: any) {
-  return String(e?.message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
 }
 
 class ErrorBoundary extends Component<{ children: ReactNode }, { err: Error | null }> {
@@ -593,6 +518,7 @@ function Sidebar(props: {
   projects: Project[];
   runs: RunMeta[];
   boards: Record<string, Board>;
+  currentTokens: number;
   activity: Activity;
   quota: Quota;
   auth: AuthInfo | null;
@@ -645,6 +571,7 @@ function Sidebar(props: {
   };
   const conv = (p: Project, r: RunMeta) => {
       const bc = props.boards[p.id]?.conversations[r.id];
+      const tokens = r.id === selRunId ? props.currentTokens : runTokens(r);
       const waiting = r.status === "running" && bc?.status === "waiting";
       const waitTitle = waiting && bc?.waitingFor ? (props.boards[p.id]?.conversations[bc.waitingFor.conversationId]?.title ?? "其他对话") : "";
       return (
@@ -721,7 +648,7 @@ function Sidebar(props: {
               ) : (
                 <>
                   {timeLabel(r.lastAt ?? r.startedAt)} · {r.status === "interrupted" ? "⏸ 已中断" : STATUS_TEXT[r.status]}
-                  {runTokens(r) ? ` · ${fmtTokens(runTokens(r))} tokens` : ""}
+                  {tokens ? ` · ${fmtTokens(tokens)} tokens` : ""}
                   {r.status === "interrupted" && r.sessionId && (
                     <span
                       className="hist-resume"
@@ -1341,9 +1268,8 @@ function Attachments({ list, onRemove }: { list: Attachment[]; onRemove?: (a: At
 
 type EarlierPage = { cursor: number; state: "ready" | "loading" | "failed" };
 
-function ChatView(props: { refreshTail: (stillFollowing: () => boolean) => void; earlier: EarlierPage | null; loadEarlier: (remember: () => void) => void; cards: Card[]; events: RunEvent[]; running: boolean; meta: RunMeta | null; project: Project | null; welcome: Omit<WelcomeProps, "project">; authWait?: (id: string) => boolean; annots?: Annot[]; onAnnotate?: (a: { seq: number; quote: string; note: string }) => void }) {
+function ChatView(props: { refreshTail: (stillFollowing: () => boolean) => void; earlier: EarlierPage | null; loadEarlier: () => void; historyAnchor: React.Ref<() => void>; assignments: ReturnType<typeof deriveTasks>["byId"]; events: RunEvent[]; running: boolean; meta: RunMeta | null; project: Project | null; welcome: Omit<WelcomeProps, "project">; authWait?: (id: string) => boolean; annots?: Annot[]; onAnnotate?: (a: { seq: number; quote: string; note: string }) => void }) {
   const items = useMemo(() => buildChat(props.events), [props.events]);
-  const byId = useMemo(() => new Map(props.cards.map((c) => [c.id, c])), [props.cards]);
   const ref = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [readingHistory, setReadingHistory] = useState(false);
@@ -1378,13 +1304,15 @@ function ChatView(props: { refreshTail: (stillFollowing: () => boolean) => void;
       props.refreshTail(following);
   }, [last]);
   const anchor = useRef<{ node?: Element; top: number; height: number } | null>(null);
-  const remember = () => {
+  // Both the conversation and dispatch panel can request an earlier page.
+  // Save the chat anchor just before inserting it, after any live traffic.
+  useImperativeHandle(props.historyAnchor, () => () => {
     const el = ref.current;
     if (!el) return;
     const top = el.getBoundingClientRect().top;
     const node = Array.from(el.children).find((c) => c.hasAttribute("data-seq") && c.getBoundingClientRect().bottom >= top);
     anchor.current = { node, top: node?.getBoundingClientRect().top ?? 0, height: el.scrollHeight };
-  };
+  }, []);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -1469,7 +1397,7 @@ function ChatView(props: { refreshTail: (stillFollowing: () => boolean) => void;
         </div>
       )}
       {props.earlier && (
-        <button className="history-older linkbtn" disabled={props.earlier.state === "loading"} onClick={() => props.loadEarlier(remember)}>
+        <button className="history-older linkbtn" disabled={props.earlier.state === "loading"} onClick={props.loadEarlier}>
           {props.earlier.state === "loading" ? "正在读取…" : props.earlier.state === "failed" ? "读取失败，点此重试" : "加载更早的消息"}
         </button>
       )}
@@ -1527,7 +1455,7 @@ function ChatView(props: { refreshTail: (stillFollowing: () => boolean) => void;
             );
           case "delegate": {
             const r = it.result;
-            const card = byId.get(it.ev.id);
+            const card = props.assignments.get(it.ev.id)?.card;
             if (!card) return null;
             const state = taskState(card);
             const label = it.ended ?? (r && !r.ok ? DELEGATE_STATUS[r.status] : undefined) ?? state.label;
@@ -1689,768 +1617,6 @@ function ResumeBar({ meta }: { meta: RunMeta }) {
       </button>
       {err && <span className="small bad-text">{err}</span>}
     </div>
-  );
-}
-
-// ------------------------------------------------------------------ 分工面板
-function resetLabel(ms: number) {
-  if (!ms) return "";
-  const d = new Date(ms);
-  const sameDay = d.toDateString() === new Date().toDateString();
-  const hm = d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
-  return sameDay ? `今天 ${hm}` : `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
-}
-
-/** "周 14% · 5 小时 88%" with reset times in the tooltip. */
-export function QuotaLine({ q, compact }: { q?: SubQuota; compact?: boolean }) {
-  if (!q || (!q.weekly && !q.short)) return <span className="quota muted">额度：订阅（暂无数据）</span>;
-  const cls = (p?: number) => (p === undefined ? "" : p >= 90 ? "hot" : p >= 70 ? "warm" : "");
-  const tip = [
-    q.weekly ? `每周额度已用 ${q.weekly.usedPercent}%${q.weekly.resetsAt ? `，${resetLabel(q.weekly.resetsAt)} 重置` : ""}` : "",
-    q.short ? `${q.shortLabel}额度已用 ${q.short.usedPercent}%${q.short.resetsAt ? `，${resetLabel(q.short.resetsAt)} 重置` : ""}` : "",
-    q.plan ? `套餐：${q.plan}` : "",
-    `更新于 ${resetLabel(q.at)}`,
-  ]
-    .filter(Boolean)
-    .join("\n");
-  return (
-    <span className="quota" title={tip}>
-      {q.weekly && (
-        <span className={"qpart " + cls(q.weekly.usedPercent)}>
-          周 <b>{q.weekly.usedPercent}%</b>
-        </span>
-      )}
-      {q.short && (
-        <span className={"qpart " + cls(q.short.usedPercent)}>
-          {compact ? q.shortLabel.replace(" 小时", "h") : q.shortLabel} <b>{q.short.usedPercent}%</b>
-        </span>
-      )}
-      {!compact && q.weekly && q.weekly.resetsAt > 0 && <span className="qreset">周额度 {resetLabel(q.weekly.resetsAt)} 重置</span>}
-    </span>
-  );
-}
-
-export function DeepseekBalance({ q }: { q?: Quota["deepseek"] }) {
-  if (!q) return <span className="quota muted">余额：未读取</span>;
-  if (q.error && !q.balances.length) return <span className="quota muted" title={q.error}>余额读取失败</span>;
-  return (
-    <span className="quota" title={`DeepSeek 账户余额（官方 /user/balance），更新于 ${resetLabel(q.at)}${q.error ? `\n上次刷新失败：${q.error}` : ""}`}>
-      余额 <b>{q.balances.map((b) => `${b.total} ${b.currency}`).join(" / ") || "—"}</b>
-    </span>
-  );
-}
-
-function CardView({ c, now, quota, convRunning, authWait }: { c: Card; now: number; quota: Quota; convRunning: boolean; authWait?: boolean }) {
-  const state = taskState(c);
-  const elapsed = c.durationSec ?? ((c.endedAt ?? now) - c.startedAt) / 1000;
-  const [showFiles, setShowFiles] = useState(false);
-  const [showLog, setShowLog] = useState(false);
-  const last = c.activity[c.activity.length - 1];
-  const tokens = c.tokens ?? c.liveTokens;
-  return (
-    <div id={"card-" + c.id} className={"card " + c.who + (c.status === "running" ? " working" : "") + (c.parentId ? " fix" : "")}>
-      <div className="card-head">
-        <Avatar who={c.who} size={40} />
-        <div className="card-title">
-          <b>{c.label}</b>
-          <span className="card-role">{c.mode === "discuss" ? "副组长 · 讨论" : (WHO_SHORT[c.who] ?? "组员")}</span>
-        </div>
-        <span className={"pill " + state.tone}>{state.label}</span>
-        {c.model && <span className="mtag" title="使用的模型">{c.model}</span>}
-        {c.resumed && <span className="mtag resumed" title="续接了本对话中该成员的上一次会话">续接上次</span>}
-      </div>
-      <div className="card-task" title={c.task}>
-        {c.task.replace(/\s+/g, " ").slice(0, 160)}
-      </div>
-      <div className="stats">
-        <div>
-          <span>耗时</span>
-          <b>{fmtSec(elapsed)}</b>
-        </div>
-        <div>
-          <span>Tokens{c.tokens === undefined && c.liveTokens !== undefined ? "（进行中）" : ""}</span>
-          <b>{fmtTokens(tokens)}</b>
-        </div>
-        <div>
-          <span>改动文件</span>
-          <b>{c.status === "running" ? "—" : c.files.length}</b>
-        </div>
-      </div>
-      <div className="quota-row">{c.who === "deepseek" ? <DeepseekBalance q={quota.deepseek} /> : who(c.who).textOnly ? <span className="quota muted">API 文本型：结果由 Claude 落地</span> : null}</div>
-      {c.status === "running" && (
-        <div className="live">
-          <span className="spinner" />
-          <span className={"act " + (authWait ? "error" : (last?.kind ?? ""))}>{c.queued?"等待依赖任务或空闲成员":authWait ? "⏸ 等待登录，登录后自动继续" : last ? `${ACT_ICON[last.kind]} ${last.text}` : "启动中…"}</span>
-        </div>
-      )}
-      {c.error && <div className="card-error">{c.error}</div>}
-
-      <div className="card-links">
-        {c.activity.length > 0 && (
-          <button className="linkbtn" onClick={() => setShowLog(!showLog)}>
-            {showLog ? "收起过程" : `过程（${c.activity.length}）`}
-          </button>
-        )}
-        {c.files.length > 0 && (
-          <button className="linkbtn" onClick={() => setShowFiles(!showFiles)}>
-            {showFiles ? "收起文件" : `文件（${c.files.length}）`}
-          </button>
-        )}
-        <button className="linkbtn" onClick={() => jump(c.id)}>
-          在对话中定位
-        </button>
-      </div>
-      {showLog && (
-        <ul className="actlog">
-          {c.activity.slice(-60).map((a, i) => (
-            <li key={i} className={a.kind}>
-              <span className="at">{fmtSec((a.t - c.startedAt) / 1000)}</span> {ACT_ICON[a.kind]} {a.text}
-            </li>
-          ))}
-        </ul>
-      )}
-      {showFiles && (
-        <ul className="files">
-          {c.files.map((f) => (
-            <li key={f} className={f[0] === "+" ? "add" : f[0] === "-" ? "del" : "mod"}>
-              {f}
-            </li>
-          ))}
-        </ul>
-      )}
-      {c.verification && <div className={"verdict "+(c.verification.passed?"pass":"fail")}><b>{c.verification.command}</b> {c.verification.summary}</div>}
-      <div className={"verdict " + (c.verdict ? (c.verdict.pass ? "pass" : "fail") : c.status === "running" ? "wait" : "pending")}>
-        <span className="vlabel">组长审查</span>
-        <span>
-          {c.expired?"未批准，已丢弃":c.approved===false?"已拒绝":c.reviewId?"等待批准":c.verdict
-            ? (c.verdict.pass ? "✓ 通过" : "✗ 需返工") + (c.verdict.text ? ` — ${c.verdict.text}` : "")
-            : c.status === "running"
-              ? "等待结果"
-              : convRunning
-                ? "审查中…"
-                : "未单独给出结论（见总结）"}
-        </span>
-      </div>
-    </div>
-  );
-}
-
-const jump = (id: string) => {
-  const message = document.getElementById("del-" + id);
-  if (!message) return;
-  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  message.scrollIntoView({ behavior: reduced ? "instant" : "smooth", block: "center" });
-  message.classList.add("flash");
-  setTimeout(() => message.classList.remove("flash"), 1400);
-};
-
-/** 项目 > 对话 > Claude > 委派（修复嵌套在原委派下）; other running conversations as sibling branches. */
-function DispatchTree(props: { project: Project | null; meta: RunMeta; cards: Card[]; running: boolean; board?: Board; runs: RunMeta[]; onOpenRun: (id: string) => void; now: number; lead?: string; events: RunEvent[] }) {
-  // the conversation's first instruction (its title may have been renamed)
-  const firstAsk = useMemo(() => {
-    const u = props.events.find((e) => e.k === "user" && !e.steer);
-    return (u && u.k === "user" ? u.text.replace(/\s+/g, " ").trim() : "") || props.meta.title;
-  }, [props.events, props.meta.title]);
-  const { meta, cards } = props;
-  const roots = cards.filter((c) => !c.parentId);
-  const children = new Map<string, Card[]>();
-  for (const c of cards)
-    if (c.parentId) {
-      if (!children.has(c.parentId)) children.set(c.parentId, []);
-      children.get(c.parentId)!.push(c);
-    }
-  const node = (c: Card, depth: number): ReactNode => (
-    <li key={c.id}>
-      <button className={"tnode " + taskState(c).tone} onClick={() => jump(c.id)} title={c.task.slice(0, 300)}>
-        <Avatar who={c.who} size={18} />
-        <span className="tlabel">{c.label}</span>
-        {c.model && <span className="tmodel">{c.model}</span>}
-        <span className={"tdot " + taskState(c).tone} title={taskState(c).label} />
-        {c.status === "cancelled" && <span className="tcancel">已取消</span>}
-        {c.detached && c.status === "running" && <span className="tcancel">后台</span>}
-        <span className="tmeta">{fmtSec(c.durationSec ?? ((c.endedAt ?? props.now) - c.startedAt) / 1000)}</span>
-        {c.verdict && <span className={"tverdict " + (c.verdict.pass ? "pass" : "fail")}>{c.verdict.pass ? "✓" : "✗"}</span>}
-      </button>
-      {children.has(c.id) && <ul>{children.get(c.id)!.map((k) => node(k, depth + 1))}</ul>}
-    </li>
-  );
-  const others = props.runs.filter((r) => r.projectId && r.projectId === meta.projectId && r.id !== meta.id && r.status === "running");
-  return (
-    <div className="tree">
-      <ul>
-        <li>
-          <span className="tnode proj" title={props.project?.folder}>
-            📁 <span className="tlabel">{props.project?.name ?? "（无项目）"}</span>
-          </span>
-          <ul>
-            <li>
-              <span className="tnode conv current">
-                💬 <span className="tlabel" title={firstAsk}>{firstAsk}</span>
-                <span className={"tdot " + (props.running ? "running" : meta.status === "done" ? "done" : "failed")} />
-              </span>
-              <ul>
-                <li>
-                  <span className="tnode lead">
-                    <Avatar who={props.lead ?? "claude"} size={18} />
-                    <span className="tlabel">{props.lead && props.lead !== "claude" ? who(props.lead).name : "Claude"} 组长</span>
-                    <span className="tmeta">{roots.length ? `${cards.length} 次委派` : "无委派"}</span>
-                  </span>
-                  {roots.length > 0 && <ul>{roots.map((c) => node(c, 0))}</ul>}
-                </li>
-              </ul>
-            </li>
-            {others.map((r) => {
-              const bc = props.board?.conversations[r.id];
-              return (
-                <li key={r.id}>
-                  <button className="tnode conv" onClick={() => props.onOpenRun(r.id)} title={bc?.planStep ?? ""}>
-                    💬 <span className="tlabel">{r.title}</span>
-                    <span className={"tdot " + (bc?.status === "waiting" ? "waiting" : "running")} />
-                    <span className="tmeta">{bc?.status === "waiting" ? "等待中" : (bc?.planStep ?? "运行中").slice(0, 24)}</span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        </li>
-      </ul>
-    </div>
-  );
-}
-
-/** Other conversations of the project, their claims, notes and priority decisions. */
-function ProjectFeed({ meta, board, runs }: { meta: RunMeta; board?: Board; runs: RunMeta[] }) {
-  if (!board) return null;
-  const convs = Object.entries(board.conversations);
-  const active = convs.filter(([id, c]) => id !== meta.id && (c.status === "running" || c.status === "waiting"));
-  const mine = board.conversations[meta.id];
-  const notes = board.notes.slice(-12).reverse();
-  const full = (id: string) => (id === "all" ? "所有对话" : (board.conversations[id]?.title ?? runs.find((r) => r.id === id)?.title ?? id));
-  const title = (id: string) => {
-    const t = full(id);
-    return t.length > 14 ? t.slice(0, 14) + "…" : t;
-  };
-  if (!active.length && !notes.length && !mine?.claims.length) return null;
-  return (
-    <div className="feed">
-      <div className="feed-head">项目动态</div>
-      {mine && mine.claims.length > 0 && (
-        <div className="feed-item">
-          <span className="fi-label">本对话占用</span>
-          <span className="claims">{mine.claims.map((c) => c.path).join(", ")}</span>
-        </div>
-      )}
-      {mine?.status === "waiting" && mine.waitingFor && (
-        <div className="feed-item waiting">⏸ 正在等待「{title(mine.waitingFor.conversationId)}」释放 {mine.waitingFor.paths.join(", ")}</div>
-      )}
-      {active.map(([id, c]) => (
-        <div key={id} className="feed-item">
-          <span className={"sdot " + (c.status === "waiting" ? "waiting" : "running")} />
-          <div className="fi-body">
-            <b>{c.title}</b>
-            <span className="muted small">{c.status === "waiting" ? `等待「${title(c.waitingFor?.conversationId ?? "")}」` : c.planStep}</span>
-            {c.claims.length > 0 && <span className="claims">占用：{c.claims.map((x) => x.path).join(", ")}</span>}
-          </div>
-        </div>
-      ))}
-      {notes.map((n) => (
-        <div key={n.id} className={"feed-note " + n.kind}>
-          {n.kind === "decision" ? "⚖ Claude 判定" : "✉ 留言"}（{title(n.from)} → {title(n.to)}）：{n.text}
-        </div>
-      ))}
-    </div>
-  );
-}
-
-/** Select a group here. Edit presets in 设置 → 工作组. */
-const WorkGroupCard = memo(function WorkGroupCard({
-  project,
-  meta,
-  agents,
-  running,
-  presets,
-  onManage,
-}: {
-  project: Project;
-  meta: RunMeta | null;
-  agents: AgentDef[];
-  running: boolean;
-  presets: GroupPresets | null;
-  onManage: () => void;
-}) {
-  const groups = allGroups(presets, agents);
-  const curId = (meta ? meta.options?.groupId : newGroupId(presets)) || DEFAULT_GROUP_ID;
-  const cur = groups.find((group) => group.id === curId) ?? groups[0];
-  const [expanded, setExpanded] = useState(false);
-  const members = expanded ? cur.members : cur.members.slice(0, 3);
-  const [err, setErr] = useState("");
-  const pick = async (id: string) => {
-    setErr("");
-    try {
-      if (meta) await mao.setRunOptions(meta.id, { ...DEFAULT_OPTS, ...meta.options, groupId: id });
-      setExpanded(false);
-      await mao.setDefaultGroup(id); // new conversations start with the one picked last
-    } catch (e) {
-      setErr(cleanError(e));
-    }
-  };
-  const nameOf = (id: string) => (id === "claude" ? "Claude" : (agents.find((a) => a.id === id)?.name ?? id));
-  return (
-    <div className="card wgcard">
-      <div className="wg-head">
-        <b>{running && meta?.turnLead && meta.turnLead !== cur.lead ? "下一轮" : "工作组"}</b>
-        <select
-          aria-label="选择工作组"
-          value={groups.some((g) => g.id === curId) ? curId : DEFAULT_GROUP_ID}
-          onChange={(e) => pick(e.target.value)}
-          title={meta ? (running ? "改动从下一轮生效" : "这个对话接下来由哪个工作组完成") : "新对话用哪个工作组"}
-        >
-          {groups.map((g) => (
-            <option key={g.id} value={g.id}>
-              {g.name.includes(nameOf(g.lead)) ? g.name : `${g.name}（${nameOf(g.lead)} 组长）`}
-            </option>
-          ))}
-        </select>
-        <button className="linkbtn small" onClick={onManage} title="在设置里新建、编辑、排序工作组预设">
-          管理预设
-        </button>
-      </div>
-      <div className="wg-members" id="workgroup-members">
-        <span className="wg-m lead" title="组长：规划、委派、审查">
-          <Avatar who={cur.lead} size={22} />
-          <span className="wg-name" title={nameOf(cur.lead)}>
-            {nameOf(cur.lead)}
-          </span>
-          <span className="tag role r-lead">组长</span>
-        </span>
-        {members.map((m) => (
-          <span key={m.id} className="wg-m" title={m.id === cur.deputy ? "副组长：组长分工前和它讨论" : "组员：按各自擅长接组长派的活"}>
-            <Avatar who={m.id} size={22} />
-            <span className="wg-name" title={nameOf(m.id)}>
-              {nameOf(m.id)}
-            </span>
-            {m.id === cur.deputy ? <span className="tag deputy role r-deputy">副组长</span> : <span className="tag role r-member">组员</span>}
-          </span>
-        ))}
-      </div>
-      {cur.members.length > 3 && (
-        <button className="linkbtn wg-more" aria-expanded={expanded} aria-controls="workgroup-members" onClick={() => setExpanded((value) => !value)}>
-          <WorkspaceIcon name="right" size={14} /> {expanded ? "收起成员" : "显示全部 " + (cur.members.length + 1) + " 位成员"}
-        </button>
-      )}
-      {(project.allowRules?.length ?? 0) > 0 && (
-        <details className="wg-rules">
-          <summary className="small muted">本项目总是允许的命令（{project.allowRules!.length}）</summary>
-          {project.allowRules!.map((r) => (
-            <span key={r} className="wg-rule" title={r}>
-              {r.replace(/^(\w+)\((.*):\*\)$/, "$2")}
-              <button
-                className="tag-x"
-                onClick={() => mao.setProjectRules(project.id, [r], false).catch((e) => setErr(cleanError(e)))}
-                aria-label="取消"
-                title="不再总是允许"
-              >
-                ×
-              </button>
-            </span>
-          ))}
-        </details>
-      )}
-      {meta && running && (
-        <div className="muted small">
-          {meta.turnLead && meta.turnLead !== cur.lead ? `本轮由 ${nameOf(meta.turnLead)} 带队，下一轮切换为 ${nameOf(cur.lead)}` : "工作组变更从下一轮生效"}
-        </div>
-      )}
-      {err && <div className="small bad-text">{err}</div>}
-    </div>
-  );
-});
-
-const taskFilters = [
-  ["running", "运行中"],
-  ["waiting", "排队"],
-  ["review", "待合并"],
-  ["failed", "未通过"],
-  ["cancelled", "已取消"],
-] as const;
-type TaskFilter = (typeof taskFilters)[number][0];
-
-const TaskView = memo(function TaskView({ cards, runId, running, partial }: { partial: boolean; cards: Card[]; runId: string; running: boolean }) {
-  const [cancelling, setCancelling] = useState<string[]>([]);
-  const [error, setError] = useState("");
-  const [filter, setFilter] = useState<TaskFilter | null>(null);
-  const { index, counts, rows } = useMemo(() => {
-    const index = new Map<string, number>();
-    const counts = { running: 0, waiting: 0, review: 0, failed: 0, cancelled: 0, done: 0 };
-    const rows = cards.map((card, i) => {
-      index.set(card.id, i + 1);
-      const state = taskState(card);
-      const category = state.tone === "waiting" && card.reviewId ? "review" : state.tone;
-      counts[category]++;
-      return { card, state, category };
-    });
-    return { index, counts, rows };
-  }, [cards]);
-  const active = filter && counts[filter] ? filter : null;
-  useEffect(() => {
-    if (filter && !active) setFilter(null);
-  }, [filter, active]);
-  const cancel = async (id: string) => {
-    setError("");
-    setCancelling((prev) => [...prev, id]);
-    try {
-      await mao.cancelTask(runId, id);
-    } catch (e) {
-      setError(cleanError(e));
-      setCancelling((prev) => prev.filter((x) => x !== id));
-    }
-  };
-  const completed = counts.done;
-  if (!cards.length)
-    return <div className="empty-small pad">{partial ? "已加载的消息中没有委派任务" : running ? "组长正在处理，尚未分派任务" : "本次对话没有委派任务"}</div>;
-  return (
-    <section className="card task-list">
-      <div className="ov-head">
-        <b>任务进度</b>
-        <span>
-          {completed} / {cards.length} 已完成
-        </span>
-      </div>
-      <div className="task-meter" role="progressbar" aria-label="已完成任务" aria-valuenow={completed} aria-valuemin={0} aria-valuemax={cards.length}>
-        <div style={{ width: (completed / cards.length) * 100 + "%" }} />
-      </div>
-      {completed !== cards.length && (
-        <div className="task-summary" role="group" aria-label="按状态筛选任务">
-          {taskFilters.map(
-            ([key, label]) =>
-              counts[key] > 0 && (
-                <button
-                  key={key}
-                  className={key}
-                  title={active === key ? "显示全部任务" : "只看" + label + "的任务"}
-                  aria-pressed={active === key}
-                  onClick={() => setFilter(active === key ? null : key)}
-                >
-                  {counts[key]} {label}
-                </button>
-              ),
-          )}
-          {active && (
-            <button className="reset-filter" onClick={() => setFilter(null)}>
-              全部
-            </button>
-          )}
-        </div>
-      )}
-      {error && (
-        <div role="alert" className="card-error">
-          {error}
-        </div>
-      )}
-      {rows.map(({ card: c, state, category }, i) => {
-        if (active && category !== active) return null;
-        const blocked = c.dependsOn?.filter((id) => {
-          const dep = cards[(index.get(id) ?? 0) - 1];
-          return !dep || dep.status !== "done" || dep.reviewId || dep.approved === false || dep.expired;
-        });
-        const status = c.queued && blocked?.length ? "等待 " + blocked.map((id) => "#" + (index.get(id) ?? id)).join(" · ") : state.label;
-        return (
-          <div key={c.id} className="task-row" data-state={state.tone}>
-            <button
-              className="task-jump"
-              title={c.task + " · " + c.id + (c.verification ? "\n" + c.verification.command + " · " + c.verification.summary : "")}
-              onClick={() => jump(c.id)}
-            >
-              <Avatar who={c.who} size={26} />
-              <span>
-                <b>
-                  #{i + 1} {c.task.split("\n")[0]}
-                </b>
-                <small>
-                  {who(c.who).name} · <em className={state.tone}>{status}</em>
-                  {c.verification &&
-                    (c.verification.passed
-                      ? " · " + (c.verification.command === "隔离副本预检" ? "预检通过" : "验证通过")
-                      : state.tone === "waiting"
-                        ? " · 检查异常"
-                        : "")}
-                  {c.durationSec !== undefined ? " · " + fmtSec(c.durationSec) : ""}
-                </small>
-              </span>
-            </button>
-            {running && c.status === "running" && /^d[a-f0-9]{16}$/.test(c.id) && (
-              <button className="task-cancel" title="取消这一项并阻止依赖任务启动" disabled={cancelling.includes(c.id)} onClick={() => cancel(c.id)}>
-                {cancelling.includes(c.id) ? "取消中" : "取消"}
-              </button>
-            )}
-          </div>
-        );
-      })}
-    </section>
-  );
-});
-
-function Panel(props: {
-  visible: boolean;
-  partial: boolean;
-  cards: Card[];
-  meta: RunMeta | null;
-  project: Project | null;
-  events: RunEvent[];
-  running: boolean;
-  board?: Board;
-  runs: RunMeta[];
-  quota: Quota;
-  auth: AuthInfo | null;
-  agents: AgentDef[];
-  presets: GroupPresets | null;
-  onManageGroups: () => void;
-  onOpenRun: (id: string) => void;
-}) {
-  const now = useNow(props.running && props.visible);
-  const cards = props.cards;
-  const lead = useMemo(() => deriveLead(props.events), [props.events]);
-  const [view, setView] = useState<"cards" | "tree" | "tasks">(() => {
-    try {
-      const view = sessionStorage.getItem("panelView");
-      return view === "tree" || view === "cards" ? view : "tasks";
-    } catch {
-      return "tasks";
-    }
-  });
-  const setV = (v: "cards" | "tree" | "tasks") => {
-    setView(v);
-    try {
-      sessionStorage.setItem("panelView", v);
-    } catch {
-      /* ignore */
-    }
-  };
-  const m = props.meta;
-  const elapsed = m ? ((m.endedAt ?? now) - m.startedAt) / 1000 : 0;
-  type Part = {
-    n: number;
-    tok: number;
-    sec: number;
-    running: number;
-    queued: number;
-    review: number;
-    cancelled: number;
-    failed: number;
-    pass: number;
-    fail: number;
-  };
-  const blank = (): Part => ({ n: 0, tok: 0, sec: 0, running: 0, queued: 0, review: 0, cancelled: 0, failed: 0, pass: 0, fail: 0 });
-  const parts: Record<string, Part> = {};
-  for (const c of cards) {
-    const p = (parts[c.who] ??= blank());
-    p.n++;
-    p.tok += c.tokens ?? c.liveTokens ?? 0;
-    p.sec += c.durationSec ?? ((c.endedAt ?? now) - c.startedAt) / 1000;
-    if (c.queued) p.queued++;
-    else if (c.reviewId) p.review++;
-    else if (c.status === "running") p.running++;
-    if (taskState(c).tone === "failed") p.failed++;
-    if (c.status === "cancelled") p.cancelled++;
-    if (c.verdict?.pass) p.pass++;
-    if (c.verdict && !c.verdict.pass) p.fail++;
-  }
-  const passed = Object.values(parts).reduce((a, p) => a + p.pass, 0);
-  const rework = Object.values(parts).reduce((a, p) => a + p.fail, 0);
-  const grp = m && props.project ? resolveGroup(props.presets, m.options?.groupId, props.agents) : null;
-  const roleOf = (w: string) => (grp?.deputy === w ? "副组长" : "组员");
-  // the lead of this conversation's work group (Claude, or Codex / Gemini)
-  const leadId = m?.turnLead ?? grp?.lead ?? "claude";
-  // Meta contains cumulative completed usage in both roles. Adding the current
-  // lead to all worker cards again loses prior leads and double-counts promoted workers.
-  const leadTokens = props.partial
-    ? props.events.reduce((n, e) => n + (e.k === "result" && (e.who ?? "claude") === leadId ? (e.tokens ?? 0) : 0), 0)
-    : Math.max(0, (m?.tokens?.[leadId] ?? 0) - (parts[leadId]?.tok ?? 0));
-  const panelBody = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    if (panelBody.current) panelBody.current.scrollTop = 0;
-  }, [m?.id, view]);
-  const totalTokens = m?.tokens
-    ? Object.values(m.tokens).reduce((n, v) => n + v, 0) + cards.reduce((n, c) => n + (c.status === "running" ? (c.liveTokens ?? 0) : 0), 0)
-    : Object.values(parts).reduce((n, p) => n + p.tok, 0);
-  return (
-    <aside className="panel" aria-label="分工面板">
-      <div className="panel-head">
-        <h3>分工面板</h3>
-        {m && (
-          <div className="viewtoggle" role="group" aria-label="分工视图">
-            {(
-              [
-                ["tasks", "任务"],
-                ["cards", "卡片"],
-                ["tree", "树状图"],
-              ] as const
-            ).map(([id, label]) => (
-              <button key={id} className={view === id ? "on" : ""} onClick={() => setV(id)} aria-label={label} aria-pressed={view === id}>
-                {label}
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
-      <div className="panel-body" ref={panelBody}>
-        {props.project && (
-          <WorkGroupCard
-            key={m?.id ?? props.project.id}
-            project={props.project}
-            meta={m}
-            agents={props.agents}
-            running={props.running}
-            presets={props.presets}
-            onManage={props.onManageGroups}
-          />
-        )}
-        {!m ? (
-          <div className="empty-small pad">开始对话后，这里会显示每个子任务由谁负责、实时进度和组长的审查结论。</div>
-        ) : (
-          <>
-            {props.partial && <div className="history-scope">任务和成员明细仅统计已加载的消息。总用量和总耗时涵盖整个对话。</div>}
-            {view === "tasks" ? (
-              <TaskView partial={props.partial} key={m.id} runId={m.id} cards={cards} running={props.running} />
-            ) : view === "tree" ? (
-              <DispatchTree
-                lead={leadId}
-                events={props.events}
-                project={props.project}
-                meta={m}
-                cards={cards}
-                running={props.running}
-                board={props.board}
-                runs={props.runs}
-                onOpenRun={props.onOpenRun}
-                now={now}
-              />
-            ) : (
-              <>
-                {cards.length === 0 && <div className="empty-small pad">{props.running ? "组长正在规划，暂未委派任务" : "这个对话没有委派。"}</div>}
-                {cards.map((c) => (
-                  <CardView
-                    key={c.id}
-                    c={c}
-                    now={now}
-                    quota={props.quota}
-                    convRunning={props.running}
-                    authWait={!!props.auth?.[c.who] && props.auth[c.who].state !== "ok"}
-                  />
-                ))}
-              </>
-            )}
-            <div className={"card overview" + (props.running ? " working" : "")}>
-              <div className="ov-head">
-                <b>对话概览</b>
-                <span className={"pill " + (props.running ? "running" : m.status === "done" ? "done" : "failed")}>
-                  {props.running ? "进行中" : STATUS_TEXT[m.status]}
-                </span>
-              </div>
-              <div className="stats">
-                <div>
-                  <span>总耗时</span>
-                  <b>{fmtSec(elapsed)}</b>
-                </div>
-                <div>
-                  <span>总用量</span>
-                  <b title="组长和各成员在这个对话里用的 tokens（Claude 含缓存读取，每轮结束后更新）">{totalTokens ? fmtTokens(totalTokens) : "—"}</b>
-                </div>
-                <div>
-                  <span>审查</span>
-                  <b>
-                    {passed}✓{rework ? ` ${rework}✗` : ""}
-                  </b>
-                </div>
-              </div>
-              {(m.sessionResumed ?? 0) > 0 && (
-                <div
-                  className="ov-saved"
-                  title="成员接着自己在这个对话里的上一次会话做，不用重新读项目。续接时之前的上下文大多走缓存（便宜），省多少取决于原本要重新读多少文件"
-                >
-                  <span>续接会话</span>
-                  <b>{m.sessionResumed} 次</b>
-                </div>
-              )}
-              <div className="parts">
-                <div className={"part " + leadId + (props.running ? " busy" : "")} style={acc(leadId)}>
-                  <Avatar who={leadId} size={34} />
-                  <div className="part-main">
-                    <div className="part-top">
-                      <b>{shortName(leadId)}</b>
-                      <span className="card-role">组长</span>
-                      {props.running && leadWaiting(props.events) ? (
-                        <span className="pill waiting" title="只在等委派结果，没有在思考：不消耗组长 token">
-                          等待中
-                        </span>
-                      ) : (
-                        <span
-                          className={"pill " + (props.running ? "running" : m.status === "done" ? "done" : "failed")}
-                          title={props.running ? "正在思考或执行操作：消耗组长 token" : undefined}
-                        >
-                          {props.running ? "工作中" : STATUS_TEXT[m.status]}
-                        </span>
-                      )}
-                    </div>
-                    <div className="part-stats">
-                      {leadTokens ? `${fmtTokens(leadTokens)} tokens` : "— tokens"} · 工具 {lead.tools} 次 · 审查 {passed}✓{rework ? ` ${rework}✗` : ""}
-                    </div>
-                  </div>
-                </div>
-                {Object.keys(parts)
-                  // same order as the work group (drag-reordered there → here too)
-                  .sort((a, b) => {
-                    const r = (w: string) => {
-                      const i = grp?.members.findIndex((x) => x.id === w) ?? -1;
-                      return i < 0 ? 999 : i;
-                    };
-                    return r(a) - r(b);
-                  })
-                  .map((w) => {
-                    const p = parts[w];
-                    const st = p.running ? "running" : p.queued || p.review ? "waiting" : p.failed ? "failed" : p.cancelled ? "cancelled" : "done";
-                    return (
-                      <div key={w} className={"part " + w + (p.running ? " busy" : "")} style={acc(w)}>
-                        <Avatar who={w} size={34} />
-                        <div className="part-main">
-                          <div className="part-top">
-                            <b>{shortName(w)}</b>
-                            <span className="card-role">{roleOf(w)}</span>
-                            <span className={"pill " + st}>
-                              {st === "running"
-                                ? "进行中"
-                                : st === "waiting"
-                                  ? p.review
-                                    ? "待合并"
-                                    : "排队中"
-                                  : st === "done"
-                                    ? "完成"
-                                    : st === "cancelled"
-                                      ? p.cancelled === p.n
-                                        ? "已取消"
-                                        : "部分取消"
-                                      : p.failed === p.n
-                                        ? "未通过"
-                                        : "部分未通过"}
-                            </span>
-                          </div>
-                          <div className="part-stats">
-                            委派 {p.n} 次{p.failed ? `（未通过 ${p.failed}）` : ""}
-                            {p.cancelled ? `（取消 ${p.cancelled}）` : ""} · {p.tok ? fmtTokens(p.tok) : "—"} tokens · {fmtSec(p.sec)}
-                            {p.pass || p.fail ? ` · 审查 ${p.pass}✓${p.fail ? ` ${p.fail}✗` : ""}` : ""}
-                          </div>
-                          {w === "deepseek" ? <DeepseekBalance q={props.quota.deepseek} /> : null}
-                        </div>
-                      </div>
-                    );
-                  })}
-              </div>
-            </div>
-            <ProjectFeed meta={m} board={props.board} runs={props.runs} />
-          </>
-        )}
-      </div>
-    </aside>
   );
 }
 
@@ -2894,6 +2060,7 @@ function AppInner() {
   const [sel, setSel] = useState<Selection>(null);
   const [events, setEvents] = useState<RunEvent[]>([]);
   const [earlier, setEarlier] = useState<EarlierPage | null>(null);
+  const historyAnchor = useRef<() => void>(null);
   const refreshing = useRef<symbol | null>(null);
   // Captured keys keep asynchronous attachments and send completions in the originating conversation.
   type Draft = {
@@ -3131,7 +2298,7 @@ function AppInner() {
       if (request === navigation.current) setError("读取对话记录失败，重新选择该对话可重试。" + cleanError(e));
     }
   };
-  const loadEarlier = async (remember: () => void) => {
+  const loadEarlier = async () => {
     if (!selected || !earlier || earlier.state === "loading") return;
     const request = navigation.current;
     refreshing.current = null;
@@ -3140,7 +2307,7 @@ function AppInner() {
       const page = await mao.getRun(selected, earlier.cursor);
       if (request !== navigation.current) return;
       if (!page) throw new Error("对话已不存在");
-      remember();
+      historyAnchor.current?.();
       setEvents((live) => {
         // Pending delegations can be present on both sides of the cursor.
         const all = new Map(page.events.map((e) => [e.seq, e]));
@@ -3321,15 +2488,21 @@ function AppInner() {
 
   // Draft text, selection and height change on every keystroke. Reuse the
   // surrounding panes until their own inputs change, including avatar updates.
-  const cards = useMemo(() => deriveCards(events), [events, regVer]);
+  // Use the same assignment index and real-time total in all three panes.
+  const dispatch = useMemo(() => deriveTasks(deriveCards(events)), [events, regVer]);
+  const usage = useMemo(
+    () => dispatchUsage(dispatch, events, { tokens: meta?.tokens }, !!earlier, false),
+    [dispatch, events, meta?.tokens, earlier],
+  );
   const chat = useMemo(
     () => (
       <ChatView
         key={navigation.current}
         refreshTail={refreshTail}
         earlier={earlier}
+        historyAnchor={historyAnchor}
         loadEarlier={loadEarlier}
-        cards={cards}
+        assignments={dispatch.byId}
         events={events}
         running={running}
         meta={meta}
@@ -3340,14 +2513,17 @@ function AppInner() {
         authWait={(id) => !!auth?.[id] && auth[id].state !== "ok" && auth[id].state !== "missing" && auth[id].state !== "signed_out"}
       />
     ),
-    [earlier, cards, events, running, meta, project, annots, projects, auth],
+    [earlier, dispatch, events, running, meta, project, annots, projects, auth],
   );
   const panel = useMemo(
     () => (
-      <Panel
+      <DispatchPanel
+        key={meta?.id ?? project?.id}
         visible={showRight && !showSettings}
-        partial={!!earlier}
-        cards={cards}
+        earlier={earlier?.state}
+        loadEarlier={loadEarlier}
+        model={dispatch}
+        usage={usage}
         meta={meta}
         project={project}
         events={events}
@@ -3362,7 +2538,7 @@ function AppInner() {
         onOpenRun={selectRun}
       />
     ),
-    [showRight, showSettings, earlier, cards, meta, project, events, running, board, runs, quota, auth, agents, presets],
+    [showRight, showSettings, earlier, dispatch, usage, meta, project, events, running, board, runs, quota, auth, agents, presets],
   );
   const sidebar = useMemo(
     () => (
@@ -3370,6 +2546,7 @@ function AppInner() {
         projects={projects}
         runs={runs}
         boards={boards}
+        currentTokens={usage.total}
         activity={activity}
         quota={quota}
         auth={auth}
@@ -3383,7 +2560,7 @@ function AppInner() {
         env={env}
       />
     ),
-    [projects, runs, boards, activity, quota, auth, sel, env, projectId, regVer],
+    [projects, runs, boards, usage.total, activity, quota, auth, sel, env, projectId, regVer],
   );
 
   const workspace = (

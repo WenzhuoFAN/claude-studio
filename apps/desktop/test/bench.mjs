@@ -5,7 +5,7 @@ import { Writable } from "node:stream";
 import fs from "node:fs";
 import path from "node:path";
 import { calls, studio, project, finish, opts, main } from "./run-fixture.mjs";
-import { deriveCards } from "../src/renderer/src/derive.ts";
+import { deriveCards, deriveTasks, dispatchUsage } from "../src/renderer/src/derive.ts";
 
 test("derive task cards", () => {
   for (let n of [400, 1600, 3200]) {
@@ -37,6 +37,29 @@ test("derive task cards", () => {
         .toFixed(2),
     );
   }
+});
+
+test("unified dispatch groups 3200 delegations, including chained retries", () => {
+  const events = [];
+  for (let i = 0; i < 3200; i++) {
+    const who = i % 2 ? "gemini" : "codex";
+    const id = "d" + i;
+    events.push(
+      { k: "delegate", queued: true, task: "check", id, who, parentId: i % 4 ? "d" + (i - 1) : undefined, t: i },
+      { k: "task_started", id, who, t: i },
+      { k: "delegate_result", id, who, ok: true, t: i, files: [], tokens: 2 },
+      { k: "verdict", id, pass: i % 4 === 3, t: i },
+    );
+  }
+  const times = [];
+  for (let i = 0; i < 11; i++) {
+    const t = performance.now();
+    const model = deriveTasks(deriveCards(events));
+    const usage = dispatchUsage(model, events, {}, false);
+    times.push(performance.now() - t);
+    assert.deepEqual([model.tasks.length, model.counts.done, model.passed, model.reworks, usage.total], [800, 800, 800, 2400, 6400]);
+  }
+  console.log("3200 delegations, 800 tasks including usage ms", times.sort((a, b) => a - b)[5].toFixed(2));
 });
 
 test("large restored conversation benchmark", async () => {

@@ -17,7 +17,10 @@ else if (program === "codex" && verb === "exec") {
     assert.ok(message.includes("构建本地样例"));
     fs.writeFileSync("fixture.json", JSON.stringify({ result: "回归测试" }));
   } else {
-    assert.ok(args.includes("read-only"));
+    if (message.includes("重新检查样例中的空值")) {
+      assert.ok(args.includes("resume") && args.includes("fake-thread"));
+      assert.ok(args.includes('sandbox_mode="read-only"'));
+    } else assert.ok(args.includes("read-only"));
     assert.equal(JSON.parse(fs.readFileSync("fixture.json", "utf8")).result, "回归测试");
   }
   console.log(JSON.stringify({ type: "thread.started", thread_id: "fake-thread" }));
@@ -36,16 +39,19 @@ else if (program === "codex" && verb === "exec") {
     const args = process.argv;
     assert.ok(args.includes("sonnet") && args.includes("high"));
     assert.ok(args.find((a) => a.includes("[按需拆分]")));
+    assert.ok(args.some(a => a.includes("retryOf") && a.includes("上一次委派") && a.includes("dependsOn")));
     const mcp = JSON.parse(fs.readFileSync(args[args.indexOf("--mcp-config") + 1], "utf8")).mcpServers["mao-bridge"];
     await client.connect(new StdioClientTransport(mcp));
+    const submitSchema = (await client.listTools()).tools.find(t => t.name === "submit_task").inputSchema;
+    assert.match(submitSchema.properties.retryOf.description, /same task/i);
     const call = async (name, params) => {
       const r = await client.callTool({ name, arguments: params }, undefined, { timeout: 8000 });
       const t = r.content.map((x) => x.text).join("\n");
       assert.ok(!r.isError, t);
       return t;
     };
-    const submit = async (task, mode, dependsOn = []) =>
-      (await call("submit_task", { agentId: "codex", task, cwd, mode, dependsOn, allowNetwork: false })).match(/delegation: (d[\w-]+)/)[1];
+    const submit = async (task, mode, dependsOn = [], retryOf) =>
+      (await call("submit_task", { agentId: "codex", task, cwd, mode, dependsOn, retryOf, allowNetwork: false })).match(/delegation: (d[\w-]+)/)[1];
     await call("post_note", { to: "all", text: "开始本轮检查", kind: "decision" });
     const first = await submit("构建本地样例", "workspace-write");
     const second = await submit("检查样例", "read-only", [first]);
@@ -56,6 +62,8 @@ else if (program === "codex" && verb === "exec") {
     const done = await call("wait_all", { ids: [second] });
     assert.ok(done.includes("组员执行成功"));
     await call("record_verification", { ids: [first, second], command: "JSON.parse", passed: true, summary: "字段正确" });
+    const redo = await submit("重新检查样例中的空值", "read-only", [first], second);
+    assert.ok((await call("wait_all", { ids: [redo] })).includes("组员执行成功"));
     // A new project's first decision must be visible in its conversation as well.
     const history = path.join(mcp.env.MAO_LOG_DIR, "events.jsonl");
     const deadline = Date.now() + 3000;

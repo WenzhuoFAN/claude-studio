@@ -1,0 +1,161 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { deriveCards, deriveTasks, blockedBy, dispatchUsage } from "../src/renderer/src/derive.ts";
+
+const request = (id, extra) => ({ k: "delegate", who: "codex", id, queued: true, task: "Fix billing", ...extra });
+const result = (id, extra) => ({ k: "delegate_result", id, ok: true, files: [], ...extra });
+const verdict = (id, pass) => ({ k: "verdict", id, pass, text: "review " + id });
+const derive = (...events) => deriveTasks(deriveCards(events.map((e, i) => ({ ...e, t: 1000 * i }))));
+
+test("three rounds of rework are still one task, with a history for every agent and attempt", () => {
+  const { tasks, byId, counts, passed, reworks } = derive(
+    request("a"),
+    result("a", { tokens: 10 }),
+    verdict("a", false),
+    request("b", { parentId: "a" }),
+    result("b", { tokens: 20 }),
+    verdict("b", false),
+    request("c", { parentId: "b", who: "gemini" }),
+    result("c", { tokens: 30 }),
+    verdict("c", false),
+    request("d", { parentId: "c", task: "finish it" }),
+    result("d", { tokens: 40 }),
+    verdict("d", true),
+    request("other"),
+    result("other"),
+  );
+  assert.equal(tasks.length, 2);
+  assert.equal(counts.done, 2);
+  assert.equal(counts.failed, 0);
+  assert.equal(passed, 1);
+  assert.equal(reworks, 3);
+  assert.equal(tasks[0].current.id, "d");
+  assert.equal(tasks[0].state.label, "已通过");
+  assert.equal(tasks[0].seconds, 4);
+  assert.deepEqual(
+    tasks[0].attempts.map((c) => [c.id, c.tokens, c.verdict.text]),
+    [
+      ["a", 10, "review a"],
+      ["b", 20, "review b"],
+      ["c", 30, "review c"],
+      ["d", 40, "review d"],
+    ],
+  );
+  assert.equal(byId.get("c").task, tasks[0]);
+  assert.equal(byId.get("other").task.number, 2);
+});
+
+test("cancelled and rejected retries supersede past successes, but do not count as passes", () => {
+  const history = [request("a"), result("a"), verdict("a", true), request("b", { parentId: "a" })];
+  const pending = derive(...history, result("b", { reviewId: "review" }));
+  assert.equal(pending.counts.review, 1);
+  assert.equal(pending.counts.done, 0);
+  assert.equal(pending.passed, 0);
+  assert.equal(derive(...history, result("b", { ok: false, status: "cancelled" })).counts.cancelled, 1);
+  const failed = derive(...history, result("b"), verdict("b", true), { k: "verification", id: "b", passed: false });
+  assert.equal(failed.counts.failed, 1);
+  assert.equal(failed.passed, 0);
+});
+
+test("dependencies point to a particular attempt and stay separate from retry groups", () => {
+  const { tasks, byId, retries, reworks } = derive(
+    request("a"),
+    result("a", { ok: false, status: "timeout" }),
+    request("b", { parentId: "a" }),
+    result("b"),
+    request("c", { dependsOn: ["a", "b", "missing"] }),
+    request("d", { dependsOn: ["b"] }),
+  );
+  assert.equal(tasks.length, 3);
+  assert.equal(retries, 1);
+  assert.equal(reworks, 0);
+  assert.equal(byId.get("b").task.number, 1);
+  assert.deepEqual(blockedBy(tasks[1].current, byId), ["a", "missing"]);
+  assert.deepEqual(blockedBy(tasks[2].current, byId), []);
+});
+
+test("parallel siblings cannot hide a running task or a pending merge", () => {
+  const history = [
+    request("a"),
+    result("a"),
+    verdict("a", false),
+    request("b", { parentId: "a" }),
+    { k: "task_started", id: "b" },
+    request("c", { parentId: "a" }),
+    result("c"),
+    verdict("c", true),
+  ];
+  assert.equal(derive(...history).counts.running, 1);
+  assert.equal(derive(...history, result("b", { reviewId: "review" })).counts.review, 1);
+});
+
+test("a page starting in the middle of a chain preserves orphan attempts until history loads", () => {
+  const page = [request("b", { parentId: "a" }), result("b"), request("c", { parentId: "b" }), request("d", { parentId: "a" })];
+  const partial = derive(...page);
+  assert.equal(partial.tasks.length, 1);
+  assert.equal(partial.tasks[0].id, "a");
+  assert.equal(partial.byId.has("a"), false);
+  assert.deepEqual(
+    partial.tasks[0].attempts.map((c) => c.id),
+    ["b", "c", "d"],
+  );
+  const full = derive(request("a"), result("a"), ...page);
+  assert.equal(full.tasks.length, 1);
+  assert.equal(full.tasks[0].id, "a");
+  assert.equal(full.tasks[0].attempts.length, 4);
+});
+
+test("legacy fix wording cannot merge independent jobs, parallel work or different turns", () => {
+  const old = (id, task) => request(id, { task, queued: undefined });
+  const view = derive(
+    old("a", "work"),
+    old("b", "fix another file"),
+    result("a"),
+    result("b"),
+    verdict("b", false),
+    old("c", "fix that issue"),
+    result("c"),
+    verdict("c", true),
+    old("d", "unrelated job"),
+    result("d", { ok: false }),
+    { k: "exit" },
+    old("e", "fix an unrelated issue"),
+    result("e"),
+  );
+  assert.deepEqual(
+    view.tasks.map((t) => t.attempts.map((c) => c.id)),
+    [["a"], ["b", "c"], ["d"], ["e"]],
+  );
+});
+
+test("overview counts actual per-agent usage once across a lead change, retries and partial pages", () => {
+  const events = [
+    { k: "result", who: "codex", tokens: 60 },
+    request("a"),
+    result("a", { tokens: 10 }),
+    verdict("a", false),
+    request("b", { parentId: "a" }),
+    result("b", { tokens: 20 }),
+    verdict("b", true),
+    request("c", { who: "gemini" }),
+    { k: "task_started", id: "c" },
+    { k: "worker_tokens", id: "c", tokens: 5 },
+    { k: "result", who: "claude", tokens: 100 },
+  ].map((e, i) => ({ ...e, t: 1000 * i }));
+  const meta = { tokens: { claude: 100, codex: 90 } };
+  const usage = (data, m, partial) => dispatchUsage(deriveTasks(deriveCards(data)), data, m, partial);
+  const full = usage(events, meta, false);
+  assert.equal(full.total, 195);
+  assert.equal(full.members.get("codex").tokens, 90);
+  assert.equal(full.members.get("codex").count, 2);
+  assert.equal(full.members.get("codex").failed, 0);
+  assert.equal(full.members.get("gemini").tokens, 5);
+  assert.equal(usage(events, {}, false).total, 195);
+  const page = usage(events.slice(1), meta, true);
+  assert.equal(page.total, 195);
+  assert.equal(page.members.get("codex").tokens, 30);
+  const compact = dispatchUsage(deriveTasks(deriveCards(events)), events, meta, true, false);
+  assert.equal(compact.total, 195);
+  assert.equal(compact.members.size, 0);
+  assert.equal(dispatchUsage(deriveTasks(deriveCards(events)), events, {}, false, false).total, 195);
+});

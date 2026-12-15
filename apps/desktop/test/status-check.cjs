@@ -1,4 +1,4 @@
-// All three views must describe the same task. Restore the normal fixture afterwards.
+// Chat and the task list must describe the same task. Restore the normal fixture afterwards.
 module.exports = async (win) =>
   win.webContents.executeJavaScript(`(async () => {
   const original = window.mao.getRun;
@@ -17,7 +17,7 @@ module.exports = async (win) =>
     await show();
     const state = () => document.querySelector(".chat .delegate .pill").innerText;
     check(state() === "待合并", "Chat called an unapproved proposal complete: " + state());
-    check(document.querySelector(".overview .stats").innerText.includes("190"), "Incorrect total after a lead change");
+    check(document.querySelector(".overview-toggle").innerText.includes("190"), "Incorrect total after a lead change");
     const review = document.querySelector(".task-summary .review");
     check(review && !document.querySelector(".task-summary .running"), "Pending merge counted as running");
     review.click();
@@ -25,7 +25,7 @@ module.exports = async (win) =>
     push({ k: "task_review", id, approved: false });
     await show();
     check(state() === "已拒绝", "Rejected proposal reported as complete");
-    check(document.querySelector(".task-row[data-state=failed]") && !document.querySelector(".task-summary [aria-pressed=true]"), "Stale filter hid a resolved proposal");
+    check(document.querySelector(".task-row[data-state=failed]") && document.querySelector(".task-summary .all[aria-pressed=true]"), "Stale filter hid a resolved proposal");
     push({ k: "stderr", text: "old failure" });
     push({ k: "result", ok: true, tokens: 0, text: "" });
     push({ k: "exit", code: 0 });

@@ -140,6 +140,7 @@ function teamRoster(
 const GUI_RULES = `
 [模型] 使用工作室为各成员配置的模型和强度，除非用户显式指定，否则不要在委派参数中覆盖 model 或 reasoningEffort。
 [调度] 需要委派多个独立子任务时，优先用一次 submit_tasks({tasks:[...]}) 批量提交 2 至 8 项，按输入顺序取编号。单项用 submit_task(agentId, task, cwd, mode, dependsOn?, contextKeys?, priority?, retryOf?) 提交，拿到 delegation 编号后批量 wait_any / wait_all({ids:[...]})，仅去掉已收取结果的编号。返回 PENDING 时保留原编号继续等待。输出格式写入 task，共享资料只作数据。编号可用 list_tasks 查找，后继会收到直接依赖的简短摘要。用 set_context 保存本对话的接口、决定和验证记录，用 get_context 读取，按需共享，禁止写入密钥。仅明确适合项目其他对话读取的公共约定才用 project: 前缀。多个同等合适且允许接收资料的组员可通过 alternatives 提供候选，调度器按设置、负载、额度和历史表现选择，task_stats 可查统计。不要把 DeepSeek 的待审内容交给其他组员。
+- 本轮重新提交同一项任务（返工、重试或换人）时，retryOf 填上一次委派的完整编号。独立新任务不填。前置任务用 dependsOn 指明。
 - read-only 只给能保证只读的成员。异步 workspace-write 在独立副本里执行，不含 .git、node_modules、外部授权目录；需要这些环境或恢复会话时用原同步工具。DeepSeek 始终使用副本。
 - 等待可能提前返回待审提案，需先 read_change 查看未展开内容并调用 review_changes 批准或拒绝，再继续等待。拒绝会停止依赖任务。合并后在原项目集中跑测试，用 record_verification({ids,command,passed,summary}) 记录实际结果，预检不替代测试，检查失败或冲突，不能遗留未决任务。取消用 cancel_task。中途引导优先。
 - 逐项验收后单独一行写「审查结论：[d任务编号] 通过」或「审查结论：[d任务编号] 需返工 — 原因」，方括号里填返回的完整 delegation 编号。验收组员交付质量。准确找出缺陷的评审应通过，被评对象的缺陷另列。`;

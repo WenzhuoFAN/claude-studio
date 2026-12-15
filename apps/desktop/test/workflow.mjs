@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { execFile } from "node:child_process";
 import electron from "electron";
+import { deriveCards, deriveTasks } from "../src/renderer/src/derive.ts";
 
 function desktopFixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "studio-workflow-"));
@@ -82,11 +83,19 @@ test("desktop dispatches a staged edit, reviews it, verifies it and runs the dep
       .map((e) => e.text)
       .join("\n"),
   );
-  assert.deepEqual(meta.tokens, { claude: 90, codex: 160 });
+  assert.deepEqual(meta.tokens, { claude: 90, codex: 240 });
   assert.equal(JSON.parse(fs.readFileSync(path.join(project, "fixture.json"), "utf8")).result, "回归测试");
   const ofKind = (k) => events.filter((e) => e.k === k);
-  assert.equal(ofKind("delegate_result").filter((e) => e.ok).length, 2);
+  assert.equal(ofKind("delegate_result").filter((e) => e.ok).length, 3);
   assert.equal(ofKind("verification").filter((e) => e.passed && e.command === "JSON.parse").length, 2);
+  const [first, second, redo] = ofKind("delegate");
+  assert.deepEqual(redo.dependsOn, [first.id]);
+  assert.equal(redo.parentId, second.id);
+  const model = deriveTasks(deriveCards(events));
+  assert.equal(model.counts.done, 2);
+  assert.equal(model.byId.get(redo.id).task.number, 2);
+  assert.equal(model.reworks, 1);
+  assert.equal(model.byId.get(redo.id).card.resumed, true);
   const reviews = ofKind("task_review");
   assert.equal(reviews.length, 1);
   assert.ok(reviews[0].approved);

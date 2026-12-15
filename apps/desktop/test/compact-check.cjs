@@ -39,11 +39,12 @@ module.exports = async (win) => {
         const chips = document.querySelectorAll(".chip-options [data-agent]");
         check(chips.length === agents.length + 1 + added.length, "Missing team members");
         const members = () => document.querySelectorAll(".wg-members .wg-m").length;
-        check(members()===4 && el(".wg-more"), "Large group should not push progress below the fold");
-        el(".wg-more")?.click();
+        check(members()===0 && document.querySelectorAll(".wg-toggle .avatar").length === 4, "Large group should not push progress below the fold");
+        el(".wg-toggle")?.click();
         await wait();
+        fits(".wgcard");
         check(members()===chips.length, "Missing members in expanded work group");
-        el(".wg-more")?.click();
+        el(".wg-toggle")?.click();
         await wait();
         const mode = el(".delivery").value;
         await setDelivery("redirect");

@@ -3,6 +3,7 @@ import type { MaoApi } from "../../shared/types";
 import App from "./App";
 import { setPrivacyProjects, startPrivacy } from "./privacy";
 import "./styles.css";
+import "./dispatch.css";
 
 const mao = (window as unknown as { mao: MaoApi }).mao;
 // No user-name paths on screen: start the redaction before the first render (see privacy.ts).
