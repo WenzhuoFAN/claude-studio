@@ -74,21 +74,20 @@ module.exports = async function workspaceCheck(win) {
           search.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
           await frame();
           check(search.value === "" && el(".history .hist.active"), "Esc should restore the project tree");
-          for (const view of ["卡片", "树状图", "任务"]) {
-            const button = el('.viewtoggle [aria-label="' + view + '"]');
-            button.click();
-            await frame();
-            check(button.getAttribute("aria-pressed") === "true", "Inactive panel tab " + view);
-          }
+          check(!el(".viewtoggle"), "Obsolete view switcher");
+          check(el(".task-summary .all[aria-pressed=true]"), "Missing default all filter");
           check(el(".panel-body .task-row") && el(".panel-body .wgcard"), "The panel should scroll as a whole");
           const queued = el(".task-summary button.waiting");
           check(queued && queued.getAttribute("aria-pressed") === "false", "Missing queue filter");
           queued.click();
           await frame();
           check(
-            document.querySelectorAll(".task-row").length === 1 && el(".task-jump").innerText.includes("#2") && el(".task-jump").innerText.includes("等待 #1"),
+            document.querySelectorAll(".task-row").length === 1 && el(".task-toggle").innerText.includes("#2") && el(".task-toggle").innerText.includes("等待 #1"),
             "Filtering lost the original task or dependency number",
           );
+          el(".task-toggle").click();
+          await frame();
+          check(el(".task-toggle").getAttribute("aria-expanded") === "true", "Missing inline task details");
           el(".task-jump").click();
           await frame();
           check(el(".chat .delegate.flash")?.id === "del-d0000000000000002", "Jump did not identify the selected assignment in chat");

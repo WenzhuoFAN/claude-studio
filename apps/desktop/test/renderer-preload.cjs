@@ -1,4 +1,4 @@
-// Simulate a workspace where the browser denies access to persisted panel choices.
+// The panel must also work if session storage is blocked.
 if (location.hash === "#blocked") Object.defineProperty(window, "sessionStorage", { configurable: true, get() { throw new DOMException("Blocked", "SecurityError"); } });
 const runs = ["a", "b"].map((id, i) => ({
   id,
@@ -78,6 +78,10 @@ window.mao = new Proxy(
     },
     onEvent: (fn) => {
       window.liveEvent = fn;
+      return () => {};
+    },
+    onBoardChanged: (fn) => {
+      window.boardChanged = fn;
       return () => {};
     },
     onRunsChanged: (fn) => {

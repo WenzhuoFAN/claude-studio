@@ -127,7 +127,7 @@ const taskFields = {
   mode: modeSchema,
   dependsOn: z.array(z.string()).max(20).optional(),
   priority: z.number().int().min(0).max(10).optional(),
-  retryOf: z.string().optional(),
+  retryOf: z.string().optional().describe("Previous delegation ID when resubmitting the same task this turn, including a retry by another member. Use dependsOn for prerequisites."),
   contextKeys: z.array(keySchema).max(6).optional(),
   timeoutSec: z.number().int().positive().max(3600).optional(),
   model: z.string().optional(),

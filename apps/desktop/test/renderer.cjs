@@ -42,10 +42,11 @@ app
     check(draft().value==="请重点检查空输入。","Lost original draft");
     check(document.querySelector(".wgcard").innerText.includes("本轮由 Claude 带队"),"Missing actual lead");
     check(document.querySelectorAll(".task-row").length===2,"Missing task view");
-    check(document.querySelector(".task-row").innerText.includes("运行中"),"Missing active state");
+    check(document.querySelector(".task-row").innerText.includes("进行中"),"Missing active state");
     check(document.querySelectorAll(".task-row")[1].innerText.includes("等待"),"Missing dependency state");
     document.querySelector(".composer-expand").click();await wait();
     const expanded=draft().offsetHeight;
+    document.querySelector(".task-toggle").click();await wait();
     document.querySelector(".task-cancel").click();await wait();
     check(window.cancelled==="d0000000000000001","Cancel targeted wrong member");
     check(document.querySelector('[aria-label="消息发送方式"] option[value="steer"]'),"Live steering unavailable");
@@ -80,6 +81,7 @@ app
     await require("./composer-check.cjs")(win);
     await require("./compact-check.cjs")(win);
     await require("./status-check.cjs")(win);
+    await require("./dispatch-check.cjs")(win);
     await require("./update-banner-check.cjs")(win);
     await require("./settings-check.cjs")(win);
     await require("./navigation-check.cjs")(win);
@@ -112,7 +114,7 @@ app
       await new Promise(r => setTimeout(r, 120));
       window.choose("a");
       await new Promise(r => setTimeout(r, 120));
-      if (!document.querySelector(".task-row")) throw new Error("Session storage errors must default to task view");
+      if (!document.querySelector(".task-row")) throw new Error("The task list must not require session storage");
     })()`);
     console.log("Renderer smoke passed");
   })

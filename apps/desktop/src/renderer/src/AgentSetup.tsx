@@ -2,7 +2,7 @@
 // (未安装 / 安装中 / 未登录 / 就绪) and the buttons to get there without a terminal.
 import { useEffect, useState } from "react";
 import type { InstallJob, MaoApi, SetupInfo, SetupTool } from "../../shared/types";
-import { Avatar } from "./App";
+import { Avatar } from "./display";
 import { Help } from "./Help";
 import geminiAvatar from "./assets/avatars/gemini.png";
 

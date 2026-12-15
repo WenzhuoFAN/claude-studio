@@ -3,7 +3,8 @@ import { WorkspaceIcon } from "./WorkspaceIcon";
 import { useUpdateStatus } from "./useUpdateStatus";
 import type { AgentDef, AgentTestResult, AppInfo, CodexModel, MaoApi, Quota, Settings, UpdateStatus, WorkGroup } from "../../shared/types";
 import { EFFORT_TEXT, who } from "./derive";
-import { Avatar, BUILTIN_AVATARS, DeepseekBalance, IS_MAC } from "./App";
+import { IS_MAC } from "./App";
+import { Avatar, BUILTIN_AVATARS, DeepseekBalance, cleanError } from "./display";
 import { AgentPathsSection } from "./AgentPaths";
 import { AgentSetupSection } from "./AgentSetup";
 import { AvatarCrop } from "./AvatarCrop";
@@ -17,7 +18,6 @@ import geminiAvatar from "./assets/avatars/gemini.png";
 import dafeiyuAvatar from "./assets/avatars/dafeiyu.png";
 
 const mao = (window as unknown as { mao: MaoApi }).mao;
-const cleanError = (e: any) => String(e?.message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
 const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 
 /** Center-crop an image (data URL) to a 256×256 PNG; the UI shows it as a circle. */

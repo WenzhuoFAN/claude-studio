@@ -1,5 +1,5 @@
 // Turn the flat event list into what the chat and the 分工面板 need.
-import type { AgentDef, RunEvent, Worker } from "../../shared/types";
+import type { AgentDef, RunEvent, RunMeta, Worker } from "../../shared/types";
 
 export interface Card {
   id: string;
@@ -34,6 +34,7 @@ export interface Card {
   resumed?: boolean;
   /** set when this delegation re-sends an earlier one for fixes */
   parentId?: string;
+  attemptKind?: "rework" | "retry";
 }
 
 /** All task views and completion counts use the same precedence. */
@@ -50,21 +51,79 @@ export function taskState(c: Card): { tone: Card["status"] | "waiting"; label: s
   return { tone: "done", label: c.verdict ? "已通过" : "已完成" };
 }
 
+export type TaskCategory = Card["status"] | "waiting" | "review";
+
+export interface DispatchTask {
+  id: string;
+  number: number;
+  attempts: Card[];
+  current: Card;
+  /** Sum of execution times across assignments, excluding queued time. */
+  seconds: number;
+  starts: number[];
+  state: ReturnType<typeof taskState>;
+  category: TaskCategory;
+}
+
+type TaskIndex = Map<string, { task: DispatchTask; card: Card }>;
+
+// The scheduler waits on a specific delegation, not on its latest replacement.
+// A missing dependency can be outside the loaded history window.
+export function blockedBy(c: Card, byId: TaskIndex): string[] {
+  if (!c.queued) return [];
+  return (c.dependsOn ?? []).filter((id) => {
+    const dep = byId.get(id)?.card;
+    return !dep || dep.status !== "done" || dep.reviewId || dep.approved === false || dep.expired || dep.verification?.passed === false;
+  });
+}
+
+// Normally retries are sequential. Parallel resubmissions must not hide work
+// still awaiting approval, execution or a free slot behind a completed sibling.
+const priority = (c: Card) => (c.reviewId ? 3 : c.status === "running" ? (c.queued ? 1 : 2) : 0);
+
+const seconds = (c: Card) => c.durationSec ?? (c.endedAt === undefined ? 0 : Math.max(0, c.endedAt - c.startedAt) / 1000);
+
+export function deriveTasks(cards: Card[]) {
+  const byId: TaskIndex = new Map();
+  const groups = new Map<string, DispatchTask>();
+  const counts = { running: 0, waiting: 0, review: 0, failed: 0, cancelled: 0, done: 0 };
+  let passed = 0,
+    reworks = 0,
+    retries = 0,
+    liveTokens = 0;
+  for (const card of cards) {
+    const id = card.parentId ?? card.id;
+    let task = groups.get(id);
+    if (!task) {
+      const state = taskState(card);
+      task = { id, number: groups.size + 1, attempts: [], current: card, state, category: state.tone, seconds: 0, starts: [] };
+      groups.set(id, task);
+    } else if (priority(card) >= priority(task.current)) {
+      task.current = card;
+      task.state = taskState(card);
+    }
+    task.attempts.push(card);
+    if (card.status === "running") {
+      if (!card.queued) task.starts.push(card.startedAt);
+      liveTokens += card.liveTokens ?? 0;
+    } else task.seconds += seconds(card);
+    byId.set(card.id, { task, card });
+    if (card.attemptKind === "rework") reworks++;
+    if (card.attemptKind === "retry") retries++;
+  }
+  const tasks = [...groups.values()];
+  for (const task of tasks) {
+    task.category = task.current.reviewId ? "review" : task.state.tone;
+    counts[task.category]++;
+    if (task.category === "done" && task.current.verdict?.pass) passed++;
+  }
+  return { tasks, byId, counts, passed, reworks, retries, liveTokens };
+}
+
 export interface Activity {
   kind: "cmd" | "tool" | "say" | "file" | "error";
   text: string;
   t: number;
-}
-
-export interface LeadStats {
-  /** number of finished turns (cost is only known after a turn ends) */
-  results: number;
-  costUsd: number;
-  turns: number;
-  outputTokens: number;
-  tools: number;
-  model?: string;
-  mcp?: string;
 }
 
 export function deriveCards(events: RunEvent[]): Card[] {
@@ -72,39 +131,32 @@ export function deriveCards(events: RunEvent[]): Card[] {
   const byId = new Map<string, Card>();
   const rootCounts = new Map<string, number>();
   const retryCounts = new Map<string, number>();
-  const runningRetries = new Set<string>();
+  const previous = new Map<string, Card>();
   const eligible = new Map<string, Card>();
   let turnStart = 0;
   for (const ev of events) {
     if (ev.k === "delegate") {
-      // Modern delegates carry an explicit retry id. Only historical logs
-      // require the old best-effort "fix" association.
-      const saysFix = /\b(fix|fixes|rework|revise)\b|修复|返工|修改上次|修正/i.test(ev.task.slice(0, 400));
+      // Older logs lack retryOf. Only link a clear follow-up to the same
+      // member's most recent unsuccessful attempt in this turn.
       let parent = ev.parentId ? byId.get(ev.parentId) : undefined;
-      if (!ev.parentId && ev.queued === undefined) {
-        for (let i = cards.length - 1; i >= 0; i--) {
-          const old = cards[i];
-          if (old.who !== ev.who || old.mode === "discuss") continue;
-          if (saysFix) parent ??= old;
-          if (old.verdict?.pass === false || old.status === "failed") {
-            parent = old;
-            break;
-          }
-        }
+      if (!ev.parentId && ev.queued === undefined && /\b(fix|fixes|rework|revise|retry)\b|修复|返工|修改上次|修正|重试/i.test(ev.task.slice(0, 400))) {
+        const last = previous.get(ev.who);
+        if (last && taskState(last).tone === "failed") parent = last;
       }
       let label: string;
       let parentId: string | undefined;
+      let attemptKind: Card["attemptKind"];
       if (ev.mode === "discuss") {
         label = "组长·副组长 讨论";
-      } else if (parent && (ev.parentId || !runningRetries.has(parent.id))) {
-        const root = parent.parentId ? (byId.get(parent.parentId) ?? parent) : parent;
-        parentId = root.id;
-        const n = (retryCounts.get(root.id) ?? 1) + 1;
-        retryCounts.set(root.id, n);
-        runningRetries.add(root.id);
-        // 修复 = Claude's review rejected the work; 重试 = the previous attempt failed to run (timeout, login …)
-        const rejectedByReview = !!(parent.verdict && !parent.verdict.pass) || saysFix;
-        label = `${ev.who === "codex" ? "GPT" : who(ev.who).name} ${rejectedByReview ? "修复" : "重试"} #${n}`;
+      } else if (parent || ev.parentId) {
+        // The original submission may be on an earlier history page.
+        parentId = parent?.parentId ?? parent?.id ?? ev.parentId!;
+        const n = (retryCounts.get(parentId) ?? 1) + 1;
+        retryCounts.set(parentId, n);
+        // Failed execution (e.g. timeout) is a retry even if the task says "fix".
+        if (parent) attemptKind = parent.status === "done" || parent.verdict?.pass === false ? "rework" : "retry";
+        const kind = attemptKind === "rework" ? "修复" : attemptKind === "retry" ? "重试" : "再次委派";
+        label = `${ev.who === "codex" ? "GPT" : who(ev.who).name} ${kind} #${n}`;
       } else {
         const count = (rootCounts.get(ev.who) ?? 0) + 1;
         rootCounts.set(ev.who, count);
@@ -123,7 +175,9 @@ export function deriveCards(events: RunEvent[]): Card[] {
         activity: [],
         label,
         parentId,
+        attemptKind,
       };
+      if (c.mode !== "discuss") previous.set(c.who, c);
       cards.push(c);
       byId.set(ev.id, c);
     } else if (ev.k === "task_started") {
@@ -152,7 +206,6 @@ export function deriveCards(events: RunEvent[]): Card[] {
     } else if (ev.k === "delegate_result") {
       const c = byId.get(ev.id);
       if (!c) continue;
-      if (c.parentId) runningRetries.delete(c.parentId);
       if (c.mode !== "discuss" && !c.verdict) eligible.set(c.id, c);
       Object.assign(c, {
         status: ev.ok ? "done" : ev.status === "cancelled" ? "cancelled" : "failed",
@@ -191,27 +244,97 @@ export function deriveCards(events: RunEvent[]): Card[] {
       }
       turnStart = cards.length;
       eligible.clear();
-      runningRetries.clear();
+      previous.clear();
     }
   }
   return cards;
 }
 
-export function deriveLead(events: RunEvent[]): LeadStats {
-  const s: LeadStats = { results: 0, costUsd: 0, turns: 0, outputTokens: 0, tools: 0 };
-  for (const ev of events) {
-    if (ev.k === "init") {
-      s.model = ev.model;
-      s.mcp = ev.mcp;
-    } else if (ev.k === "tool") s.tools++;
-    else if (ev.k === "result") {
-      s.results++;
-      s.costUsd += ev.costUsd ?? 0;
-      s.turns += ev.turns ?? 0;
-      s.outputTokens += ev.outputTokens ?? 0;
+/**
+ * Is the lead just waiting on delegated work (no model turn, no tokens) rather than working? True when a
+ * delegation is still out and the lead's last action was that delegation or a wait tool.
+ */
+export function leadWaiting(events: RunEvent[]): boolean {
+  let lastIsWait = false;
+  const open = new Set<string>();
+  for (const e of events) {
+    if (e.k === "exit" || (e.k === "user" && !e.steer)) {
+      open.clear();
+      lastIsWait = false;
+    } else if (e.k === "delegate") {
+      open.add(e.id);
+      lastIsWait = e.blocking !== false;
+    } else if (e.k === "delegate_result") open.delete(e.id);
+    else if (e.k === "tool") lastIsWait = /(^|__)(wait_delegation|wait_for_files|wait_any|wait_all)$/.test(e.name);
+    else if (e.k === "text") lastIsWait = false;
+  }
+  return open.size > 0 && lastIsWait;
+}
+
+// Whole-conversation metadata already includes finished work in both roles.
+// Loaded messages supply the breakdown on a partial page and the fallback for
+// old runs. In-progress token reports are not part of the saved totals yet.
+export function dispatchUsage(model: ReturnType<typeof deriveTasks>, events: RunEvent[], meta: Pick<RunMeta, "tokens">, partial: boolean, details = true) {
+  const blank = () => ({
+    count: 0,
+    tokens: 0,
+    seconds: 0,
+    passed: 0,
+    rework: 0,
+    running: 0,
+    queued: 0,
+    review: 0,
+    failed: 0,
+    cancelled: 0,
+    led: false,
+    since: undefined as number | undefined,
+  });
+  const members = new Map<string, ReturnType<typeof blank>>();
+  const savedTotal = meta.tokens ? Object.values(meta.tokens).reduce((sum, n) => sum + n, model.liveTokens) : undefined;
+  // The collapsed overview normally needs neither the event scan nor the breakdown.
+  if (!details && savedTotal !== undefined) return { members, tools: 0, total: savedTotal };
+  function member(id: string) {
+    const current = members.get(id);
+    if (current) return current;
+    const entry = blank();
+    members.set(id, entry);
+    return entry;
+  }
+  let tools = 0;
+  for (const e of events) {
+    if (e.k === "tool") tools++;
+    if (e.k === "result") {
+      const p = member(e.who ?? "claude");
+      p.tokens += e.tokens ?? 0;
+      p.led = true;
     }
   }
-  return s;
+  const totals = partial ? undefined : meta.tokens;
+  if (totals) for (const [id, value] of Object.entries(totals)) member(id).tokens = value;
+  for (const task of model.tasks) {
+    for (const c of task.attempts) {
+      const p = member(c.who);
+      p.count++;
+      if (c.status === "running" || totals?.[c.who] === undefined) p.tokens += c.tokens ?? c.liveTokens ?? 0;
+      p.seconds += seconds(c);
+      if (c.status === "running") {
+        if (c.queued) p.queued++;
+        else {
+          p.running++;
+          p.since ??= c.startedAt;
+        }
+      }
+      if (c.reviewId) p.review++;
+      if (c.attemptKind === "rework") p.rework++;
+    }
+    // A resolved earlier failure remains in the timeline, not the current status.
+    const p = member(task.current.who);
+    if (task.category === "failed") p.failed++;
+    if (task.category === "cancelled") p.cancelled++;
+    if (task.category === "done" && task.current.verdict?.pass) p.passed++;
+  }
+  const total = savedTotal ?? [...members.values()].reduce((sum, p) => sum + p.tokens, 0);
+  return { members, tools, total };
 }
 
 export interface AgentInfo {
