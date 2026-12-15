@@ -112,12 +112,19 @@ jobs:
           echo "latest-mac.yml: $want"; echo "computed:       $got"
           test -n "$want" && test "$want" = "$got"
           MAO_MAC_UPDATE_ZIP="$PWD/$zip" MAO_MAC_UPDATE_NO_RELAUNCH=1 MAO_USER_DATA="$RUNNER_TEMP/upd" "$exe" > upd.log 2>&1 &
-          for i in $(seq 1 180); do [ -e "$app/Contents/Resources/old-marker" ] || break; sleep 1; done
-          sleep 3
+          # The marker disappears at the first rename, before the new app is in
+          # place. Wait for the helper to finish replacement and backup cleanup.
+          helper_log="$RUNNER_TEMP/upd/update/update.log"
+          for i in $(seq 1 180); do
+            if grep -qF " updated: $app" "$helper_log" 2>/dev/null; then break; fi
+            if grep -qF "[update-test] prepared=false" upd.log 2>/dev/null; then break; fi
+            sleep 1
+          done
           tail -20 upd.log || true
-          echo "--- helper log"; cat "$RUNNER_TEMP/upd/update/update.log" || true
+          echo "--- helper log"; cat "$helper_log" || true
           ls -la "$RUNNER_TEMP/Apps"
           grep -qF "[update-test] prepared=true" upd.log
+          grep -qF " updated: $app" "$helper_log"
           test ! -e "$app/Contents/Resources/old-marker"
           test -x "$exe"
           test -z "$(ls -A "$RUNNER_TEMP/Apps" | grep old-)"
