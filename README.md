@@ -123,9 +123,17 @@ powershell -ExecutionPolicy Bypass -File .\scripts\start-desktop.ps1
 
 ### 按对话选择模型和强度
 
-1. 在「设置 → 模型与调度 → 各智能体默认模型」中设置每位智能体的模型与思考或推理强度。
+1. 打开「设置 → 模型与调度 → 各智能体默认模型」。选好模型后，直接点右侧的强度名称。高亮项是当前选择，悬停可查看实际传入的参数。用键盘时，按 Tab 聚焦档位，再用方向键切换。
 2. 点输入框下面的智能体图标，点弹层右上角的「默认」，这位智能体的模型和强度会一起跟随设置。两个下拉框分别显示继承的值。设置中也留空时，由对应命令行工具或接口决定。
-3. 也可只改一项，另一项继续跟随设置。图标旁的圆点表示该对话有单独选择。运行中更改会在下一轮使用，不影响当前任务。命令行模板里无法传递的选项会显示「不支持」。
+3. 也可只改一项，另一项继续跟随设置。只换模型时，如果新型号明确不支持原来的默认强度，本轮由新型号决定强度。图标旁的圆点表示该对话有单独选择。运行中更改会在下一轮使用，不影响当前任务。命令行模板里无法传递的选项会显示「不支持」。
+
+![各智能体默认模型与思考强度](docs/screenshots/model-efforts.png)
+
+看同一行就能判断当前档位离最高档还有几级。不同工具的同名档位没有统一的计算量标准。上图中，ChatGPT 的 `High` 之后还有 `Extra high`、`Max` 和 `Ultra`，DeepSeek 的 `High` 之后只有 `Max`。实际可选项随型号和工具版本而变。
+
+- [Claude Code](https://code.claude.com/docs/en/model-config#adjust-effort-level) 的 `XHigh` 和 [Codex](https://github.com/openai/codex/blob/main/codex-rs/tui/src/chatwidget/model_popups.rs) 的 `Extra high` 都传入 `xhigh`。Codex 读取本机的模型列表。选择默认模型时优先按命令行配置中的型号显示。
+- [Gemini（Antigravity CLI）](https://antigravity.google/docs/cli/commands/effort/) 按型号列出可选档位。Orchestrator 等强度不可调的模型显示「固定」。
+- [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/llm/llm-deepseek/README.zh.md) 的 `Off` 表示关闭思考，「默认」表示交给工具决定。旧设置里的 `medium` 在官方通道按 [DeepSeek 的兼容规则](https://api-docs.deepseek.com/guides/thinking_mode/) 以 `High` 执行，自定义通道保留原值。
 
 已有对话保留保存过的非空选择，包括旧版本曾经复制进去的默认值。点一次「默认」即可恢复跟随。新建对话时会记住你在新版新对话输入框中做的选择，旧版混合缓存不再沿用。
 
@@ -328,8 +336,8 @@ claude-studio/
 - **智能体**：列出 Claude 可以派活的成员。内置的 Codex、DeepSeek 不能删除，可以改名称、头像、颜色、擅长说明，或者停用。
 - **工作组**管理组长、副组长、成员和预设顺序。对话右侧的「管理预设」可以直接打开这一页。
 - **模型与调度**包含各智能体默认模型、默认设置和余额与用量。修改默认模型或思考强度后立即保存，使用「默认」的对话从下一轮生效。
-  - 模型可选「默认（由该智能体决定）」、列表里的模型或「自定义…」手动输入。DeepSeek 可选 deepseek-flash / deepseek-v4-pro；Gemini 列出常用型号（Pro 没有免费额度，默认用 Flash）；OpenAI 兼容接口的智能体会读取它的 `/models` 列表。
-  - 思考等级：Claude、Codex、DeepSeek（关闭 / 低 / 中 / 高）、API 智能体（作为 `reasoning_effort` 发送）。命令行智能体要在参数模板里写 `{effort}` 才能设置，否则显示「不支持」。
+  - 模型可选「默认（由该智能体决定）」、列表里的型号或「自定义…」手动输入。DeepSeek 可选 `deepseek-flash` 和 `deepseek-v4-pro`。Gemini 读取 Antigravity CLI 的型号列表。OpenAI 兼容接口需要指定模型。
+  - 思考强度按[各智能体的档位](#按对话选择模型和强度)显示。OpenAI 兼容接口优先采用 `/models` 声明的档位，按原值发送 `reasoning_effort`。接口未声明时显示通用参数，实际支持情况取决于接口。自定义命令行智能体需要在参数模板里写 `{effort}` 才能调整强度。
   - 命令行智能体的模型通过参数模板里的 `{model}` 传入；留空时连同前面的 `-m` 一起省略。旧版本里写死在参数里的模型（例如 Gemini 的 `-m gemini-3-flash-preview`）会自动变成这里的默认模型。
   - 点击[输入框下方的智能体图标](#按对话选择模型和强度)可单独选择模型、强度或恢复「默认」。
   - 在「默认设置」调整协作策略、并行上限、任务拆分、单次委派超时和等待登录时间。按「保存设置」应用修改。切换分类时会保留尚未保存的调度选项，离开设置前请保存。

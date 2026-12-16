@@ -1,10 +1,20 @@
 // Empty fields mean "follow settings". Keep overrides separate from the resolved values
 // so opening a conversation or changing its permissions never freezes today's defaults.
-import type { AgentDef, RunOptions, Settings } from "./types";
+import type { AgentDef, AgentModelList, CodexModel, RunOptions, Settings } from "./types";
 
 type Choice = { model?: string; effort?: string };
 type Defaults = Partial<Pick<Settings, "claudeModel" | "claudeEffort" | "codexModel" | "codexEffort">>;
+export type ModelEfforts = (id: string, model: string) => string[] | undefined;
 export const DEFAULT_OPTS: RunOptions = { codexModel: "", codexEffort: "" };
+
+/** Unknown support is distinct from a fixed budget. The live catalog takes precedence. */
+export function catalogEfforts(id: string, model: string, codexModels?: CodexModel[] | null, catalog?: AgentModelList) {
+  if (id === "codex") return codexModels?.find((m) => model ? m.slug === model : m.configured)?.efforts;
+  const levels = catalog?.efforts?.[model];
+  if (Array.isArray(levels)) return levels;
+  // Restored conversations can run before anyone opens the model picker.
+  if (id === "gemini" && /^gemini-pro-orchestrator(?:-|$)/i.test(model)) return [];
+}
 
 export function savedModelOptions(saved?: { version?: number; overrides?: RunOptions }): RunOptions {
   // v1 stored snapshots of all defaults mixed with manual changes. Only v2 records explicit overrides.
@@ -43,7 +53,7 @@ export function setModelChoice(opts: RunOptions, id: string, patch?: Choice): Ru
   return { ...opts, agentModels: Object.keys(agentModels).length ? agentModels : undefined };
 }
 
-export function modelChoice(id: string, opts: Partial<RunOptions> | undefined, settings: Defaults, agent?: AgentDef) {
+export function modelChoice(id: string, opts: Partial<RunOptions> | undefined, settings: Defaults, agent?: AgentDef, levels?: ModelEfforts) {
   const builtIn = id === "claude" || id === "codex";
   const template = !builtIn && agent?.type === "cli" && agent.builtin !== "gemini" ? (agent.cli?.args ?? "") : undefined;
   const modelOk = template === undefined || template.includes("{model}");
@@ -53,7 +63,13 @@ export function modelChoice(id: string, opts: Partial<RunOptions> | undefined, s
   const customModel = modelOk ? chosen.model || "" : "";
   const customEffort = effortOk ? chosen.effort || "" : "";
   const defaultModel = modelOk ? def.model || "" : "";
-  const defaultEffort = effortOk ? def.effort || "" : "";
+  // A different model may not accept the configured effort. Never erase the
+  // saved preference or guess about a model whose catalog has not been loaded.
+  const model = customModel || defaultModel;
+  const available = levels?.(id, model);
+  const fixed = available?.length === 0;
+  const incompatible = model !== defaultModel && available && !available.includes(def.effort ?? "");
+  const defaultEffort = effortOk && !fixed && !incompatible ? def.effort || "" : "";
   return {
     modelOk,
     effortOk,
@@ -62,18 +78,30 @@ export function modelChoice(id: string, opts: Partial<RunOptions> | undefined, s
     custom: !!(customModel || customEffort),
     defaultModel,
     defaultEffort,
-    model: customModel || defaultModel,
-    effort: customEffort || defaultEffort,
+    model,
+    effort: fixed ? "" : customEffort || defaultEffort,
   };
 }
 
-export function modelArgs(id: string, opts: RunOptions | undefined, settings: Defaults, agent?: AgentDef) {
-  const { model, effort } = modelChoice(id, opts, settings, agent);
+export function modelArgs(id: string, opts: RunOptions | undefined, settings: Defaults, agent?: AgentDef, levels?: ModelEfforts) {
+  const { model, effort } = modelChoice(id, opts, settings, agent, levels);
   if (id === "codex") return [...(model ? ["-m", model] : []), ...(effort ? ["-c", "model_reasoning_effort=" + JSON.stringify(effort)] : [])];
   return [...(model ? ["--model", model] : []), ...(effort ? ["--effort", effort] : [])];
 }
 
-export function codexEnvironment(opts: RunOptions | undefined, settings: Defaults): Record<string, string> {
-  const { model, effort } = modelChoice("codex", opts, settings);
+export function codexEnvironment(opts: RunOptions | undefined, settings: Defaults, levels?: ModelEfforts): Record<string, string> {
+  const { model, effort } = modelChoice("codex", opts, settings, undefined, levels);
   return { MAO_CODEX_MODEL: model, MAO_CODEX_EFFORT: effort };
+}
+
+/** Only the bridge sees the null marker. An omitted effort normally inherits agents.json. */
+export function memberEnvironment(opts: RunOptions | undefined, agents: AgentDef[], levels?: ModelEfforts): Record<string, string> {
+  const overrides: Record<string, { model?: string; effort?: string | null }> = { ...opts?.agentModels };
+  for (const agent of agents) {
+    const choice = overrides[agent.id];
+    if (agent.builtin === "codex" || (!choice?.effort && !agent.defaultEffort)) continue;
+    const resolved = modelChoice(agent.id, opts, {}, agent, levels);
+    if (!resolved.effort) overrides[agent.id] = { ...choice, effort: null };
+  }
+  return Object.keys(overrides).length ? { MAO_AGENT_MODELS: JSON.stringify(overrides) } : {};
 }

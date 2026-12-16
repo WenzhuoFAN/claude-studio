@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { WorkspaceIcon } from "./WorkspaceIcon";
 import { useUpdateStatus } from "./useUpdateStatus";
-import type { AgentDef, AgentTestResult, AppInfo, CodexModel, MaoApi, Quota, Settings, UpdateStatus, WorkGroup } from "../../shared/types";
-import { EFFORT_TEXT, who } from "./derive";
+import type { AgentDef, AgentModelList, AgentTestResult, AppInfo, CodexModel, MaoApi, Quota, Settings, UpdateStatus, WorkGroup } from "../../shared/types";
+import { who } from "./derive";
+import { catalogEfforts, modelChoice } from "../../shared/models";
+import { EffortPicker, agentEfforts, claudeEfforts, codexEfforts, useCodexModels } from "./EffortPicker";
 import { IS_MAC } from "./App";
 import { Avatar, BUILTIN_AVATARS, DeepseekBalance, cleanError } from "./display";
 import { AgentPathsSection } from "./AgentPaths";
@@ -18,7 +20,6 @@ import geminiAvatar from "./assets/avatars/gemini.png";
 import dafeiyuAvatar from "./assets/avatars/dafeiyu.png";
 
 const mao = (window as unknown as { mao: MaoApi }).mao;
-const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 
 /** Center-crop an image (data URL) to a 256×256 PNG; the UI shows it as a circle. */
 const PRESET_AVATARS: Record<string, string> = { gemini: geminiAvatar, dafeiyu: dafeiyuAvatar };
@@ -663,9 +664,6 @@ export function AgentEditor({ initial, onClose }: { initial: AgentDef | null; on
 
 // ------------------------------------------------------------------ 各智能体默认模型
 const CLAUDE_MODEL_LIST = ["opus", "sonnet", "fable", "haiku"];
-const DSH_EFFORTS = ["off", "low", "medium", "high"];
-const API_EFFORTS = ["low", "medium", "high"];
-const effortText = (x: string) => (x === "off" ? "关闭思考" : (EFFORT_TEXT[x] ?? x));
 
 /** A model choice: 默认 / known models / 自定义 (free text). */
 function ModelPicker(props: { value: string; options: { value: string; label?: string }[]; onChange: (v: string) => void; allowDefault?: boolean; disabled?: boolean; title?: string }) {
@@ -717,22 +715,9 @@ function ModelPicker(props: { value: string; options: { value: string; label?: s
   );
 }
 
-function EffortPicker(props: { value: string; options: string[]; onChange: (v: string) => void; disabled?: boolean; title?: string }) {
-  return (
-    <select className="epick" value={props.disabled ? "" : props.value} disabled={props.disabled} title={props.title} onChange={(e) => props.onChange(e.target.value)}>
-      <option value="">{props.disabled ? "不支持" : "默认"}</option>
-      {props.options.map((x) => (
-        <option key={x} value={x}>
-          {effortText(x)}
-        </option>
-      ))}
-    </select>
-  );
-}
-
 function AgentModelsSection(props: { s: Settings; saveSettings: (p: Partial<Settings>) => Promise<void>; agents: AgentDef[]; codexModels: CodexModel[] }) {
   const { s, agents, codexModels } = props;
-  const [lists, setLists] = useState<Record<string, { models: string[]; error?: string }>>({});
+  const [lists, setLists] = useState<Record<string, AgentModelList>>({});
   const [msg, setMsg] = useState<{ id: string; ok: boolean; text: string } | null>(null);
   const others = agents.filter((a) => a.builtin !== "codex");
   useEffect(() => {
@@ -750,22 +735,29 @@ function AgentModelsSection(props: { s: Settings; saveSettings: (p: Partial<Sett
       () => setMsg({ id, ok: true, text: "已保存，使用默认值的对话从下一轮生效" }),
       (e) => setMsg({ id, ok: false, text: cleanError(e) }),
     );
-  const codexModel = codexModels.find((m) => m.slug === s.codexModel);
-  const note = (id: string) => (msg?.id === id ? <span className={"small " + (msg.ok ? "ok-text" : "bad-text")}>{msg.text}</span> : null);
+  const error = (id: string) => msg?.id === id && !msg.ok ? <span className="small bad-text" role="alert">{msg.text}</span> : null;
 
   return (
     <section className="s-half s-models">
-      <h3>
-        各智能体默认模型
-        <Help>在输入框下方点智能体，再点「默认」，模型和思考强度就会跟随这里的设置。单独指定的选项只对该对话生效。这里也选择默认时，由智能体自身决定。</Help>
-      </h3>
+      <div className="sec-head">
+        <h3>
+          各智能体默认模型
+          <Help>强度沿用各工具的名称，悬停可查看参数。选「默认」时由工具决定。对话中点智能体的「默认」，模型和强度就会跟随这里的设置。自定义接口未提供档位时显示通用参数，实际支持情况由接口决定。</Help>
+        </h3>
+        <span className="small ok-text" role="status">{msg?.ok && msg.text}</span>
+      </div>
       <div className="amodels">
+        <div className="amodel-head" aria-hidden="true"><span>智能体</span><span>模型</span><span>思考强度</span></div>
         <div className="amodel">
           <Avatar who="claude" size={30} />
           <b>Claude</b>
-          <ModelPicker value={s.claudeModel} options={CLAUDE_MODEL_LIST.map((m) => ({ value: m, label: m[0].toUpperCase() + m.slice(1) }))} onChange={(v) => done("claude", props.saveSettings({ claudeModel: v }))} />
-          <EffortPicker value={s.claudeEffort} options={CLAUDE_EFFORTS} onChange={(v) => done("claude", props.saveSettings({ claudeEffort: v }))} title="Claude 思考等级" />
-          {note("claude")}
+          <ModelPicker
+            value={s.claudeModel}
+            options={CLAUDE_MODEL_LIST.map((m) => ({ value: m, label: m[0].toUpperCase() + m.slice(1) }))}
+            onChange={(v) => done("claude", props.saveSettings({ claudeModel: v, ...(s.claudeEffort === "xhigh" && !claudeEfforts(v).includes("xhigh") ? { claudeEffort: "" } : {}) }))}
+          />
+          <EffortPicker id="claude" value={s.claudeEffort} options={claudeEfforts(s.claudeModel)} onChange={(v) => done("claude", props.saveSettings({ claudeEffort: v }))} />
+          {error("claude")}
         </div>
         <div className="amodel">
           <Avatar who="codex" size={30} />
@@ -775,18 +767,13 @@ function AgentModelsSection(props: { s: Settings; saveSettings: (p: Partial<Sett
             options={codexModels.map((m) => ({ value: m.slug, label: m.name }))}
             onChange={(v) => done("codex", props.saveSettings({ codexModel: v, codexEffort: "" }))}
           />
-          <EffortPicker value={s.codexEffort} options={codexModel?.efforts ?? ["low", "medium", "high", "xhigh"]} onChange={(v) => done("codex", props.saveSettings({ codexEffort: v }))} title="ChatGPT 推理强度" />
-          {note("codex")}
+          <EffortPicker id="codex" value={s.codexEffort} options={codexEfforts(s.codexModel, codexModels)} onChange={(v) => done("codex", props.saveSettings({ codexEffort: v }))} />
+          {error("codex")}
         </div>
         {others.map((a) => {
           const l = lists[a.id];
           const isApi = a.type === "openai";
-          const isDs = a.builtin === "deepseek";
-          const args = a.cli?.args ?? "";
-          const modelOk = isApi || isDs || args.includes("{model}");
-          const effortOk = isApi || isDs || args.includes("{effort}");
-          const model = isApi ? (a.openai?.model ?? "") : (a.defaultModel ?? "");
-          const effort = a.defaultEffort ?? "";
+          const { modelOk, effortOk, model, effort } = modelChoice(a.id, undefined, s, a);
           const opts = [...new Set([...(l?.models ?? []), ...(isApi && model ? [model] : [])])].map((m) => ({ value: m }));
           return (
             <div key={a.id} className={"amodel" + (a.enabled ? "" : " off")}>
@@ -798,16 +785,20 @@ function AgentModelsSection(props: { s: Settings; saveSettings: (p: Partial<Sett
                 allowDefault={!isApi}
                 disabled={!modelOk}
                 title={modelOk ? undefined : "这个智能体的参数模板里没有 {model}，无法切换模型（在「编辑」里把模型名换成 {model}）"}
-                onChange={(v) => done(a.id, mao.setAgentDefaults(a.id, v, null))}
+                onChange={(v) => {
+                  const levels = catalogEfforts(a.id, v, null, l);
+                  done(a.id, mao.setAgentDefaults(a.id, v, effort && levels && !levels.includes(effort) ? "" : null));
+                }}
               />
               <EffortPicker
+                id={a.id}
+                agent={a}
                 value={effort}
-                options={isDs ? DSH_EFFORTS : isApi ? API_EFFORTS : /(^|[\\/])agy(\.exe)?$/i.test(a.cli?.exe ?? "") ? ["low", "medium", "high", "xhigh"] : ["low", "medium", "high"]}
+                options={agentEfforts(a, model, l)}
                 disabled={!effortOk}
-                title={effortOk ? (isApi ? "作为 reasoning_effort 发给接口（接口不支持时可能报错）" : "思考等级") : "这个智能体不支持设置思考等级（参数模板里没有 {effort}）"}
                 onChange={(v) => done(a.id, mao.setAgentDefaults(a.id, null, v))}
               />
-              {note(a.id) ??
+              {error(a.id) ??
                 (l?.error ? (
                   <span className="muted small" title={l.error}>
                     读取模型列表失败，可自定义
@@ -871,7 +862,7 @@ export function SettingsPage({
   const s = stored && { ...stored, ...pending };
   const [saved, setSaved] = useState(false);
   const [info, setInfo] = useState<AppInfo | null>(null);
-  const [models, setModels] = useState<CodexModel[]>([]);
+  const models = useCodexModels(needsModels);
   const [editing, setEditing] = useState<AgentDef | null | "new">(null);
   const [tests, setTests] = useState<Record<string, AgentTestResult | "running">>({});
   const [err, setErr] = useState<string | null>(null);
@@ -880,13 +871,6 @@ export function SettingsPage({
     mao.getSettings().then(setS);
     mao.appInfo().then(setInfo);
   }, []);
-  useEffect(() => {
-    if (needsModels)
-      mao
-        .codexModels()
-        .then(setModels)
-        .catch(() => setModels([]));
-  }, [needsModels]);
 
   // Scheduling edits are a draft. Auto-saved switches and model changes must
   // neither commit that draft early nor discard it with an older settings copy.

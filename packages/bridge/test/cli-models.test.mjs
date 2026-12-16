@@ -12,7 +12,7 @@ import { codexEnvironment, modelArgs } from "../../../apps/desktop/src/shared/mo
 const stub = `#!/bin/sh
 if [ "$1" = login ]; then exit 0; fi
 if [ "$3" = --dump-config ]; then
-  printf '%s\\n' '- id: agent-default-model' '  config:' '    provider: fake' '    model: fallback'
+  printf '%s\\n' '- id: agent-default-model' '  config:' "    provider: $TEST_DSH_PROVIDER" '    model: fallback'
   exit 0
 fi
 cat >/dev/null
@@ -26,7 +26,7 @@ case "$0" in
 esac
 `;
 
-async function launch(t, overrides = {}) {
+async function launch(t, overrides = {}, provider = "deepseek-official") {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "studio-models-"));
   const cwd = path.join(root, "project");
   fs.mkdirSync(cwd);
@@ -63,6 +63,7 @@ async function launch(t, overrides = {}) {
         PATH: "/usr/bin:/bin",
         CODEX_PATH: executable("codex"),
         DSH_PATH: executable("dsh"),
+        TEST_DSH_PROVIDER: provider,
         MAO_TOOLS_DIR: root,
         MAO_CLAUDE_MEMBER: member,
         ...codexEnvironment(undefined, settings),
@@ -114,7 +115,21 @@ test("DeepSeek, Gemini and custom CLI use configured defaults or per-conversatio
     custom: { effort: "medium" },
   });
   for (const id of ["deepseek", "gemini", "custom"]) assert.deepEqual(await defaults(id), [id + "-configured", "low"]);
-  assert.deepEqual(await override("deepseek"), ["deepseek-chat", "null"]);
+  assert.deepEqual(await override("deepseek"), ["deepseek-chat", "off"]);
   assert.deepEqual(await override("gemini"), ["gemini-chat", "high"]);
   assert.deepEqual(await override("custom"), ["custom-configured", "medium"]);
+});
+
+test("DeepSeek preserves Max and translates legacy medium only on official Harness routes", posix, async (t) => {
+  const max = await launch(t, { deepseek: { effort: "max" } });
+  assert.deepEqual(await max("deepseek"), ["deepseek-configured", "max"]);
+  for (const [provider, expected] of [["deepseek-official", "high"], ["deepseek-account", "high"], ["custom", "medium"]]) {
+    const run = await launch(t, { deepseek: { effort: "medium" } }, provider);
+    assert.deepEqual(await run("deepseek"), ["deepseek-configured", expected], provider);
+  }
+});
+
+test("a fixed-budget Gemini model omits --effort even if the registry specifies Low", posix, async (t) => {
+  const run = await launch(t, { gemini: { model: "gemini-pro-orchestrator", effort: null } });
+  assert.deepEqual(await run("gemini"), ["gemini-pro-orchestrator"]);
 });

@@ -7,16 +7,17 @@ import logoDeepseek from "./brand/deepseek.svg";
 import { marked } from "marked";
 import DOMPurify from "dompurify";
 import { PERMISSIONS } from "../../shared/types";
-import { DEFAULT_OPTS, modelChoice, savedModelOptions, setModelChoice } from "../../shared/models";
+import { DEFAULT_OPTS, catalogEfforts, modelChoice, savedModelOptions, setModelChoice } from "../../shared/models";
 import { shown } from "./privacy";
 import { previewOf, stageInput } from "./attachments";
 import { MAX_COUNT } from "../../shared/attachmentLimits";
-import { newGroupId, resolveGroup, type GroupPresets } from "../../shared/groups";
+import { isAgyAgent, newGroupId, resolveGroup, type GroupPresets } from "../../shared/groups";
 import type {
   Permission,
   WorkGroup,
   Activity,
   AgentDef,
+  AgentModelList,
   Attachment,
   AuthInfo,
   Settings,
@@ -39,10 +40,10 @@ import { SettingsPage } from "./Settings";
 import { WorkspaceIcon } from "./WorkspaceIcon";
 import { useUpdateStatus } from "./useUpdateStatus";
 import { ComposerInput } from "./ComposerInput";
+import { EffortPicker, agentEfforts, claudeEfforts, codexEfforts, effortName, useCodexModels } from "./EffortPicker";
 import {
   ACT_ICON,
   AGENT_ORDER,
-  EFFORT_TEXT,
   deriveCards,
   deriveTasks,
   dispatchUsage,
@@ -1623,7 +1624,6 @@ function ResumeBar({ meta }: { meta: RunMeta }) {
 // ------------------------------------------------------------------ options
 const CLAUDE_MODELS = ["opus", "sonnet", "fable", "haiku"];
 const CLAUDE_MODEL_TEXT: Record<string, string> = { opus: "Opus", sonnet: "Sonnet", fable: "Fable", haiku: "Haiku" };
-const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 
 function loadOpts(): RunOptions {
   try {
@@ -1653,7 +1653,7 @@ function OptionsChips({
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState<null | string>(null);
-  const [lists, setLists] = useState<Record<string, string[]>>({});
+  const [lists, setLists] = useState<Record<string, AgentModelList>>({});
   useEffect(() => {
     if (!open) return;
     const h = (e: MouseEvent) => {
@@ -1700,11 +1700,12 @@ function OptionsChips({
     const id = open.slice(6);
     if (id === "claude" || id === "codex" || lists[id] || !modelChoice(id, opts, settings, other(id)).modelOk) return;
     mao.agentModels(id).then(
-      (r) => setLists((x) => ({ ...x, [id]: r.models })),
-      () => setLists((x) => ({ ...x, [id]: [] })),
+      (r) => setLists((x) => ({ ...x, [id]: r })),
+      () => setLists((x) => ({ ...x, [id]: { models: [] } })),
     );
   }, [open]);
-  const choice = (id: string) => modelChoice(id, opts, settings, other(id));
+  const listedLevels = (id: string, model: string) => catalogEfforts(id, model, models, lists[id]);
+  const choice = (id: string) => modelChoice(id, opts, settings, other(id), listedLevels);
   const agentName = (id: string) => (id === "claude" ? "Claude" : id === "codex" ? "ChatGPT" : (other(id)?.name ?? id));
   const modelName = (id: string, value: string) => {
     if (!value) return "由工具决定";
@@ -1712,10 +1713,10 @@ function OptionsChips({
     if (id === "codex") return models.find((m) => m.slug === value)?.name ?? value;
     return value;
   };
-  const effortName = (value: string) => (value === "off" ? "关闭思考" : (EFFORT_TEXT[value] ?? (value || "由工具决定")));
   const describe = (id: string) => {
     const v = choice(id);
-    const parts = [v.modelOk ? modelName(id, v.model) : "", v.effortOk ? effortName(v.effort) : ""];
+    const level = !v.effort && listedLevels(id, v.model)?.length === 0 ? "固定" : effortName(id, v.effort, other(id));
+    const parts = [v.modelOk ? modelName(id, v.model) : "", v.effortOk ? level : ""];
     return parts.filter(Boolean).join(" · ") || "由工具决定";
   };
   const agentShort = (id: string) => (choice(id).custom ? describe(id) : agentName(id));
@@ -1741,19 +1742,10 @@ function OptionsChips({
   const agentPop = (id: string) => {
     const a = other(id);
     const v = choice(id);
-    const source = id === "claude" ? CLAUDE_MODELS : id === "codex" ? models.map((m) => m.slug) : lists[id];
+    const source = id === "claude" ? CLAUDE_MODELS : id === "codex" ? models.map((m) => m.slug) : lists[id]?.models;
     const list = [...new Set([...(source ?? []), v.defaultModel, v.customModel].filter(Boolean))];
-    const supported =
-      id === "claude"
-        ? CLAUDE_EFFORTS
-        : id === "codex"
-          ? (models.find((m) => m.slug === v.model)?.efforts ?? ["low", "medium", "high", "xhigh"])
-          : a?.builtin === "deepseek"
-            ? ["off", "low", "medium", "high"]
-            : a && isAgy(a)
-              ? ["low", "medium", "high", "xhigh"]
-              : ["low", "medium", "high"];
-    const efforts = [...new Set([...supported, v.customEffort].filter(Boolean))];
+    const levels = (model: string) =>
+      id === "claude" ? claudeEfforts(model) : id === "codex" ? codexEfforts(model, models) : agentEfforts(a, model, lists[id]);
     return (
       <div className="pop-group">
         <div className="model-head">
@@ -1779,7 +1771,12 @@ function OptionsChips({
             value={v.customModel}
             disabled={!v.modelOk}
             title={v.modelOk ? modelName(id, v.model) : "参数模板中没有 {model}"}
-            onChange={(e) => setOpts(setModelChoice(opts, id, { model: e.target.value, ...(id === "codex" ? { effort: "" } : {}) }))}
+            onChange={(e) => {
+              const model = e.target.value;
+              const nextLevels = id === "claude" ? claudeEfforts(model || v.defaultModel) : listedLevels(id, model || v.defaultModel);
+              const reset = id === "codex" || (v.customEffort && nextLevels && !nextLevels.includes(v.customEffort));
+              setOpts(setModelChoice(opts, id, { model, ...(reset ? { effort: "" } : {}) }));
+            }}
           >
             <option value="">{v.modelOk ? "默认（" + modelName(id, v.defaultModel) + "）" : "不支持"}</option>
             {v.modelOk && !source && (
@@ -1796,19 +1793,15 @@ function OptionsChips({
         </label>
         <label className="sel">
           {id === "codex" ? "推理" : "思考"}
-          <select
+          <EffortPicker
+            id={id}
+            agent={a}
             value={v.customEffort}
+            inherited={v.defaultEffort}
             disabled={!v.effortOk}
-            title={v.effortOk ? effortName(v.effort) : "参数模板中没有 {effort}"}
-            onChange={(e) => setOpts(setModelChoice(opts, id, { effort: e.target.value }))}
-          >
-            <option value="">{v.effortOk ? "默认（" + effortName(v.defaultEffort) + "）" : "不支持"}</option>
-            {efforts.map((x) => (
-              <option key={x} value={x}>
-                {effortName(x)}
-              </option>
-            ))}
-          </select>
+            options={levels(v.model)}
+            onChange={(effort) => setOpts(setModelChoice(opts, id, { effort }))}
+          />
         </label>
         <div className="muted small">
           {!v.modelOk && !v.effortOk
@@ -1906,11 +1899,10 @@ const FULL_CONFIRM =
   "切换到「完全权限」？\n\n" +
   "Claude 将可以不经询问运行任何命令（和 Claude 桌面版的最高权限一样），用的是你这台电脑上的账号：可以删除或改动任何文件、使用 SSH 密钥、运行 docker / launchctl、推送代码等。ChatGPT 的委派也不再有沙箱，Gemini（Antigravity）也能运行命令。\n\n" +
   "只在你信任这个任务时使用。它只对你选择的对话生效（中途切换从下一条消息开始），随时可以点「⚠ 完全权限」改回白名单。";
-const isAgy = (a: AgentDef) => a.builtin === "gemini" || /(^|[\\/])agy(\.exe)?$/i.test(a.cli?.exe ?? "");
 const LOGOS: Record<string, string> = { claude: logoClaude, codex: logoOpenAI, gemini: logoGemini, deepseek: logoDeepseek };
 /** Official logo of the agent's provider; the avatar for agents without one. */
 function AgentLogo({ id, a }: { id: string; a?: AgentDef }) {
-  const k = id === "claude" || id === "codex" ? id : a?.builtin === "deepseek" ? "deepseek" : a && isAgy(a) ? "gemini" : "";
+  const k = id === "claude" || id === "codex" ? id : a?.builtin === "deepseek" ? "deepseek" : a && isAgyAgent(a) ? "gemini" : "";
   return k ? <img className="chip-logo" src={LOGOS[k]} alt="" /> : <Avatar who={id} size={18} />;
 }
 /** Line icons for the composer toolbar (currentColor). */
@@ -2106,7 +2098,7 @@ function AppInner() {
   const navigation = useRef(0);
   const [opts, setOptsState] = useState<RunOptions>(loadOpts);
   const [modelSettings, setModelSettings] = useState<Partial<Settings>>({});
-  const [models, setModels] = useState<CodexModel[]>([]);
+  const models = useCodexModels();
   const [modal, setModal] = useState<ReactNode>(null);
   const [activity, setActivity] = useState<Activity>({ claude: 0, codex: 0, deepseek: 0 });
   const [quota, setQuota] = useState<Quota>({});
@@ -2202,7 +2194,6 @@ function AppInner() {
   useEffect(() => {
     refreshEnv();
     mao.listRuns().then(setRuns);
-    mao.codexModels().then(setModels);
     mao.listProjects().then(async (ps) => {
       setProjects(ps);
       const entries = await Promise.all(ps.map(async (p) => [p.id, await mao.getBoard(p.id)] as const));

@@ -167,7 +167,8 @@ export function startAppServer(agents: AgentStore): Promise<{ url: string; token
     if (!def || def.type !== "openai" || !def.openai) return send(400, { ok: false, error: "不是 API 类智能体" });
     if (!def.enabled) return send(400, { ok: false, error: `${def.name} 已停用` });
     const model = (typeof p.model === "string" && p.model.trim()) || def.openai.model;
-    const effort = (typeof p.effort === "string" && p.effort.trim()) || def.defaultEffort;
+    // The bridge sends an empty string when the selected model cannot inherit this setting.
+    const effort = typeof p.effort === "string" ? p.effort.trim() : def.defaultEffort;
     // Answer headers right away and keep the connection alive: the bridge's fetch would otherwise
     // give up after 300 s without response headers / body data.
     res.writeHead(200, { "content-type": "application/json" });

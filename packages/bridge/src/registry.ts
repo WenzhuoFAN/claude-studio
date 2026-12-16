@@ -74,13 +74,23 @@ function readRegistry(): AgentDef[] {
   try {
     const list: AgentDef[] = JSON.parse(readFileSync(f, "utf8"));
     // this conversation's own choice (composer) wins over 设置's default
-    let ov: Record<string, { model?: string; effort?: string }> = {};
+    let ov: Record<string, { model?: string; effort?: string | null }> = {};
     try {
       ov = JSON.parse(process.env.MAO_AGENT_MODELS || "{}");
     } catch {
       /* ignore */
     }
-    return list.map((a) => (ov[a.id] ? { ...a, defaultModel: ov[a.id].model || a.defaultModel, defaultEffort: ov[a.id].effort || a.defaultEffort, ...(a.openai && ov[a.id].model ? { openai: { ...a.openai, model: ov[a.id].model! } } : {}) } : a));
+    return list.map((a) => {
+      const choice = ov[a.id];
+      if (!choice) return a;
+      return {
+        ...a,
+        defaultModel: choice.model || a.defaultModel,
+        // null explicitly suppresses an incompatible default for this model only.
+        defaultEffort: choice.effort === null ? "" : choice.effort || a.defaultEffort,
+        ...(a.openai && choice.model ? { openai: { ...a.openai, model: choice.model } } : {}),
+      };
+    });
   } catch {
     return [];
   }

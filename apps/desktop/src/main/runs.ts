@@ -20,7 +20,7 @@ import { WorkerTail } from "./workers";
 import { updateBoardAsync, type ConvState } from "../../../../packages/bridge/src/board";
 import type { AgentDef } from "../../../../packages/bridge/src/registry";
 import type { Settings } from "../shared/types";
-import { codexEnvironment, modelArgs } from "../shared/models";
+import { codexEnvironment, memberEnvironment, modelArgs, type ModelEfforts } from "../shared/models";
 import { hardRulesPrompt } from "../shared/hardrules";
 import { CLAUDE_NO_ATTRIBUTION, attributionGitEnv } from "./attribution";
 
@@ -75,6 +75,7 @@ function splitRule(settings: Settings): string {
 export interface RunContext {
   agents: () => AgentDef[];
   settings: () => Settings;
+  modelEfforts?: ModelEfforts;
   agentsFile: string;
   appUrl: string;
   appToken: string;
@@ -780,6 +781,7 @@ export class RunManager extends EventEmitter {
   private bridgeEnv(meta: RunMeta, runDir: string, attDir: string, grants: ReturnType<typeof cleanGrants>): Record<string, string> {
     const g = this.ctx.group?.(meta);
     const settings = this.ctx.settings();
+    const agents = this.ctx.agents();
     const env: Record<string, string> = {
       ELECTRON_RUN_AS_NODE: "1",
       // 「程序路径」 overrides and the PATH they need (npm CLIs start with #!/usr/bin/env node)
@@ -791,7 +793,7 @@ export class RunManager extends EventEmitter {
       MAO_TURN_ID: newId(),
       MAO_PARALLEL: String(settings.parallelTasks ?? 3),
       MAO_STRATEGY: settings.strategy ?? "balanced",
-      MAO_QUOTAS: JSON.stringify(Object.fromEntries([...this.ctx.agents(), CLAUDE_MEMBER].map((x) => [x.id, this.ctx.memberQuota?.(x.id) ?? ""]))),
+      MAO_QUOTAS: JSON.stringify(Object.fromEntries([...agents, CLAUDE_MEMBER].map((x) => [x.id, this.ctx.memberQuota?.(x.id) ?? ""]))),
       MAO_AUTH_DIR: process.env.MAO_AUTH_DIR ?? "",
       ...(process.env.MAO_SIM_CODEX_LOGGED_OUT ? { MAO_SIM_CODEX_LOGGED_OUT: process.env.MAO_SIM_CODEX_LOGGED_OUT } : {}),
       // test override (env) wins over the setting
@@ -801,9 +803,9 @@ export class RunManager extends EventEmitter {
       MAO_AGENTS_PATH: this.ctx.agentsFile,
       MAO_APP_URL: this.ctx.appUrl,
       MAO_APP_TOKEN: this.ctx.appToken,
-      ...codexEnvironment(meta.options, settings),
+      ...codexEnvironment(meta.options, settings, this.ctx.modelEfforts),
+      ...memberEnvironment(meta.options, agents, this.ctx.modelEfforts),
       ...(existsSync(attDir) ? { MAO_ATTACH_DIR: attDir } : {}),
-      ...(meta.options?.agentModels && Object.keys(meta.options.agentModels).length ? { MAO_AGENT_MODELS: JSON.stringify(meta.options.agentModels) } : {}),
       MAO_DSH_COMMANDS: settings.dshCommands === false ? "0" : "1",
       MAO_PERMISSION: meta.options?.permission ?? "whitelist",
       ...(grants.length ? { MAO_PATH_GRANTS: JSON.stringify(grants) } : {}),
@@ -1341,7 +1343,7 @@ export class RunManager extends EventEmitter {
         "-c", `mcp_servers.mao.tool_timeout_sec=${st.delegateTimeoutSec + st.loginWaitSec + 300}`,
         "-c", `mcp_servers.mao.startup_timeout_sec=60`,
       ];
-      const model = modelArgs("codex", meta.options, st);
+      const model = modelArgs("codex", meta.options, st, undefined, this.ctx.modelEfforts);
       args = session
         ? ["exec", "resume", "--json", "--skip-git-repo-check", "-c", `sandbox_mode="${sandbox}"`, ...mcp, ...model, session, "-"]
         : [
@@ -1363,7 +1365,7 @@ export class RunManager extends EventEmitter {
       delete childEnv.ELECTRON_RUN_AS_NODE;
       const permArgs =
         perm === "full" ? ["--dangerously-skip-permissions"] : ["--mode", perm === "plan" ? "plan" : "auto", "--settings", JSON.stringify({ permissions: { allow: ["mcp(*)"] } })];
-      const model = modelArgs(g.lead, meta.options, st, def);
+      const model = modelArgs(g.lead, meta.options, st, def, this.ctx.modelEfforts);
       args = ["--output-format", "stream-json", "--input-format", "stream-json", ...permArgs, ...model, ...(session ? ["--conversation", session] : []), "-p="];
       stdin = JSON.stringify({ event: "user", message: { content: body } }) + "\n";
     }

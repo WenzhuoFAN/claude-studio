@@ -55,7 +55,7 @@ app
     check(draft().offsetHeight<expanded && !!document.querySelector(".composer-expand"),"Manual height leaked into another conversation");
     check(!document.querySelector('[aria-label="拆分任务"]'),"Split toggle still visible");
     const selectAgent=async id=>{document.querySelector('.optchips [data-agent="'+id+'"]').click();await wait()};
-    for(const [id,model,effort] of [["claude","Sonnet","高"],["codex","gpt-test","中"],["gemini","flash","中"]]){
+    for(const [id,model,effort] of [["claude","Sonnet","High"],["codex","gpt-test","Medium"],["gemini","flash","Medium"]]){
       await selectAgent(id);
       const reset=document.querySelector(".optpop .model-default");
       check(reset?.getAttribute("aria-pressed")==="false","Missing default action for "+id);
@@ -63,6 +63,10 @@ app
       const fields=[...document.querySelectorAll(".optpop.agent select")];
       check(fields.length===2&&fields.every(x=>x.value===""),"Partial reset for "+id);
       check(fields[0].selectedOptions[0].text.includes(model)&&fields[1].selectedOptions[0].text.includes(effort),"Wrong default displayed for "+id);
+      check(document.querySelector('.optchips [data-agent="'+id+'"]').title.includes(effort),"Chip does not use the provider's name for "+id);
+      const xhigh=fields[1].querySelector('option[value="xhigh"]');
+      if(id==="codex")check(xhigh?.text==="Extra high","Missing Codex Extra high");
+      if(id==="gemini")check(xhigh?.text==="XHigh","Missing Gemini XHigh");
       check(document.querySelector(".model-default").getAttribute("aria-pressed")==="true","Default not active");
       check(window.lastOptions.permission==="plan","Permission changed");
       if(id==="claude")check(window.lastOptions.codexModel==="custom-x"&&window.lastOptions.agentModels.gemini.effort==="high","Reset leaked to other members");
@@ -87,6 +91,7 @@ app
     await require("./navigation-check.cjs")(win);
     await require("./history-check.cjs")(win);
     await require("./attachment-check.cjs")(win);
+    await require("./effort-check.cjs")(win);
     if (process.env.STUDIO_TEST_CAPTURE) {
       await js(`(async()=>{
         const wait=()=>new Promise(r=>setTimeout(r,160));
