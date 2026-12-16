@@ -1,6 +1,30 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { modelChoice, setModelChoice, modelArgs, codexEnvironment, savedModelOptions } from "../src/shared/models.ts";
+import { catalogEfforts, modelChoice, setModelChoice, modelArgs, codexEnvironment, memberEnvironment, savedModelOptions } from "../src/shared/models.ts";
+import { agyCatalog, apiCatalog } from "../src/main/modelCatalog.ts";
+
+test("Antigravity's model variants stay grouped, ordered and distinct from fixed models", () => {
+  const list = agyCatalog([
+    "gemini-4-neon-high", "gemini-4-neon-xhigh", "gemini-4-carbon-high", "gemini-4-neon-low",
+    "gemini-4-neon-medium", "gemini-4-carbon-high", "gemini-pro-orchestrator", "future-max", "future-none",
+  ]);
+  assert.deepEqual(list.models, ["gemini-4-neon", "gemini-4-carbon", "gemini-pro-orchestrator", "future"]);
+  assert.deepEqual(list.efforts["gemini-4-neon"], ["low", "medium", "high", "xhigh"]);
+  assert.deepEqual(list.efforts["gemini-4-carbon"], ["high"]);
+  assert.deepEqual(list.efforts["gemini-pro-orchestrator"], []);
+  assert.deepEqual(list.efforts.future, ["none","max"]);
+});
+
+test("API model lists expose provider effort keys without guessing for missing metadata", () => {
+  const list = apiCatalog([
+    {id:"fast", effort:{supported_levels:["high","high","max"]}},
+    {id:"next", supported_reasoning_levels:[{effort:"minimal"}, "turbo", "bad effort"]},
+    {name:"plain"}, "plain", {id:"fixed", effort:{supported_levels:[]}},
+    {id:"broken", supported_reasoning_levels:[{}]},
+  ]);
+  assert.deepEqual(list.models, ["fast","next","plain","fixed","broken"]);
+  assert.deepEqual(list.efforts, {fast:["high","max"],next:["minimal","turbo"],fixed:[]});
+});
 
 const defaults = { claudeModel: "sonnet", claudeEffort: "high", codexModel: "gpt-test", codexEffort: "medium" };
 const empty = { claudeModel: "", claudeEffort: "", codexModel: "", codexEffort: "" };
@@ -60,4 +84,45 @@ test("old cached defaults cannot override new settings, explicit choices still p
   assert.deepEqual(savedModelOptions({ claudeModel: "stale", codexModel: "old", splitSmall: false }), { codexModel: "", codexEffort: "" });
   const opts = { codexModel: "chosen", codexEffort: "high", agentModels: { gemini: { model: "flash" } } };
   assert.deepEqual(savedModelOptions({ version: 2, overrides: opts }), opts);
+});
+
+test("a restored Orchestrator override respects its fixed effort before the picker is opened", () => {
+  const model = "gemini-pro-orchestrator-neon";
+  const options = { ...empty, agentModels: { gemini: { model } } };
+  assert.deepEqual(modelArgs("gemini", options, defaults, gemini, catalogEfforts), ["--model", model]);
+  assert.deepEqual(JSON.parse(memberEnvironment(options, [gemini], catalogEfforts).MAO_AGENT_MODELS), { gemini: { model, effort: null } });
+  assert.deepEqual(catalogEfforts("gemini", "gemini-pro-orchestrator"), []);
+  assert.deepEqual(catalogEfforts("gemini", model, null, { models: [model], efforts: { [model]: ["low"] } }), ["low"]);
+  assert.equal(catalogEfforts("custom", model), undefined);
+  assert.equal(catalogEfforts("gemini", "gemini-4-neon"), undefined);
+  assert.equal(catalogEfforts("codex", "missing", [{ slug: "missing" }]), undefined);
+});
+
+test("a fixed model ignores stale stored efforts even when it is itself the default", () => {
+  const model = "gemini-pro-orchestrator";
+  const fixed = { ...gemini, defaultModel: model };
+  const saved = { ...empty, agentModels: { gemini: { effort: "high" } } };
+  for (const opts of [empty, saved]) {
+    assert.deepEqual(modelArgs("gemini", opts, defaults, fixed, catalogEfforts), ["--model", model]);
+    assert.deepEqual(JSON.parse(memberEnvironment(opts, [fixed], catalogEfforts).MAO_AGENT_MODELS), { gemini: { effort: null } });
+  }
+  assert.equal(fixed.defaultEffort, "low");
+  assert.equal(saved.agentModels.gemini.effort, "high");
+  assert.deepEqual(modelArgs("gemini", saved, defaults, gemini, catalogEfforts), ["--model", "flash", "--effort", "high"]);
+});
+
+test("a model-only override inherits a compatible level, never an unsupported one", () => {
+  const options = { ...empty, codexModel: "lite", agentModels: { gemini: { model: "fixed" } } };
+  const support = (_id, model) => ({ fixed: [], lite: ["low", "high"] })[model];
+  const higher = { ...defaults, codexEffort: "ultra" };
+  assert.deepEqual(modelArgs("gemini", options, higher, gemini, support), ["--model", "fixed"]);
+  assert.deepEqual(JSON.parse(memberEnvironment(options, [gemini], support).MAO_AGENT_MODELS), { gemini: { model: "fixed", effort: null } });
+  assert.deepEqual(JSON.parse(memberEnvironment(options, [gemini]).MAO_AGENT_MODELS), { gemini: { model: "fixed" } });
+  assert.deepEqual(options.agentModels, { gemini: { model: "fixed" } });
+  assert.deepEqual(modelArgs("codex", options, higher, undefined, support), ["-m", "lite"]);
+  assert.equal(codexEnvironment(options, higher, support).MAO_CODEX_EFFORT, "");
+  assert.equal(codexEnvironment(options, { ...higher, codexEffort: "high" }, support).MAO_CODEX_EFFORT, "high");
+  assert.equal(codexEnvironment(options, higher).MAO_CODEX_EFFORT, "ultra");
+  assert.equal(modelChoice("gemini", setModelChoice(options, "gemini"), higher, gemini, support).effort, "low");
+  assert.equal(gemini.defaultEffort, "low");
 });

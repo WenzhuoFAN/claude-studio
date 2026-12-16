@@ -382,16 +382,6 @@ export function setRegistry(list: AgentDef[], avatars: Record<string, string>, b
 
 export const ACT_ICON: Record<Activity["kind"], string> = { cmd: "›", tool: "◇", say: "💬", file: "✎", error: "⚠" };
 
-export const EFFORT_TEXT: Record<string, string> = {
-  minimal: "最低",
-  low: "低",
-  medium: "中",
-  high: "高",
-  xhigh: "很高",
-  max: "最高",
-  ultra: "极限",
-};
-
 export function fmtSec(sec: number): string {
   if (!isFinite(sec) || sec < 0) return "—";
   const s = Math.round(sec);

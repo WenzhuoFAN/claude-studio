@@ -503,7 +503,8 @@ function dshModelPatch(dsh: string, model: string | undefined, effort: string | 
   // dsh requires provider + model together; without a chosen model keep the profile's default one.
   const useModel = model || route.model;
   const lines = ["- id: agent-default-model", "  config:", `    provider: ${provider}`, `    model: ${useModel}`];
-  if (effort) lines.push(`    reasoningEffort: ${effort === "off" ? "null" : effort}`);
+  // Harness treats null as "use the provider default" (normally High). Only off disables thinking.
+  if (effort) lines.push(`    reasoningEffort: ${effort}`);
   const dir = path.join(LOG_DIR, "dsh-patches");
   mkdirSync(dir, { recursive: true });
   const f = path.join(dir, `model-${useModel}-${effort ?? "default"}.yml`);
@@ -517,7 +518,9 @@ export async function delegateToDeepseek(a: { task: string; cwd: string; timeout
   const dsh = locateDsh();
   const def = deepseekDefaults();
   const model = a.model || def.model;
-  const effort = def.effort;
+  // Older Studio versions offered medium. Official Harness routes reject it before sending
+  // a request, so use DeepSeek's documented medium → high mapping, including in the run log.
+  const effort = def.effort === "medium" && ["deepseek-official", "deepseek-account"].includes(dshRoute(dsh).provider) ? "high" : def.effort;
   const patchFile = dshModelPatch(dsh, model, effort);
   const key = deepseekKey();
   const env = { ...process.env };

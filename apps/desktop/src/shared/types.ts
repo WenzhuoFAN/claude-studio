@@ -225,7 +225,16 @@ export interface CodexModel {
   name: string;
   description: string;
   defaultEffort: string;
-  efforts: string[];
+  efforts?: string[];
+  /** The CLI's own model when Studio leaves the model field blank. */
+  configured?: boolean;
+}
+
+export interface AgentModelList {
+  models: string[];
+  /** A missing key means unknown. An empty list means the model has a fixed budget. */
+  efforts?: Record<string, string[]>;
+  error?: string;
 }
 
 export interface Project {
@@ -436,7 +445,7 @@ export interface MaoApi {
   testAgent(def: AgentDef, apiKey?: string | null): Promise<AgentTestResult>;
   /** 设置 → 各智能体默认模型 */
   setAgentDefaults(id: string, model: string | null, effort: string | null): Promise<AgentDef>;
-  agentModels(id: string): Promise<{ models: string[]; error?: string }>;
+  agentModels(id: string): Promise<AgentModelList>;
   onAgentsChanged(cb: (agents: AgentDef[]) => void): () => void;
   pickImage(): Promise<string | null>;
   pickExecutable(): Promise<string | null>;

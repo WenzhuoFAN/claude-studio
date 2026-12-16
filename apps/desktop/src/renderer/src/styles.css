@@ -575,14 +575,31 @@ button:disabled { cursor: default; }
 .resultbar.steer { border-color: #6b5a33; color: var(--claude); }
 
 /* 各智能体默认模型 */
-.amodels { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
-.amodel { display: grid; grid-template-columns: 30px 110px minmax(220px, 1fr) 120px minmax(0, 1fr); align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg2); }
+.amodels { display: flex; flex-direction: column; gap: 8px; container-type: inline-size; }
+.amodel, .amodel-head { display: grid; grid-template-columns: 30px minmax(82px,94px) minmax(184px,.95fr) minmax(375px,1.36fr); align-items: center; gap: 10px; }
+.amodel-head { padding: 0 11px; color: var(--muted); font-size: 12px; }
+.amodel-head > :first-child { grid-column: 1 / 3; }
+.amodel { padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg2); }
 .amodel.off { opacity: .55; }
-.amodel select, .amodel input { background: var(--bg); color: var(--text); border: 1px solid var(--line2); border-radius: 8px; padding: 6px 8px; font: inherit; font-size: 13px; min-width: 0; }
+.amodel > .small { grid-column: 3 / -1; overflow-wrap: anywhere; }
+.amodel select, .mpick input { background: var(--bg); color: var(--text); border: 1px solid var(--line2); border-radius: 8px; padding: 6px 8px; font: inherit; font-size: 13px; min-width: 0; }
 .amodel select:disabled { opacity: .5; }
-.mpick { display: flex; gap: 6px; min-width: 0; }
+.mpick { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .mpick select { flex: 1; min-width: 0; }
-.mpick input { flex: 1; min-width: 0; }
+.mpick input { flex: 1 0 100%; min-width: 0; }
+.effort-options { display: flex; flex-wrap: wrap; padding: 3px; gap: 2px; min-width: 0; background: var(--bg); border: 1px solid var(--line2); border-radius: 8px; }
+.effort-options label { flex: auto; position: relative; cursor: pointer; }
+.effort-options input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.effort-options span { display: block; padding: 5px 6px; color: var(--muted); text-align: center; border-radius: 5px; font-size: 12px; line-height: 1.3; white-space: nowrap; }
+.effort-options input:enabled:not(:checked):hover + span { background: var(--hover); color: var(--text); }
+.effort-options input:checked + span { background: #ff9b6428; color: #ffc59f; box-shadow: inset 0 0 0 1px #ffaa7240; font-weight: 600; }
+.effort-options input:focus-visible + span { outline: 2px solid var(--claude); }
+.effort-options input:disabled { cursor: help; }
+@container (max-width: 744px) {
+  .amodel-head { display: none; }
+  .amodel { grid-template-columns: 30px minmax(72px,110px) minmax(0,1fr); }
+  .amodel > .epick, .amodel > .small { grid-column: 1 / -1; }
+}
 .mtag { font-size: 11px; color: var(--muted); border: 1px solid var(--line2); border-radius: 99px; padding: 1px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 180px; }
 .mtag.resumed { flex: none; color: #7ee293; border-color: rgba(126, 226, 147, 0.35); background: rgba(18, 48, 27, 0.45); }
 
@@ -887,8 +904,6 @@ html.glass.mac .settings-head button { -webkit-app-region: no-drag; }
 /* 数据与日志: label above the path so the path gets the full width */
 .path-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: 4px; }
 .path-row > span { grid-column: 1 / -1; }
-/* default-model rows: model select takes the room, effort select stays compact */
-.amodel { grid-template-columns: 30px minmax(70px, 110px) minmax(160px, 1fr) 110px minmax(0, auto); }
 .settings .seg { align-self: flex-start; }
 
 /* 工作组: 副组长 tag */

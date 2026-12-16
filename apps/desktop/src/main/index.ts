@@ -2,7 +2,8 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, net, proto
 import { pathToFileURL } from "node:url";
 import { resumeMessage } from "./resume";
 import { clearLimit, earliestBack, memberState, noteDelegationError, noteDelegationOk, quotaLeft, delegationStatus, type StatusSources } from "./memberstatus";
-import { validateModelOptions } from "../shared/models";
+import { catalogEfforts, validateModelOptions } from "../shared/models";
+import { agyCatalog, apiCatalog, listedEfforts } from "./modelCatalog";
 import { allGroups, resolveGroup } from "../shared/groups";
 import { getPresets, migrateProjectGroups, orderPresets, presetEvents, savePreset, setDefaultOrder, setDefaultPreset } from "./grouppresets";
 import { checkPath, cleanGrants } from "./grants";
@@ -18,7 +19,7 @@ import { ToolInstaller } from "./tools";
 import { browserMode, forgetVersions, setupInfo } from "./setup";
 import { chromeConnected, chromeInfo } from "./chrome";
 import { installGitHooks } from "./attribution";
-import type { Attachment, BlobPart, CodexModel, EnvStatus, RunOptions } from "../shared/types";
+import type { AgentModelList, Attachment, BlobPart, CodexModel, EnvStatus, RunOptions } from "../shared/types";
 import { cleanStaging, imagePath, preview, stageBlob, stageFiles } from "./attachments";
 
 // macOS: an app started from Finder has a minimal PATH and no shell variables (API keys): load the login shell's.
@@ -182,16 +183,19 @@ async function testAgent(def: AgentDef, apiKey?: string | null): Promise<AgentTe
   return { ok: true, text: "内置智能体：请用环境检查和一次真实委派来验证。", durationSec: 0 };
 }
 
+// Reuse only catalogs the user has already opened. Starting a turn must not
+// launch another CLI or call a remote API to decide whether to inherit effort.
+// Editing an endpoint or executable replaces its configuration object.
+const memberCatalogs = new WeakMap<object, AgentModelList>();
+
 /** Model choices for 设置 → 各智能体默认模型. API agents are asked (GET /models, with the stored key). */
-async function agentModels(id: string): Promise<{ models: string[]; error?: string }> {
+async function agentModels(id: string): Promise<AgentModelList> {
   const a = agents.get(id);
   if (!a) return { models: [] };
   if (a.builtin === "deepseek") return { models: ["deepseek-flash", "deepseek-v4-pro"] };
   if (isAntigravity(a)) {
     const s = await agyModels();
-    // "gemini-4-neon-high" → "gemini-4-neon": the reasoning level is chosen separately (--effort)
-    const base = [...new Set((s?.models ?? []).map((m) => m.replace(/-(low|medium|high|xhigh|max)$/, "")))];
-    return s?.ok ? { models: base } : { models: [], error: "Antigravity 还没登录" };
+    return s?.ok ? agyCatalog(s.models) : { models: [], error: "Antigravity 还没登录" };
   }
   if (a.type === "openai" && a.openai?.baseUrl) {
     try {
@@ -199,8 +203,7 @@ async function agentModels(id: string): Promise<{ models: string[]; error?: stri
       const res = await fetch(`${a.openai.baseUrl.replace(/\/+$/, "")}/models`, { headers: key ? { authorization: `Bearer ${key}` } : {}, signal: AbortSignal.timeout(8000) });
       if (!res.ok) return { models: [], error: `HTTP ${res.status}` };
       const j: any = await res.json();
-      const list = (Array.isArray(j?.data) ? j.data : Array.isArray(j?.models) ? j.models : []).map((m: any) => String(m?.id ?? m?.name ?? m)).filter(Boolean);
-      return { models: [...new Set<string>(list)].slice(0, 200) };
+      return apiCatalog(Array.isArray(j?.data) ? j.data : Array.isArray(j?.models) ? j.models : []);
     } catch (e: any) {
       return { models: [], error: String(e?.message ?? e).slice(0, 200) };
     }
@@ -255,7 +258,7 @@ function codexModels(): Promise<CodexModel[]> {
             name: String(m.display_name ?? m.slug),
             description: String(m.description ?? ""),
             defaultEffort: String(m.default_reasoning_level ?? ""),
-            efforts: (m.supported_reasoning_levels ?? []).map((l: any) => String(l.effort ?? l)).filter(Boolean),
+            efforts: listedEfforts(m.supported_reasoning_levels),
           }));
         resolve(modelsCache);
       } catch {
@@ -385,7 +388,13 @@ function registerIpc() {
   ipcMain.handle("saveAgent", (_e, def: AgentDef, apiKey?: string | null) => agents.upsert(def, apiKey));
   ipcMain.handle("removeAgent", (_e, id: string) => agents.remove(id));
   ipcMain.handle("setAgentDefaults", (_e, id: string, model?: string | null, effort?: string | null) => agents.setDefaults(id, model == null ? null : String(model), effort == null ? null : String(effort)));
-  ipcMain.handle("agentModels", (_e, id: string) => agentModels(id));
+  ipcMain.handle("agentModels", async (_e, id: string) => {
+    const agent = agents.get(id);
+    const source = agent?.openai ?? agent?.cli;
+    const catalog = await agentModels(id);
+    if (source && catalog.efforts) memberCatalogs.set(source, catalog);
+    return catalog;
+  });
   ipcMain.handle("setAgentAvatar", (_e, id: string, png: string) => agents.setAvatar(id, png));
   ipcMain.handle("testAgent", (_e, def: AgentDef, apiKey?: string | null) => testAgent(def, apiKey));
   ipcMain.handle("chromeCheck", async () => {
@@ -874,6 +883,11 @@ app.whenReady().then(async () => {
   runs = new RunManager({
     agents: () => agents.all(),
     settings: loadSettings,
+    modelEfforts: (id, model) => {
+      const agent = agents.get(id);
+      const source = agent?.openai ?? agent?.cli;
+      return catalogEfforts(id, model, modelsCache, source && memberCatalogs.get(source));
+    },
     agentsFile: AGENTS_FILE,
     appUrl: appSrv.url,
     appToken: appSrv.token,

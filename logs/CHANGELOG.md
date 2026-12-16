@@ -1,5 +1,26 @@
 # 项目变更日志
 
+## 2026-12-16 · v1.3.55 · 按智能体显示思考强度
+
+发布记录、Windows 安装包和 macOS 通用安装包见 [GitHub Release](https://github.com/WenzhuoFAN/claude-studio/releases/tag/v1.3.55)。沿用双平台发布流程，在 Intel 构建机上生成兼容 Apple 芯片和 Intel 的 macOS 通用包。
+
+### 使用变化
+
+- 「设置 → 模型与调度」在模型旁按顺序列出各工具的思考强度，选中的档位高亮。点击或用方向键切换，悬停查看底层参数。窄窗口中档位换到模型下方。保存提示移至标题旁，连续调整时按钮位置保持不变。输入框下方的智能体菜单、默认值和图标提示使用同一套名称。更新[使用说明](../README.md#按对话选择模型和强度)和[设置页截图](../docs/screenshots/model-efforts.png)。
+- Claude Code 显示 Low、Medium、High、XHigh、Max，指定 Opus 或 Sonnet 4.6 时隐藏 XHigh。ChatGPT 读取本机 Codex 的型号与可选档位，将 `xhigh` 显示为 Extra high，支持的型号还会列出 Max、Ultra 等。选择默认模型时优先按 Codex 配置里的型号列出档位。
+- Gemini 按 Antigravity CLI 实际列出的型号和强度组合显示。Orchestrator 等不可调的型号显示「固定」。OpenAI 兼容接口优先使用 `/models` 声明的档位，自定义接口和命令行保留原始参数名。未声明时显示通用参数，模板缺少 `{effort}` 时显示「不支持」。
+- 内置 DeepSeek 改为 Off、Low、High、Max。修复 Off 以前写入 `null` 导致仍按默认强度思考的问题。旧版保存的 `medium` 标明[官方通道按 High 执行](https://api-docs.deepseek.com/guides/thinking_mode/)，自定义通道仍传原值。仅打开设置不会改写已保存的选项。
+
+### 参数传递
+
+- 对话单独切换模型时，组长和组员跳过新型号明确不支持的继承档位。切回后继续跟随设置。启动时复用已读取的模型列表，不额外拉取远程接口。重新打开以 Gemini Orchestrator 为模型的对话时，即使没有打开过模型菜单或原来保存了强度，也不会传入 `--effort`。
+- 调度桥和桌面端的 API 转发区分「继承默认值」与「本次不传强度」，仅在本轮跨进程传递时标记。保留旧对话和智能体配置文件格式。
+
+### 本地验证
+
+- macOS 上调度桥 64 项、桌面端 97 项、Electron 界面交互、2 项桌面工作流和 5 项基准测试通过。桌面端和调度桥通过 TypeScript 严格检查与 `git diff --check`。在 900、1030、1100 和 1380 像素宽的窗口检查档位名称与布局，验证方向键切换、旧值显示、默认跟随、模型切换和保存后位置稳定。
+- 对照本机 Claude Code、Codex、Antigravity CLI 和 DeepSeek Harness 的参数或模型列表。真实 Harness 指向本地模拟接口，确认 `off` 关闭思考，`low`、`high`、`max` 与请求一致，旧 `medium` 会在发出请求前被拒绝。另用调度桥与桌面 API 转发服务向本地接口发送 9 个请求，核对继承、覆盖、固定强度及恢复默认。未向付费模型发送测试任务，未在 Windows 实机验证。
+
 ## 2026-12-16 · v1.3.54 · 分工面板合并
 
 发布记录、Windows 安装包和 macOS 通用安装包见 [GitHub Release](https://github.com/WenzhuoFAN/claude-studio/releases/tag/v1.3.54)。本次沿用双平台发布工作流，macOS 使用 Intel 构建机生成兼容 Apple 芯片和 Intel 的通用包。
