@@ -36,6 +36,7 @@ const api: MaoApi = {
   testAgent: (def, apiKey) => ipcRenderer.invoke("testAgent", def, apiKey),
   setAgentDefaults: (id, model, effort) => ipcRenderer.invoke("setAgentDefaults", id, model, effort),
   agentModels: (id) => ipcRenderer.invoke("agentModels", id),
+  probeModels: (baseUrl, apiKey, id) => ipcRenderer.invoke("probeModels", baseUrl, apiKey, id),
   onAgentsChanged: (cb) => on("agentsChanged", cb),
   getUpdate: () => ipcRenderer.invoke("getUpdate"),
   checkUpdate: () => ipcRenderer.invoke("checkUpdate"),

@@ -446,6 +446,8 @@ export interface MaoApi {
   /** 设置 → 各智能体默认模型 */
   setAgentDefaults(id: string, model: string | null, effort: string | null): Promise<AgentDef>;
   agentModels(id: string): Promise<AgentModelList>;
+  /** GET {baseUrl}/models for the add/edit dialog. apiKey: typed key, null = no key, undefined = the saved key of agent id. */
+  probeModels(baseUrl: string, apiKey?: string | null, id?: string): Promise<AgentModelList>;
   onAgentsChanged(cb: (agents: AgentDef[]) => void): () => void;
   pickImage(): Promise<string | null>;
   pickExecutable(): Promise<string | null>;

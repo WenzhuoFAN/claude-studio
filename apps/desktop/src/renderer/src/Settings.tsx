@@ -441,6 +441,28 @@ export function AgentEditor({ initial, onClose }: { initial: AgentDef | null; on
   const setCli = (p: Partial<NonNullable<AgentDef["cli"]>>) => setD((x) => ({ ...x, cli: { ...x.cli!, ...p } }));
   const setApi = (p: Partial<NonNullable<AgentDef["openai"]>>) => setD((x) => ({ ...x, openai: { ...x.openai!, ...p } }));
   const keyArg = () => (clearKey ? null : apiKey ? apiKey : undefined);
+
+  // 自动检测模型：地址 / Key 停止输入 0.8 秒后 GET {baseUrl}/models；失败时仍可手动填写
+  const [found, setFound] = useState<{ models: string[]; error?: string } | "loading" | null>(null);
+  const probeSeq = useRef(0);
+  const probe = async () => {
+    const base = d.openai?.baseUrl.trim() ?? "";
+    if (d.type !== "openai" || builtin || !/^https?:\/\/\S+/i.test(base)) return setFound(null);
+    const seq = ++probeSeq.current;
+    setFound("loading");
+    try {
+      const r = await mao.probeModels(base, keyArg(), initial?.id || undefined);
+      if (seq === probeSeq.current) setFound(r);
+    } catch (e) {
+      if (seq === probeSeq.current) setFound({ models: [], error: cleanError(e) });
+    }
+  };
+  useEffect(() => {
+    const t = setTimeout(probe, 800);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [d.type, d.openai?.baseUrl, apiKey, clearKey]);
+  const foundModels = found && found !== "loading" ? found.models : [];
   const preview = avatar ?? (initial ? who(initial.id).avatar : undefined);
 
   // the picked image (full size) goes into the crop step; re-cropping starts from it again when there is one
@@ -531,12 +553,41 @@ export function AgentEditor({ initial, onClose }: { initial: AgentDef | null; on
             {d.type === "openai" ? (
               <div className="ae-fields">
                 <label className="field">
-                  <span>接口地址 Base URL（到 /v1 为止）</span>
+                  <span>接口地址 Base URL（填到版本号为止，不含 /chat/completions；如 …/v1、智谱 …/api/paas/v4）</span>
                   <input value={d.openai!.baseUrl} onChange={(e) => setApi({ baseUrl: e.target.value })} placeholder="http://127.0.0.1:18141/v1" />
                 </label>
                 <label className="field">
-                  <span>模型名</span>
-                  <input value={d.openai!.model} onChange={(e) => setApi({ model: e.target.value })} placeholder="deepseek-v4.1-flash" />
+                  <span>模型名（填好地址和 Key 后自动检测，也可以直接输入）</span>
+                  <div className="row">
+                    <input
+                      value={d.openai!.model}
+                      onChange={(e) => setApi({ model: e.target.value })}
+                      placeholder={foundModels.length ? "点击或输入以从检测到的模型中选择" : "deepseek-v4.1-flash"}
+                      list="ae-found-models"
+                      style={{ flex: 1 }}
+                    />
+                    {foundModels.length > 0 && (
+                      <select value={foundModels.includes(d.openai!.model) ? d.openai!.model : ""} onChange={(e) => e.target.value && setApi({ model: e.target.value })}>
+                        <option value="">选择模型（{foundModels.length}）</option>
+                        {foundModels.map((m) => (
+                          <option key={m} value={m}>
+                            {m}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    <button className="btn small" onClick={probe} disabled={found === "loading" || !d.openai!.baseUrl.trim()}>
+                      {found === "loading" ? "检测中…" : "检测模型"}
+                    </button>
+                  </div>
+                  <datalist id="ae-found-models">
+                    {foundModels.map((m) => (
+                      <option key={m} value={m} />
+                    ))}
+                  </datalist>
+                  {found && found !== "loading" && (
+                    <span className="muted small">{found.models.length ? `检测到 ${found.models.length} 个可用模型` : `没检测到模型列表${found.error ? "：" + found.error : ""}。可以直接填写模型名。`}</span>
+                  )}
                 </label>
                 <label className="field">
                   <span>API Key（可留空；用系统加密保存，不会明文存盘或写日志）</span>
