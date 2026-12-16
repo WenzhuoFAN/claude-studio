@@ -1002,7 +1002,7 @@ export class RunManager extends EventEmitter {
     if (steer) for (const sid of steer.sids) this.push(id, { k: "steer_ack", sid });
     else if (!silent) this.push(id, files.length ? { k: "user", text, attachments: files } : { k: "user", text });
     if (!claude) {
-      this.push(id, { k: "stderr", text: process.platform === "win32" ? "找不到 claude.exe。请确认 Claude Code 已安装，或在「设置 → 智能体 → 程序路径」里指定它的位置。" : "找不到 claude。请确认 Claude Code 已安装（终端里 which claude 能找到），或在「设置 → 智能体 → 程序路径」里指定它的位置。" });
+      this.push(id, { k: "stderr", text: process.platform === "win32" ? "找不到 claude.exe。请确认 Claude Code 已安装，或在「设置 → 智能体 → Claude Code → 程序路径」里指定它的位置。" : "找不到 claude。请确认 Claude Code 已安装（终端里 which claude 能找到），或在「设置 → 智能体 → Claude Code → 程序路径」里指定它的位置。" });
       this.push(id, { k: "exit", code: null, stopped: false });
       this.saveMeta({ ...this.meta(id)!, status: "failed", endedAt: Date.now() });
       return;
@@ -1079,7 +1079,7 @@ export class RunManager extends EventEmitter {
     sys += splitRule(st);
     if (browser) sys += "\n" + BROWSER_RULES;
     if (ownChrome) sys += "\n" + OWN_CHROME_RULES;
-    if (browserOn && !browser && !ownChrome) sys += "\n[浏览器] 浏览器工具还没有安装。任务确实需要操作网页时，告诉用户在 设置 → 智能体 → 安装与登录 →「浏览器」里一键安装。";
+    if (browserOn && !browser && !ownChrome) sys += "\n[浏览器] 浏览器工具还没有安装。任务确实需要操作网页时，告诉用户在 设置 → 智能体 → 通用工具 → 浏览器里一键安装。";
     if (full) sys += "\n" + FULL_RULES;
     else sys += "\n" + (perm === "auto" ? AUTO_RULES : perm === "plan" ? PLAN_RULES : "") + ASK_RULES;
     sys += grantsPrompt(grants);
@@ -1283,7 +1283,7 @@ export class RunManager extends EventEmitter {
     } catch {
       /* not found */
     }
-    if (!exe) return fail(`找不到 ${name} 的程序：工作组「${g.name}」的组长没法开始。请在 设置 → 智能体 → 安装与登录 里安装，或换一个工作组。`);
+    if (!exe) return fail(`找不到 ${name} 的程序：工作组「${g.name}」的组长没法开始。请在 设置 → 智能体 里展开「${name}」进行安装，或换一个工作组。`);
 
     const runDir = this.dir(id);
     const attDir = runAttachDir(id);

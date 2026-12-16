@@ -70,3 +70,9 @@ export function pickModel(p: ProviderPreset | undefined, found: string[]): strin
   for (const m of [p?.model, ...(p?.models ?? [])]) if (m && found.includes(m)) return m;
   return "";
 }
+
+/** Credentials are scoped to a specific API address. URL paths can be case sensitive. */
+export function sameEndpoint(saved?: string, draft?: string): boolean {
+  const clean = (s?: string) => s?.trim().replace(/\/+$/, "");
+  return !!clean(saved) && clean(saved) === clean(draft);
+}

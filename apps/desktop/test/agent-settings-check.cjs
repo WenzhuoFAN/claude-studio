@@ -1,0 +1,143 @@
+// Renderer + real provider catalog. Simulate IPC so this never uses an account,
+// an installed command, or a network connection.
+module.exports = win => win.webContents.executeJavaScript(`(async () => {
+  const one = (s, root=document) => root.querySelector(s);
+  const all = (s, root=document) => [...root.querySelectorAll(s)];
+  const check = (ok, text) => { if (!ok) throw new Error(text); };
+  const wait = (ms=80) => new Promise(resolve => setTimeout(resolve,ms));
+  const click = async el => { check(el,"Missing button"); el.click(); await wait(); };
+  const input = async (el,value) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(el, value);
+    el.dispatchEvent(new Event("input",{bubbles:true})); await wait();
+  };
+  const card = id => one('[data-agent-card="' + id + '"]');
+  const toggle = id => click(one(".agent-summary",card(id)));
+  const button = (label,root=document) => all("button",root).find(b => b.innerText.trim() === label && b.offsetWidth);
+  const api = window.mao, initial = await api.listAgents(), original = {};
+  let roster = [
+    {...initial[0],name:"小助手",role:"实现和重构",color:"#19c37d",type:"builtin"},
+    {id:"deepseek",name:"DeepSeek",type:"builtin",builtin:"deepseek",enabled:true,role:"测试与文档",color:"#779dff"},
+    {...initial[1],role:"通读项目",color:"#aa91ff",type:"cli"},
+    {id:"glm",name:"GLM",role:"开发",type:"openai",enabled:true,openai:{baseUrl:"https://example.test/v1",model:"glm-5.4",hasKey:true}}
+  ];
+  const setup = {node:"v22",toolsDir:"/demo/tools",jobs:{},tools:[
+    {id:"claude",path:"/demo/claude",managed:true,auth:{state:"ok"},version:"2.1"},
+    {id:"codex",path:"/demo/codex",managed:true,auth:{state:"ok"},version:"0.172.0"},
+    {id:"dsh",path:"/demo/dsh",key:{stored:true},version:"0.3"},
+    {id:"gemini",path:"/demo/agy",managed:true,agy:{loggedIn:true},version:"1.5"},
+    {id:"browser",path:null,chrome:{mode:"own",host:true,extension:true}}
+  ]};
+  const saved = [], probes = [], tested = [];
+  let finishProbe;
+  let push;
+  const mocks = {
+    setupInfo:async()=>setup, onSetup:fn=>{push=fn;return ()=>{};},
+    saveAgent:async (a,k)=>{
+      const next={...a,id:a.id||"created"};
+      if (next.type==="openai" && k!==undefined) next.openai={...a.openai,hasKey:!!k};
+      saved.push([next,k]);
+      roster=[...roster.filter(r=>r.id!==next.id),next];
+      window.agentsChanged(roster);
+      return next;
+    },
+    probeModels:async (base,key,id)=>{
+      probes.push([base,key,id]);
+      if (key==="slow-fixture") return new Promise(resolve=>{finishProbe=resolve;});
+      return base.includes("bigmodel") ? {models:["glm-5.4","glm-live"]} : {models:[],error:"HTTP 404"};
+    },
+    testAgent:async (a,key)=>{ tested.push([a.id,key]); return {ok:true,text:a.name+" OK",durationSec:0.5}; },
+    agentPresets:async()=>[{key:"dafeiyu",label:"本地大肥鱼",def:{id:"",name:"本地大肥鱼",type:"openai",role:"本地模型",color:"#4FB6D8",enabled:true,openai:{baseUrl:"http://127.0.0.1:18141/v1",model:"local"}}}],
+    detectAgentPath:async id=>"/demo/"+id,
+    testAgentPath:async id=>({ok:true,text:id+" works"})
+  };
+  for (const [k,v] of Object.entries(mocks)) { original[k]=api[k]; api[k]=v; }
+  try {
+    window.agentsChanged(roster); await wait();
+    await click(one(".side-settings"));
+    check(all("[data-agent-card]").length===5 && !one(".setup-grid"),"Each agent needs exactly one card");
+    check(one(".browser-settings") && !card("browser"),"Browser must be a separate tool");
+    check(card("codex").innerText.includes("小助手") && card("codex").innerText.includes("0.172.0") && button("重新登录",card("codex")),"Renamed Codex lost its login or version");
+    check(one(".mpick",card("codex")).offsetWidth && button("编辑资料",card("codex")),"Setup, model and profile not together");
+    await click(button("程序路径",card("codex")));
+    check(one(".ap-row input",card("codex")).placeholder.includes("/demo/codex"),"Wrong executable target");
+    await click(button("测试",card("codex")));
+    check(card("codex").innerText.includes("codex works"),"Path test not scoped to Codex");
+    await toggle("deepseek");
+    check(one(".agent-details",card("codex")).hidden && one(".sc-key",card("deepseek")),"DeepSeek should use dsh and close the previous card");
+    check(one(".agent-special input",card("deepseek")) && button("刷新余额",card("deepseek")),"DeepSeek permissions or balance missing");
+    await click(one(".agent-enable input",card("deepseek")));
+    check(saved.at(-1)[0].enabled===false && !saved.at(-1)[1] && card("deepseek").innerText.includes("已停用"),"Enable switch changed the wrong field");
+    push({...setup,jobs:{agy:{running:true,step:"正在下载",percent:46,log:[]}}}); await wait();
+    check(card("gemini").innerText.includes("安装中"),"Collapsed Gemini lost install progress");
+    await toggle("gemini");
+    check(card("gemini").innerText.includes("正在下载") && button("取消",card("gemini")),"Missing install controls");
+    push(setup); await wait();
+    await toggle("glm");
+    check(button("测试连接",card("glm")) && button("删除",card("glm")) && !button("删除",card("codex")),"Custom agent actions missing");
+    await click(button("测试连接",card("glm")));
+    check(card("glm").innerText.includes("GLM OK"),"Custom test result missing");
+    check(one(".sc-key",card("glm"))?.innerText.includes("已加密保存"),"Custom API credentials status missing");
+    await click(button("更换 Key",card("glm")));
+    await input(one(".sc-key input",card("glm")),"replacement-only");
+    await click(button("保存",one(".sc-key",card("glm"))));
+    check(saved.at(-1)[0].id==="glm" && saved.at(-1)[1]==="replacement-only" && !one(".sc-key input",card("glm")),"Key replacement must use the open agent");
+    await click(button("编辑资料与接入",card("glm")));
+    const existing=one(".agent-editor",card("glm"));
+    check(existing && !one("input[type=password]",existing).value,"Saved key exposed to the editor");
+    await input(one('[aria-label="接口地址"]',existing),"https://new.example.test/v1");
+    check(button("保存",existing).disabled && button("测试连接",existing).disabled && button("检测模型",existing).disabled,
+      "Saved key must not follow an edited URL");
+    await click(one(".api-fields .check input",existing));
+    await click(button("测试连接",existing));
+    check(tested.at(-1)[0]==="glm" && tested.at(-1)[1]===null,"Explicit removal must not use stored credentials");
+    await click(button("取消",existing));
+    await click(one(".agent-add"));
+    check(all(".provider-row").length===3 && all(".provider-chip").length>=24,"Lost provider presets");
+    await click(button("智谱 GLM"));
+    const edit = one(".agent-editor");
+    const model = one("input[list]",edit);
+    check(model.value==="glm-5.4" && !probes.length,"Preset model or key gating broken");
+    const key = one("input[type=password]",edit);
+    await input(key,"offline-test-only");
+    await wait(900);
+    check(probes.length===1 && probes[0][0]==="https://open.bigmodel.cn/api/paas/v4" && edit.innerText.includes("检测到 2 个可用模型"),"Automatic provider model discovery broken");
+    await input(key,"slow-fixture");
+    await click(button("检测模型",edit));
+    await click(button("DeepSeek",edit));
+    finishProbe({models:["stale-model"]}); await wait();
+    check(!one('option[value="stale-model"]',edit),"Previous provider response overwrote the new provider");
+    check(key.value==="" && model.value==="deepseek-v4-pro","Provider switch retained another provider's key or model");
+    await input(key,"second-fixture");
+    await click(button("检测模型",edit));
+    check(edit.innerText.includes("HTTP 404") && one('option[value="deepseek-flash"]',edit),"Manual fallback list missing");
+    await input(model,"manual-model");
+    await click(button("保存",edit));
+    check(saved.at(-1)[0].openai.model==="manual-model" && saved.at(-1)[1]==="second-fixture","Manual model or key lost on save");
+    check(one(".agent-summary",card("created")).getAttribute("aria-expanded")==="true","New agent not selected");
+    check(!document.body.innerText.includes("second-fixture"),"A key appeared on the card");
+    await click(one(".agent-add"));
+    await click(button("使用本地大肥鱼模板"));
+    const local=one(".agent-editor");
+    check(one("input[list]",local).value==="local" && one(".ae-avatar img",local),"Local preset missing its model or avatar");
+    await click(button("命令行程序",local));
+    check(one(".ae-fields input",local) && local.innerText.includes("参数模板") && !one(".provider-picker",local),"CLI setup not available");
+    one(".ae-fields input",local).dispatchEvent(new KeyboardEvent("keydown",{bubbles:true,key:"Escape"})); await wait();
+    check(!one(".agent-editor") && one(".settings"),"Escape should only close the editor");
+    await toggle("codex");
+    await click(button("编辑资料",card("codex")));
+    const profile=one(".agent-editor",card("codex"));
+    check(!one(".api-fields",profile) && !one(".seg",profile),"Cannot replace a built-in connection");
+    await click(one(".ae-circle",profile));
+    check(one(".crop-bg",profile)?.getBoundingClientRect().height>=innerHeight,"Avatar crop must cover the viewport");
+    window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape"})); await wait();
+    check(!one(".crop-bg") && one(".agent-editor",card("codex")),"Escape from crop should return to profile");
+    await input(one(".ae-name input",profile),"新名字");
+    await click(button("保存",profile));
+    check(card("codex").innerText.includes("新名字") && button("重新登录",card("codex")),"Renaming broke setup mapping");
+    await toggle("claude");
+    check(!one(".agent-enable",card("claude")) && !button("编辑资料",card("claude")),"Reserved Claude identity must be fixed");
+  } finally {
+    one(".settings-head .back")?.click();
+    Object.assign(api,original); window.agentsChanged(initial); await wait();
+  }
+})()`);

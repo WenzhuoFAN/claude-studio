@@ -3,6 +3,7 @@ import type { MaoApi } from "../../shared/types";
 import App from "./App";
 import { setPrivacyProjects, startPrivacy } from "./privacy";
 import "./styles.css";
+import "./agentSettings.css";
 import "./dispatch.css";
 
 const mao = (window as unknown as { mao: MaoApi }).mao;

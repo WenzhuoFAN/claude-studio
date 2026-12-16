@@ -203,7 +203,7 @@ export async function runCliAgent(def: AgentDef, task: string, cwd: string, time
   // built-in Gemini: the app's own Antigravity CLI, else the user's (it may have been installed after agents.json was written)
   if (def.builtin === "gemini") {
     const exe = locateAgy();
-    if (!exe) throw new Error("没有找到 Antigravity CLI：在 设置 → 智能体 → 安装与登录 → Gemini 里一键安装");
+    if (!exe) throw new Error("没有找到 Antigravity CLI：在 设置 → 智能体 → Gemini 里一键安装");
     c = { ...c, exe };
   }
   if (!c.exe) throw new Error(`智能体 ${def.name} 没有设置可执行文件`);

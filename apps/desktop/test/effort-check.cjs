@@ -32,7 +32,11 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     roster = roster.map(a => a.id === id ? {...a,defaultModel:model ?? a.defaultModel,defaultEffort:effort ?? a.defaultEffort} : a);
     window.agentsChanged(roster);
   };
-  const row = name => [...document.querySelectorAll(".s-models .amodel")].find(el => el.querySelector("b").innerText === name);
+  const row = name => [...document.querySelectorAll("[data-agent-card]")].find(el => el.querySelector(".agent-name").innerText === name);
+  const open = async name => {
+    const b = row(name).querySelector(".agent-summary");
+    if (b.getAttribute("aria-expanded") !== "true") { b.click(); await wait(); }
+  };
   const picker = name => row(name).querySelector(".epick");
   const labels = name => [...picker(name).querySelectorAll("input, option")].filter(o=>o.value && !o.disabled)
     .map(o=>o.labels?.[0]?.innerText ?? o.text).join("/");
@@ -41,25 +45,33 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     window.agentsChanged(roster);
     await wait();
     one(".side-settings").click(); await wait();
-    one('.settings-nav [data-page="models"]').click(); await wait();
-    check(picker("Claude").matches('[role="radiogroup"]') && picker("ChatGPT").querySelector('input[value=xhigh]')?.labels[0].offsetWidth > 0, "Official levels must be visible before opening a menu");
-    check(labels("Claude")==="Low/Medium/High/XHigh/Max","Claude Code effort names");
-    check(labels("ChatGPT")==="Low/Medium/High/Extra high/Max/Ultra","Codex effort names and model catalog");
+    await open("Claude Code");
+    check(picker("Claude Code").matches('[role="radiogroup"]') && labels("Claude Code")==="Low/Medium/High/XHigh/Max","Claude Code effort names");
+    await open("Codex");
+    check(picker("Codex").querySelector('input[value=xhigh]')?.labels[0].offsetWidth > 0, "Official levels must be visible before opening a menu");
+    check(labels("Codex")==="Low/Medium/High/Extra high/Max/Ultra","Codex effort names and model catalog");
+    await open("Gemini");
     check(labels("Gemini")==="Low/Medium/High/XHigh","Antigravity variant names");
+    await open("DeepSeek");
     check(labels("DeepSeek")==="Off/Low/High/Max","DeepSeek should offer Off and Max, never Medium");
     check(selected("DeepSeek").value==="medium" && row("DeepSeek").innerText.includes("High") && row("DeepSeek").innerText.includes("medium"),"Legacy DeepSeek effort must be explained");
+    await open("API");
     check(labels("API")==="minimal/max" && selected("API").value==="future" && row("API").innerText.includes("future"),"Unknown saved API level replaced or reinterpreted");
+    await open("固定配置");
     check(picker("固定配置").disabled && !saved.length,"Opening settings should neither enable fixed tools nor write defaults");
+    await open("DeepSeek");
     await change(picker("DeepSeek"),"off");
     check(saved.at(-1).join("/") === "deepseek//off","DeepSeek token was translated");
-    await change(row("ChatGPT").querySelector(".mpick select"),"");
-    check(labels("ChatGPT")==="Low/High","Using the CLI model should respect its advertised levels");
-    await change(row("ChatGPT").querySelector(".mpick select"),original.codexModel);
-    const before = picker("ChatGPT").getBoundingClientRect();
-    await change(picker("ChatGPT"),"xhigh");
-    check(selected("ChatGPT").value==="xhigh" && selected("ChatGPT").labels[0].title.includes("xhigh"),"Codex selection lost its native identifier");
-    check(picker("ChatGPT").getBoundingClientRect().left===before.left,"Saving moved the effort controls");
+    await open("Codex");
+    await change(row("Codex").querySelector(".mpick select"),"");
+    check(labels("Codex")==="Low/High","Using the CLI model should respect its advertised levels");
+    await change(row("Codex").querySelector(".mpick select"),original.codexModel);
+    const before = picker("Codex").getBoundingClientRect();
+    await change(picker("Codex"),"xhigh");
+    check(selected("Codex").value==="xhigh" && selected("Codex").labels[0].title.includes("xhigh"),"Codex selection lost its native identifier");
+    check(picker("Codex").getBoundingClientRect().left===before.left,"Saving moved the effort controls");
     check(window.savedPatch.codexEffort==="xhigh" && !window.savedPatch.codexModel,"Wrong Codex config key or value");
+    await open("Gemini");
     await change(picker("Gemini"),"xhigh");
     await change(row("Gemini").querySelector(".mpick select"),"pro");
     check(labels("Gemini")==="Low/Medium/High" && selected("Gemini").value==="","Incompatible XHigh survived switching Gemini model");

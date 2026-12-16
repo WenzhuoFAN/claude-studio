@@ -68,9 +68,22 @@ module.exports = async (win) => {
           await wait();
           fits(".settings-body");
           fits(".settings-page:not([hidden])");
-          if (page === "models") {
-            const last = document.querySelector(".amodel:last-child b");
-            check(last && last.getBoundingClientRect().right <= last.nextElementSibling.getBoundingClientRect().left && (last.scrollWidth <= last.clientWidth || getComputedStyle(last).overflowX === "hidden"), "Long name overlaps the model picker");
+          if (page === "agents") {
+            const row = el('[data-agent-card="person9"]');
+            if (!row) throw new Error("Missing unified agent card");
+            const title = row.querySelector(".agent-name");
+            check(title.getBoundingClientRect().right <= row.querySelector(".agent-status").getBoundingClientRect().left && (title.scrollWidth <= title.clientWidth || getComputedStyle(title).overflowX === "hidden"), "Long name overlaps the status");
+            row.querySelector(".agent-summary").click();
+            await wait();
+            fits('[data-agent-card="person9"] .agent-details');
+            el(".agent-add").click();
+            await wait();
+            fits(".agent-editor");
+            fits(".provider-picker");
+            fits(".api-fields");
+            el(".agent-add").click();
+            await wait();
+            fits(".settings-body");
           }
         }
         el(".settings-head .back").click();

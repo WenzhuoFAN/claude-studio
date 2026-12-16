@@ -9,6 +9,7 @@ import path from "node:path";
 import { EventEmitter } from "node:events";
 import type { AgentDef } from "../../../../packages/bridge/src/registry";
 import { DATA } from "./paths";
+import { sameEndpoint } from "../shared/providers";
 
 export const AGENTS_FILE = path.join(DATA, "agents.json");
 const SECRETS_FILE = path.join(DATA, "secrets.json");
@@ -208,6 +209,9 @@ export class AgentStore extends EventEmitter {
       if (def.type === "cli" && !def.cli?.exe?.trim()) throw new Error("请填写可执行文件路径");
       if (def.type === "openai" && !def.openai?.baseUrl?.trim()) throw new Error("请填写接口地址（Base URL）");
       if (def.type === "openai" && !def.openai?.model?.trim()) throw new Error("请填写模型名");
+      if (old?.openai?.hasKey && apiKey === undefined && (def.type !== "openai" || !sameEndpoint(old.openai.baseUrl, def.openai?.baseUrl))) {
+        throw new Error("接口已变更，请填写新 Key 或确认删除原 Key");
+      }
       const next: AgentDef = {
         id,
         name,
@@ -302,6 +306,11 @@ export class AgentStore extends EventEmitter {
     if (!key) delete s[id];
     else s[id] = encryptSecret(key);
     writeJson(SECRETS_FILE, s);
+  }
+
+  /** Drafts may still have the original agent ID after changing providers. */
+  keyForEndpoint(id?: string, baseUrl?: string): string | null {
+    return id && sameEndpoint(this.get(id)?.openai?.baseUrl, baseUrl) ? this.secret(id) : null;
   }
 
   /** Decrypted key, only for use inside the main process. */

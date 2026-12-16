@@ -103,7 +103,7 @@ export async function ensureCodexLogin(waitSec: number, onWaiting?: () => void):
     locateCodex();
   } catch {
     if (!process.env.MAO_SIM_CODEX_LOGGED_OUT)
-      return "Codex 未安装（找不到 codex 程序），这个子任务没有执行。请改派给其他成员或自己完成，并告诉用户：可以在「设置 → 智能体 → 程序路径」里指定 Codex 的位置。";
+      return "Codex 未安装（找不到 codex 程序），这个子任务没有执行。请改派给其他成员或自己完成，并告诉用户：可以在「设置 → 智能体 → ChatGPT（Codex）→ 程序路径」里指定 Codex 的位置。";
   }
   if (await codexLoggedIn()) {
     const cur = readAuth("codex");
