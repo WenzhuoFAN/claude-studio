@@ -3,7 +3,7 @@ import { pathToFileURL } from "node:url";
 import { resumeMessage } from "./resume";
 import { clearLimit, earliestBack, memberState, noteDelegationError, noteDelegationOk, quotaLeft, delegationStatus, type StatusSources } from "./memberstatus";
 import { catalogEfforts, validateModelOptions } from "../shared/models";
-import { agyCatalog, apiCatalog, listedEfforts } from "./modelCatalog";
+import { agyCatalog, fetchApiModels, listedEfforts } from "./modelCatalog";
 import { allGroups, resolveGroup } from "../shared/groups";
 import { getPresets, migrateProjectGroups, orderPresets, presetEvents, savePreset, setDefaultOrder, setDefaultPreset } from "./grouppresets";
 import { checkPath, cleanGrants } from "./grants";
@@ -135,7 +135,7 @@ function agentUnavailable(a: AgentDef): string {
 async function testAgent(def: AgentDef, apiKey?: string | null): Promise<AgentTestResult> {
   const prompt = "This is a connection test. Reply with exactly: OK";
   if (def.type === "openai") {
-    const key = apiKey ?? (def.id ? agents.secret(def.id) : null);
+    const key = apiKey === undefined ? agents.keyForEndpoint(def.id, def.openai?.baseUrl) : apiKey;
     const r = await callOpenAi({ ...def, openai: { baseUrl: def.openai?.baseUrl ?? "", model: def.openai?.model ?? "" } }, key, prompt, 120);
     return { ok: r.ok, text: r.text, error: r.error, durationSec: r.durationSec };
   }
@@ -188,7 +188,7 @@ async function testAgent(def: AgentDef, apiKey?: string | null): Promise<AgentTe
 // Editing an endpoint or executable replaces its configuration object.
 const memberCatalogs = new WeakMap<object, AgentModelList>();
 
-/** Model choices for 设置 → 各智能体默认模型. API agents are asked (GET /models, with the stored key). */
+/** Model choices for 设置 → 智能体 → 默认模型. API agents are asked (GET /models, with the stored key). */
 async function agentModels(id: string): Promise<AgentModelList> {
   const a = agents.get(id);
   if (!a) return { models: [] };
@@ -201,29 +201,9 @@ async function agentModels(id: string): Promise<AgentModelList> {
   return { models: [] };
 }
 
-/** GET {baseUrl}/models on an OpenAI-compatible endpoint. Some providers have no such route: the caller still lets the user type a name. */
-async function fetchApiModels(baseUrl: string, key: string | null | undefined): Promise<AgentModelList> {
-  const base = String(baseUrl ?? "").trim().replace(/\/+$/, "");
-  if (!/^https?:\/\//i.test(base)) return { models: [], error: "接口地址要以 http:// 或 https:// 开头" };
-  try {
-    const res = await fetch(`${base}/models`, { headers: key ? { authorization: `Bearer ${key}` } : {}, signal: AbortSignal.timeout(10000) });
-    if (res.status === 401 || res.status === 403) return { models: [], error: `HTTP ${res.status}：API Key 无效或没有权限` };
-    if (res.status === 404 || res.status === 405) return { models: [], error: "这个接口没有提供模型列表（/models），请手动填写模型名" };
-    if (!res.ok) return { models: [], error: `HTTP ${res.status}` };
-    const j: any = await res.json().catch(() => null);
-    const list = Array.isArray(j?.data) ? j.data : Array.isArray(j?.models) ? j.models : Array.isArray(j) ? j : null;
-    if (!list) return { models: [], error: "返回的不是模型列表，请手动填写模型名" };
-    const catalog = apiCatalog(list);
-    catalog.models.sort((x, y) => x.localeCompare(y));
-    return catalog;
-  } catch (e: any) {
-    return { models: [], error: String(e?.message ?? e).slice(0, 200) };
-  }
-}
-
-/** Ready-made agent definitions for 设置 →「从模板添加」. The avatar is a bundled image (renderer side). */
+/** Ready-made agent definitions for 设置 → 智能体 → 添加智能体. The avatar is a bundled image (renderer side). */
 function agentPresets(): { key: string; label: string; note: string; def: AgentDef | null }[] {
-  // Gemini is built in (设置 → 智能体 → 安装与登录 → Gemini), not a template
+  // Gemini is built in (设置 → 智能体 → Gemini), not a template
   return otherPresets();
 }
 
@@ -407,7 +387,7 @@ function registerIpc() {
   });
   // 添加/编辑智能体：用填好的地址和 Key（或已保存的 Key）检测可用模型
   ipcMain.handle("probeModels", (_e, baseUrl: string, apiKey?: string | null, id?: string) => {
-    const key = apiKey === null ? null : apiKey ? String(apiKey) : id ? agents.secret(String(id)) : null;
+    const key = apiKey === undefined ? agents.keyForEndpoint(id, baseUrl) : apiKey;
     return fetchApiModels(String(baseUrl ?? ""), key);
   });
   ipcMain.handle("setAgentAvatar", (_e, id: string, png: string) => agents.setAvatar(id, png));
@@ -479,7 +459,9 @@ function registerIpc() {
     if (s && "geminiBackground" in s) (geminiBackground() ? quota.refreshGemini() : quota.forgetGemini());
     if (JSON.stringify(next.agentPaths ?? {}) !== before) {
       applyAgentPaths(next);
+      modelsCache = null;
       auth.recheckInstalled();
+      pushSetup();
       win?.webContents.send("envChanged");
     }
     return next;
@@ -573,8 +555,8 @@ function registerIpc() {
     if (lead === "claude" && !locateClaude())
       throw new Error(
         process.platform === "win32"
-          ? "找不到 Claude Code（claude.exe），无法开始。可以在「设置 → 智能体 → 程序路径」里指定它的位置。"
-          : "找不到 Claude Code（claude），无法开始。可以在「设置 → 智能体 → 程序路径」里指定它的位置。",
+          ? "找不到 Claude Code（claude.exe），无法开始。可以在「设置 → 智能体 → Claude Code → 程序路径」里指定它的位置。"
+          : "找不到 Claude Code（claude），无法开始。可以在「设置 → 智能体 → Claude Code → 程序路径」里指定它的位置。",
       );
     if (!existsSync(BRIDGE)) throw new Error("bridge 还没编译，请先点上方提示里的「编译 bridge」。");
     return runs.start(task.trim(), workdir, project.id, opts, Array.isArray(attachments) ? attachments : []);

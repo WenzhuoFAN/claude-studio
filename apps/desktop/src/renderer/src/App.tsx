@@ -935,7 +935,7 @@ function EnvBanner({ env, onRefresh, onOpenPaths }: { env: EnvStatus | null; onR
         <b>DeepSeek Harness 未安装</b>（委派给 DeepSeek 会失败，不用 DeepSeek 可以忽略）。从官网下载安装后点「重新检测」，或在设置里指定程序路径。
       </li>,
     );
-  else if (!env.deepseekKey) problems.push(<li key="k">还没有 DeepSeek API Key（委派给 DeepSeek 会失败）。在「设置 → 智能体 → 安装与登录」的 DeepSeek 卡片里填入即可。</li>);
+  else if (!env.deepseekKey) problems.push(<li key="k">还没有 DeepSeek API Key（委派给 DeepSeek 会失败）。在「设置 → 智能体 → DeepSeek」里填入即可。</li>);
   if (!problems.length) return null;
   const copy = async () => {
     setCopied("busy");
@@ -1808,7 +1808,7 @@ function OptionsChips({
             ? "该智能体的命令行模板不支持切换模型和强度。"
             : v.custom
               ? "点「默认」让模型和强度都跟随设置。"
-              : "模型和强度跟随「设置 → 模型与调度」。"}
+              : "模型和强度跟随「设置 → 智能体」中的默认值。"}
         </div>
       </div>
     );
@@ -2105,7 +2105,7 @@ function AppInner() {
   const [auth, setAuth] = useState<AuthInfo | null>(null);
   const [agents, setAgents] = useState<AgentDef[]>([]);
   const [regVer, setRegVer] = useState(0);
-  const [showSettings, setShowSettings] = useState<boolean | "groups">(false);
+  const [showSettings, setShowSettings] = useState<boolean | "groups" | "claude" | "codex" | "deepseek">(false);
   const [presets, setPresets] = useState<GroupPresets | null>(null);
   // Collapsible side columns (remembered); on a narrow window the right panel starts hidden and opens on demand.
   const remembered = (k: string) => {
@@ -2604,10 +2604,7 @@ function AppInner() {
         <EnvBanner
           env={env}
           onRefresh={() => mao.status(true).then(setEnv)}
-          onOpenPaths={() => {
-            setShowSettings(true);
-            setTimeout(() => document.getElementById("agent-setup")?.scrollIntoView({ behavior: "smooth", block: "start" }), 250);
-          }}
+          onOpenPaths={() => setShowSettings(!env?.claude ? "claude" : !env.codex ? "codex" : !env.dsh || !env.deepseekKey ? "deepseek" : true)}
         />
         <AuthBanner auth={auth} />
         <UpdateBanner />
@@ -2759,6 +2756,7 @@ function AppInner() {
           quota={quota}
           presets={presets}
           focus={showSettings === "groups" ? "groups" : undefined}
+          initialAgent={typeof showSettings === "string" && showSettings !== "groups" ? showSettings : undefined}
           onClose={() => {
             setShowSettings(false);
             requestAnimationFrame(() => {

@@ -1,0 +1,140 @@
+import { useEffect, useState } from "react";
+import type { AgentDef, AgentModelList, Settings } from "../../shared/types";
+import { catalogEfforts, modelChoice } from "../../shared/models";
+import { providerFor } from "../../shared/providers";
+import { EffortPicker, agentEfforts, claudeEfforts, codexEfforts, useCodexModels } from "./EffortPicker";
+import { cleanError } from "./display";
+import { Help } from "./Help";
+import { WorkspaceIcon } from "./WorkspaceIcon";
+
+const CLAUDE_MODEL_LIST = ["opus", "sonnet", "fable", "haiku"];
+
+/** A model choice: 默认 / known models / 自定义 (free text). */
+function ModelPicker(props: { value: string; options: { value: string; label?: string }[]; onChange: (v: string) => void; allowDefault?: boolean; disabled?: boolean; title?: string }) {
+  const { value, options, onChange, allowDefault = true } = props;
+  const known = options.some((o) => o.value === value) || (!value && allowDefault);
+  const [custom, setCustom] = useState(!known);
+  const [txt, setTxt] = useState(value);
+  useEffect(() => {
+    setTxt(value);
+    // the model list arrives after the first render: re-decide once it (or the value) changes
+    setCustom(!!value && !options.some((o) => o.value === value));
+  }, [value, options.map((o) => o.value).join("|")]);
+  const commit = () => {
+    const t = txt.trim();
+    if (t !== value) onChange(t);
+  };
+  return (
+    <div className="mpick" title={props.title}>
+      <select
+        aria-label="默认模型"
+        value={custom ? "__custom" : value}
+        disabled={props.disabled}
+        onChange={(e) => {
+          const v = e.target.value;
+          if (v === "__custom") setCustom(true);
+          else {
+            setCustom(false);
+            onChange(v);
+          }
+        }}
+      >
+        {allowDefault && <option value="">默认（由该智能体决定）</option>}
+        {options.map((o) => (
+          <option key={o.value} value={o.value}>
+            {o.label ?? o.value}
+          </option>
+        ))}
+        <option value="__custom">自定义…</option>
+      </select>
+      {custom && !props.disabled && (
+        <input
+          aria-label="自定义模型名称"
+          value={txt}
+          placeholder="输入模型名，回车保存"
+          onChange={(e) => setTxt(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
+        />
+      )}
+    </div>
+  );
+}
+
+type Props = {
+  agent?: AgentDef;
+  settings: Settings;
+  retry: () => void;
+  saveSettings: (p: Partial<Settings>) => Promise<void>;
+};
+
+/** Only mounted after the card has first been opened. Reading the catalog
+ * can start Antigravity or make an authenticated request to an API. */
+export function AgentDefaults({ agent, settings, saveSettings, retry }: Props) {
+  const id = agent?.id ?? "claude";
+  const codex = useCodexModels(id === "codex");
+  const [list, setList] = useState<AgentModelList>();
+  const [message, setMessage] = useState<{ ok: boolean; text: string }>();
+  useEffect(() => {
+    if (id === "claude" || id === "codex") return;
+    let current = true;
+    setList(undefined);
+    window.mao.agentModels(id).catch(error => ({ models: [], error: cleanError(error) })).then(result => {
+      if (current) setList(result);
+    });
+    return () => { current = false; };
+  }, [id, agent?.openai?.baseUrl, agent?.cli?.exe]);
+
+  const api = agent?.type === "openai";
+  const { modelOk, effortOk, model, effort } = modelChoice(id, undefined, settings, agent);
+  const backup = api && list?.error ? providerFor(agent.openai?.baseUrl)?.models : undefined;
+  const options = id === "claude"
+    ? CLAUDE_MODEL_LIST.map(m => ({ value: m, label: m[0].toUpperCase() + m.slice(1) }))
+    : id === "codex"
+      ? codex.map(m => ({ value: m.slug, label: m.name }))
+      : [...new Set([...(backup ?? list?.models ?? []), ...(api && model ? [model] : [])])].map(value => ({ value }));
+  const levels = id === "claude" ? claudeEfforts(model) : id === "codex" ? codexEfforts(model, codex) : agentEfforts(agent, model, list);
+  const save = (request: Promise<unknown>) => request.then(
+    () => setMessage({ ok: true, text: "已保存，使用默认值的对话从下一轮生效" }),
+    e => setMessage({ ok: false, text: cleanError(e) }),
+  );
+  function changeModel(value: string) {
+    if (id === "claude") {
+      save(saveSettings({ claudeModel: value, ...(effort === "xhigh" && !claudeEfforts(value).includes("xhigh") ? { claudeEffort: "" } : {}) }));
+    } else if (id === "codex") {
+      save(saveSettings({ codexModel: value, codexEffort: "" }));
+    } else {
+      const supported = catalogEfforts(id, value, null, list);
+      save(window.mao.setAgentDefaults(id, value, effort && supported && !supported.includes(effort) ? "" : null));
+    }
+  }
+  function changeEffort(value: string) {
+    save(id === "claude" ? saveSettings({ claudeEffort: value })
+      : id === "codex" ? saveSettings({ codexEffort: value })
+      : window.mao.setAgentDefaults(id, null, value));
+  }
+  return (
+    <>
+      <div className="agent-line">
+        <span className="agent-label"><WorkspaceIcon name="cube" />默认模型</span>
+        <ModelPicker value={model} options={options} disabled={!modelOk} allowDefault={!api}
+          title={!modelOk ? "命令行参数模板中缺少 {model}，请在编辑资料与接入中修改" : undefined}
+          onChange={changeModel} />
+      </div>
+      <div className="agent-line">
+        <span className="agent-label">
+          <WorkspaceIcon name="mind" />{id === "codex" ? "推理强度" : "思考强度"}
+          <Help>选「默认」时由工具决定。自定义接口未声明档位时显示通用参数，实际支持情况由接口决定。对话中点「默认」会跟随这里的模型和强度。</Help>
+        </span>
+        <EffortPicker id={id} agent={agent} value={effort} options={levels} disabled={!effortOk} onChange={changeEffort} />
+      </div>
+      {list?.error && (
+        <span className="small muted" title={list.error}>
+          读取模型列表失败，{backup?.length ? "已列出常用模型，也可自定义" : "可自定义模型"}{" "}
+          <button className="linkbtn" onClick={retry}>重试</button>
+        </span>
+      )}
+      {message && <span className={message.ok ? "small ok-text" : "small bad-text"} role={message.ok ? "status" : "alert"}>{message.text}</span>}
+    </>
+  );
+}

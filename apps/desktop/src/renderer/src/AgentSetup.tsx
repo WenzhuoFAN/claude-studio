@@ -1,33 +1,32 @@
-// Settings → 智能体 → 安装与登录: one card per command-line agent with its state
-// (未安装 / 安装中 / 未登录 / 就绪) and the buttons to get there without a terminal.
+// Installation and login controls shared by the agent cards and browser.
 import { useEffect, useState } from "react";
-import type { InstallJob, MaoApi, SetupInfo, SetupTool } from "../../shared/types";
-import { Avatar } from "./display";
+import type { MaoApi, SetupInfo, SetupTool } from "../../shared/types";
+import { cleanError } from "./display";
+import { WorkspaceIcon } from "./WorkspaceIcon";
 import { Help } from "./Help";
-import geminiAvatar from "./assets/avatars/gemini.png";
 
 const mao = (window as unknown as { mao: MaoApi }).mao;
-const cleanError = (e: any) => String(e?.message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
-
-const META: Record<SetupTool["id"], { name: string; desc: string; keyUrl?: string; keyName?: string; download?: string }> = {
+const META: Record<SetupTool["id"], { name: string; desc: string; keyUrl?: string; download?: string }> = {
   claude: { name: "Claude Code", desc: "组长：规划、委派、审查。需要 Claude 账号登录。" },
   codex: { name: "ChatGPT（Codex）", desc: "实现与重构，运行 OpenAI 的 Codex 命令行。需要 ChatGPT / OpenAI 账号登录。" },
   dsh: {
     name: "DeepSeek（dsh）",
     desc: "便宜的样板代码、测试、文档。需要 DeepSeek Harness 和 API Key。",
     keyUrl: "https://platform.deepseek.com/api_keys",
-    keyName: "DEEPSEEK_API_KEY",
     download: "https://deepseek.com/harness/en/",
   },
   browser: { name: "浏览器", desc: "让 Claude 操作网页（打开、点击、填表、读内容、截图）。默认开启，「计划」权限下不可用。" },
   gemini: { name: "Gemini（Antigravity）", desc: "长上下文通读、审查、方案讨论（内置）。用 Antigravity CLI 和 Google AI Pro / Ultra 订阅额度，Google 账号登录，不需要 API Key。" },
 };
 
-type Phase = { label: "未安装" | "安装中" | "未登录" | "登录中" | "缺少 Key" | "未检测" | "未连接" | "就绪"; cls: "off" | "busy" | "warn" | "ok" };
+export type Phase = { label: string; cls: "off" | "busy" | "warn" | "ok" };
 const ownChrome = (t: SetupTool) => t.id === "browser" && t.chrome?.mode === "own";
-function phase(t: SetupTool, job: InstallJob | undefined, isAgy: boolean): Phase {
+export function phase(t: SetupTool, jobs: SetupInfo["jobs"]): Phase {
+  const isAgy = t.id === "gemini";
+  const job = jobs[isAgy ? "agy" : t.id];
   if (ownChrome(t)) return t.chrome!.host || t.chrome!.extension ? { label: "就绪", cls: "ok" } : { label: "未连接", cls: "warn" };
   if (job?.running) return { label: "安装中", cls: "busy" };
+  if (!t.path && job?.ok === false) return { label: "安装失败", cls: "warn" };
   if (!t.path) return { label: "未安装", cls: "off" };
   if (t.id === "browser") return { label: "就绪", cls: "ok" };
   if (isAgy) {
@@ -46,52 +45,67 @@ function phase(t: SetupTool, job: InstallJob | undefined, isAgy: boolean): Phase
   return t.key?.stored || t.key?.env ? { label: "就绪", cls: "ok" } : { label: "缺少 Key", cls: "warn" };
 }
 
-function shortPath(p: string) {
-  return p.replace(/^([A-Za-z]:\\Users\\[^\\]+|\/Users\/[^/]+|\/home\/[^/]+)/, "~");
-}
-
-function KeyBox({ t }: { t: SetupTool }) {
-  const m = META[t.id];
-  const id = "deepseek" as const;
-  const [v, setV] = useState("");
-  const [msg, setMsg] = useState<string | null>(null);
+/** Only the saved flag reaches the renderer. Never put stored keys in component state. */
+export function KeyBox({ name, stored, fromEnv, keyUrl, onSave }: {
+  name: string;
+  stored: boolean;
+  fromEnv?: boolean;
+  keyUrl?: string;
+  onSave: (key: string) => Promise<unknown>;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const close = () => {
+    setEditing(false);
+    setValue("");
+    setError("");
+  };
   const save = async (key: string) => {
-    setMsg(null);
+    if (busy) return;
+    setBusy(true);
+    setError("");
     try {
-      await mao.setApiKey(id, key);
-      setV("");
-      setMsg(key ? "✓ 已加密保存" : "已清除");
+      await onSave(key);
+      close();
     } catch (e) {
-      setMsg("✗ " + cleanError(e));
+      setError(cleanError(e));
+    } finally {
+      setBusy(false);
     }
   };
   return (
-    <div className="sc-key">
-      <div className="row">
-        <input
-          type="password"
-          value={v}
-          autoComplete="off"
-          spellCheck={false}
-          placeholder={t.key?.stored ? "已保存（加密）。输入新 Key 可替换" : t.key?.env ? `已在用环境变量 ${m.keyName}` : "粘贴 API Key"}
-          onChange={(e) => setV(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && v.trim()) save(v);
-          }}
-        />
-        <button className="btn small primary" disabled={!v.trim()} onClick={() => save(v)}>
-          保存
-        </button>
-        {t.key?.stored && (
-          <button className="btn small" onClick={() => save("")} title="删除应用里保存的 Key（环境变量里的不受影响）">
-            清除
-          </button>
+    <div className="agent-line">
+      <span className="agent-label"><WorkspaceIcon name="key" />API Key</span>
+      <div className="sc-key">
+        {editing ? (
+          <div className="row">
+            <input autoFocus type="password" aria-label={name + " API Key"} disabled={busy} autoComplete="off" spellCheck={false}
+              placeholder={stored ? "输入新的 API Key" : "粘贴 API Key"} value={value} onChange={e => setValue(e.target.value)}
+              onKeyDown={e => {
+                if (e.nativeEvent.isComposing || busy) return;
+                if (e.key === "Enter" && value.trim()) save(value.trim());
+                if (e.key === "Escape") { e.stopPropagation(); close(); }
+              }} />
+            <button className="btn small primary" disabled={busy || !value.trim()} onClick={() => save(value.trim())}>保存</button>
+            <button className="btn small" disabled={busy} onClick={close}>取消</button>
+            {keyUrl && <button className="linkbtn" onClick={() => mao.openExternal(keyUrl)}>获取 Key ↗</button>}
+          </div>
+        ) : (
+          <div className="agent-connection">
+            <span>{stored ? "••••  ••••  ·  已加密保存" : fromEnv ? "使用环境变量 DEEPSEEK_API_KEY" : "未设置"}</span>
+            <div className="row">
+              {keyUrl && !stored && <button className="linkbtn" onClick={() => mao.openExternal(keyUrl)}>获取 Key ↗</button>}
+              <button className="btn small" disabled={busy} onClick={() => setEditing(true)}>{stored ? "更换 Key" : "设置 Key"}</button>
+              {stored && <button className="btn small" disabled={busy} onClick={() => {
+                if (confirm(`清除应用中保存的 ${name} API Key？${fromEnv ? "清除后将使用环境变量中的 Key。" : ""}`)) save("");
+              }}>清除</button>}
+            </div>
+          </div>
         )}
-        <button className="linkbtn" onClick={() => mao.openExternal(m.keyUrl!)}>
-          去官网获取 Key ↗
-        </button>
+        {error && <div role="alert" className="small bad-text">{error}</div>}
       </div>
-      {msg && <div className={"small " + (msg.startsWith("✗") ? "bad-text" : "ok-text")}>{msg}</div>}
     </div>
   );
 }
@@ -122,6 +136,7 @@ function BrowserOpts() {
 
 /** Browser: the user's own Chrome (Claude in Chrome) or the app's own browser. */
 function BrowserModeSwitch({ t, onRecheck }: { t: SetupTool; onRecheck: () => void }) {
+  const [conn, setConn] = useState("");
   const c = t.chrome;
   if (!c) return null;
   const pick = async (m: "own" | "isolated") => {
@@ -129,7 +144,6 @@ function BrowserModeSwitch({ t, onRecheck }: { t: SetupTool; onRecheck: () => vo
     onRecheck();
   };
   const ready = c.host || c.extension;
-  const [conn, setConn] = useState<string>("");
   return (
     <div className="bmode">
       <div className="row">
@@ -182,14 +196,13 @@ function BrowserModeSwitch({ t, onRecheck }: { t: SetupTool; onRecheck: () => vo
   );
 }
 
-function Card({ t: raw, jobs, onRecheck }: { t: SetupTool; jobs: SetupInfo["jobs"]; onRecheck: () => void }) {
+export function SetupControls({ t, jobs, onRecheck }: { t: SetupTool; jobs: SetupInfo["jobs"]; onRecheck: () => void }) {
   // Gemini (built in): Antigravity CLI's program, install job and Google sign-in.
-  const t = raw;
   const isAgy = t.id === "gemini";
   const tool = isAgy ? "agy" : t.id;
   const job = jobs[tool];
   const m = META[t.id];
-  const ph = phase(t, job, isAgy);
+  const ph = phase(t, jobs);
   const [showLog, setShowLog] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const act = async (f: () => Promise<unknown>) => {
@@ -204,123 +217,125 @@ function Card({ t: raw, jobs, onRecheck }: { t: SetupTool; jobs: SetupInfo["jobs
   const login = t.id === "claude" || t.id === "codex";
   const authState = t.auth?.state;
   return (
-    <div className={"setup-card " + ph.cls}>
-      <div className="sc-head">
-        {t.id === "browser" ? (
-          <span className="avatar img letter sc-av" style={{ width: 34, height: 34, background: "#2f6fd6", fontSize: 18 }}>🌐</span>
-        ) : t.id === "gemini" ? <img className="sc-av" src={geminiAvatar} alt="" /> : <Avatar who={t.id === "dsh" ? "deepseek" : t.id} size={34} />}
-        <div className="sc-title">
-          <b>{m.name}</b>
-          <Help>{m.desc}</Help>
-          <span className={"sc-pill " + ph.cls}>{ph.label}</span>
-        </div>
-      </div>
+    <>
       {t.id === "browser" && <BrowserModeSwitch t={t} onRecheck={onRecheck} />}
-      {t.path && !job?.running && !ownChrome(t) && (
-        <div className="small sc-path" title={t.path}>
-          {t.managed && <span className="tag">应用安装</span>} {t.version ? <span>{t.version} · </span> : null}
-          <span className="muted">{shortPath(t.path)}</span>
+      {!ownChrome(t) && (
+        <div className="agent-line">
+          <span className="agent-label">
+            <WorkspaceIcon name="terminal" />
+            {login || isAgy ? (t.path ? "账号登录" : "安装程序") : "运行程序"}
+            <Help>{m.desc}</Help>
+          </span>
+          <div className="agent-connection">
+            <span className="sc-path" title={[t.managed ? "由应用安装" : "", t.path].filter(Boolean).join(" · ")}>
+              {isAgy ? "Antigravity CLI" : t.id === "dsh" ? "DeepSeek Harness" : t.id === "codex" ? "Codex CLI" : t.id === "browser" ? "Chromium" : m.name}
+              {t.version && <span className="sc-version">v{t.version.replace(/^(?:codex-cli )?v?/i, "")}</span>}
+            </span>
+            {job?.running ? (
+              <div className="sc-job">
+                <div className="small">{job.step}</div>
+                <div className="sc-bar">
+                  <i style={job.percent !== undefined ? { width: `${job.percent}%` } : undefined} className={job.percent === undefined ? "indet" : ""} />
+                </div>
+                <div className="row">
+                  <button className="btn small" onClick={() => mao.cancelInstall(tool)}>
+                    取消
+                  </button>
+                  <button className="linkbtn" onClick={() => setShowLog((x) => !x)}>
+                    {showLog ? "收起日志" : "查看日志"}
+                  </button>
+                </div>
+              </div>
+            ) : !t.path ? (
+              <div className="row sc-actions">
+                {installable ? (
+                  <button className="btn small primary" onClick={() => act(() => mao.installTool(tool))}>
+                    一键安装
+                  </button>
+                ) : (
+                  <button className="btn small primary" onClick={() => mao.openExternal(m.download!)}>
+                    去下载 DeepSeek Harness ↗
+                  </button>
+                )}
+                <button className="btn small" onClick={onRecheck}>
+                  重新检测
+                </button>
+              </div>
+            ) : t.id === "browser" ? (
+              <BrowserOpts />
+            ) : isAgy ? (
+              <div className="row sc-actions">
+                {!t.agy?.loggedIn ? (
+                  <>
+                    <button className="btn small primary" onClick={() => act(() => mao.agyLogin())}>
+                      {t.agy?.loggingIn ? "重新打开登录窗口" : "登录"}
+                    </button>
+                    <span className="small muted">
+                      {t.agy && t.agy.loggedIn === undefined && !t.agy.loggingIn
+                        ? "没有自动检测登录状态。点「重新检测」查一次；已经登录过就不用再登录"
+                        : t.agy?.loggingIn
+                        ? "在弹出的终端窗口里回车选 Google OAuth，浏览器登录后把网页给的授权码粘贴回终端"
+                        : "会打开一个终端窗口：选 Google OAuth → 浏览器登录 → 把授权码粘贴回终端"}
+                    </span>
+                  </>
+                ) : (
+                  <button className="btn small" onClick={() => act(() => mao.agyLogin())} title="在终端里查看额度（/usage）、换账号或修改设置">
+                    打开 Antigravity 终端
+                  </button>
+                )}
+                {!t.managed && (
+                  <button className="btn small" onClick={() => act(() => mao.installTool("agy"))} title="下载一份 Antigravity CLI 装进应用自己的工具文件夹，以后优先用它（不改 PATH，你原来的那份不动）">
+                    装到应用里
+                  </button>
+                )}
+                <button className="btn small" onClick={onRecheck}>
+                  重新检测
+                </button>
+              </div>
+            ) : login ? (
+              <div className="row sc-actions">
+                {authState === "logging_in" || authState === "needed" || authState === "simulated" ? (
+                  <>
+                    <span className="small muted">已打开浏览器，请在网页里完成登录</span>
+                    <button className="btn small" onClick={() => mao.authAction(t.id, "reopen")}>
+                      重新打开登录页
+                    </button>
+                    <button className="btn small" onClick={() => mao.authAction(t.id, "cancel")}>
+                      取消
+                    </button>
+                  </>
+                ) : ph.cls === "ok" ? (
+                  <>
+                    <button className="btn small" onClick={() => act(() => mao.loginAction(t.id as "claude" | "codex", "relogin"))}>
+                      重新登录
+                    </button>
+                    <button
+                      className="btn small"
+                      onClick={() => {
+                        if (confirm(`退出 ${m.name} 的登录？（和在终端里运行 ${t.id === "claude" ? "claude auth logout" : "codex logout"} 一样，其他使用它的程序也会退出登录）`)) act(() => mao.loginAction(t.id as "claude" | "codex", "logout"));
+                      }}
+                    >
+                      退出登录
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button className="btn small primary" onClick={() => act(() => mao.loginAction(t.id as "claude" | "codex", "login"))}>
+                      登录
+                    </button>
+                    {t.auth?.reason && authState !== "cancelled" && <span className="small muted">{t.auth.reason}</span>}
+                  </>
+                )}
+              </div>
+            ) : (
+              <button className="btn small" onClick={onRecheck}>重新检测</button>
+            )}
+          </div>
         </div>
       )}
-
-      {ownChrome(t) ? null : job?.running ? (
-        <div className="sc-job">
-          <div className="small">{job.step}</div>
-          <div className="sc-bar">
-            <i style={job.percent !== undefined ? { width: `${job.percent}%` } : undefined} className={job.percent === undefined ? "indet" : ""} />
-          </div>
-          <div className="row">
-            <button className="btn small" onClick={() => mao.cancelInstall(tool)}>
-              取消
-            </button>
-            <button className="linkbtn" onClick={() => setShowLog((x) => !x)}>
-              {showLog ? "收起日志" : "查看日志"}
-            </button>
-          </div>
-        </div>
-      ) : !t.path ? (
-        <div className="row sc-actions">
-          {installable ? (
-            <button className="btn small primary" onClick={() => act(() => mao.installTool(tool))}>
-              一键安装
-            </button>
-          ) : (
-            <button className="btn small primary" onClick={() => mao.openExternal(m.download!)}>
-              去下载 DeepSeek Harness ↗
-            </button>
-          )}
-          <button className="btn small" onClick={onRecheck}>
-            重新检测
-          </button>
-        </div>
-      ) : t.id === "browser" ? (
-        <BrowserOpts />
-      ) : isAgy ? (
-        <div className="row sc-actions">
-          {!t.agy?.loggedIn ? (
-            <>
-              <button className="btn small primary" onClick={() => act(() => mao.agyLogin())}>
-                {t.agy?.loggingIn ? "重新打开登录窗口" : "登录"}
-              </button>
-              <span className="small muted">
-                {t.agy && t.agy.loggedIn === undefined && !t.agy.loggingIn
-                  ? "没有自动检测登录状态。点上面的「重新检测」查一次；已经登录过就不用再登录"
-                  : t.agy?.loggingIn
-                  ? "在弹出的终端窗口里回车选 Google OAuth，浏览器登录后把网页给的授权码粘贴回终端"
-                  : "会打开一个终端窗口：选 Google OAuth → 浏览器登录 → 把授权码粘贴回终端"}
-              </span>
-            </>
-          ) : (
-            <button className="btn small" onClick={() => act(() => mao.agyLogin())} title="在终端里查看额度（/usage）、换账号或修改设置">
-              打开 Antigravity 终端
-            </button>
-          )}
-          {!t.managed && (
-            <button className="btn small" onClick={() => act(() => mao.installTool("agy"))} title="下载一份 Antigravity CLI 装进应用自己的工具文件夹，以后优先用它（不改 PATH，你原来的那份不动）">
-              装到应用里
-            </button>
-          )}
-          <button className="btn small" onClick={onRecheck}>
-            重新检测
-          </button>
-        </div>
-      ) : login ? (
-        <div className="row sc-actions">
-          {authState === "logging_in" || authState === "needed" || authState === "simulated" ? (
-            <>
-              <span className="small muted">已打开浏览器，请在网页里完成登录</span>
-              <button className="btn small" onClick={() => mao.authAction(t.id, "reopen")}>
-                重新打开登录页
-              </button>
-              <button className="btn small" onClick={() => mao.authAction(t.id, "cancel")}>
-                取消
-              </button>
-            </>
-          ) : ph.cls === "ok" ? (
-            <>
-              <button className="btn small" onClick={() => act(() => mao.loginAction(t.id as "claude" | "codex", "relogin"))}>
-                重新登录
-              </button>
-              <button
-                className="btn small"
-                onClick={() => {
-                  if (confirm(`退出 ${m.name} 的登录？（和在终端里运行 ${t.id === "claude" ? "claude auth logout" : "codex logout"} 一样，其他使用它的程序也会退出登录）`)) act(() => mao.loginAction(t.id as "claude" | "codex", "logout"));
-                }}
-              >
-                退出登录
-              </button>
-            </>
-          ) : (
-            <>
-              <button className="btn small primary" onClick={() => act(() => mao.loginAction(t.id as "claude" | "codex", "login"))}>
-                登录
-              </button>
-              {t.auth?.reason && authState !== "cancelled" && <span className="small muted">{t.auth.reason}</span>}
-            </>
-          )}
-        </div>
-      ) : (
-        <KeyBox t={t} />
+      {t.id === "dsh" && (
+        <KeyBox name="DeepSeek" stored={!!t.key?.stored} fromEnv={t.key?.env} keyUrl={m.keyUrl}
+          onSave={key => mao.setApiKey("deepseek", key)} />
       )}
 
       {!job?.running && job && job.ok === false && (
@@ -334,17 +349,18 @@ function Card({ t: raw, jobs, onRecheck }: { t: SetupTool; jobs: SetupInfo["jobs
       {!job?.running && job?.ok && t.path && (login || isAgy) && ph.cls !== "ok" && <div className="small ok-text">✓ 已安装，下一步：登录</div>}
       {showLog && job && <pre className="sc-log">{job.log.slice(-80).join("\n") || "(还没有输出)"}</pre>}
       {err && <div className="small bad-text">✗ {err}</div>}
-    </div>
+    </>
   );
 }
 
 const SETUP_CACHE = "setupInfoCache.v1";
 
-export function AgentSetupSection() {
+export function useAgentSetup() {
   // last known state shows at once (settings opens instantly); a quick pass, then a full one with versions, update it in place
   const [info, setInfoRaw] = useState<SetupInfo | null>(() => {
     try {
-      return JSON.parse(localStorage.getItem(SETUP_CACHE) || "null");
+      const cached = JSON.parse(localStorage.getItem(SETUP_CACHE) || "null");
+      return Array.isArray(cached?.tools) && cached.jobs ? cached : null;
     } catch {
       return null;
     }
@@ -352,11 +368,13 @@ export function AgentSetupSection() {
   const setInfo = (u: SetupInfo | null | ((o: SetupInfo | null) => SetupInfo | null)) =>
     setInfoRaw((old) => {
       const n = typeof u === "function" ? u(old) : u;
-      if (n) localStorage.setItem(SETUP_CACHE, JSON.stringify({ ...n, jobs: {} }));
+      try {
+        if (n) localStorage.setItem(SETUP_CACHE, JSON.stringify({ ...n, jobs: {} }));
+      } catch { /* storage is only a warm-start cache */ }
       return n;
     });
   const [busy, setBusy] = useState(false);
-  const [copied, setCopied] = useState("");
+  const [error, setError] = useState("");
   // pushes from the main process carry no versions: keep the ones we have for the same program
   const merge = (n: SetupInfo) =>
     setInfo((old) => ({
@@ -369,61 +387,40 @@ export function AgentSetupSection() {
   const load = (ask = false) => mao.setupInfo(true, ask).then(merge);
   useEffect(() => {
     mao.setupInfo(false).then(merge).catch(() => {});
-    load();
+    load().catch(e => setError(cleanError(e)));
     return mao.onSetup(merge);
   }, []);
   const recheck = async () => {
     setBusy(true);
-    await mao.status(true);
-    await load(true);
-    setBusy(false);
+    setError("");
+    try {
+      await mao.status(true);
+      await load(true);
+    } catch (e) {
+      setError(cleanError(e));
+    } finally {
+      setBusy(false);
+    }
   };
-  if (!info)
-    return (
-      <div className="agent-setup" id="agent-setup">
-        <h4>安装与登录</h4>
-        <div className="setup-grid">
-          {["claude", "codex", "dsh", "gemini", "browser"].map((k) => (
-            <div key={k} className="setup-card skel" aria-busy="true">
-              <div className="skel-line w40" />
-              <div className="skel-line w80" />
-              <div className="skel-line w30" />
-            </div>
-          ))}
-        </div>
-      </div>
-    );
+  return { info, busy, error, recheck };
+}
+
+export function SetupFooter({ info }: { info: SetupInfo | null }) {
+  const [copied, setCopied] = useState("");
   return (
-    <div className="agent-setup" id="agent-setup">
-      <h4>
-        安装与登录
-        <Help>缺什么就点「一键安装」：装在应用自己的文件夹里（不需要管理员权限，不改系统 PATH），装好后点「登录」，或填入 API Key。</Help>
-      </h4>
-      <div className="setup-grid">
-        {info.tools.map((t) => (
-          <Card key={t.id} t={t} jobs={info.jobs} onRecheck={recheck} />
-        ))}
-      </div>
-      <div className="row sc-foot">
-        <button className="btn small" disabled={busy} onClick={recheck}>
-          {busy ? "检测中…" : "重新检测"}
+    <div className="sc-foot">
+      <button className="agent-action" disabled={copied === "正在复制…"} onClick={async () => {
+        setCopied("正在复制…");
+        await mao.copyDiagnostics().then(() => setCopied("已复制"), () => setCopied("复制失败，请重试"));
+      }}>
+        <WorkspaceIcon name="copy" />{copied || "复制诊断信息"}
+      </button>
+      {info?.toolsDir && (
+        <button className="agent-action" onClick={() => mao.openPath(info.toolsDir)}
+          title={[info.toolsDir, info.node && "Node.js " + info.node].filter(Boolean).join(" · ")}>
+          <WorkspaceIcon name="folder" />工具文件夹
         </button>
-        <button
-          className="btn small"
-          onClick={async () => {
-            setCopied("…");
-            await mao.copyDiagnostics().then(
-              () => setCopied("✓ 已复制"),
-              () => setCopied("复制失败"),
-            );
-          }}
-        >
-          {copied || "复制诊断信息"}
-        </button>
-        <button className="linkbtn" onClick={() => mao.openPath(info.toolsDir)} title={info.toolsDir}>
-          工具文件夹{info.node ? `（Node.js ${info.node}）` : ""}
-        </button>
-      </div>
+      )}
     </div>
   );
 }
