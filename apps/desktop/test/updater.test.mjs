@@ -143,6 +143,19 @@ test("macOS keeps the previous verified package when the next archive fails", as
   assert.deepEqual(state.installs, ["1.3.51"]);
 });
 
+test("macOS does not offer installation for an update with the wrong signing identity", async () => {
+  reset();
+  const updater = new Mac();
+  state.wrongSignature = true;
+  await updater.check();
+  assert.equal(updater.status.state, "error");
+  assert.match(updater.status.error, /签名身份/);
+  updater.install();
+  app.emit("will-quit");
+  assert.deepEqual(state.installs, []);
+  assert.equal(state.link, null);
+});
+
 test("Windows cannot install a superseded NSIS cache after a replacement download fails", async () => {
   reset();
   const updater = new Windows();

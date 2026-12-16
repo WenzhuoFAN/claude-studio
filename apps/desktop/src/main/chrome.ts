@@ -1,11 +1,11 @@
 // 「我的 Chrome」: Claude Code's Claude in Chrome (`claude --chrome`) lets the lead work in the user's own Chrome —
-// the tabs and windows they prepared, their sign-ins — through Anthropic's Chrome extension. Detection only
-// looks for the extension's native-messaging host manifest (written by Claude Code / the Claude app) and the
-// extension's folder in a Chrome profile; nothing inside the profile (cookies, history, passwords) is read.
+// the tabs and windows they prepared, their sign-ins — through Anthropic's Chrome extension.
+// macOS detects the integration using the native-messaging manifest alone. Listing profiles can prompt for access.
 import { execFile } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import type { Settings } from "../shared/types";
 
 const HOST = "com.anthropic.claude_code_browser_extension";
 const KNOWN_IDS = ["fcoeoabgfenejglbffodgkkbkcdhcgfn"];
@@ -44,19 +44,28 @@ function winHostManifest(): Promise<string | null> {
 export interface ChromeInfo {
   /** the native-messaging host is registered (Claude Code can reach the extension) */
   host: boolean;
-  /** the Claude extension is installed in a Chrome profile */
+  /** the Claude extension was found in a Chrome profile on a platform that checks profiles */
   extension: boolean;
 }
 
 let cache: { at: number; v: ChromeInfo } | null = null;
 
-export async function chromeInfo(fresh = false): Promise<ChromeInfo> {
+export async function chromeInfo(mode: Settings["browserMode"], fresh = false): Promise<ChromeInfo> {
+  if (mode === "isolated") return { host: false, extension: false };
   if (!fresh && cache && Date.now() - cache.at < 60_000) return cache.v;
+  const dirs = chromeDirs();
+  const filename = `${HOST}.json`;
+  if (process.platform === "darwin") {
+    const host = ["/Library/Google/Chrome", "/Library/Application Support/Chromium", ...dirs].some((d) => existsSync(path.join(d, "NativeMessagingHosts", filename)));
+    const v = { host, extension: false };
+    cache = { at: Date.now(), v };
+    return v;
+  }
   let manifest: string | null = null;
   if (process.platform === "win32") manifest = await winHostManifest();
   else
-    for (const d of chromeDirs()) {
-      const f = path.join(d, "NativeMessagingHosts", `${HOST}.json`);
+    for (const d of dirs) {
+      const f = path.join(d, "NativeMessagingHosts", filename);
       if (existsSync(f)) {
         manifest = f;
         break;
@@ -64,7 +73,7 @@ export async function chromeInfo(fresh = false): Promise<ChromeInfo> {
     }
   const ids = [...new Set([...(manifest ? hostIds(manifest) : []), ...KNOWN_IDS])];
   let extension = false;
-  for (const d of chromeDirs()) {
+  for (const d of dirs) {
     let profiles: string[] = [];
     try {
       profiles = readdirSync(d).filter((p) => p === "Default" || /^Profile \d+$/.test(p));
@@ -82,8 +91,7 @@ export async function chromeInfo(fresh = false): Promise<ChromeInfo> {
 }
 export const chromeCached = (): ChromeInfo | null => cache?.v ?? null;
 /**
- * Claude in Chrome has been set up on this computer: its host is registered or the extension was found.
- * (macOS privacy may hide Chrome's profile folder from the app, so the host alone is enough.)
+ * Claude in Chrome was discovered through its host registration or installed extension.
  */
 export const chromeReady = (c: ChromeInfo | null) => !!c && (c.host || c.extension);
 

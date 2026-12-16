@@ -4,7 +4,7 @@ import { app, shell } from "electron";
 import { EventEmitter } from "node:events";
 import { autoUpdater } from "electron-updater";
 import type { UpdateStatus } from "../shared/types";
-import { RELEASES, cannotSelfUpdate, pickZip, prepareMacUpdate, spawnMacInstaller, type MacFile } from "./macupdate";
+import { RELEASES, cannotSelfUpdate, MacUpdateIdentityError, pickZip, prepareMacUpdate, spawnMacInstaller, type MacFile } from "./macupdate";
 import { markQuitting } from "./tray";
 
 const EVERY_HOURS = 4;
@@ -138,6 +138,7 @@ export class Updater extends EventEmitter {
         this.macReady = oldMac;
         return this.set({ ...previous, error, checkedAt });
       }
+      if (e instanceof MacUpdateIdentityError) return this.set({ state: "error", version, error, checkedAt });
       // NSIS may already have invalidated the old installer. Never offer it after a failed replacement.
       if (!MAC) {
         autoUpdater.autoInstallOnAppQuit = false;

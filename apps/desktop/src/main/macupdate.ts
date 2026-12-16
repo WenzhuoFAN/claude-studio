@@ -1,6 +1,6 @@
 // macOS self-update without Apple code signing (Squirrel.Mac only installs signed apps).
 // 1. download the release's universal .zip (the file listed in latest-mac.yml) and check its sha512
-// 2. unpack it with ditto into <userData>/update, check bundle id + version
+// 2. unpack it with ditto into <userData>/update, check bundle id, version and release signing identity
 // 3. on restart / quit a detached helper script waits for this process to exit, moves the old .app aside,
 //    moves the new one in (rolls back on failure), clears the quarantine flag and relaunches with `open`.
 // When the app cannot replace itself (run from the dmg, App Translocation, a folder it cannot write)
@@ -13,6 +13,7 @@ import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import macSigning from "../../../../config/mac-signing.json" with { type: "json" };
 
 export const RELEASES = "https://github.com/WenzhuoFAN/claude-studio/releases";
 const UPDATE_DIR = () => path.join(app.getPath("userData"), "update");
@@ -42,6 +43,17 @@ const run = (cmd: string, args: string[]) =>
     execFile(cmd, args, { timeout: 300000, maxBuffer: 4 * 1024 * 1024 }, (err, out, errOut) => (err ? reject(new Error(`${path.basename(cmd)}: ${String(errOut || err.message).trim().slice(0, 300)}`)) : resolve(String(out).trim()))),
   );
 const plist = (appPath: string, key: string) => run("/usr/libexec/PlistBuddy", ["-c", `Print :${key}`, path.join(appPath, "Contents", "Info.plist")]);
+
+export class MacUpdateIdentityError extends Error {}
+
+async function checkReleaseIdentity(bundle: string) {
+  const requirement = `designated => identifier "${macSigning.bundleId}" and certificate root = H"${macSigning.certificateSha1}"`;
+  for (const arch of ["arm64", "x86_64"]) {
+    const info = await run("/usr/bin/codesign", ["--display", "--arch", arch, "-r-", bundle]).catch(() => "");
+    if (!info.split("\n").includes(requirement))
+      throw new MacUpdateIdentityError(`macOS 更新包的签名身份与正式版不一致（${arch}），已停止安装`);
+  }
+}
 
 export interface MacFile {
   url: string;
@@ -109,7 +121,10 @@ async function unpack(dir: string, version: string, file: MacFile | undefined, o
   if (id !== mine) throw new Error(`更新包的应用标识不对（${id}）`);
   const v = await plist(newApp, "CFBundleShortVersionString");
   if (!zipFile && v !== version) throw new Error(`更新包的版本是 ${v}，应该是 ${version}`);
-  if (!zipFile) await rm(zip, { force: true });
+  if (!zipFile) {
+    await checkReleaseIdentity(newApp);
+    await rm(zip, { force: true });
+  }
   return newApp;
 }
 

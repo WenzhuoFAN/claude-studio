@@ -157,7 +157,7 @@ function BrowserModeSwitch({ t, onRecheck }: { t: SetupTool; onRecheck: () => vo
       </div>
       <Help wide>
         <p>我的 Chrome：Claude 直接在你已经打开的 Chrome 里操作，用你准备好的窗口和标签页，沿用你的登录状态（和 Claude 桌面版的 Claude in Chrome 一样）。只有 Claude 当组长时可用；ChatGPT / Gemini 当组长时用独立浏览器。</p>
-        <p>一次性设置：在 Chrome 里安装「Claude」扩展并登录；然后在任意对话里让 Claude 打开一个网页，Claude Code 会自动完成连接。</p>
+        <p>首次连接时，选择「我的 Chrome」，在 Chrome 里安装「Claude」扩展并登录，再让作为组长的 Claude 打开一个网页。</p>
         <p>独立浏览器：应用自己的 Chromium，不碰你的 Chrome，登录状态单独保存，需要先一键安装。</p>
       </Help>
       </div>
