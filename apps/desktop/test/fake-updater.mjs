@@ -13,6 +13,7 @@ export const markQuitting = () => {};
 export const cannotSelfUpdate = () => state.manual;
 export const pickZip = (files) => files.find((f) => f.url.endsWith(".zip"));
 export const spawnMacInstaller = (path) => state.installs.push(path);
+export class MacUpdateIdentityError extends Error {}
 export function reset() {
   app.removeAllListeners();
   autoUpdater.removeAllListeners();
@@ -23,6 +24,7 @@ export function reset() {
     installs: [],
     failCheck: false,
     failDownload: false,
+    wrongSignature: false,
     manual: null,
     gate: null,
     pending: null,
@@ -42,6 +44,7 @@ async function download(version, progress) {
 }
 export async function prepareMacUpdate(version, file, progress) {
   if (file.url !== version + ".zip") throw new Error("wrong archive");
+  if (state.wrongSignature) throw new MacUpdateIdentityError("签名身份不一致");
   return download(version, progress);
 }
 autoUpdater.checkForUpdates = async () => {

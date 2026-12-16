@@ -31,7 +31,8 @@
 4. 数据保存在 `~/Library/Application Support/Claude 的工作室/`。
 5. 和 Windows 版的区别：
    - 点窗口左上角的红色关闭按钮只是隐藏窗口，应用留在**菜单栏**（右上角的小图标）和 Dock 里，任务继续跑；点菜单栏图标或 Dock 图标打开窗口，**⌘Q** 退出。快捷键里的 Ctrl 换成 ⌘。
-   - 更新：从 1.3.46 起 Mac 版每个版本都用同一张自建证书签名，系统给的权限（文件夹、自动化等）在更新后会保留。从更早的版本升级到 1.3.46 时还要最后再授权一次。钥匙串是例外：系统对没有苹果开发者团队的软件按每个版本单独放行，所以 1.3.48 及以前每次更新都会再问钥匙串密码；从 1.3.49 起改由系统自带的 `security` 工具保管加密密钥，升级到 1.3.49 后第一次打开时最后问一次（用来转换已保存的 Key），以后更新不再问。代价是：以你的账号运行的其他程序也能通过这个系统工具读到它。证书是自建的，没有经过苹果公证，第一次打开时仍需要在「系统设置 → 隐私与安全性」里允许。
+   - 正式版在每次更新时复用同一张自建证书，macOS 可以沿用为该签名身份保存的权限。如果系统设置显示 ClaudeStudio 已允许录屏，实际仍被拒绝，并且此前用过临时签名的旧版，请先按 **⌘Q** 完全退出，再在「系统设置 → 隐私与安全性 → 录屏与系统录音」移除旧条目，重新添加「应用程序」里的 ClaudeStudio，开启后再启动。旧条目绑定的签名身份需要重新登记一次。
+   - 从 1.3.48 或更早版本更新后，第一次启动可能会询问钥匙串密码，用于迁移已保存的 API Key。1.3.49 起改用系统 `security` 工具保管加密密钥。以你的账号运行的其他程序也能通过该工具访问这项密钥。
    - **更新**。放在「应用程序」并拥有替换权限时，可自动下载并在重启或退出时安装。在安装盘、系统临时位置等无法自动替换的情况下，按提示从 [Releases](https://github.com/WenzhuoFAN/claude-studio/releases/latest) 下载最新的 dmg。详见[自动更新](#自动更新多台电脑)。
 
 开发时也可以不安装，直接从源码启动：
@@ -458,9 +459,10 @@ Windows 和 macOS 安装版会在启动时和之后每 4 小时检查 [GitHub Re
 - 确认当前任务可以停止后，点「立即重启」安装。点「稍后」后可从菜单栏或托盘重启更新，也可以正常退出让新版自动安装。仅把窗口隐藏到菜单栏或托盘不会退出。
 - **旧版只显示中间版本时**，可以从[最新正式版](https://github.com/WenzhuoFAN/claude-studio/releases/latest)下载完整安装包。完全退出工作室，等已经开始的更新结束。Windows 运行新的 Setup.exe，Mac 打开新的 dmg 并拖到「应用程序」替换原有应用。无需先卸载或清空数据。v1.3.50 至 v1.3.52 在中间版本已下载时不会再次请求更新源，新的检查逻辑从 v1.3.53 起生效。
 - 更新只替换应用程序。每台电脑独立保留项目、对话和设置。Windows 数据目录为 `%APPDATA%\Claude 的工作室`，Mac 为 `~/Library/Application Support/Claude 的工作室`。
-- Windows 使用安装包和 `latest.yml` 校验文件摘要，当前配置没有启用发布者签名验证。Mac 用 `latest-mac.yml` 校验 ZIP 的 SHA-512，解压后核对应用标识和版本。
+- Windows 使用安装包和 `latest.yml` 校验文件摘要，当前配置没有启用发布者签名验证。Mac 用 `latest-mac.yml` 校验 ZIP 的 SHA-512，解压后核对应用标识、版本及 Intel 和 Apple 芯片版本的签名身份。身份不符时停止自动安装。
 - 1.1.0 之前的版本需从 Releases 手动安装一次。
 - 发布新版本（维护者）：Windows 上 `.\scripts\release.ps1 patch`，Mac / Linux 上 `scripts/release.sh patch`（也可以是 `minor` / `1.2.0`，第二个参数是发布说明）。脚本只改版本号、提交并推送到 main，然后启动 GitHub Actions 的 `release` 工作流（`.github/workflows/release.yml`）：Windows 机器打 NSIS 安装包（`windows.yml`，检查 `latest.yml` 的版本和 sha512，做启动冒烟测试），macOS 机器打 universal `.dmg` / `.zip`（`mac.yml`，冒烟测试 + 自更新测试），两边都通过后才建 Release `v<版本>`，一起上传安装包、`latest.yml`、`latest-mac.yml`、`.blockmap`、`.dmg`、`.zip`（约 15–25 分钟）。所以在哪台电脑上发布都一样。GitHub 登录由 `gh` 自己处理，脚本不读取也不保存 token。
+- macOS 发布工作流从 `MAC_CERT_P12` 导入已有证书和私钥，按 `config/mac-signing.json` 校验身份，再检查 DMG 与自动更新 ZIP 中应用的两种架构。凭据缺失、证书更换或产物签错时，工作流会停止发布。维护 `MAC_CERT_P12` 时请保留原证书及私钥。
 
 ## 从源码构建
 

@@ -70,7 +70,7 @@ export async function setupInfo(
   ];
   // Browser tools (Playwright MCP + its Chromium), installed by the app only.
   const bm = safe(managedBrowserMcp) ?? null;
-  const ch = await chromeInfo(withVersions);
+  const ch = await chromeInfo(loadSettings().browserMode, withVersions);
   tools.push({
     id: "browser",
     path: bm?.script ?? null,
@@ -94,11 +94,8 @@ export async function setupInfo(
   return { tools, jobs: ctx.installer.jobs, toolsDir: TOOLS, node: existsSync(TOOLS) ? await managedNodeVersion() : null };
 }
 
-/** 「我的 Chrome」 unless the user chose the app's own browser, or the Claude extension is not there. */
-export function browserMode(ch = chromeCachedOrNull()): "own" | "isolated" {
+/** Honor the user's choice or use a detected Claude in Chrome integration. */
+export function browserMode(ch = chromeCached()): "own" | "isolated" {
   const m = loadSettings().browserMode;
   return m ?? (chromeReady(ch) ? "own" : "isolated");
-}
-function chromeCachedOrNull() {
-  return chromeCached();
 }

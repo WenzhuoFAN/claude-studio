@@ -920,7 +920,7 @@ app.whenReady().then(async () => {
   });
   runs.on("claudeAuthSuspect", () => auth.claudeMaybeLoggedOut());
   auth.checkAll();
-  chromeInfo().catch(() => {});
+  chromeInfo(loadSettings().browserMode).catch(() => {});
   try {
     installGitHooks(); // 铁律「不擅自署名」 for the agents' git commits
   } catch {

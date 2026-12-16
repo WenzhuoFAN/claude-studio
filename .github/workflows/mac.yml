@@ -1,4 +1,4 @@
-# macOS build: a universal .dmg + .zip for Apple Silicon and Intel Macs, signed with the project's self-signed certificate (or ad-hoc).
+# macOS build: a universal .dmg + .zip for Apple Silicon and Intel Macs, signed with the release certificate.
 # Called by release.yml (Windows + Mac in one release), or by hand: Actions → mac → Run workflow.
 # It uploads the files to the GitHub Release of `tag` (creating a draft release if there is none yet).
 name: mac
@@ -16,6 +16,11 @@ on:
         default: false
   # release.yml: build only (tag ""), its publish job uploads the files together with the Windows ones
   workflow_call:
+    secrets:
+      MAC_CERT_P12:
+        required: true
+      MAC_CERT_PASSWORD:
+        required: false
     inputs:
       tag:
         type: string
@@ -34,6 +39,7 @@ jobs:
     timeout-minutes: 60
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      MAC_REQUIRE_RELEASE_SIGNING: "1"
     steps:
       - uses: actions/checkout@v4
 
@@ -52,14 +58,17 @@ jobs:
           v=$(node -p "require('./apps/desktop/package.json').version")
           if [ "v$v" != "${{ inputs.tag }}" ]; then echo "package.json is $v but the tag is ${{ inputs.tag }}"; exit 1; fi
 
-      # Same self-signed certificate for every version (secrets MAC_CERT_P12 / MAC_CERT_PASSWORD), so macOS keeps
-      # the permissions it granted across updates. Without the secrets the build is ad-hoc signed, as before.
+      # Preserve the designated requirement of existing releases.
       - name: Signing certificate
         env:
           P12: ${{ secrets.MAC_CERT_P12 }}
           P12_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
         run: |
-          if [ -z "$P12" ]; then echo "no signing certificate: ad-hoc"; exit 0; fi
+          if [ -z "$P12" ]; then
+            echo "::error::MAC_CERT_P12 is required for macOS release builds"
+            exit 1
+          fi
+          expected=$(node -p 'require("./config/mac-signing.json").certificateSha1')
           kc="$RUNNER_TEMP/sign.keychain-db"
           kp=$(openssl rand -hex 16)
           echo "$P12" | base64 --decode > "$RUNNER_TEMP/cs.p12"
@@ -71,8 +80,11 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple: -s -k "$kp" "$kc" > /dev/null
           # codesign looks identities up in the search list, --keychain alone is not enough
           security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
-          hash=$(security find-identity -p codesigning "$kc" | awk '/Claude Studio Code Signing/ {print $2; exit}')
-          test -n "$hash"
+          hash=$(security find-identity -p codesigning "$kc" | awk -v expected="$expected" 'tolower($2) == expected {print $2; exit}')
+          if [ -z "$hash" ]; then
+            echo "::error::MAC_CERT_P12 does not contain the certificate and private key used by existing releases"
+            exit 1
+          fi
           echo "MAC_SIGN_HASH=$hash" >> "$GITHUB_ENV"
           echo "MAC_SIGN_KEYCHAIN=$kc" >> "$GITHUB_ENV"
 
@@ -87,10 +99,7 @@ jobs:
         run: |
           app=$(ls -d dist/mac-universal/*.app | head -1)
           exe="$app/Contents/MacOS/$(defaults read "$PWD/$app/Contents/Info" CFBundleExecutable)"
-          codesign -dv "$app" 2>&1 | head -5 || true
-          codesign -d -r- "$app" 2>&1 | tail -1
-          if [ -n "$MAC_SIGN_HASH" ]; then codesign -d -r- "$app" 2>&1 | grep -q 'certificate root = H"'; fi
-          lipo -archs "$exe"
+          node apps/desktop/build/verify-mac-signature.cjs "$app"
           MAO_SMOKE=1 MAO_USER_DATA="$RUNNER_TEMP/smoke" "$exe" 2>&1 | tee smoke.log &
           pid=$!
           for i in $(seq 1 120); do kill -0 $pid 2>/dev/null || break; sleep 1; done
@@ -110,7 +119,8 @@ jobs:
           want=$(awk -v f="$(basename "$zip")" '$0 ~ "url: "f {getline; print $2; exit}' dist/latest-mac.yml)
           got=$(node -e "process.stdout.write(require('crypto').createHash('sha512').update(require('fs').readFileSync(process.argv[1])).digest('base64'))" "$zip")
           echo "latest-mac.yml: $want"; echo "computed:       $got"
-          test -n "$want" && test "$want" = "$got"
+          test -n "$want"
+          test "$want" = "$got"
           MAO_MAC_UPDATE_ZIP="$PWD/$zip" MAO_MAC_UPDATE_NO_RELAUNCH=1 MAO_USER_DATA="$RUNNER_TEMP/upd" "$exe" > upd.log 2>&1 &
           # The marker disappears at the first rename, before the new app is in
           # place. Wait for the helper to finish replacement and backup cleanup.
@@ -128,8 +138,17 @@ jobs:
           test ! -e "$app/Contents/Resources/old-marker"
           test -x "$exe"
           test -z "$(ls -A "$RUNNER_TEMP/Apps" | grep old-)"
-          codesign -v "$app"
+          node apps/desktop/build/verify-mac-signature.cjs "$app"
           echo "[update-test] OK"
+
+      - name: Verify the app in the release DMG
+        run: |
+          apps=(dist/mac-universal/*.app)
+          dmgs=(dist/*-mac-universal.dmg)
+          mount=$(mktemp -d "$RUNNER_TEMP/mac-dmg.XXXXXX")
+          hdiutil attach "${dmgs[0]}" -readonly -nobrowse -noautoopen -mountpoint "$mount" > /dev/null
+          trap 'hdiutil detach "$mount" > /dev/null' EXIT
+          node apps/desktop/build/verify-mac-signature.cjs "$mount/$(basename "${apps[0]}")"
 
       - uses: actions/upload-artifact@v4
         with:
