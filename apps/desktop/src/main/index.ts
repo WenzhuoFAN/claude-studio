@@ -197,18 +197,28 @@ async function agentModels(id: string): Promise<AgentModelList> {
     const s = await agyModels();
     return s?.ok ? agyCatalog(s.models) : { models: [], error: "Antigravity 还没登录" };
   }
-  if (a.type === "openai" && a.openai?.baseUrl) {
-    try {
-      const key = agents.secret(a.id);
-      const res = await fetch(`${a.openai.baseUrl.replace(/\/+$/, "")}/models`, { headers: key ? { authorization: `Bearer ${key}` } : {}, signal: AbortSignal.timeout(8000) });
-      if (!res.ok) return { models: [], error: `HTTP ${res.status}` };
-      const j: any = await res.json();
-      return apiCatalog(Array.isArray(j?.data) ? j.data : Array.isArray(j?.models) ? j.models : []);
-    } catch (e: any) {
-      return { models: [], error: String(e?.message ?? e).slice(0, 200) };
-    }
-  }
+  if (a.type === "openai" && a.openai?.baseUrl) return fetchApiModels(a.openai.baseUrl, agents.secret(a.id));
   return { models: [] };
+}
+
+/** GET {baseUrl}/models on an OpenAI-compatible endpoint. Some providers have no such route: the caller still lets the user type a name. */
+async function fetchApiModels(baseUrl: string, key: string | null | undefined): Promise<AgentModelList> {
+  const base = String(baseUrl ?? "").trim().replace(/\/+$/, "");
+  if (!/^https?:\/\//i.test(base)) return { models: [], error: "接口地址要以 http:// 或 https:// 开头" };
+  try {
+    const res = await fetch(`${base}/models`, { headers: key ? { authorization: `Bearer ${key}` } : {}, signal: AbortSignal.timeout(10000) });
+    if (res.status === 401 || res.status === 403) return { models: [], error: `HTTP ${res.status}：API Key 无效或没有权限` };
+    if (res.status === 404 || res.status === 405) return { models: [], error: "这个接口没有提供模型列表（/models），请手动填写模型名" };
+    if (!res.ok) return { models: [], error: `HTTP ${res.status}` };
+    const j: any = await res.json().catch(() => null);
+    const list = Array.isArray(j?.data) ? j.data : Array.isArray(j?.models) ? j.models : Array.isArray(j) ? j : null;
+    if (!list) return { models: [], error: "返回的不是模型列表，请手动填写模型名" };
+    const catalog = apiCatalog(list);
+    catalog.models.sort((x, y) => x.localeCompare(y));
+    return catalog;
+  } catch (e: any) {
+    return { models: [], error: String(e?.message ?? e).slice(0, 200) };
+  }
 }
 
 /** Ready-made agent definitions for 设置 →「从模板添加」. The avatar is a bundled image (renderer side). */
@@ -394,6 +404,11 @@ function registerIpc() {
     const catalog = await agentModels(id);
     if (source && catalog.efforts) memberCatalogs.set(source, catalog);
     return catalog;
+  });
+  // 添加/编辑智能体：用填好的地址和 Key（或已保存的 Key）检测可用模型
+  ipcMain.handle("probeModels", (_e, baseUrl: string, apiKey?: string | null, id?: string) => {
+    const key = apiKey === null ? null : apiKey ? String(apiKey) : id ? agents.secret(String(id)) : null;
+    return fetchApiModels(String(baseUrl ?? ""), key);
   });
   ipcMain.handle("setAgentAvatar", (_e, id: string, png: string) => agents.setAvatar(id, png));
   ipcMain.handle("testAgent", (_e, def: AgentDef, apiKey?: string | null) => testAgent(def, apiKey));
