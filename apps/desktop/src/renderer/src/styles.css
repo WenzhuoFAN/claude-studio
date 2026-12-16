@@ -1026,3 +1026,13 @@ h3 .help, .sec-head .help, .sc-title .help { opacity: 0.5; }
 @media (prefers-contrast: more) {
   :root, html.glass { --dim: #c1c8d5; --muted: #d5dbe6; --line: #555e6e; --line2: #778293; }
 }
+
+/* 添加智能体 → 服务商目录 */
+.provider-picker { display: flex; flex-direction: column; gap: 6px; margin-bottom: 6px; }
+.provider-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.provider-group { width: 88px; flex: none; font-size: 12px; opacity: 0.7; }
+.provider-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line2); background: transparent; color: inherit; font: inherit; font-size: 12px; cursor: pointer; }
+.provider-chip:hover { border-color: var(--claude); }
+.provider-chip.on { border-color: var(--claude); background: color-mix(in srgb, var(--claude) 18%, transparent); }
+.provider-chip i { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.provider-tip a { color: var(--claude); }

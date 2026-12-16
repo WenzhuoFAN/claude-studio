@@ -4,6 +4,7 @@ import { useUpdateStatus } from "./useUpdateStatus";
 import type { AgentDef, AgentModelList, AgentTestResult, AppInfo, CodexModel, MaoApi, Quota, Settings, UpdateStatus, WorkGroup } from "../../shared/types";
 import { who } from "./derive";
 import { catalogEfforts, modelChoice } from "../../shared/models";
+import { PROVIDERS, PROVIDER_GROUPS, pickModel, providerFor, type ProviderPreset } from "../../shared/providers";
 import { EffortPicker, agentEfforts, claudeEfforts, codexEfforts, useCodexModels } from "./EffortPicker";
 import { IS_MAC } from "./App";
 import { Avatar, BUILTIN_AVATARS, DeepseekBalance, cleanError } from "./display";
@@ -442,6 +443,19 @@ export function AgentEditor({ initial, onClose }: { initial: AgentDef | null; on
   const setApi = (p: Partial<NonNullable<AgentDef["openai"]>>) => setD((x) => ({ ...x, openai: { ...x.openai!, ...p } }));
   const keyArg = () => (clearKey ? null : apiKey ? apiKey : undefined);
 
+  // 服务商目录：选一个就填好地址、名称、颜色和推荐模型，只需再粘贴 API Key
+  const [prov, setProv] = useState<ProviderPreset | undefined>(() => providerFor(initial?.openai?.baseUrl));
+  const choosePreset = (p: ProviderPreset | undefined) => {
+    setD((x) => {
+      const prevLabel = prov?.label;
+      const name = !x.name.trim() || x.name === prevLabel ? (p?.label ?? "") : x.name;
+      const role = x.role.trim() ? x.role : p ? `通过 API 接入的${p.label}模型：适合写代码片段、文档、方案和第二意见评审；看不到项目文件，由 Claude 落地。` : "";
+      return { ...x, type: "openai", name, role, color: p?.color ?? x.color, openai: { ...x.openai!, baseUrl: p?.baseUrl ?? "", model: p?.model ?? "" } };
+    });
+    setProv(p);
+    setFound(null);
+  };
+
   // 自动检测模型：地址 / Key 停止输入 0.8 秒后 GET {baseUrl}/models；失败时仍可手动填写
   const [found, setFound] = useState<{ models: string[]; error?: string } | "loading" | null>(null);
   const probeSeq = useRef(0);
@@ -452,17 +466,24 @@ export function AgentEditor({ initial, onClose }: { initial: AgentDef | null; on
     setFound("loading");
     try {
       const r = await mao.probeModels(base, keyArg(), initial?.id || undefined);
-      if (seq === probeSeq.current) setFound(r);
+      if (seq !== probeSeq.current) return;
+      setFound(r);
+      const pick = pickModel(providerFor(base), r.models);
+      if (pick) setD((x) => (x.openai?.model.trim() ? x : { ...x, openai: { ...x.openai!, model: pick } }));
     } catch (e) {
       if (seq === probeSeq.current) setFound({ models: [], error: cleanError(e) });
     }
   };
   useEffect(() => {
+    // 选了需要 Key 的服务商但还没填 Key：先不检测，免得一上来就报 401
+    if (prov && !prov.noKey && !apiKey.trim() && !(initial?.openai?.hasKey && !clearKey)) return setFound(null);
     const t = setTimeout(probe, 800);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [d.type, d.openai?.baseUrl, apiKey, clearKey]);
-  const foundModels = found && found !== "loading" ? found.models : [];
+  const detected = found && found !== "loading" ? found.models : [];
+  // 接口没有 /models 时退回服务商目录里的备选
+  const foundModels = detected.length ? detected : found && found !== "loading" ? (prov?.models ?? []) : [];
   const preview = avatar ?? (initial ? who(initial.id).avatar : undefined);
 
   // the picked image (full size) goes into the crop step; re-cropping starts from it again when there is one
@@ -552,9 +573,51 @@ export function AgentEditor({ initial, onClose }: { initial: AgentDef | null; on
             </div>
             {d.type === "openai" ? (
               <div className="ae-fields">
+                {!initial && (
+                  <div className="provider-picker">
+                    <div className="muted small">选择服务商（自动填好接口地址和推荐模型，你只需要粘贴 API Key）：</div>
+                    {PROVIDER_GROUPS.map((g) => (
+                      <div key={g.group} className="provider-row">
+                        <span className="provider-group">{g.label}</span>
+                        {PROVIDERS.filter((p) => p.group === g.group).map((p) => (
+                          <button key={p.key} className={"provider-chip" + (prov?.key === p.key ? " on" : "")} title={p.note ?? p.baseUrl} onClick={() => choosePreset(p)}>
+                            <i style={{ background: p.color }} />
+                            {p.label}
+                          </button>
+                        ))}
+                        {g.group === "local" && (
+                          <button className={"provider-chip" + (!prov && d.openai!.baseUrl === "" ? "" : !prov ? " on" : "")} onClick={() => choosePreset(undefined)}>
+                            自定义…
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {prov && (
+                  <div className="provider-tip muted small">
+                    {prov.label}
+                    {prov.note ? `：${prov.note}` : ""}
+                    {prov.keyUrl && (
+                      <>
+                        {" · "}
+                        <a href="#" onClick={(e) => (e.preventDefault(), mao.openExternal(prov.keyUrl!))}>
+                          获取 API Key ↗
+                        </a>
+                      </>
+                    )}
+                  </div>
+                )}
                 <label className="field">
                   <span>接口地址 Base URL（填到版本号为止，不含 /chat/completions；如 …/v1、智谱 …/api/paas/v4）</span>
-                  <input value={d.openai!.baseUrl} onChange={(e) => setApi({ baseUrl: e.target.value })} placeholder="http://127.0.0.1:18141/v1" />
+                  <input
+                    value={d.openai!.baseUrl}
+                    onChange={(e) => {
+                      setApi({ baseUrl: e.target.value });
+                      setProv(providerFor(e.target.value));
+                    }}
+                    placeholder="http://127.0.0.1:18141/v1"
+                  />
                 </label>
                 <label className="field">
                   <span>模型名（填好地址和 Key 后自动检测，也可以直接输入）</span>
@@ -586,12 +649,16 @@ export function AgentEditor({ initial, onClose }: { initial: AgentDef | null; on
                     ))}
                   </datalist>
                   {found && found !== "loading" && (
-                    <span className="muted small">{found.models.length ? `检测到 ${found.models.length} 个可用模型` : `没检测到模型列表${found.error ? "：" + found.error : ""}。可以直接填写模型名。`}</span>
+                    <span className="muted small">
+                      {found.models.length
+                        ? `检测到 ${found.models.length} 个可用模型`
+                        : `没检测到模型列表${found.error ? "：" + found.error : ""}。${foundModels.length ? "下拉里是常用模型，" : ""}可以直接填写模型名。`}
+                    </span>
                   )}
                 </label>
                 <label className="field">
                   <span>API Key（可留空；用系统加密保存，不会明文存盘或写日志）</span>
-                  <input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={initial?.openai?.hasKey ? "已保存（留空则不变）" : "本地模型一般不需要"} />
+                  <input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={initial?.openai?.hasKey ? "已保存（留空则不变）" : prov?.noKey ? "本地服务不需要" : prov ? `粘贴 ${prov.label} 的 API Key` : "本地模型一般不需要"} />
                 </label>
                 {initial?.openai?.hasKey && (
                   <label className="check">
