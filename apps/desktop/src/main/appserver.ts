@@ -9,6 +9,7 @@ import type { AgentStore } from "./agents";
 import { storedKeyEnv } from "./apikeys";
 import { hardRulesPrompt } from "../shared/hardrules";
 import { loadSettings } from "./settings";
+import type { MacPermissions } from "../shared/types";
 
 export interface OpenAiResult {
   ok: boolean;
@@ -132,7 +133,7 @@ export const setStatusProvider = (f: typeof statusProvider) => {
   statusProvider = f;
 };
 
-export function startAppServer(agents: AgentStore): Promise<{ url: string; token: string }> {
+export function startAppServer(agents: AgentStore, macPermissions?: () => Promise<MacPermissions>): Promise<{ url: string; token: string }> {
   const token = randomBytes(24).toString("hex");
   const server = http.createServer(async (req, res) => {
     const send = (code: number, obj: unknown) => {
@@ -144,6 +145,13 @@ export function startAppServer(agents: AgentStore): Promise<{ url: string; token
     if (req.method === "GET" && req.url === "/env") return send(200, { ok: true, env: storedKeyEnv() });
     // The bridge asks before each delegation: an unavailable member is refused at once (no tokens spent).
     if (req.method === "GET" && req.url === "/status") return send(200, { ok: true, ...statusProvider() });
+    if (macPermissions && req.method === "GET" && req.url === "/mac-permissions") {
+      try {
+        return send(200, { ok: true, ...await macPermissions() });
+      } catch {
+        return send(503, { ok: false });
+      }
+    }
     if (req.method !== "POST" || req.url !== "/agent/run") return send(404, { ok: false, error: "not found" });
     // Chunk boundaries are byte offsets, not necessarily UTF-8 character boundaries.
     req.setEncoding("utf8");

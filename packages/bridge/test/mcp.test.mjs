@@ -65,8 +65,186 @@ async function setup(t, env = {}) {
     assert.ok(id, r.text);
     return id;
   };
-  return { call, submit, cwd, logs };
+  return { call, submit, cwd, logs, client };
 }
+
+test("macOS preflight checks only the requested operation, refreshes and fails closed", async (t) => {
+  const http = await import("node:http");
+  let data = { screen: "granted", accessibility: "denied", postEvent: "denied" };
+  let code = 200;
+  const server = http.createServer((req, res) => {
+    if (req.url !== "/mac-permissions") return res.end("{}");
+    res.statusCode = req.headers.authorization === "Bearer fixture" ? code : 401;
+    res.end(JSON.stringify({ ok: true, ...data }));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const env = { MAO_APP_TOKEN: "fixture", MAO_APP_URL: "http://127.0.0.1:" + server.address().port };
+  const { client } = await setup(t, env);
+  assert.ok(!(await client.listTools()).tools.some((x) => x.name === "check_mac_permissions"));
+  const { call } = await setup(t, { ...env, MAO_MAC_PERMISSIONS: "1" });
+  const check = (operation) => call("check_mac_permissions", { operation });
+  assert.equal((await check("screen")).error, false);
+  const denied = await check("both");
+  assert.equal(denied.error, true);
+  assert.match(denied.text, /辅助功能.*未授权/);
+  data.accessibility = "granted";
+  assert.equal((await check("input")).error, true);
+  data.postEvent = "granted";
+  assert.equal((await check("both")).error, false);
+  data.screen = "restricted";
+  assert.equal((await check("input")).error, false);
+  assert.equal((await check("screen")).error, true);
+  data = { screen: "granted", accessibility: true, postEvent: "yes" };
+  const malformed = await check("input");
+  assert.equal(malformed.error, true);
+  assert.match(malformed.text, /未知|未确认/);
+  data = { screen: "granted", accessibility: "granted", postEvent: "granted" };
+  code = 503;
+  assert.equal((await check("both")).error, true);
+});
+
+test("Claude Mac hook denies recognized desktop actions before execution, without granting any command", async (t) => {
+  const http = await import("node:http");
+  let calls = 0;
+  let data = { screen: "denied", accessibility: "granted", postEvent: "denied" };
+  const server = http.createServer((req, res) => {
+    if (req.url === "/mac-permissions") calls++;
+    res.end(JSON.stringify({ ok: true, ...data }));
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const { call } = await setup(t, {
+    MAO_MAC_PERMISSIONS: "1", MAO_APP_TOKEN: "fixture", MAO_APP_URL: "http://127.0.0.1:" + server.address().port, MAO_LEAD:"claude",
+  });
+  const hook = async value => {
+    const r = await call("studio_guard", { event: "PreToolUse", value });
+    assert.equal(r.error, false, r.text);
+    return JSON.parse(r.text).hookSpecificOutput;
+  };
+  for (const cmd of [
+    "python devtool.py check", "python -m unittest discover -s tests", "npm test",
+    "rg 'CGEventPost\\('", "echo screencapture", "open /tmp/shot.png",
+    "python -c 'import Quartz; print(Quartz.CGPreflightPostEventAccess())'",
+    "python -c 'from playwright.sync_api import sync_playwright; page.click(button)'",
+    "python -c 'from playwright.sync_api import sync_playwright; page.mouse.click(5,6)'",
+    "python -c 'import pyautogui; print(pyautogui.size())'",
+    "python -c 'import Quartz; print(Quartz.CGPreflightScreenCaptureAccess())'",
+    "python - <<'PY'\n# pyautogui.click(10, 20)\nprint('ok')\nPY",
+    "cliclick -m test c:100,200",
+    "screencapture --help",
+    "cat <<'EOF'\npyautogui.click(100, 90)\nEOF",
+    "cat <<'EOF' > run.sh\nscreencapture -x demo.png\npython devtool.py click 2 4\nEOF",
+    "echo 'example; screencapture -x example.png'",
+    "printf '%s' 'a && cliclick c:2,3'",
+    "python -c 'import Quartz' && echo 'Quartz.CGEventPost(0, e)'",
+    "python browser.py click selector",
+    "python devtool.py click --help",
+    "python -c 'print(\"pyautogui.click(2,5)\")'",
+    "osascript -e 'tell application \"System Events\" to get name of every process' && echo click",
+  ]) {
+    assert.equal((await hook(cmd))?.permissionDecision, undefined, cmd);
+  }
+  assert.equal(calls, 0);
+  for (const cmd of [
+    "cd \"/tmp/a b\" && /usr/sbin/screencapture -xl 123 /tmp/window.png",
+    ".venv/bin/python devtool.py shot after", "python3 -c 'import pyautogui; pyautogui.screenshot()'",
+    "python3 -c 'import Quartz; Quartz.CGEventPost(0, e)'",
+    "cd /tmp && .venv/bin/python - <<'PY'\nfrom bot import inputs\ninputs.click(x, y)\nPY",
+    "cd /tmp && .venv/bin/python devtool.py click 23 45 after | grep -v hi",
+    "osascript -e 'tell application \"System Events\" to keystroke \"v\"'",
+    "cliclick c:10,10",
+    'env LANG=zh_CN.UTF-8 "/bin/my tools/python3.12" -u "my tools/devtool.py" shot after',
+    "osascript <<'OSA'\ntell application \"System Events\" to click button 1 of window 1\nOSA",
+    "cat <<EOF\ntext\nEOF\n/usr/sbin/screencapture -x test.png",
+    "python -c 'import pyautogui as p; p.click(10, 20)'",
+    "python - <<'PY'\nfrom Quartz import CGEventPost\nCGEventPost(0, event)\nPY",
+    "python3 -c 'from pyautogui import hotkey; hotkey(\"command\", \"s\")'",
+    "python3 -c 'import pyautogui; pyautogui.typewrite(\"abc\")'",
+    "osascript -l JavaScript -e 'ObjC.import(\"CoreGraphics\"); $.CGEventPost(0, e)'",
+  ]) {
+    const out = await hook(cmd);
+    assert.equal(out?.permissionDecision, "deny", cmd);
+    assert.match(out.permissionDecisionReason, /Mac 系统权限/);
+    assert.ok(!out.permissionDecisionReason.includes(cmd));
+  }
+  data = { ...data, screen: "granted" };
+  assert.equal((await hook("screencapture -x a.png"))?.permissionDecision, undefined);
+  assert.equal((await hook("cliclick c:42,42")).permissionDecision, "deny");
+  data = { ...data, postEvent: "granted" };
+  assert.equal((await hook("cliclick c:42,42"))?.permissionDecision, undefined);
+  data.screen = "denied";
+  assert.equal((await hook("python devtool.py click 1 1")).permissionDecision, "deny");
+  assert.equal((await hook("cliclick c:42,42"))?.permissionDecision, undefined);
+  await new Promise(resolve => server.close(resolve));
+  assert.equal((await hook("cliclick c:42,42")).permissionDecision, "deny");
+});
+
+test("multi-file edits nudge the lead once per turn, unless an assignment already exists", async (t) => {
+  const env = { MAO_SMART_SPLIT: "1", MAO_DEPUTY: "bob", MAO_LEAD: "claude" };
+  const hook = async (client, value) => {
+    const r = await client.call("studio_guard", { event: "PostToolUse", value });
+    assert.equal(r.error, false, r.text);
+    return JSON.parse(r.text).hookSpecificOutput?.additionalContext;
+  };
+  const first = await setup(t, env);
+  assert.equal(await hook(first, "main.py"), undefined);
+  assert.equal(await hook(first, "./main.py"), undefined);
+  const message = await hook(first, "timing.py");
+  assert.match(message, /consult_deputy/);
+  assert.match(message, /submit_task/);
+  assert.equal(await hook(first, "tests.py"), undefined);
+  const next = await setup(t, env);
+  const id = await next.submit("alice", "inspect");
+  await next.call("wait_all", { ids: [id] });
+  assert.equal(await hook(next, "script.py"), undefined);
+  assert.equal(await hook(next, "test.py"), undefined);
+  const off = await setup(t, { MAO_LEAD:"claude" });
+  assert.ok(!(await off.client.listTools()).tools.some(t => t.name === "studio_guard"));
+  const plan = await setup(t, { ...env, MAO_PERMISSION:"plan" });
+  assert.ok(!(await plan.client.listTools()).tools.some(t => t.name === "studio_guard"));
+});
+
+test("discussion alone does not suppress the assignment reminder on a multi-file claim", async t => {
+  const http = await import("node:http");
+  const server = http.createServer((req, res) => res.end(req.url === "/agent/run" ? '{"ok":true,"text":"reviewed"}' : "{}"));
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const board = sharedBoard(t);
+  const registry = path.join(path.dirname(board), "agents.json");
+  fs.writeFileSync(registry, JSON.stringify([{ id: "bob", name: "Bob", type: "openai", enabled: true, openai: { model: "fixture" } }]));
+  const { call, cwd } = await setup(t, {
+    MAO_APP_URL: "http://127.0.0.1:" + server.address().port, MAO_APP_TOKEN: "fixture",
+    MAO_BOARD_PATH: board, MAO_CONVERSATION_ID: "lead", MAO_AGENTS_PATH: registry,
+    MAO_SMART_SPLIT: "1", MAO_DEPUTY: "bob", MAO_LEAD: "claude",
+  });
+  const discussion = await call("consult_deputy", { topic: "review plan", cwd });
+  assert.equal(discussion.error, false, discussion.text);
+  const claim = paths => call("claim_files", { paths, reason: "edit" });
+  assert.doesNotMatch((await claim(["one"])).text, /工作室调度/);
+  const reminder = await claim(["two", "three"]);
+  assert.match(reminder.text, /submit_task/);
+  assert.doesNotMatch(reminder.text, /consult_deputy/);
+  assert.doesNotMatch((await claim(["four", "five"])).text, /工作室调度/);
+});
+
+test("file claims across calls and waiting for a folder nudge the lead before editing", async t => {
+  for (const lead of ["codex", "gemini", "claude"]) {
+    const { call, cwd } = await setup(t, {
+      MAO_BOARD_PATH: sharedBoard(t), MAO_CONVERSATION_ID: "lead", MAO_SMART_SPLIT: "1", MAO_LEAD: lead,
+    });
+    const claim = paths => call("claim_files", { paths, reason: "edit" });
+    assert.doesNotMatch((await claim(["main.ts"])).text, /工作室调度/);
+    assert.doesNotMatch((await claim([path.join(cwd, "main.ts")])).text, /工作室调度/);
+    assert.match((await claim(["tests.ts"])).text, /工作室调度/);
+    assert.doesNotMatch((await claim(["src/**"])).text, /工作室调度/);
+  }
+  const { call } = await setup(t, {
+    MAO_BOARD_PATH: sharedBoard(t), MAO_CONVERSATION_ID: "lead", MAO_SMART_SPLIT: "1", MAO_LEAD: "claude",
+  });
+  const waited = await call("wait_for_files", { paths: ["src/**"], reason: "edit", timeoutSec: 1 });
+  assert.match(waited.text, /工作室调度/);
+});
 
 test("plan mode refuses unsupported CLI and DeepSeek before spawn, including generic route", async (t) => {
   const { call, cwd } = await setup(t, { MAO_PERMISSION: "plan", DSH_PATH: path.join(os.tmpdir(), "no-dsh-here") });

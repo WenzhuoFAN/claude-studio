@@ -63,12 +63,28 @@ const COLLAB_RULES = `
 6. 结束前 release_files 释放所有占用。`;
 
 // State both choices on every turn so a resumed lead does not inherit the previous preference.
-function splitRule(settings: Settings): string {
+function splitRule(settings: Settings, available: boolean, plan: boolean): string {
   if (settings.smartSplit === false) return "\n[任务分工] 本轮已关闭自动拆分。由你整体完成任务，只有用户明确要求分工或委派时才按其要求分派。";
+  if (!available) return "\n[任务分工] 本轮没有可用组员，由你整体完成。用户要求分工时说明具体限制，不要虚报委派。";
+  if (plan) return "\n[按需拆分] 本轮只做计划和只读分析。可让支持只读的成员独立分析问题，不能派发编辑、试操作或实施任务。";
   return `
-[按需拆分] 本轮启用按需拆分。简单任务直接完成。复杂任务只有在能缩短等待或便于独立验证时才拆分，为每项写明目标、范围和验收条件。
-- 互不依赖的子任务可并行。需要先拿到其他任务的结果时用 dependsOn 声明依赖。
-- 共享大量上下文、反复改动同一文件或必须一起验证的修改放在一起，避免重复交接。逐项审查后集中运行相关测试。`;
+[按需拆分] 简单问答、小改动或用户要求独自完成时自行处理。复杂任务先找可独立交付的部分，能分工就应在开始主线前用 submit_task / submit_tasks 实际派发，写清范围和验收条件。不要等全部写完才考虑评审。
+- 现场操作只由一人执行。需要看屏幕、操作窗口或等待授权时，组长负责现场，立即并行委派不依赖现场的逻辑、边界测试、权限与故障处理或只读审查。传必要的接口、脱敏样例或已获准的截图，不让多人同时控制键鼠。
+- 用户在推进任务时追问分工，立即复查并落实可拆工作。副组长讨论不等于实际派工。已委派须有真实编号，不能用口头承诺代替。确实不能分工时具体说明依赖或成员限制，继续其余工作。
+- 同一文件的紧密改动由一人完成，前置依赖用 dependsOn。逐项审查并集中验证。用户明确限制优先。`;
+}
+
+// Use the existing per-turn bridge. Hooks receive a path or a command locally,
+// never file contents. They do not create messages or submit model calls.
+function leadHooks(env: Record<string, string>) {
+  const hook = (event: string, matcher: string, value: string) => [{
+    matcher,
+    hooks: [{ type: "mcp_tool", server: "mao-bridge", tool: "studio_guard", input: { event, value } }],
+  }];
+  return {
+    ...(env.MAO_SMART_SPLIT ? { PostToolUse: hook("PostToolUse", "Write|Edit", "${tool_input.file_path}") } : {}),
+    ...(env.MAO_MAC_PERMISSIONS ? { PreToolUse: hook("PreToolUse", "Bash", "${tool_input.command}") } : {}),
+  };
 }
 
 /** Supplied by index.ts: registry, settings and the local app endpoint for API agents. */
@@ -108,7 +124,7 @@ function teamRoster(
   perm: string = "whitelist",
   state?: (id: string) => { ok: boolean; note: string },
   quotaOf?: (id: string) => string,
-): string {
+): { text: string; available: boolean; deputy?: string } {
   // in a work group: only its members. Everyone is 组员 (the 副组长 marked); work goes by strengths and status.
   const pick = (a: AgentDef) => (group && group.id !== "default" ? group.members.some((m) => m.id === a.id) : true);
   const on = [...(group && group.lead !== "claude" ? [CLAUDE_MEMBER] : []), ...agents]
@@ -117,7 +133,9 @@ function teamRoster(
     .map((a) => (a.builtin === "deepseek" && !dshCommands ? { ...a, canRun: false } : a))
     // ChatGPT / Gemini have the same abilities as the 组长 under this conversation's permission (none in 计划)
     .map((a) => (isAgyAgent(a) || a.builtin === "codex" || a.id === "claude" ? { ...a, canRun: perm !== "plan", canEdit: perm !== "plan" } : a));
-  if (!on.length) return "";
+  if (!on.length) return { text: "", available: false };
+  let available = false;
+  let deputy: string | undefined;
   const lines = on.map((a) => {
     const how = a.builtin === "codex" ? "delegate_to_codex" : a.builtin === "deepseek" ? "delegate_to_deepseek" : `delegate_to_agent agentId="${a.id}"`;
     const can = a.type === "openai" ? "只回文字（由你落地）" : `改文件${a.canEdit ? "✓" : "✗"} 跑命令${a.canRun ? "✓" : "✗"}`;
@@ -125,6 +143,10 @@ function teamRoster(
     const extra = (agy ? "；长上下文通读、审查、第二意见，用 Google 订阅额度" : "") + (a.builtin === "deepseek" ? "；改动要你审查批准后才写入（review_changes）" : "");
     const post = a.id === group?.deputy ? "【副组长】" : "";
     const st = state?.(a.id);
+    if (st?.ok !== false) {
+      available = true;
+      if (a.id === group?.deputy) deputy = a.id;
+    }
     const tail = st && !st.ok ? `｜⛔ 不可用：${st.note}` : st?.note ? `｜⚠ ${st.note}` : "";
     const left = quotaOf?.(a.id) || "未知";
     return `- ${post}${a.name}（${a.id}）${clip(a.role || "通用", 60)}${extra}｜${can}｜${how}${tail}｜本周剩余额度：${left}`;
@@ -132,10 +154,11 @@ function teamRoster(
   const head = group && group.id !== "default" ? `[工作组「${group.name}」] 只能委派给这些组员，按各自擅长和状态分工。` : "[团队成员] 以这份列表为准，按各自擅长和状态分工。";
   const lead = group?.lead ?? "claude";
   const mine = quotaOf?.(lead) || "未知";
-  return (
+  const text = (
     `\n${head}标 ⛔ 的现在别派（委派会被直接拒绝）；超时或失败就换人。\n` +
     `[选择成员] 需要委派时，对照协作策略给出同样胜任的候选人。优先考虑「本周剩余额度」多的成员（多 > 中 > 少），余额紧张时只派必要的工作。按量付费的 DeepSeek 适合样板代码、测试和文档。你自己本周剩余额度为${mine}。\n${lines.join("\n")}`
   );
+  return { text, available, deputy };
 }
 
 const GUI_RULES = `
@@ -172,9 +195,14 @@ function teamRules(deputy: string | undefined, perm: string, dsh = true): string
 [分工与权限] 组员受任务模式与各自工具权限限制，计划模式只允许只读分析。`;
   if (deputy && perm !== "plan")
     t += `
-[组长·副组长讨论] 副组长是 ${deputy}。仅在确定分工且预计要改 3 个以上文件或派给 2 个以上组员时，分派前先调用 consult_deputy 和副组长简短讨论一次。写清目标、你的方案和想听意见的问题，topic 控制在 1500 字以内。看完意见后由你拍板，单独输出一行「组长·副组长决定：…」。自行完成任务或副组长不可用时无需讨论。`;
+[组长·副组长讨论] 副组长是 ${deputy}。启用按需拆分或用户明确要求分工时，复杂任务应先调用 consult_deputy 简短讨论可并行部分和风险，再决定分工。topic 控制在 1500 字以内。单独输出一行「组长·副组长决定：…」。简单任务、用户要求独自处理或副组长不可用时跳过。讨论失败时直接安排其他可用成员。`;
   return t;
 }
+
+const MAC_RULES = process.platform !== "darwin" ? "" : `
+[Mac 系统权限] 对话的完全权限不能授予系统权限。操作本机桌面前先调用工作室的 check_mac_permissions（截屏用 operation="screen"，模拟键鼠用 "input"，两者都需要用 "both"）。读附件或使用浏览器自带工具无需这项检查。
+- 只有所需项目明确通过才可进行相应操作。实际执行脚本也要在自己的进程中检查（模拟输入用 CGPreflightPostEventAccess），异常、未知、缺少接口都要停止相应操作，绝不能默认通过。截图成功不能证明能点击。操作后核实实际效果，未生效就停，不要盲目重试。
+- 只说明缺少的项目，引导用户到工作室「设置 → 系统权限」。用户授权后重新检查。等待期间继续推进不依赖权限的部分。不要代改系统授权。\n`;
 
 const BROWSER_RULES = `
 [浏览器] 这个对话可以操作浏览器：mcp__browser__* 工具（browser_navigate 打开网页、browser_snapshot 读页面结构、browser_click / browser_type / browser_fill_form 操作、browser_take_screenshot 截图等）。这是应用自己的独立浏览器（不是用户的 Chrome），用户通常能看到窗口。
@@ -262,6 +290,7 @@ function clip(s: string, n: number) {
 function toolSummary(name: string, input: any): string {
   if (!input || typeof input !== "object") return "";
   const short = name.replace(/^mcp__[^_]+__/, "");
+  if (short === "check_mac_permissions") return input.operation === "input" ? "辅助功能与模拟输入" : input.operation === "screen" ? "屏幕录制" : "屏幕录制与模拟输入";
   if (short === "submit_tasks" && Array.isArray(input.tasks)) return clip(input.tasks.map((t: any) => t?.agentId).join("、"), 160);
   if (short === "submit_task") return clip(String(input.agentId) + " · " + String(input.task ?? ""), 160);
   if ((short === "wait_all" || short === "wait_any") && Array.isArray(input.ids)) return input.ids.length + " 项任务";
@@ -778,10 +807,12 @@ export class RunManager extends EventEmitter {
   }
 
   /** Environment of the bridge (MCP server) for a conversation: logs, board, permission, work group … */
-  private bridgeEnv(meta: RunMeta, runDir: string, attDir: string, grants: ReturnType<typeof cleanGrants>): Record<string, string> {
+  private bridgeEnv(meta: RunMeta, runDir: string, attDir: string, grants: ReturnType<typeof cleanGrants>) {
     const g = this.ctx.group?.(meta);
     const settings = this.ctx.settings();
     const agents = this.ctx.agents();
+    const perm = meta.options?.permission ?? "whitelist";
+    const team = teamRoster(agents, settings.dshCommands !== false, g, perm, this.ctx.memberState, this.ctx.memberQuota);
     const env: Record<string, string> = {
       ELECTRON_RUN_AS_NODE: "1",
       // 「程序路径」 overrides and the PATH they need (npm CLIs start with #!/usr/bin/env node)
@@ -803,11 +834,13 @@ export class RunManager extends EventEmitter {
       MAO_AGENTS_PATH: this.ctx.agentsFile,
       MAO_APP_URL: this.ctx.appUrl,
       MAO_APP_TOKEN: this.ctx.appToken,
+      ...(process.platform === "darwin" ? { MAO_MAC_PERMISSIONS: "1" } : {}),
       ...codexEnvironment(meta.options, settings, this.ctx.modelEfforts),
       ...memberEnvironment(meta.options, agents, this.ctx.modelEfforts),
       ...(existsSync(attDir) ? { MAO_ATTACH_DIR: attDir } : {}),
       MAO_DSH_COMMANDS: settings.dshCommands === false ? "0" : "1",
-      MAO_PERMISSION: meta.options?.permission ?? "whitelist",
+      MAO_PERMISSION: perm,
+      ...(settings.smartSplit !== false && team.available && perm !== "plan" ? { MAO_SMART_SPLIT: "1" } : {}),
       ...(grants.length ? { MAO_PATH_GRANTS: JSON.stringify(grants) } : {}),
       // a custom work group: the bridge only delegates to its members
       ...(g && g.id !== "default" ? { MAO_GROUP: JSON.stringify({ name: g.name, lead: g.lead, deputy: g.deputy, members: g.members }) } : {}),
@@ -817,9 +850,9 @@ export class RunManager extends EventEmitter {
       // 铁律: prepended to every delegated task; git hooks drop AI attribution in the members' commits too
       ...(hardRulesPrompt(settings) ? { MAO_HARD_RULES: hardRulesPrompt(settings).trim() } : {}),
       ...attributionGitEnv(settings.hardRules?.noCoAuthor !== false),
-      ...(g?.deputy ? { MAO_DEPUTY: g.deputy } : {}),
+      ...(team.deputy ? { MAO_DEPUTY: team.deputy } : {}),
     };
-    return env;
+    return { env, team };
   }
 
   /** One turn of a conversation, by the lead of its work group (Claude, or Codex / Gemini). */
@@ -1032,7 +1065,7 @@ export class RunManager extends EventEmitter {
           },
         }
       : {};
-    const bridgeEnv = this.bridgeEnv(meta, runDir, attDir, grants);
+    const { env: bridgeEnv, team } = this.bridgeEnv(meta, runDir, attDir, grants);
     writeFileSync(
       mcpFile,
       JSON.stringify({
@@ -1053,7 +1086,7 @@ export class RunManager extends EventEmitter {
     const perm = meta.options?.permission ?? "whitelist";
     const full = perm === "full";
     const args = ["-p", "--input-format", "stream-json", "--replay-user-messages", "--output-format", "stream-json", "--verbose", "--mcp-config", mcpFile, "--strict-mcp-config", ownChrome ? "--chrome" : "--no-chrome"];
-    args.push(...this.claudePermission(meta, grants, [...(browser ? ["mcp__browser"] : []), ...(ownChrome ? ["mcp__claude-in-chrome"] : []), ...(meta.options?.allowOnce ?? [])]));
+    args.push(...this.claudePermission(meta, grants, [...(bridgeEnv.MAO_MAC_PERMISSIONS ? ["mcp__mao-bridge__check_mac_permissions"] : []), ...(browser ? ["mcp__browser"] : []), ...(ownChrome ? ["mcp__claude-in-chrome"] : []), ...(meta.options?.allowOnce ?? [])]));
     if (meta.options?.allowOnce?.length) this.saveMeta({ ...this.meta(id)!, options: { ...meta.options, allowOnce: undefined } });
     if (!first && meta.sessionId) args.push("--resume", meta.sessionId);
     const st = this.ctx.settings();
@@ -1064,7 +1097,7 @@ export class RunManager extends EventEmitter {
     const inRepo = (path.resolve(meta.workdir) + path.sep).toLowerCase().startsWith((path.resolve(ROOT) + path.sep).toLowerCase());
     const agents = this.ctx.agents();
     const group = this.ctx.group?.(meta);
-    const deputy = group?.lead === "claude" ? group.deputy : undefined;
+    const deputy = team.deputy;
     // DeepSeek rules only when DeepSeek can be delegated to in this conversation
     const hasDsh =
       perm !== "plan" &&
@@ -1076,25 +1109,30 @@ export class RunManager extends EventEmitter {
     sys += teamRules(deputy ? leadName(deputy, agents) : undefined, perm, hasDsh);
     if (hasDsh && st.dshCommands !== false) sys += "\n" + DSH_RULES;
     if (meta.projectId) sys += "\n" + COLLAB_RULES;
-    sys += splitRule(st);
+    sys += splitRule(st, team.available, perm === "plan");
     if (browser) sys += "\n" + BROWSER_RULES;
     if (ownChrome) sys += "\n" + OWN_CHROME_RULES;
     if (browserOn && !browser && !ownChrome) sys += "\n[浏览器] 浏览器工具还没有安装。任务确实需要操作网页时，告诉用户在 设置 → 智能体 → 通用工具 → 浏览器里一键安装。";
     if (full) sys += "\n" + FULL_RULES;
     else sys += "\n" + (perm === "auto" ? AUTO_RULES : perm === "plan" ? PLAN_RULES : "") + ASK_RULES;
-    sys += grantsPrompt(grants);
+    sys += MAC_RULES + grantsPrompt(grants);
     if (bridgeEnv.MAO_CODEX_MODEL || bridgeEnv.MAO_CODEX_EFFORT)
       sys += `\n[Codex 设置] 用户已为 Codex 选定模型 ${bridgeEnv.MAO_CODEX_MODEL || "默认"}、推理强度 ${bridgeEnv.MAO_CODEX_EFFORT || "默认"}；调用 delegate_to_codex 时不要传 model / reasoningEffort 参数。`;
     sys += "\n" + ATTACH_RULES;
     sys += hardRulesPrompt(st);
     if (isOwnSource(meta.workdir)) sys += "\n" + SELF_RULES;
     // Keep live member status and conversation identifiers after the cacheable rules.
-    sys += teamRoster(agents, st.dshCommands !== false, group, perm, this.ctx.memberState, this.ctx.memberQuota);
+    sys += team.text;
     if (meta.projectId) sys += `\n你的对话编号：${meta.id}`;
     sys += `\n本对话的附件文件夹：${attDir}`;
     args.push("--append-system-prompt", sys);
     // 铁律「不擅自署名」: Claude Code's own Co-Authored-By / "Generated with" off as well
-    if (st.hardRules?.noCoAuthor !== false) args.push("--settings", JSON.stringify(CLAUDE_NO_ATTRIBUTION));
+    const hooks = leadHooks(bridgeEnv);
+    const overrides = {
+      ...(st.hardRules?.noCoAuthor !== false ? CLAUDE_NO_ATTRIBUTION : {}),
+      ...(Object.keys(hooks).length ? { hooks } : {}),
+    };
+    if (Object.keys(overrides).length) args.push("--settings", JSON.stringify(overrides));
 
     const body = preamble + (steer ? (steer.redirect ? STEER_REDIRECT : STEER_QUEUED) : "") + (text.trim() || "（见附件）");
     const prompt = first
@@ -1290,9 +1328,9 @@ export class RunManager extends EventEmitter {
     const grants = cleanGrants(meta.options?.paths);
     mkdirSync(attDir, { recursive: true });
     const perm = meta.options?.permission ?? "whitelist";
-    const env = this.bridgeEnv(meta, runDir, attDir, grants);
+    const { env, team } = this.bridgeEnv(meta, runDir, attDir, grants);
     const st = this.ctx.settings();
-    const roster = teamRoster(agents, st.dshCommands !== false, g, perm, this.ctx.memberState, this.ctx.memberQuota)
+    const roster = team.text
       // non-Claude leads use delegate_to_agent for everyone
       .replace(/｜delegate_to_codex/g, '｜delegate_to_agent agentId="codex"')
       .replace(/｜delegate_to_deepseek/g, '｜delegate_to_agent agentId="deepseek"');
@@ -1308,9 +1346,9 @@ export class RunManager extends EventEmitter {
         `- 和用户沟通用中文。不要读取或打印密钥文件。`;
     const liveRules =
       `- 权限：${perm === "full" ? "完全权限" : perm === "plan" ? "计划模式：只分析、给出计划，不改任何文件" : perm === "auto" ? "自动" : "白名单（不能随意运行命令，被拒绝时说明需要什么并结束本轮）"}。${grantsPrompt(grants) ? "\n" + grantsPrompt(grants) : ""}\n` +
-      hardRulesPrompt(st) +
+      MAC_RULES + hardRulesPrompt(st) +
       (isOwnSource(meta.workdir) ? SELF_RULES : "") +
-      teamRules(g.deputy ? leadName(g.deputy, agents) : undefined, perm, perm !== "plan" && g.members.some((m) => m.id === "deepseek"))
+      teamRules(team.deputy ? leadName(team.deputy, agents) : undefined, perm, perm !== "plan" && g.members.some((m) => m.id === "deepseek"))
         .replace(/consult_deputy/g, `${tools} 的 consult_deputy`)
         .replace(/review_changes/g, `${tools} 的 review_changes`) +
       (roster || "\n本轮没有可委派的组员，请自行完成。");
@@ -1321,7 +1359,7 @@ export class RunManager extends EventEmitter {
       liveRules +
       "\n\n" +
       GUI_RULES +
-      splitRule(st) +
+      splitRule(st, team.available, perm === "plan") +
       "\n" +
       handoff +
       (steer ? (steer.redirect ? STEER_REDIRECT : STEER_QUEUED) : "") +
@@ -1451,7 +1489,8 @@ export class RunManager extends EventEmitter {
             const txt = it.error ? String(it.error.message ?? it.error) : mcpText(it.result);
             tail.flush();
             this.push(id, { k: "tool", id: it.id, name: `mcp__mao-bridge__${it.tool}`, summary: toolSummary(`mcp__mao-bridge__${it.tool}`, it.arguments) });
-            if (it.error) this.push(id, { k: "tool_result", id: it.id, isError: true, preview: clip(txt, 300) });
+            if (it.error || it.tool === "check_mac_permissions")
+              this.push(id, { k: "tool_result", id: it.id, isError: !!(it.error || it.result?.isError || it.status === "failed"), preview: clip(txt, 300) });
           }
         } else if (ev.type === "turn.completed") {
           ok = true;
@@ -1486,7 +1525,8 @@ export class RunManager extends EventEmitter {
                 if (su.tool_name === "read_file" && /antigravity-cli[\\/]mcp/.test(String(p.Path ?? ""))) return; // reading a tool schema
                 const cmd = typeof p.CommandLine === "string" ? p.CommandLine : undefined;
                 this.push(id, { k: "tool", id: sid, name: cmd ? "Bash" : tool, summary: cmd ? clip(cmd, 160) : toolSummary(tool, { file_path: p.Path ?? p.TargetFile ?? p.AbsolutePath, ...input }), ...(cmd ? { cmd } : {}) });
-                if (su.state === "ERROR") this.push(id, { k: "tool_result", id: sid, isError: true, preview: clip(resTxt, 300) });
+                if (su.state === "ERROR" || tool === "mcp__mao-bridge__check_mac_permissions")
+                  this.push(id, { k: "tool_result", id: sid, isError: !!(su.state === "ERROR" || info.error || info.result?.isError || info.output?.isError), preview: clip(resTxt, 300) });
             }
           }
         } else if (ev.event === "result") {

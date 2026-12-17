@@ -5,6 +5,7 @@ import type { AgentDef, AppInfo, MaoApi, Quota, Settings, UpdateStatus, WorkGrou
 import { IS_MAC } from "./App";
 import { Avatar, BUILTIN_AVATARS, cleanError } from "./display";
 import { AgentSettings } from "./AgentSettings";
+import { MacPermissionsPage } from "./MacPermissions";
 import { Help } from "./Help";
 
 import { DEFAULT_GROUP_ID, allGroups, deputyChoices, leadChoices, memberPool, newGroupId, type GroupPresets } from "../../shared/groups";
@@ -336,6 +337,7 @@ const settingsPages = [
   ["groups", "工作组"],
   ["models", "任务调度"],
   ["appearance", "外观与窗口"],
+  ["permissions", "系统权限"],
   ["rules", "协作规则"],
   ["data", "数据与日志"],
   ["about", "关于与更新"],
@@ -353,7 +355,7 @@ export function SettingsPage({
   agents: AgentDef[];
   quota: Quota;
   presets: GroupPresets | null;
-  focus?: "groups";
+  focus?: "groups" | "permissions";
   initialAgent?: string;
   onClose: () => void;
 }) {
@@ -440,7 +442,7 @@ export function SettingsPage({
       </div>
       <div className="settings-shell">
         <nav className="settings-nav" aria-label="设置分类">
-          {settingsPages.map(([id, name]) => (
+          {settingsPages.map(([id, name]) => id === "permissions" && !IS_MAC ? null : (
             <button key={id} data-page={id} aria-current={page === id ? "page" : undefined} onClick={() => open(id)}>
               <WorkspaceIcon name={id} size={18} />
               {name}
@@ -496,7 +498,7 @@ export function SettingsPage({
                     </label>
                     <label className="check">
                       <input type="checkbox" checked={s.smartSplit !== false} onChange={(e) => upd({ smartSplit: e.target.checked })} /> 按需拆分复杂任务
-                      <Help>组长会优先拆分可独立验证、可并行的工作。小任务直接完成，相互依赖的修改尽量一起处理。保存后对所有对话的下一轮生效。</Help>
+                      <Help>遇到复杂任务，组长会先安排可并行的工作。需要操作屏幕时，组长负责现场，组员可同时处理逻辑、测试或审查。小任务直接完成。保存后从所有对话的下一轮生效。</Help>
                     </label>
                   </div>
                 )}
@@ -578,6 +580,11 @@ export function SettingsPage({
                   </label>
                 </section>
               )}
+            </div>
+          )}
+          {IS_MAC && page === "permissions" && (
+            <div className="settings-page">
+              <MacPermissionsPage bundle={info?.macBundle} />
             </div>
           )}
           {visited.includes("rules") && (

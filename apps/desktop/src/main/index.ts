@@ -1,4 +1,5 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, net, protocol, powerSaveBlocker, shell } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, net, protocol, powerSaveBlocker, shell, systemPreferences } from "electron";
+import { macPrivacyUrl, readMacPermissions } from "./macPermissions";
 import { pathToFileURL } from "node:url";
 import { resumeMessage } from "./resume";
 import { clearLimit, earliestBack, memberState, noteDelegationError, noteDelegationOk, quotaLeft, delegationStatus, type StatusSources } from "./memberstatus";
@@ -19,7 +20,7 @@ import { ToolInstaller } from "./tools";
 import { browserMode, forgetVersions, setupInfo } from "./setup";
 import { chromeConnected, chromeInfo } from "./chrome";
 import { installGitHooks } from "./attribution";
-import type { AgentModelList, Attachment, BlobPart, CodexModel, EnvStatus, RunOptions } from "../shared/types";
+import type { AgentModelList, Attachment, BlobPart, CodexModel, EnvStatus, MacPrivacyPane, RunOptions } from "../shared/types";
 import { cleanStaging, imagePath, preview, stageBlob, stageFiles } from "./attachments";
 
 // macOS: an app started from Finder has a minimal PATH and no shell variables (API keys): load the login shell's.
@@ -37,6 +38,7 @@ import { callOpenAi, setStatusProvider, startAppServer } from "./appserver";
 import { edgeEvent } from "./history";
 import { geminiBackground, loadSettings, saveSettings } from "./settings";
 import { Updater } from "./updater";
+import { currentBundle } from "./macupdate";
 import { applyAgentPaths, refreshAgentPaths, detectAgentPath, diagnostics, testAgentPath } from "./agentpaths";
 import { markQuitting, trayTest, notifyAway, onWindowClose, refreshTray, requestQuit, requestUpdate, setupTray, showWindow, updateTray } from "./tray";
 // One instance per data folder: opening the shortcut again shows the window that is already running (maybe in the tray).
@@ -44,6 +46,7 @@ if (!app.requestSingleInstanceLock()) app.exit(0);
 app.on("second-instance", () => showWindow());
 
 let updater: Updater;
+const macPermissions = process.platform === "darwin" ? () => readMacPermissions(systemPreferences) : undefined;
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, readFileSync } from "node:fs";
 import os from "node:os";
@@ -474,7 +477,15 @@ function registerIpc() {
     clipboard.writeText(text);
     return text;
   });
-  ipcMain.handle("appInfo", () => ({ version: app.getVersion(), packaged: PACKAGED, userDir: USER_DIR, dataDir: DATA, runsDir: RUNS, resDir: PACKAGED ? process.resourcesPath : ROOT, electron: process.versions.electron, home: os.homedir(), user: osUser() }));
+  ipcMain.handle("appInfo", () => ({
+    version: app.getVersion(), packaged: PACKAGED, userDir: USER_DIR, dataDir: DATA, runsDir: RUNS,
+    resDir: PACKAGED ? process.resourcesPath : ROOT, electron: process.versions.electron, home: os.homedir(), user: osUser(),
+    ...(macPermissions ? { macBundle: currentBundle() } : {}),
+  }));
+  if (macPermissions) {
+    ipcMain.handle("macPermissions", macPermissions);
+    ipcMain.handle("openMacPrivacy", (_e, pane: MacPrivacyPane) => shell.openExternal(macPrivacyUrl(pane)));
+  }
   ipcMain.handle("refreshBalance", () => Promise.all([quota.refreshDeepseek(), geminiBackground() ? quota.refreshGemini() : undefined]));
   ipcMain.handle("refreshGemini", () => quota.refreshGemini());
   ipcMain.handle("getBoard", (_e, pid: string) => readBoard(boardPath(pid)));
@@ -830,7 +841,7 @@ app.whenReady().then(async () => {
     return net.fetch(pathToFileURL(file).href);
   });
   agents = new AgentStore();
-  const appSrv = await startAppServer(agents);
+  const appSrv = await startAppServer(agents, macPermissions);
   agents.on("changed", (list) => win?.webContents.send("agentsChanged", list));
   // live member availability (login / key / quota / usage limits reported by delegations), for the lead and the bridge
   const statusSrc: StatusSources = {
