@@ -13,6 +13,7 @@ import { markBusy, markIdle, pickSession, saveSession } from "./sessions.js";
 import { realpathSync } from "node:fs";
 import { quietAgyUpdater, useManagedPath } from "./locate.js";
 import { choose, getContext, setContext, stats } from "./coordination.js";
+import { registerDesktopGuard } from "./desktopGuard.js";
 import { Scheduler, type Request, type Outcome } from "./tasks.js";
 import { discardStage, review, reviewText, stageAfter, stageBefore } from "./review.js";
 import path from "node:path";
@@ -86,6 +87,8 @@ const idsSchema = { ids: z.array(z.string()).min(1).max(40) };
 const keySchema = z.string().trim().min(1).max(80);
 const modeSchema = z.enum(["read-only", "workspace-write"]);
 const isPlan = process.env.MAO_PERMISSION === "plan";
+
+const noteFiles = registerDesktopGuard(server, scheduler);
 
 function validate(agentId: string, a: Request, registry = readAgents()) {
   if (!inGroup(agentId)) throw new Error(notInGroup(agentId).content[0].text);
@@ -552,7 +555,7 @@ if (collabEnabled()) {
         reason: z.string().describe("What you will do with them, shown to the other conversations"),
       },
     },
-    ({ paths, reason }) => guard(async () => text((await claimFiles(paths, reason)) + (await takeUnread()))),
+    ({ paths, reason }) => guard(async () => text((await claimFiles(paths, reason)) + (await takeUnread()) + noteFiles(paths))),
   );
   server.registerTool(
     "release_files",
@@ -575,7 +578,7 @@ if (collabEnabled()) {
         timeoutSec: z.number().int().positive().max(3000).optional().describe("Default 600"),
       },
     },
-    ({ paths, reason, timeoutSec }) => guard(async () => text((await waitForFiles(paths, timeoutSec ?? 600, reason)) + (await takeUnread()))),
+    ({ paths, reason, timeoutSec }) => guard(async () => text((await waitForFiles(paths, timeoutSec ?? 600, reason)) + (await takeUnread()) + noteFiles(paths))),
   );
   server.registerTool(
     "post_note",

@@ -14,7 +14,7 @@ export interface Settings {
   codexEffort: string;
   parallelTasks?: number;
   strategy?: "balanced" | "speed" | "economy";
-  /** Global, read on every turn. Encourage splitting only when it reduces handoffs or helps independent verification. */
+  /** Global, read on every turn. Delegate independent parts of complex work early. */
   smartSplit: boolean;
   /** Let DeepSeek run commands in its sandbox, supervised (default on). */
   dshCommands: boolean;
@@ -62,9 +62,14 @@ export interface AgentPathTest {
   durationSec?: number;
 }
 
+export type MacPrivacyPane = "screen" | "accessibility";
+export type MacAccess = "granted" | "denied" | "not-determined" | "restricted" | "unknown";
+export type MacPermissions = Record<MacPrivacyPane | "postEvent", MacAccess>;
+
 export interface AppInfo {
   version: string;
   packaged: boolean;
+  macBundle?: string;
   userDir: string;
   dataDir: string;
   runsDir: string;
@@ -460,6 +465,8 @@ export interface MaoApi {
   getSettings(): Promise<Settings>;
   saveSettings(s: Partial<Settings>): Promise<Settings>;
   appInfo(): Promise<AppInfo>;
+  macPermissions(): Promise<MacPermissions>;
+  openMacPrivacy(pane: MacPrivacyPane): Promise<void>;
   refreshBalance(): Promise<void>;
   /** read Gemini's usage once (runs agy; user-initiated) */
   refreshGemini(): Promise<void>;

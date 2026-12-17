@@ -59,7 +59,7 @@ afterEach(() => {
 const opts = { codexModel: "", codexEffort: "" };
 const agents = [{ id: "codex", builtin: "codex", enabled: true, name: "Codex" }];
 const settings = { ...DEFAULT_SETTINGS, groupPresets: [{ id: "second", name: "备用", lead: "codex", members: [] }] };
-function studio(config = settings, roster = agents) {
+function studio(config = settings, roster = agents, memberState = () => ({ ok: true, note: "" })) {
   return new RunManager({
     agents: () => roster,
     settings: () => config,
@@ -68,7 +68,7 @@ function studio(config = settings, roster = agents) {
     appToken: "",
     group: (m) => resolveGroup(config, m.options.groupId, roster),
     groups: () => allGroups(config, roster),
-    memberState: () => ({ ok: true, note: "" }),
+    memberState,
   });
 }
 const project = path.join(root, "project");

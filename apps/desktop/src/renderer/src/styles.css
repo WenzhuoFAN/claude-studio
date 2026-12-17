@@ -191,6 +191,8 @@ button:disabled { cursor: default; }
 .toolline .tname { color: var(--dim); font-family: "Cascadia Code", Consolas, monospace; font-size: 11.5px; background: var(--bg3); padding: 0 6px; border-radius: 4px; flex: none; }
 .toolline .tsum { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .toolline .terr { color: var(--bad); flex: none; font-size: 11.5px; }
+.mac-preflight { flex-wrap: wrap; overflow-wrap: anywhere; }
+.mac-preflight .blocked { color: var(--warn); }
 
 .delegate { margin-left: 42px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg2); padding: 10px 14px; max-width: 860px; min-width: 0; }
 
@@ -422,6 +424,18 @@ button:disabled { cursor: default; }
 .settings-head .btn.save-pending { margin-left: auto; flex: none; }
 .settings-head [role="alert"] { min-width: 0; max-height: 48px; overflow: auto; overflow-wrap: anywhere; }
 .settings .s-about, .settings .s-look { width: min(100%, 780px); align-self: center; padding: 26px 28px; gap: 16px; }
+.settings .s-permissions { width: min(100%, 780px); align-self: center; padding: 24px; }
+.s-permissions h3 { font-size: 18px; }
+.s-permissions p { margin: 0; line-height: 1.75; }
+.s-permissions .recheck { display: flex; align-items: center; gap: 6px; }
+.permission-row { display: grid; align-items: center; grid-template-columns: minmax(0, 1fr) 88px 84px; gap: 12px; padding: 16px 0; border-top: 1px solid var(--line); }
+.permission-row .muted { margin-top: 3px; }
+.access-state { font-size: 13px; color: var(--warn); display: inline-flex; align-items: center; gap: 6px; }
+.access-state::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.access-state[data-state=granted] { color: var(--ok); }
+.access-state[data-state=checking], .access-state[data-state=unknown] { color: var(--muted); }
+.permission-help { background: var(--bg3); border-radius: 10px; padding: 14px 16px; display: grid; gap: 7px; }
+.permission-help code { overflow-wrap: anywhere; user-select: text; }
 .settings .s-about h3 { font-size: 20px; font-weight: 600; margin: 0 0 3px; }
 .about-brand img { border-radius: 15px; }
 .about-brand { display: flex; gap: 16px; align-items: center; }

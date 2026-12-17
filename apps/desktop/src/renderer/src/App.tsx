@@ -1269,7 +1269,7 @@ function Attachments({ list, onRemove }: { list: Attachment[]; onRemove?: (a: At
 
 type EarlierPage = { cursor: number; state: "ready" | "loading" | "failed" };
 
-function ChatView(props: { refreshTail: (stillFollowing: () => boolean) => void; earlier: EarlierPage | null; loadEarlier: () => void; historyAnchor: React.Ref<() => void>; assignments: ReturnType<typeof deriveTasks>["byId"]; events: RunEvent[]; running: boolean; meta: RunMeta | null; project: Project | null; welcome: Omit<WelcomeProps, "project">; authWait?: (id: string) => boolean; annots?: Annot[]; onAnnotate?: (a: { seq: number; quote: string; note: string }) => void }) {
+function ChatView(props: { onMacPermissions: (trigger: HTMLButtonElement) => void; refreshTail: (stillFollowing: () => boolean) => void; earlier: EarlierPage | null; loadEarlier: () => void; historyAnchor: React.Ref<() => void>; assignments: ReturnType<typeof deriveTasks>["byId"]; events: RunEvent[]; running: boolean; meta: RunMeta | null; project: Project | null; welcome: Omit<WelcomeProps, "project">; authWait?: (id: string) => boolean; annots?: Annot[]; onAnnotate?: (a: { seq: number; quote: string; note: string }) => void }) {
   const items = useMemo(() => buildChat(props.events), [props.events]);
   const ref = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -1440,18 +1440,32 @@ function ChatView(props: { refreshTail: (stillFollowing: () => boolean) => void;
           case "tools":
             return (
               <div key={seq} data-seq={seq} className="tools">
-                {it.items.map(({ ev, result }) => (
-                  <Fragment key={ev.id}>
-                    <div className={"toolline " + (result?.isError ? "err" : "")} title={result?.preview ?? ""}>
-                      <span className={"tname" + (ev.name.startsWith("mcp__") ? " collab" : "")}>{TOOL_LABEL[ev.name.replace(/^mcp__[^_]+__/, "")] ?? ev.name.replace(/^mcp__[^_]+__/, "")}</span>
-                      <span className="tsum">{ev.summary}</span>
-                      {result?.isError && <span className="terr">{denyReason(result.preview)}</span>}
-                    </div>
-                    {result?.isError && (ev.name === "Bash" || ev.name === "PowerShell") && isDenied(result.preview) && props.meta && (
-                      <DenyCard tool={ev.name} cmd={ev.cmd ?? ev.summary} meta={props.meta} project={props.project} running={props.running} />
-                    )}
-                  </Fragment>
-                ))}
+                {it.items.map(({ ev, result }) => {
+                  const stopped = ev.name === "Bash" && result?.isError && result.preview.includes("[Mac 系统权限]");
+                  if (IS_MAC && (stopped || ev.name === "mcp__mao-bridge__check_mac_permissions")) {
+                    const report = result?.preview?.replace(/^.*?\[Mac 系统权限\]\s*/, "").split("。")[0];
+                    return (
+                      <div key={ev.id} className="toolline mac-preflight" title={result?.preview}>
+                        <span className="tname">{stopped ? "命令已暂停" : "Mac 权限检查"}</span>
+                        {stopped && <span className="tsum" title={ev.cmd ?? ev.summary}>{ev.summary}</span>}
+                        <span className={result?.isError ? "blocked" : ""}>{report || ev.summary}</span>
+                        <button className="linkbtn mac-permission-link" onClick={e => props.onMacPermissions(e.currentTarget)}>检查系统权限</button>
+                      </div>
+                    );
+                  }
+                  return (
+                    <Fragment key={ev.id}>
+                      <div className={"toolline " + (result?.isError ? "err" : "")} title={result?.preview ?? ""}>
+                        <span className={"tname" + (ev.name.startsWith("mcp__") ? " collab" : "")}>{TOOL_LABEL[ev.name.replace(/^mcp__[^_]+__/, "")] ?? ev.name.replace(/^mcp__[^_]+__/, "")}</span>
+                        <span className="tsum">{ev.summary}</span>
+                        {result?.isError && <span className="terr">{denyReason(result.preview)}</span>}
+                      </div>
+                      {result?.isError && (ev.name === "Bash" || ev.name === "PowerShell") && isDenied(result.preview) && props.meta && (
+                        <DenyCard tool={ev.name} cmd={ev.cmd ?? ev.summary} meta={props.meta} project={props.project} running={props.running} />
+                      )}
+                    </Fragment>
+                  );
+                })}
               </div>
             );
           case "delegate": {
@@ -1893,7 +1907,7 @@ const PERM_INFO: Record<Permission, { name: string; tip: string }> = {
   whitelist: { name: "白名单", tip: "只自动运行少数安全命令（npm、node、git status…）；别的命令会在对话里问你「允许一次 / 本项目总是允许」" },
   auto: { name: "自动", tip: "Claude Code 的自动模式：普通命令经安全检查后直接运行，明显有风险的仍会被拒绝并问你" },
   plan: { name: "计划", tip: "只读取和分析、给出计划，不改任何文件（ChatGPT 只读）；确认后再切到别的模式执行" },
-  full: { name: "完全权限", tip: "和 Claude 桌面版的最高权限一样：任何命令都直接运行（docker、ssh、launchctl…），ChatGPT 不再有沙箱" },
+  full: { name: "完全权限", tip: "和 Claude 桌面版的最高权限一样：任何命令都直接运行（docker、ssh、launchctl…），ChatGPT 不再有沙箱" + (IS_MAC ? "。屏幕录制和辅助功能仍需在系统中单独授权。" : "") },
 };
 const FULL_CONFIRM =
   "切换到「完全权限」？\n\n" +
@@ -2105,7 +2119,8 @@ function AppInner() {
   const [auth, setAuth] = useState<AuthInfo | null>(null);
   const [agents, setAgents] = useState<AgentDef[]>([]);
   const [regVer, setRegVer] = useState(0);
-  const [showSettings, setShowSettings] = useState<boolean | "groups" | "claude" | "codex" | "deepseek">(false);
+  const [showSettings, setShowSettings] = useState<boolean | "groups" | "permissions" | "claude" | "codex" | "deepseek">(false);
+  const permissionTrigger = useRef<HTMLButtonElement | null>(null);
   const [presets, setPresets] = useState<GroupPresets | null>(null);
   // Collapsible side columns (remembered); on a narrow window the right panel starts hidden and opens on demand.
   const remembered = (k: string) => {
@@ -2489,6 +2504,10 @@ function AppInner() {
     () => (
       <ChatView
         key={navigation.current}
+        onMacPermissions={trigger => {
+          permissionTrigger.current = trigger;
+          setShowSettings("permissions");
+        }}
         refreshTail={refreshTail}
         earlier={earlier}
         historyAnchor={historyAnchor}
@@ -2755,13 +2774,15 @@ function AppInner() {
           agents={agents}
           quota={quota}
           presets={presets}
-          focus={showSettings === "groups" ? "groups" : undefined}
-          initialAgent={typeof showSettings === "string" && showSettings !== "groups" ? showSettings : undefined}
+          focus={showSettings === "groups" || showSettings === "permissions" ? showSettings : undefined}
+          initialAgent={typeof showSettings === "string" && showSettings !== "groups" && showSettings !== "permissions" ? showSettings : undefined}
           onClose={() => {
             setShowSettings(false);
             requestAnimationFrame(() => {
               const selector = showSettings === "groups" ? ".wg-head .linkbtn" : ".side-settings";
-              document.querySelector<HTMLButtonElement>(selector)?.focus({ preventScroll: true });
+              const trigger = permissionTrigger.current;
+              permissionTrigger.current = null;
+              (trigger?.isConnected ? trigger : document.querySelector<HTMLButtonElement>(selector))?.focus({ preventScroll: true });
             });
             mao.getSettings().then(setModelSettings);
           }}

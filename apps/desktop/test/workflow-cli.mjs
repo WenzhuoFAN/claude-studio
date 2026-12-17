@@ -42,8 +42,19 @@ else if (program === "codex" && verb === "exec") {
     assert.ok(args.some(a => a.includes("retryOf") && a.includes("上一次委派") && a.includes("dependsOn")));
     const mcp = JSON.parse(fs.readFileSync(args[args.indexOf("--mcp-config") + 1], "utf8")).mcpServers["mao-bridge"];
     await client.connect(new StdioClientTransport(mcp));
-    const submitSchema = (await client.listTools()).tools.find(t => t.name === "submit_task").inputSchema;
+    const tools = (await client.listTools()).tools;
+    const submitSchema = tools.find(t => t.name === "submit_task").inputSchema;
     assert.match(submitSchema.properties.retryOf.description, /same task/i);
+    if (process.platform === "darwin") {
+      assert.ok(tools.some((tool) => tool.name === "check_mac_permissions"), "missing native permission check");
+      assert.ok(args.includes("mcp__mao-bridge__check_mac_permissions"), "preflight is inaccessible in whitelist mode");
+      const url = mcp.env.MAO_APP_URL + "/mac-permissions";
+      assert.equal((await fetch(url)).status, 401);
+      const preflight = await client.callTool({ name: "check_mac_permissions", arguments: { operation: "both" } });
+      const summary = preflight.content[0].text;
+      assert.match(summary, /屏幕录制.*辅助功能.*模拟输入/);
+      assert.equal(!!preflight.isError, (summary.match(/已授权/g) || []).length !== 3);
+    }
     const call = async (name, params) => {
       const r = await client.callTool({ name, arguments: params }, undefined, { timeout: 8000 });
       const t = r.content.map((x) => x.text).join("\n");

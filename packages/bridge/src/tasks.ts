@@ -86,6 +86,11 @@ export class Scheduler {
     return t;
   }
 
+  get participation() {
+    for (const task of this.tasks.values()) if (!task.discuss) return "delegated";
+    return this.tasks.size ? "discussed" : "solo";
+  }
+
   list() {
     return [...this.tasks.values()].map((t) => ({
       id: t.id,

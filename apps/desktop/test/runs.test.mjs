@@ -101,6 +101,84 @@ const agyGroup = { ...settings, groupPresets: [{ id: "g", name: "Gemini 组长",
 const agyOptions = { ...opts, groupId: "g" };
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
+function claudeTurn(call) {
+  const arg = name => call.args[call.args.indexOf(name) + 1];
+  const settings = call.args.includes("--settings") ? JSON.parse(arg("--settings")) : {};
+  const env = JSON.parse(fs.readFileSync(arg("--mcp-config"), "utf8")).mcpServers["mao-bridge"].env;
+  return { env, settings, hooks: settings.hooks };
+}
+
+test("Claude edit feedback follows the available team on each turn and coexists with attribution and Mac checks", async () => {
+  const config = structuredClone(settings);
+  const unavailable = new Set();
+  const app = studio(config, [...agents, gemini], id => ({ ok: !unavailable.has(id), note: "" }));
+  const meta = await app.start("开发窗口工具", project, "p", { ...opts, permission: "full" });
+  const first = claudeTurn(calls[0]);
+  assert.equal(first.env.MAO_DEPUTY, "gemini");
+  assert.equal(first.env.MAO_SMART_SPLIT, "1");
+  assert.equal(first.settings.attribution.commit, "");
+  const edit = first.hooks.PostToolUse[0].hooks[0];
+  assert.equal(edit.type, "mcp_tool");
+  assert.equal(edit.server, "mao-bridge");
+  assert.deepEqual(edit.input, {event:"PostToolUse", value:"${tool_input.file_path}"});
+  calls[0].line({type:"system", subtype:"init", session_id:"lead-session"});
+  finish(calls[0]);
+  unavailable.add("gemini");
+  await app.send(meta.id, "继续处理");
+  const second = claudeTurn(calls[1]);
+  assert.equal(second.env.MAO_DEPUTY, undefined);
+  assert.equal(second.env.MAO_SMART_SPLIT, "1");
+  finish(calls[1]);
+  unavailable.add("codex");
+  await app.send(meta.id, "仅剩组长");
+  const third = claudeTurn(calls[2]);
+  assert.equal(third.env.MAO_SMART_SPLIT, undefined);
+  assert.equal(third.hooks?.PostToolUse, undefined);
+  finish(calls[2]);
+  unavailable.clear();
+  config.smartSplit = false;
+  config.hardRules = {noCoAuthor:false};
+  await app.send(meta.id, "整体完成");
+  const last = claudeTurn(calls[3]);
+  assert.equal(last.env.MAO_SMART_SPLIT, undefined);
+  assert.equal(last.hooks?.PostToolUse, undefined);
+  assert.equal(last.settings.attribution, undefined);
+  if (process.platform === "darwin") {
+    assert.equal(last.env.MAO_MAC_PERMISSIONS, "1");
+    assert.deepEqual(last.hooks.PreToolUse[0].hooks[0].input, {event:"PreToolUse", value:"${tool_input.command}"});
+  } else assert.equal(last.hooks?.PreToolUse, undefined);
+  finish(calls[3]);
+});
+
+test("plan mode never enables edit reminders or asks unavailable groups to discuss implementation", async () => {
+  const app = studio(settings, [...agents, gemini]);
+  await app.start("先分析", project, "p", { ...opts, permission:"plan" });
+  const turn = claudeTurn(calls[0]);
+  assert.equal(turn.env.MAO_SMART_SPLIT, undefined);
+  assert.equal(turn.hooks?.PostToolUse, undefined);
+  finish(calls[0]);
+});
+
+test("Codex and Gemini preflight results remain visible even when the CLI considers the MCP call successful", async () => {
+  const result = {isError:true, content:[{type:"text", text:"辅助功能 未授权"}]};
+  const app = studio(agyGroup, [gemini]);
+  const meta = await app.start("核验权限", project, "p", agyOptions);
+  await tick();
+  registrations[0].finish(null);
+  await tick();
+  calls[0].line({step_update:{step_type:"tool", step_index:1, state:"DONE", tool_name:"call_mcp_tool", tool_info:{parameters:{ToolName:"check_mac_permissions"}, result}}});
+  finish(calls[0], {event:"result", result:{status:"SUCCESS"}});
+  const other = studio();
+  const m = await other.start("检查输入", project, "p", {...opts,groupId:"second"});
+  calls[1].line({type:"item.completed",item:{id:"mc1",type:"mcp_tool_call",tool:"check_mac_permissions",result}});
+  finish(calls[1], {type:"turn.completed"});
+  for (const events of [app.events(meta.id), other.events(m.id)]) {
+    const output = events.find(e => e.k==="tool_result");
+    assert.ok(output?.isError);
+    assert.equal(output.preview, "辅助功能 未授权");
+  }
+});
+
 test("parallel Gemini leads share async setup and removing the bridge cannot race the next turn", async () => {
   const app = studio(agyGroup, [gemini]);
   const a = await app.start("检查", project, "p", agyOptions);
