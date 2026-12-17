@@ -116,12 +116,57 @@ app
       })()`);
       fs.writeFileSync(process.env.STUDIO_TEST_CAPTURE, (await win.webContents.capturePage()).toPNG());
     }
+    const wide = win.getContentSize();
+    win.setContentSize(1100, 640);
+    await js(`(async () => {
+      const wait = () => new Promise(r => setTimeout(r, 120));
+      window.choose("a");
+      await wait();
+      const show = selector => {
+        const button = document.querySelector(selector);
+        if (button?.getAttribute("aria-expanded") === "false") button.click();
+      };
+      show(".side-toggle.right");
+      show(".wg-toggle");
+      show(".overview-toggle");
+      show(".task-toggle");
+      await wait();
+      const rules = document.querySelector("details.wg-rules");
+      if (!rules.open) rules.querySelector("summary").click();
+      await wait();
+      if (!rules.open) throw new Error("Missing project permissions disclosure");
+      window.beforeReload = true;
+    })()`);
+    await win.loadFile(path.join(__dirname, "../out/renderer/index.html"), { query: { test: "dispatch-reloaded" } });
+    await js(`(async () => {
+      const wait = () => new Promise(r => setTimeout(r, 120));
+      if (window.beforeReload) throw new Error("Renderer did not reload");
+      await wait();
+      window.choose("a");
+      await wait();
+      for (const selector of [".side-toggle.right[aria-expanded=true]", "details.wg-rules[open]", ".overview-body", "#details-d0000000000000001"]) {
+        if (!document.querySelector(selector)) throw new Error("Disclosure lost after reload: " + selector);
+      }
+      document.querySelector(".wg-toggle").click();
+      document.querySelector(".overview-toggle").click();
+      document.querySelector(".task-toggle").click();
+      await wait();
+      window.choose("b");
+      await wait();
+      window.choose("a");
+      await wait();
+      if (document.querySelector(".wg-settings, .overview-body, #details-d0000000000000001")) throw new Error("Collapsed disclosures reopened after navigation");
+    })()`);
+    win.setContentSize(...wide);
     await win.loadFile(path.join(__dirname, "../out/renderer/index.html"), { hash: "blocked" });
     await js(`(async () => {
       await new Promise(r => setTimeout(r, 120));
       window.choose("a");
       await new Promise(r => setTimeout(r, 120));
-      if (!document.querySelector(".task-row")) throw new Error("The task list must not require session storage");
+      if (document.querySelector(".task-detail")) throw new Error("Blocked storage should use default expansion");
+      document.querySelector(".task-toggle").click();
+      await new Promise(r => setTimeout(r, 120));
+      if (!document.querySelector(".task-detail")) throw new Error("The task list must work with browser storage blocked");
     })()`);
     console.log("Renderer smoke passed");
   })

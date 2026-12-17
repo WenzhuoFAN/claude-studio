@@ -5,9 +5,11 @@ import type { AgentDef, AuthInfo, Board, Project, Quota, RunEvent, RunMeta } fro
 import { type deriveTasks, dispatchUsage, fmtSec, fmtTokens, leadWaiting, who } from "./derive";
 import { Avatar, DeepseekBalance, STATUS_TEXT, Ticking, cleanError } from "./display";
 import { DispatchTasks } from "./DispatchTasks";
+import { useDispatchExpansion, type DispatchExpansion } from "./dispatchExpansion";
 import { WorkspaceIcon } from "./WorkspaceIcon";
 
 interface PanelProps {
+  scope?: string;
   visible: boolean;
   earlier?: "loading" | "ready" | "failed";
   loadEarlier: () => void;
@@ -29,6 +31,8 @@ interface PanelProps {
 
 const mao = window.mao;
 
+type PanelDisclosure = { open: boolean; onToggle: () => void };
+
 /** Select a group here. Edit presets in 设置 → 工作组. */
 const WorkGroupCard = memo(function WorkGroupCard({
   project,
@@ -36,6 +40,7 @@ const WorkGroupCard = memo(function WorkGroupCard({
   agents,
   running,
   presets,
+  expansion,
   onManage,
 }: {
   project: Project;
@@ -43,12 +48,14 @@ const WorkGroupCard = memo(function WorkGroupCard({
   agents: AgentDef[];
   running: boolean;
   presets: GroupPresets | null;
+  expansion: DispatchExpansion;
   onManage: () => void;
 }) {
   const groups = allGroups(presets, agents);
   const curId = (meta ? meta.options?.groupId : newGroupId(presets)) || DEFAULT_GROUP_ID;
   const cur = groups.find((group) => group.id === curId) ?? groups[0];
-  const [expanded, setExpanded] = useState(false);
+  const { expanded, setExpanded } = expansion;
+  const open = expanded.group === true;
   const members = cur.members;
   const nextLead = running && meta?.turnLead && meta.turnLead !== cur.lead;
   const [err, setErr] = useState("");
@@ -56,7 +63,6 @@ const WorkGroupCard = memo(function WorkGroupCard({
     setErr("");
     try {
       if (meta) await mao.setRunOptions(meta.id, { ...DEFAULT_OPTS, ...meta.options, groupId: id });
-      setExpanded(false);
       await mao.setDefaultGroup(id); // new conversations start with the one picked last
     } catch (e) {
       setErr(cleanError(e));
@@ -65,7 +71,7 @@ const WorkGroupCard = memo(function WorkGroupCard({
   const nameOf = (id: string) => (id === "claude" ? "Claude" : (agents.find((a) => a.id === id)?.name ?? id));
   return (
     <div className="card wgcard">
-      <button className="wg-toggle" aria-expanded={expanded} aria-controls={expanded ? "group-settings" : undefined} onClick={() => setExpanded(!expanded)}>
+      <button className="wg-toggle" aria-expanded={open} aria-controls={open ? "group-settings" : undefined} onClick={() => setExpanded("group", !open)}>
         <span className="wg-avatars" aria-hidden="true">
           {[cur.lead, ...members.slice(0, 3).map((m) => m.id)].map((id) => (
             <Avatar key={id} who={id} size={26} />
@@ -84,7 +90,7 @@ const WorkGroupCard = memo(function WorkGroupCard({
           本轮由 {nameOf(meta.turnLead!)} 带队，下一轮切换为 {nameOf(cur.lead)}
         </div>
       )}
-      {expanded && (
+      {open && (
         <div className="wg-settings" id="group-settings">
           <div className="wg-head">
             <b>{nextLead ? "下一轮" : "工作组"}</b>
@@ -123,7 +129,7 @@ const WorkGroupCard = memo(function WorkGroupCard({
             ))}
           </div>
           {(project.allowRules?.length ?? 0) > 0 && (
-            <details className="wg-rules">
+            <details className="wg-rules" open={expanded.rules === true} onToggle={e => setExpanded("rules", e.currentTarget.open)}>
               <summary className="small muted">本项目总是允许的命令（{project.allowRules!.length}）</summary>
               {project.allowRules!.map((r) => (
                 <span key={r} className="wg-rule" title={r}>
@@ -152,13 +158,12 @@ const WorkGroupCard = memo(function WorkGroupCard({
   );
 });
 
-type SummaryProps = Pick<PanelProps, "model" | "usage" | "running" | "visible" | "events" | "quota" | "presets" | "agents"> & {
+type SummaryProps = Pick<PanelProps, "model" | "usage" | "running" | "visible" | "events" | "quota" | "presets" | "agents"> & PanelDisclosure & {
   meta: RunMeta;
   partial: boolean;
 };
 
-function Overview({ meta, running, visible, model, usage: compact, partial, events, presets, agents, quota }: SummaryProps) {
-  const [open, setOpen] = useState(false);
+function Overview({ meta, running, visible, model, usage: compact, partial, events, presets, agents, quota, open, onToggle }: SummaryProps) {
   const usage = useMemo(
     () => (open && meta.tokens ? dispatchUsage(model, events, meta, partial) : compact),
     [compact, open, model, events, meta.tokens, partial],
@@ -171,7 +176,7 @@ function Overview({ meta, running, visible, model, usage: compact, partial, even
   const waiting = open && running && leadWaiting(events);
   return (
     <section className="overview">
-      <button className="overview-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <button className="overview-toggle" aria-expanded={open} onClick={onToggle}>
         <b>对话概览</b>
         <span className="dispatch-mini" title="整个对话的总耗时和用量，包含组长、所有成员及正在执行的委派上报的用量">
           <span>
@@ -276,8 +281,7 @@ function Overview({ meta, running, visible, model, usage: compact, partial, even
 
 // The run list can arrive before the board. Keep navigation available, and
 // enrich matching rows with claims and wait reasons as the board catches up.
-const ProjectFeed = memo(function ProjectFeed({ meta, board, runs, onOpenRun }: Pick<PanelProps, "board" | "runs" | "onOpenRun"> & { meta: RunMeta }) {
-  const [open, setOpen] = useState(false);
+const ProjectFeed = memo(function ProjectFeed({ meta, board, runs, onOpenRun, open, onToggle }: Pick<PanelProps, "board" | "runs" | "onOpenRun"> & PanelDisclosure & { meta: RunMeta }) {
   const siblings = new Map<string, RunMeta>();
   const active = new Set<string>();
   for (const run of runs) {
@@ -295,7 +299,7 @@ const ProjectFeed = memo(function ProjectFeed({ meta, board, runs, onOpenRun }: 
   if (!active.size && !notes.length && !mine?.claims.length && !blocked) return null;
   return (
     <section className="feed">
-      <button className="feed-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <button className="feed-toggle" aria-expanded={open} onClick={onToggle}>
         <b>项目动态</b>
         <span className="dispatch-mini">
           {blocked
@@ -361,13 +365,15 @@ const ProjectFeed = memo(function ProjectFeed({ meta, board, runs, onOpenRun }: 
 export function DispatchPanel(props: PanelProps) {
   const { meta, project, model, earlier, running, visible, agents, presets } = props;
   const partial = !!earlier;
+  const expansion = useDispatchExpansion(props.scope);
+  const { expanded, setExpanded } = expansion;
   return (
     <aside className="panel" aria-label="分工面板">
       <div className="panel-head">
         <h3>分工面板</h3>
       </div>
       <div className="panel-body">
-        {project && <WorkGroupCard project={project} meta={meta} agents={agents} running={running} presets={presets} onManage={props.onManageGroups} />}
+        {project && <WorkGroupCard project={project} meta={meta} agents={agents} running={running} presets={presets} expansion={expansion} onManage={props.onManageGroups} />}
         {!meta ? (
           <div className="empty-small pad">开始对话后，这里会显示每个子任务由谁负责、实时进度和组长的审查结论。</div>
         ) : (
@@ -380,7 +386,7 @@ export function DispatchPanel(props: PanelProps) {
                 </button>
               </div>
             )}
-            <DispatchTasks model={model} runId={meta.id} running={running} visible={visible} partial={partial} quota={props.quota} auth={props.auth} />
+            <DispatchTasks model={model} runId={meta.id} running={running} visible={visible} partial={partial} quota={props.quota} auth={props.auth} expansion={expansion} />
             <div className="card dispatch-extras">
               <Overview
                 usage={props.usage}
@@ -393,8 +399,17 @@ export function DispatchPanel(props: PanelProps) {
                 presets={presets}
                 agents={agents}
                 quota={props.quota}
+                open={expanded.overview === true}
+                onToggle={() => setExpanded("overview", !expanded.overview)}
               />
-              <ProjectFeed meta={meta} board={props.board} runs={props.runs} onOpenRun={props.onOpenRun} />
+              <ProjectFeed
+                meta={meta}
+                board={props.board}
+                runs={props.runs}
+                onOpenRun={props.onOpenRun}
+                open={expanded.feed === true}
+                onToggle={() => setExpanded("feed", !expanded.feed)}
+              />
             </div>
           </>
         )}
