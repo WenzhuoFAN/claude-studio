@@ -2122,18 +2122,19 @@ function AppInner() {
   const [showSettings, setShowSettings] = useState<boolean | "groups" | "permissions" | "claude" | "codex" | "deepseek">(false);
   const permissionTrigger = useRef<HTMLButtonElement | null>(null);
   const [presets, setPresets] = useState<GroupPresets | null>(null);
-  // Collapsible side columns (remembered); on a narrow window the right panel starts hidden and opens on demand.
-  const remembered = (k: string) => {
+  // Keep separate preferences for compact and wide windows.
+  const remembered = (k: string, fallback = true) => {
     try {
-      return localStorage.getItem(k) !== "0";
+      const saved = localStorage.getItem(k);
+      return saved === null ? fallback : saved !== "0";
     } catch {
-      return true;
+      return fallback;
     }
   };
   const [leftOpen, setLeftOpen] = useState(() => remembered("leftOpen"));
   const [rightOpen, setRightOpen] = useState(() => remembered("rightOpen"));
   const [narrow, setNarrow] = useState(() => window.innerWidth < NARROW_PX);
-  const [rightPeek, setRightPeek] = useState(false);
+  const [narrowRightOpen, setNarrowRightOpen] = useState(() => remembered("rightOpenNarrow", false));
   useEffect(() => {
     const r = () => setNarrow(window.innerWidth < NARROW_PX);
     window.addEventListener("resize", r);
@@ -2152,9 +2153,9 @@ function AppInner() {
       return !o;
     });
   const toggleRight = () => {
-    if (narrow) return setRightPeek((o) => !o);
-    setRightOpen((o) => {
-      keep("rightOpen", !o);
+    const setOpen = narrow ? setNarrowRightOpen : setRightOpen;
+    setOpen((o) => {
+      keep(narrow ? "rightOpenNarrow" : "rightOpen", !o);
       return !o;
     });
   };
@@ -2349,7 +2350,7 @@ function AppInner() {
   const projectId = meta?.projectId ?? (sel?.kind === "new" ? sel.projectId : null);
   trayProject.current = projectId ?? projects.find((p) => !p.removed)?.id ?? null;
   const project = projects.find((p) => p.id === projectId) ?? null;
-  const showRight = !!(project || meta) && (narrow ? rightPeek : rightOpen);
+  const showRight = !!(project || meta) && (narrow ? narrowRightOpen : rightOpen);
   const board = projectId ? boards[projectId] : undefined;
   const running = meta?.status === "running";
   const isNew = !meta;
@@ -2525,10 +2526,12 @@ function AppInner() {
     ),
     [earlier, dispatch, events, running, meta, project, annots, projects, auth],
   );
+  const panelScope = meta ? "run:" + meta.id : project ? "draft:" + project.id : undefined;
   const panel = useMemo(
     () => (
       <DispatchPanel
-        key={meta?.id ?? project?.id}
+        key={panelScope}
+        scope={panelScope}
         visible={showRight && !showSettings}
         earlier={earlier?.state}
         loadEarlier={loadEarlier}
@@ -2548,7 +2551,7 @@ function AppInner() {
         onOpenRun={selectRun}
       />
     ),
-    [showRight, showSettings, earlier, dispatch, usage, meta, project, events, running, board, runs, quota, auth, agents, presets],
+    [panelScope, showRight, showSettings, earlier, dispatch, usage, meta, project, events, running, board, runs, quota, auth, agents, presets],
   );
   const sidebar = useMemo(
     () => (

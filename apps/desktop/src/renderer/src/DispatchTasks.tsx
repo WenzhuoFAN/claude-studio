@@ -3,6 +3,7 @@ import type { AuthInfo, Quota } from "../../shared/types";
 import { ACT_ICON, blockedBy, fmtSec, fmtTokens, taskState, who, type Card, type deriveTasks, type DispatchTask, type TaskCategory } from "./derive";
 import { Avatar, cleanError, DeepseekBalance, Ticking } from "./display";
 import { WorkspaceIcon } from "./WorkspaceIcon";
+import type { DispatchExpansion } from "./dispatchExpansion";
 
 type Model = ReturnType<typeof deriveTasks>;
 type Props = {
@@ -13,6 +14,7 @@ type Props = {
   partial: boolean;
   quota: Quota;
   auth: AuthInfo | null;
+  expansion: DispatchExpansion;
 };
 
 const filters = [
@@ -52,20 +54,27 @@ function Duration({ card, active }: { card: Card; active: boolean }) {
   return <>{fmtSec(card.durationSec ?? ((card.endedAt ?? card.startedAt) - card.startedAt) / 1000)}</>;
 }
 
-function AttemptActions({ card, onCancel, cancelling }: { card: Card; onCancel?: () => void; cancelling: boolean }) {
-  const [logCount, setLogCount] = useState(0);
-  const [files, setFiles] = useState(false);
+const ACTIVITY_PAGE_SIZE = 60;
+
+function AttemptActions({ card, onCancel, cancelling, expansion }: { card: Card; onCancel?: () => void; cancelling: boolean; expansion: DispatchExpansion }) {
+  const { expanded, setExpanded } = expansion;
+  const logOpen = expanded[`activity:${card.id}`] === true;
+  const files = expanded[`files:${card.id}`] === true;
+  const [logCount, setLogCount] = useState(ACTIVITY_PAGE_SIZE);
   const n = card.activity.length;
   return (
     <>
       <div className="task-actions">
         {n > 0 && (
-          <button aria-expanded={!!logCount} onClick={() => setLogCount(logCount ? 0 : 60)}>
-            {logCount ? "收起过程" : "过程 (" + n + ")"}
+          <button aria-expanded={logOpen} onClick={() => {
+            setExpanded(`activity:${card.id}`, !logOpen);
+            if (logOpen) setLogCount(ACTIVITY_PAGE_SIZE);
+          }}>
+            {logOpen ? "收起过程" : "过程 (" + n + ")"}
           </button>
         )}
         {!!card.files.length && (
-          <button aria-expanded={files} onClick={() => setFiles(!files)}>
+          <button aria-expanded={files} onClick={() => setExpanded(`files:${card.id}`, !files)}>
             {files ? "收起文件" : "改动文件"}
           </button>
         )}
@@ -78,11 +87,11 @@ function AttemptActions({ card, onCancel, cancelling }: { card: Card; onCancel?:
           </button>
         )}
       </div>
-      {!!logCount && (
+      {logOpen && n > 0 && (
         <ul className="actlog" aria-label="执行过程">
           {n > logCount && (
             <li>
-              <button onClick={() => setLogCount(logCount + 60)}>加载更早的过程（剩余 {n - logCount} 条）</button>
+              <button onClick={() => setLogCount(logCount + ACTIVITY_PAGE_SIZE)}>加载更早的过程（剩余 {n - logCount} 条）</button>
             </li>
           )}
           {card.activity.slice(-logCount).map((a, i) => (
@@ -92,7 +101,7 @@ function AttemptActions({ card, onCancel, cancelling }: { card: Card; onCancel?:
           ))}
         </ul>
       )}
-      {files && (
+      {files && card.files.length > 0 && (
         <ul className="files" aria-label="改动文件">
           {card.files.map((file, i) => (
             <li key={i} className={file[0] === "+" ? "add" : file[0] === "-" ? "del" : "mod"}>
@@ -112,9 +121,9 @@ type TaskControls = {
 };
 
 function Attempt({ card: c, label, current, context, controls }: { card: Card; label?: string; current: boolean; context: Props; controls: TaskControls }) {
-  const { auth, quota, model, running, visible } = context;
-  const [expanded, setExpanded] = useState<boolean>();
-  const open = !label || (expanded ?? (current || c.status === "running" || !!c.reviewId));
+  const { auth, quota, model, running, visible, expansion } = context;
+  const { expanded, setExpanded } = expansion;
+  const open = !label || (expanded[`attempt:${c.id}`] ?? (current || c.status === "running" || !!c.reviewId));
   const state = taskState(c);
   const tokens = c.tokens ?? c.liveTokens;
   const last = c.activity.at(-1);
@@ -140,12 +149,9 @@ function Attempt({ card: c, label, current, context, controls }: { card: Card; l
       id={"attempt-" + c.id}
       tabIndex={-1}
       data-state={state.tone}
-      onFocus={(e) => {
-        if (e.target === e.currentTarget) setExpanded(true);
-      }}
     >
       {label && (
-        <button className="attempt-title" aria-expanded={open} onClick={() => setExpanded(!open)}>
+        <button className="attempt-title" aria-expanded={open} onClick={() => setExpanded(`attempt:${c.id}`, !open)}>
           <b>{label}</b>
           <span>{result}</span>
           <WorkspaceIcon name="right" size={14} />
@@ -205,7 +211,7 @@ function Attempt({ card: c, label, current, context, controls }: { card: Card; l
         </div>
       )}
       {open && (c.who === "deepseek" ? <DeepseekBalance q={quota.deepseek} /> : who(c.who).textOnly && <span className="quota muted">文本结果由组长落地</span>)}
-      {open && <AttemptActions card={c} cancelling={controls.cancelling.has(c.id)} onCancel={canCancel ? () => controls.onCancel(c.id) : undefined} />}
+      {open && <AttemptActions card={c} expansion={expansion} cancelling={controls.cancelling.has(c.id)} onCancel={canCancel ? () => controls.onCancel(c.id) : undefined} />}
     </li>
   );
 }
@@ -254,8 +260,8 @@ function TaskDetails({ task, context, controls }: { task: DispatchTask; context:
 
 export const DispatchTasks = memo(function DispatchTasks(props: Props) {
   const { tasks, counts, byId } = props.model;
+  const { expanded, setExpanded } = props.expansion;
   const [filter, setFilter] = useState<TaskCategory | null>(null);
-  const [expanded, setExpanded] = useState(new Set<string>());
   const [target, setTarget] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(new Set<string>());
   const [error, setError] = useState("");
@@ -282,7 +288,8 @@ export const DispatchTasks = memo(function DispatchTasks(props: Props) {
       const task = byId.get(id)?.task;
       if (!task) return;
       if (active !== task.category) setFilter(null);
-      setExpanded((prev) => new Set(prev).add(task.id));
+      setExpanded(`task:${task.id}`, true);
+      setExpanded(`attempt:${id}`, true);
       setTarget(id);
     },
     async onCancel(id) {
@@ -300,14 +307,6 @@ export const DispatchTasks = memo(function DispatchTasks(props: Props) {
       }
     },
   };
-  function toggle(id: string) {
-    setExpanded((prev) => {
-      const next = new Set(prev);
-      if (!next.delete(id)) next.add(id);
-      return next;
-    });
-  }
-
   if (!tasks.length)
     return (
       <div className="empty-small pad">
@@ -352,7 +351,7 @@ export const DispatchTasks = memo(function DispatchTasks(props: Props) {
       {tasks.map((task) => {
         if (active && task.category !== active) return null;
         const { current, attempts, state } = task;
-        const open = expanded.has(task.id);
+        const open = expanded[`task:${task.id}`] === true;
         const original = attempts[0];
         const title = original.task.trimStart().slice(0, 160).split("\n", 1)[0];
         return (
@@ -362,7 +361,7 @@ export const DispatchTasks = memo(function DispatchTasks(props: Props) {
               aria-expanded={open}
               aria-controls={open ? "details-" + task.id : undefined}
               title={original.task.slice(0, 500)}
-              onClick={() => toggle(task.id)}
+              onClick={() => setExpanded(`task:${task.id}`, !open)}
             >
               <Avatar who={current.who} size={28} />
               <span className="dispatch-label">

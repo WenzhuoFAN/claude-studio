@@ -1,5 +1,9 @@
-// The panel must also work if session storage is blocked.
-if (location.hash === "#blocked") Object.defineProperty(window, "sessionStorage", { configurable: true, get() { throw new DOMException("Blocked", "SecurityError"); } });
+// The panel must also work when browser storage is blocked.
+if (location.hash === "#blocked") {
+  for (const name of ["sessionStorage", "localStorage"]) {
+    Object.defineProperty(window, name, { configurable: true, get() { throw new DOMException("Blocked", "SecurityError"); } });
+  }
+}
 const runs = ["a", "b"].map((id, i) => ({
   id,
   title: i ? "补充开发文档" : "接口与回归测试",
@@ -30,7 +34,7 @@ agents[1].defaultEffort = "medium";
 agents.push({ id: "fixed", type: "cli", cli: { args: "--json" }, enabled: true, name: "固定配置" });
 const data = {
   listRuns: runs,
-  listProjects: [{ id: "project", name: "演示项目", folder: "/demo" }],
+  listProjects: [{ id: "project", name: "演示项目", folder: "/demo", allowRules: ["Bash(example:*)"] }],
 
   listAgents: agents,
   codexModels: [

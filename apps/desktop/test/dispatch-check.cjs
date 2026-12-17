@@ -14,6 +14,9 @@ async function checkDispatch() {
   };
   const original = window.mao.getRun;
   const runs = await window.mao.listRuns();
+  // Use a separate pair of conversations so their layout starts from defaults.
+  const firstRun = { ...runs[0], id: "dispatch-a" };
+  const secondRun = { ...runs[1], id: "dispatch-b" };
   const id = (n) => "d" + String(n).padStart(16, "0");
   const events = [];
   const push = (ev) => events.push({ ...ev, t: Date.now() - 90000 + 100 * events.length, seq: events.length + 1 });
@@ -55,10 +58,10 @@ async function checkDispatch() {
     await wait();
   };
   try {
-    window.mao.getRun = async (run) => (run === "a" ? { events: events.slice() } : original(run));
-    window.changed([...runs, { ...runs[1], id: "other", title: "不同项目", projectId: "another" }]);
-    await show("b");
-    await show("a");
+    window.mao.getRun = async (run) => (run === firstRun.id ? { events: events.slice() } : original("b"));
+    window.changed([firstRun, secondRun, { ...runs[1], id: "other", title: "不同项目", projectId: "another" }]);
+    await show(secondRun.id);
+    await show(firstRun.id);
     if (el(".app.right-closed")) await click(".side-toggle.right");
     check(!el(".viewtoggle") && !el(".task-detail") && !el(".wg-settings") && !el(".overview-body") && !el(".feed-body"), "Default pane isn't collapsed");
     check(all(".task-row").length === 3 && el(".task-meter").getAttribute("aria-valuenow") === "1", "Progress includes retry attempts");
@@ -89,6 +92,16 @@ async function checkDispatch() {
     check(el(".files").innerText.includes("billing-2.ts"), "Wrong attempt files");
     await click(member + " .task-jump");
     check(el("#del-" + id(2)).classList.contains("flash"), "Wrong attempt targeted in chat");
+    await click(".task-toggle");
+    check(!el(member), "Task did not collapse");
+    await click(".task-toggle");
+    check(el(member + " .actlog") && el(member + " .files"), "Task did not restore its process and files after expanding");
+    await click(member + " .attempt-title");
+    await click(".task-toggle");
+    await click(".task-toggle");
+    check(!el(member + " .task-actions"), "Explicitly collapsed current attempt reopened by default");
+    await click(member + " .attempt-title");
+    await click(".wg-toggle");
     await click(".task-summary .waiting");
     check(all(".task-row").length === 1 && el(".task-toggle").innerText.includes("等待 #2"), "Filtered dependency renumbered");
     await click(".task-toggle");
@@ -106,35 +119,38 @@ async function checkDispatch() {
       for (const x of all(s)) check(x.scrollWidth <= x.clientWidth + 1, "Horizontal overflow " + s);
     window.boardChanged("project", {
       conversations: {
-        a: { title: "接口与回归测试", status: "waiting", waitingFor: { conversationId: "b", paths: ["docs.md"] }, claims: [{ path: "src/api.ts" }] },
-        b: { title: "补充开发文档", status: "running", claims: [{ path: "docs.md" }], planStep: "核对参数" },
+        [firstRun.id]: { title: "接口与回归测试", status: "waiting", waitingFor: { conversationId: secondRun.id, paths: ["docs.md"] }, claims: [{ path: "src/api.ts" }] },
+        [secondRun.id]: { title: "补充开发文档", status: "running", claims: [{ path: "docs.md" }], planStep: "核对参数" },
       },
-      notes: [{ id: "notice", from: "b", to: "all", kind: "decision", text: "先完成文件修改" }],
+      notes: [{ id: "notice", from: secondRun.id, to: "all", kind: "decision", text: "先完成文件修改" }],
     });
     await wait();
     check(all("button.feed-item").length === 1 && el(".feed-body").innerText.includes("先完成文件修改"), "Missing decision or duplicate board row");
     for (const text of ["src/api.ts", "docs.md", "核对参数", "正在等待"]) check(el(".feed-body").innerText.includes(text), "Missing board detail " + text);
     await click("button.feed-item");
     check(el(".topbar").innerText.includes("补充开发文档"), "Sibling did not open");
-    check(!el(".task-detail") && !el(".overview-body") && !el(".feed-body") && el(".panel-body").scrollTop === 0, "Panel state leaked across conversations");
+    check(!el(".task-detail") && !el(".wg-settings") && !el(".overview-body") && !el(".feed-body") && el(".panel-body").scrollTop === 0, "Panel state leaked across conversations");
+    await show(firstRun.id);
+    check(el(".wg-settings") && el(".overview-body") && el(".feed-body"), "Panel sections did not reopen after navigation");
+    check(el(member + " .actlog") && el(member + " .files"), "Attempt details did not reopen after navigation");
     // Simulate a newer page with a pending dependency and a retry whose root
     // is on the previous page. The same attempts occur in the overlap.
     window.mao.getRun = async (_, before) => (before === undefined ? { events: events.slice(5), olderCursor: 5 } : { events: events.slice(0, 6) });
-    await show("a");
+    await show(firstRun.id);
     check(el(".history-scope") && all(".task-row").length === 3, "Partial chain dropped");
-    await click(".task-toggle");
     check(el(".task-detail").innerText.includes("原任务未加载"), "Orphan shown as original assignment");
     await click(".history-scope button");
     check(!el(".history-scope") && all(".task-row").length === 3, "Loading an older page duplicated a task");
-    check(all(".task-attempt").length === 2 && el(".task-detail").innerText.includes("退款计入两次"), "Retry detached after prepend");
+    const restoredTask = el("#details-" + id(1));
+    check(restoredTask?.querySelectorAll(".task-attempt").length === 2 && restoredTask.innerText.includes("退款计入两次"), "Retry detached after prepend");
     // Completing tasks without a verdict must not add to the reviewed count.
     push({ k: "delegate_result", id: id(4), who: "gemini", ok: true, tokens: 150, status: "completed", files: [] });
     start(5);
     push({ k: "delegate_result", id: id(5), who: "fixed", ok: true, status: "completed", files: [] });
     push({ k: "exit", code: 0 });
     window.mao.getRun = async () => ({ events: events.slice() });
-    window.changed(runs.map((r) => (r.id === "a" ? { ...r, status: "done", endedAt: Date.now(), tokens: { codex: 30, gemini: 150 } } : r)));
-    await show("a");
+    window.changed([{ ...firstRun, status: "done", endedAt: Date.now(), tokens: { codex: 30, gemini: 150 } }, secondRun]);
+    await show(firstRun.id);
     for (const selector of [".overview-toggle", ".hist.active .hist-meta"]) {
       check(el(selector)?.innerText.includes("180 tokens"), "Live tokens counted again after completion " + selector);
     }
