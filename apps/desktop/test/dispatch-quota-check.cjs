@@ -6,7 +6,7 @@ async function checkQuotas() {
   const agents = await window.mao.listAgents();
   const runs = await window.mao.listRuns();
   const original = window.mao.refreshQuota;
-  const api = (id, name, baseUrl) => ({ id, name, type: "openai", enabled: true, openai: { baseUrl, model: "test", hasKey: true } });
+  const api = (id, name, baseUrl) => ({ id, name, type: "openai", enabled: true, openai: { baseUrl, model: id === "glm" ? "GLM-5.4" : "test", hasKey: true } });
   const list = [
     ...agents.slice(0, 2),
     { id: "deepseek", name: "DeepSeek", type: "builtin", builtin: "deepseek", enabled: true },
@@ -64,6 +64,53 @@ async function checkQuotas() {
     check(row("glm").querySelector(".hot") && !row("deepseek").querySelector(".hot"), "No warning on an empty API account");
     if (navigator.platform.startsWith("Mac"))
       check(row("deepseek").clientHeight === row("kimi").clientHeight, "Two short currency balances should fit on one row");
+    const withGlm = async reading => {
+      window.quotaChanged({ ...q, apiBalances: { ...q.apiBalances, glm: { ...q.apiBalances.glm, ...reading } } });
+      await wait();
+    };
+    const packs = [
+      { scope: "glm-5.3-flash", remaining: 5000000, unit: "tokens", expiresAt: Date.parse("2099-01-19T04:30:16+08:00") },
+      { scope: "glm-5.3-flash", remaining: 14996304, unit: "tokens", expiresAt: Date.parse("2099-01-12T00:03:36+08:00") },
+      { scope: "glm-5.3-flashx", remaining: 3000000, unit: "tokens" },
+      { scope: "通用", remaining: 1912831, unit: "tokens" },
+      { scope: "搜索", remaining: 100, unit: "次" },
+      { scope: "基础模型", remaining: 20, unit: "次" },
+      { scope: "通用", remaining: 90000, unit: "tokens", expiresAt: at - 500 },
+    ];
+    await withGlm({ packs });
+    has("glm", "1,912,831");
+    has("glm", "0.00 CNY");
+    has("glm", "6 个资源包");
+    check(!row("glm").querySelector(".hot"), "Zero cash with packs is not exhausted");
+    check(!row("glm").innerText.includes("19,996,304"), "A Flash pack was counted toward GLM-5.4");
+    window.agentsChanged(list.map(a => a.id === "glm" ? { ...a, openai: { ...a.openai, model: "GLM-5.3-Flash" } } : a));
+    await wait();
+    has("glm", "本模型专属");
+    has("glm", "19,996,304");
+    has("glm", "1,912,831");
+    check(!row("glm").innerText.includes("3,000,000"), "FlashX and Flash allowances were mixed");
+    window.agentsChanged(list);
+    await wait();
+    row("glm").querySelector("button[aria-expanded=false]").click();
+    await wait();
+    for (const value of ["GLM-5.3-FlashX", "19,996,304", "5,000,000", "14,996,304", "3,000,000", "2099-01-12", "100 次", "20 次"]) has("glm", value);
+    check(row("glm").scrollWidth <= row("glm").clientWidth + 1, "GLM resource details overflow");
+    await withGlm({ packs, error: "HTTP 403", balances: [] });
+    has("glm", "1,912,831");
+    has("glm", "余额读取失败");
+    await withGlm({ packError: "HTTP 403" });
+    has("glm", "资源包读取失败");
+    has("glm", "0.00 CNY");
+    check(!row("glm").querySelector(".hot"), "A failed resource query was shown as exhausted");
+    await withGlm({ packs: [{ ...packs[3], expiresAt: Date.now() + 350 }] });
+    has("glm", "1 个资源包");
+    await new Promise(resolve => setTimeout(resolve, 400));
+    has("glm", "无可用资源包");
+    check(!row("glm").innerText.includes("1,912,831"), "An expired resource allowance remained visible");
+    await withGlm({ packs: [] });
+    has("glm", "无可用资源包");
+    check(row("glm").querySelector(".hot"), "No warning on a confirmed empty account");
+    await withGlm({});
     for (const [selector, detail, expected] of [
       [".task-toggle", ".task-detail", "85.8"],
       [".overview-toggle", ".overview-body", "69"],

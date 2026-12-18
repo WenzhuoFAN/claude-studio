@@ -200,6 +200,8 @@ function withApiAgents(list) {
   });
 }
 
+const packList = "https://open.bigmodel.cn/api/biz/tokenAccounts/list/my?pageNum=1&pageSize=100&filterEnabled=true";
+
 test("balances belong to the configured API agent and use its provider's available funds and currency", async t => {
   const tracker = withApiAgents([
     apiAgent("glm", "https://open.bigmodel.cn/api/paas/v4"),
@@ -210,6 +212,7 @@ test("balances belong to the configured API agent and use its provider's availab
   ]);
   const fixtures = {
     "https://open.bigmodel.cn/api/biz/account/query-customer-account-report": ["glm", { success: true, data: { availableBalance: "0.00", totalSpendAmount: 90 } }],
+    [packList]: ["glm", { code: 200, rows: [], total: 0 }],
     "https://api.moonshot.cn/v1/users/me/balance": ["kimi", { code: 0, data: { available_balance: 49.58894, cash_balance: 3, voucher_balance: 46.58894 } }],
     "https://api.moonshot.ai/v1/users/me/balance": ["intl", { code: 0, data: { available_balance: -1.25 } }],
     "https://api.deepseek.com/user/balance": ["ds", { is_available: true, balance_infos: [{ currency: "CNY", total_balance: "6.10" }, { currency: "USD", total_balance: "0.03" }] }],
@@ -222,8 +225,9 @@ test("balances belong to the configured API agent and use its provider's availab
     return Response.json(body);
   });
   await tracker.refreshApiBalances();
-  assert.deepEqual(calls.sort(), ["ds", "glm", "intl", "kimi", "router"].map(id => [id, "Bearer fixture-" + id, "error"]));
+  assert.deepEqual(calls.sort(), ["ds", "glm", "glm", "intl", "kimi", "router"].map(id => [id, "Bearer fixture-" + id, "error"]));
   const q = tracker.q.apiBalances;
+  assert.deepEqual(q.glm.packs, []);
   assert.deepEqual(q.glm.balances, [{ currency: "CNY", total: "0.00" }]);
   assert.deepEqual(q.kimi.balances, [{ currency: "CNY", total: "49.58894" }]);
   assert.deepEqual(q.intl.balances, [{ currency: "USD", total: "-1.25" }]);
@@ -236,6 +240,89 @@ test("balances belong to the configured API agent and use its provider's availab
   calls.length = 0;
   await tracker.refreshApiBalances(["kimi"]);
   assert.deepEqual(calls.map(x => x[0]), ["kimi"]);
+});
+
+test("GLM distinguishes an unavailable resource query from an empty list, without losing the cash balance", async t => {
+  const tracker = withApiAgents([apiAgent("glm", "https://open.bigmodel.cn/api/paas/v4")]);
+  t.mock.method(globalThis, "fetch", async url => url === packList
+    ? Response.json({ message: "private" }, { status: 403 })
+    : Response.json({ success: true, data: { availableBalance: "0.00" } }));
+  await tracker.refreshApiBalances();
+  const q = tracker.q.apiBalances.glm;
+  assert.equal(q.balances[0].total, "0.00");
+  assert.equal(q.packs, undefined);
+  assert.match(q.packError, /403/);
+  assert.doesNotMatch(JSON.stringify(q), /private|fixture/);
+});
+
+const activePack = { status: "EFFECTIVE", displayStatus: "ACTIVE", consumeType: "TOKENS", suitableModel: "glm-5.3-flash",
+  tokenBalance: 5000000, expirationTime: "2099-01-19T04:30:16", customerId: "private", purchaseOrderNo: "private" };
+const general = { ...activePack, suitableModel: "适用于通用大模型、超拟人大模型、向量模型使用", suitableScene: "适用于所有按tokens计费的基础模型推理" };
+
+test("GLM keeps active model packs, general tokens and per-call allowances separate even with no cash", async t => {
+  const tracker = withApiAgents([apiAgent("glm", "https://open.bigmodel.cn/api/paas/v4")]);
+  const rows = [
+    activePack,
+    { ...activePack, tokenBalance: 14996304, expirationTime: "2099-01-12T00:03:36" },
+    { ...activePack, suitableModel: "GLM-5.3-flashx", tokenBalance: "3000000" },
+    { ...general, tokenBalance: 2000000, availableBalance: 1912831 },
+    { ...general, consumeType: "TIMES", suitableScene: "适用于所有按次计费的基础模型推理", tokenBalance: 20 },
+    { ...activePack, consumeType: "TIMES", suitableModel: "search-std,search-pro", tokenBalance: 100 },
+    { ...activePack, displayStatus: "EXPIRED" }, { ...activePack, status: "DISABLED" },
+    { ...general, expirationTime: "2020-01-12T00:03:36" }, { ...general, effectiveTime: "2098-01-01T00:00:00" },
+    { ...general, availableBalance: 0 },
+  ];
+  t.mock.method(globalThis, "fetch", async url => Response.json(url === packList
+    ? { code: 200, rows, total: rows.length } : { success: true, data: { availableBalance: 0 } }));
+  await tracker.refreshApiBalances();
+  const q = tracker.q.apiBalances.glm;
+  assert.deepEqual(q.packs.map(p => [p.scope, p.remaining, p.unit]), [
+    ["glm-5.3-flash", 5000000, "tokens"], ["glm-5.3-flash", 14996304, "tokens"], ["glm-5.3-flashx", 3000000, "tokens"],
+    ["通用", 1912831, "tokens"], ["基础模型", 20, "次"], ["搜索", 100, "次"],
+  ]);
+  assert.equal(q.packs[0].expiresAt, Date.parse("2099-01-19T04:30:16+08:00"));
+  assert.equal(q.packError, undefined);
+  assert.equal(q.balances[0].total, "0");
+  assert.doesNotMatch(JSON.stringify(q), /private|fixture|customerId|purchaseOrder/);
+  tracker.fromClaudeEvent(info(0.3));
+  assert.doesNotMatch(fs.readFileSync(cache, "utf8"), /apiBalances|1912831/);
+});
+
+test("GLM reads all pages independently of the financial report and never counts a repeated page twice", async t => {
+  const tracker = withApiAgents([apiAgent("glm", "https://open.bigmodel.cn/api/paas/v4")]);
+  let repeat = false;
+  t.mock.method(globalThis, "fetch", async url => {
+    if (!url.includes("/tokenAccounts/")) return new Response(null, { status: 403 });
+    const id = repeat || url === packList ? 1 : 2;
+    return Response.json({ code: 200, rows: [{ ...activePack, id, tokenBalance: id }], total: 2 });
+  });
+  await tracker.refreshApiBalances();
+  assert.match(tracker.q.apiBalances.glm.error, /403/);
+  assert.deepEqual(tracker.q.apiBalances.glm.packs.map(p => p.remaining), [1, 2]);
+  repeat = true;
+  await tracker.refreshApiBalances();
+  assert.ok(tracker.q.apiBalances.glm.packError);
+  assert.equal(tracker.q.apiBalances.glm.packs, undefined);
+});
+
+test("GLM malformed resource responses never show a partial or zero allowance", async t => {
+  const tracker = withApiAgents([apiAgent("glm", "https://open.bigmodel.cn/api/paas/v4")]);
+  let body;
+  t.mock.method(globalThis, "fetch", async url => Response.json(url === packList
+    ? body : { success: true, data: { availableBalance: 1 } }));
+  for (body of [
+    { code: 403, rows: [], total: 0, message: "private" },
+    { code: 200, rows: [], total: 6 },
+    { code: 200, rows: [activePack, { ...general, availableBalance: "private" }], total: 2 },
+    { code: 200, rows: [{ ...activePack, expirationTime: "private" }], total: 1 },
+  ]) {
+    await tracker.refreshApiBalances();
+    const q = tracker.q.apiBalances.glm;
+    assert.ok(q.packError);
+    assert.equal(q.packs, undefined);
+    assert.equal(q.balances[0].total, "1");
+    assert.doesNotMatch(JSON.stringify(q), /private/);
+  }
 });
 
 test("unrecognized addresses, local models, missing keys, disabled agents and demo mode never request balances", async t => {

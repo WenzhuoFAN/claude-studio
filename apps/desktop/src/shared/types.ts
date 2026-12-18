@@ -316,9 +316,19 @@ export interface SubQuota {
   acct?: number;
 }
 
+export interface GlmPack {
+  scope: string;
+  remaining: number;
+  unit: "tokens" | "次";
+  expiresAt?: number;
+}
+
 export interface ApiBalance {
   available?: boolean;
   balances: { currency: string; total: string }[];
+  /** Account-level GLM packs are independent of the monetary balance. [] means a successful empty query. */
+  packs?: GlmPack[];
+  packError?: string;
   error?: string;
   at: number;
 }

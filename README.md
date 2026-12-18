@@ -124,12 +124,12 @@ powershell -ExecutionPolicy Bypass -File .\scripts\start-desktop.ps1
 | ChatGPT（Codex）订阅额度 | `codex app-server` 的 `account/rateLimits/read` | 按账号返回的周期显示，只有 168 小时周期时显示每周额度。 |
 | Gemini 订阅额度 | Antigravity CLI 的 `agy usage --json` | 后台读取开关在「设置 → 智能体 → Gemini」。 |
 | DeepSeek 余额 | [账户余额接口](https://api-docs.deepseek.com/api/get-user-balance/) | 分币种显示，内置和自定义智能体各用自己的 Key。 |
-| 智谱 GLM 余额 | 智谱控制台的 `query-customer-account-report` | 显示按量付费账户的可用余额。控制台接口可能变动。 |
+| 智谱 GLM 余额和资源包 | 智谱控制台的 `query-customer-account-report` 和 [我的资源包](https://bigmodel.cn/finance/resourcepack)（`tokenAccounts/list/my`） | 分别显示现金余额、通用 tokens 和当前模型的专属 tokens。点资源包数量可查看各模型和按次资源的余量与到期日期（北京时间）。两项查询独立，失败时保留另一项的读数。控制台接口可能变动。 |
 | Kimi 余额 | [国内站](https://platform.kimi.com/docs/api/balance)和[国际站](https://platform.kimi.ai/docs/api/balance)的 `available_balance` | 国内站显示 CNY，国际站显示 USD。 |
 | OpenRouter 余额 | [账户积分接口](https://openrouter.ai/docs/api/api-reference/credits/get-credits) | 仅在现有 Key 有查询权限时可用。 |
 | 每个对话的用量 | Claude：每轮 `result` 的 usage；Codex / DeepSeek：bridge 返回的 tokens（DeepSeek 运行中也会实时累计） | Claude 和 Codex 是订阅制，所以不显示金额。 |
 
-除 Claude 外，以上数据在启动时、对应委派结束后和每 10 分钟刷新，Gemini 自动刷新受后台读取开关控制。内置智能体的读数缓存在应用数据目录的 `data/quota.json`。自定义 API 仅对已适配的服务商地址查询余额，读数仅保存在内存中。更换接口或 Key 时清除原读数。
+除 Claude 外，以上数据在启动时、对应委派结束后和每 10 分钟刷新，Gemini 自动刷新受后台读取开关控制。内置智能体的读数缓存在应用数据目录的 `data/quota.json`。自定义 API 仅对已适配的服务商地址查询余额和资源包，读数仅保存在内存中。更换接口或 Key 时清除原读数。
 
 ### 编辑长文
 

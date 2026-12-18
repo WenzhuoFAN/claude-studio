@@ -54,6 +54,27 @@
 .quota-row .subscription-quota { column-gap: 11px; }
 .panel .quota-ring b { font-weight: 600; }
 .quota-list .quota-more { justify-self: center; font-size: 12px; }
+.quota-row:has(> .glm-quota) { display: grid; grid-template-columns: 19px minmax(5.2em, 1fr) minmax(0, auto); }
+.glm-quota { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; color: var(--muted); }
+.glm-funds { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
+.glm-funds .linkbtn { display: inline-flex; align-items: center; font-size: inherit; gap: 2px; }
+.quota-row .glm-quota { align-items: flex-end; }
+.quota-row .glm-funds { justify-content: flex-end; }
+.glm-pack-list {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--hover);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.glm-pack-line { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 6px; }
+.glm-pack-line b { font-weight: 550; }
+.glm-pack-line.muted { font-size: 11.5px; }
 
 .task-reviewed { color: var(--muted); font-size: 12px; }
 .compact-count { display: none; }

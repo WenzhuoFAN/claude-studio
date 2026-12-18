@@ -1,7 +1,7 @@
 import { memo, useMemo, useState } from "react";
 import { DEFAULT_GROUP_ID, allGroups, newGroupId, resolveGroup, type GroupPresets } from "../../shared/groups";
 import { DEFAULT_OPTS } from "../../shared/models";
-import type { AgentDef, AuthInfo, Board, Project, Quota, RunEvent, RunMeta } from "../../shared/types";
+import type { AgentDef, AuthInfo, Board, Project, Quota, RunEvent, RunMeta, RunOptions } from "../../shared/types";
 import { type deriveTasks, dispatchUsage, fmtSec, fmtTokens, leadWaiting, who } from "./derive";
 import { AgentQuota, Avatar, STATUS_TEXT, Ticking, cleanError } from "./display";
 import { DispatchTasks } from "./DispatchTasks";
@@ -14,6 +14,7 @@ interface PanelProps {
   earlier?: "loading" | "ready" | "failed";
   loadEarlier: () => void;
   model: ReturnType<typeof deriveTasks>;
+  agentModels?: RunOptions["agentModels"];
   usage: ReturnType<typeof dispatchUsage>;
   meta: RunMeta | null;
   project: Project | null;
@@ -160,11 +161,11 @@ const WorkGroupCard = memo(function WorkGroupCard({
 
 const QUOTA_PREVIEW = 6;
 
-type GroupQuotaProps = Pick<PanelProps, "agents" | "presets" | "meta" | "running" | "quota" | "auth"> & {
+type GroupQuotaProps = Pick<PanelProps, "agents" | "agentModels" | "presets" | "meta" | "running" | "quota" | "auth"> & {
   expansion: DispatchExpansion;
 };
 
-const GroupQuota = memo(function GroupQuota({ agents, presets, meta, running, quota, auth, expansion }: GroupQuotaProps) {
+const GroupQuota = memo(function GroupQuota({ agents, agentModels, presets, meta, running, quota, auth, expansion }: GroupQuotaProps) {
   const selected = meta ? meta.options?.groupId : newGroupId(presets);
   const group = resolveGroup(presets, selected, agents);
   const lead = running && meta?.turnLead ? meta.turnLead : group.lead;
@@ -193,7 +194,7 @@ const GroupQuota = memo(function GroupQuota({ agents, presets, meta, running, qu
         </button>
         {open && (
           <button className="quota-refresh" disabled={busy} onClick={refresh} aria-label="刷新额度和余额"
-            title="手动读取工作组的订阅额度和 API 余额，包含已关闭后台读取的 Gemini。Claude 在对话运行时更新。">
+            title="手动读取工作组的订阅额度、API 余额和智谱资源包，包含已关闭后台读取的 Gemini。Claude 在对话运行时更新。">
             <WorkspaceIcon name="refresh" size={13} />{busy ? "刷新中…" : "刷新"}
           </button>
         )}
@@ -204,7 +205,7 @@ const GroupQuota = memo(function GroupQuota({ agents, presets, meta, running, qu
             <div key={id} className="quota-row" data-member={id}>
               <Avatar who={id} size={19} />
               <span className="quota-name" title={who(id).name}>{who(id).name}</span>
-              <AgentQuota id={id} quota={quota} auth={auth} compact />
+              <AgentQuota id={id} quota={quota} auth={auth} model={agentModels?.[id]?.model} compact />
             </div>
           ))}
           {ids.length > QUOTA_PREVIEW && (
@@ -329,7 +330,7 @@ function Overview({ meta, running, visible, model, usage: compact, partial, even
                       </>
                     )}
                   </div>
-                  <AgentQuota id={id} quota={quota} auth={auth} />
+                  <AgentQuota id={id} quota={quota} auth={auth} model={meta.options?.agentModels?.[id]?.model} />
                 </div>
               </div>
             );
@@ -435,7 +436,7 @@ export function DispatchPanel(props: PanelProps) {
       </div>
       <div className="panel-body">
         {project && <WorkGroupCard project={project} meta={meta} agents={agents} running={running} presets={presets} expansion={expansion} onManage={props.onManageGroups} />}
-        {(project || meta) && <GroupQuota agents={agents} presets={presets} meta={meta} running={running} quota={props.quota} auth={props.auth} expansion={expansion} />}
+        {(project || meta) && <GroupQuota agents={agents} agentModels={props.agentModels} presets={presets} meta={meta} running={running} quota={props.quota} auth={props.auth} expansion={expansion} />}
         {!meta ? (
           <div className="empty-small pad">开始对话后，这里会显示每个子任务由谁负责、实时进度和组长的审查结论。</div>
         ) : (
