@@ -19,6 +19,11 @@ async function setup(t, env = {}) {
     for await(const data of process.stdin){
       const task=data.toString();
       if(task.includes("DELAY")) await new Promise(r=>setTimeout(r,500));
+      if(task.includes("SYNTH")) {
+        if(fs.readFileSync("CONTRACT.md","utf8")!=="local spec") process.exit(2);
+        if(fs.existsSync("../../unrelated.txt")) process.exit(3);
+        fs.writeFileSync("engine.js","implementation");
+      }
       if(task.includes("WRITE")) fs.writeFileSync("worker.txt","proposal");
       if(task.includes("BAD_JSON")) fs.writeFileSync("broken.json","{");
       if(task.includes("PRINT_ROOT")) console.log(process.env.MAO_PROJECT_DIR??"isolated");
@@ -461,6 +466,40 @@ test("cancelling a member waiting for login frees its slot without waiting for l
   await call("cancel_task", { id, reason: "skip login" });
   const out = await Promise.race([call("wait_all", { ids: [next] }), new Promise((r) => setTimeout(() => r({ text: "still blocked" }), 1300).unref())]);
   assert.match(out.text, /status: completed/);
+});
+
+test("batch edits narrow an oversized subproject before launch and retain project-relative review paths", async (t) => {
+  const { call, cwd, logs } = await setup(t);
+  const dir = path.join(cwd, "tools", "synthos-desktop");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "CONTRACT.md"), "local spec");
+  fs.writeFileSync(path.join(cwd, "unrelated.txt"), "not needed");
+  const blob = path.join(dir, "model.bin");
+  fs.writeFileSync(blob, "");
+  fs.truncateSync(blob, 33 * 1024 ** 2);
+  const tasks = ["alice", "bob"].map((agentId) => ({
+    agentId, cwd, mode: "workspace-write",
+    task: `Implement SYNTH in ${dir}. Read tools/synthos-desktop/CONTRACT.md first. Create engine.js.`,
+  }));
+  const queued = await call("submit_tasks", { tasks });
+  const ids = [...queued.text.matchAll(/delegation: (d[\w-]+)/g)].map((m) => m[1]);
+  assert.equal(ids.length, 2);
+  for (const [i, id] of ids.entries()) {
+    const result = await call("wait_all", { ids: [id] });
+    assert.equal(result.error, false, result.text);
+    assert.ok(!result.text.includes(cwd));
+    assert.match(result.text, /已自动缩小范围重试/);
+    const review = result.text.match(/审查编号 (r[\w-]+)/)?.[1];
+    const file = "tools/synthos-desktop/engine.js";
+    assert.ok(review, result.text);
+    assert.equal((await call("read_change", { id: review, file })).text, "implementation");
+    assert.equal(fs.existsSync(path.join(dir, "engine.js")), false);
+    const done = await call("review_changes", { id: review, decision: i ? "approve" : "reject", files: [file] });
+    assert.equal(done.error, false, done.text);
+  }
+  assert.equal(fs.readFileSync(path.join(dir, "engine.js"), "utf8"), "implementation");
+  assert.equal(fs.existsSync(path.join(cwd, "engine.js")), false);
+  assert.equal(fs.readdirSync(logs).filter((f) => /_(alice|bob)\.jsonl$/.test(f)).length, 2);
 });
 
 test("an isolated dsh sandbox failure never asks for project ACL access or adds the attachment directory", { skip: process.platform === "win32" }, async (t) => {

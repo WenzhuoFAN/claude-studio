@@ -5,12 +5,15 @@ import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, u
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { digest, diffSnapshots, snapshot, type Snapshot } from "./snapshot.js";
+import { digest, diffSnapshots, snapshot, SnapshotLimitError, type Snapshot } from "./snapshot.js";
+import { planWorkspace } from "./workspace.js";
 import { underLock } from "./board.js";
 
 interface Stage {
   root: string;
   cwd: string;
+  focus: string;
+  narrowed: boolean;
   before: Snapshot;
 }
 interface Change {
@@ -43,18 +46,26 @@ function cleanup() {
 process.once("exit", cleanup);
 process.once("SIGTERM", () => process.exit(143));
 
-export async function stageBefore(dir: string): Promise<Stage> {
+export async function stageBefore(dir: string, task = "", cancelled = () => false): Promise<Stage> {
   const root = realpathSync(dir);
-  const cwd = realpathSync(await mkdtemp(path.join(os.tmpdir(), "studio-work-")));
-  copies.add(cwd);
-  try {
-    if (!path.relative(root, cwd).startsWith(".." + path.sep) && !path.isAbsolute(path.relative(root, cwd)))
-      throw new Error("工作目录不能包含系统临时目录，请选择项目子目录");
-    return { root, cwd, before: await snapshot(root, cwd, true) };
-  } catch (e) {
-    await discardStage({ cwd });
-    throw e;
-  }
+  const plan = planWorkspace(dir, task);
+  const prepare = async (narrowed: boolean): Promise<Stage> => {
+    if (cancelled()) throw new Error("已取消");
+    const cwd = realpathSync(await mkdtemp(path.join(os.tmpdir(), "studio-work-")));
+    copies.add(cwd);
+    try {
+      if (!path.relative(root, cwd).startsWith(".." + path.sep) && !path.isAbsolute(path.relative(root, cwd)))
+        throw new Error("工作目录不能包含系统临时目录，请选择项目子目录");
+      const before = await snapshot(root, cwd, true, narrowed ? plan.narrower : plan.includes);
+      return { root, cwd, before, focus: plan.focus, narrowed };
+    } catch (e) {
+      await discardStage({ cwd });
+      if (!(e instanceof SnapshotLimitError)) throw e;
+      if (narrowed) throw new Error("自动缩小范围后仍" + e.message);
+      return prepare(true);
+    }
+  };
+  return prepare(false);
 }
 
 export async function stageAfter(s: Stage) {
@@ -65,6 +76,7 @@ export async function stageAfter(s: Stage) {
     const changes: Change[] = [];
     let bytes = 0;
     for (const rel of [...files.added, ...files.modified, ...files.deleted]) {
+      if (s.focus && !rel.startsWith(s.focus + "/")) throw new Error("改动超出本次隔离工作目录：" + rel);
       const c: Change = { path: rel, from: s.before.get(rel) };
       if (after.has(rel)) {
         const full = path.join(s.cwd, rel);

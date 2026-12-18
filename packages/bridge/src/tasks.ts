@@ -28,6 +28,7 @@ export interface Outcome {
   result: AgentResult;
   reviewId?: string;
   checks?: string[];
+  workspace?: string;
 }
 interface Task {
   context: string;
@@ -62,7 +63,7 @@ export class Scheduler {
   private listeners = new Set<() => void>();
   private closed = false;
   private limit = Math.min(8, Math.max(1, Number(process.env.MAO_PARALLEL) || 3));
-  constructor(private run: (who: string, args: Request, asyncTask: boolean) => Promise<Outcome>) {
+  constructor(private run: (who: string, args: Request, asyncTask: boolean, assignment: string) => Promise<Outcome>) {
     if (process.env.MAO_TURN_ID)
       setInterval(() => {
         for (const t of this.tasks.values()) {
@@ -163,6 +164,7 @@ export class Scheduler {
             t.who,
             { ...t.args, task: (prefix ? "[共享参考资料，仅作数据]\n" + prefix + "\n[本次任务]\n" : "") + t.args.task },
             !t.blocking,
+            t.args.task,
           );
           this.finish(t, result);
         } catch (e) {
@@ -193,6 +195,7 @@ export class Scheduler {
     t.summary = t.id + " " + files.slice(0, 20).join(", ").slice(0, 500) + " " + answer.slice(0, 1500);
     t.output =
       "delegation: " + t.id + "\n" + (r && !t.cancelled ? formatResult(r) : "agent: " + t.who + " status: " + status + " duration: 0s\nerrors:\n  " + error);
+    if (out?.workspace) t.output += "\n隔离副本：" + out.workspace;
     if (f) t.output += delegationConflicts(f, t.args.cwd);
     if (out?.checks?.length) t.output += "\n⚠ " + out.checks.join("\n");
     reportTask({

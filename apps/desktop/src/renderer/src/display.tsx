@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import type { Quota, RunMeta, SubQuota } from "../../shared/types";
+import { balanceProvider, providerFor } from "../../shared/providers";
+import type { ApiBalance, AuthInfo, Quota, RunMeta, SubQuota } from "../../shared/types";
 import { fmtSec, who } from "./derive";
 import claudeAvatar from "./assets/avatars/claude.png";
 import codexAvatar from "./assets/avatars/codex.png";
@@ -43,48 +44,76 @@ function resetLabel(ms: number) {
   return sameDay ? `今天 ${hm}` : `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
 }
 
-/** "周 14% · 5 小时 88%" with reset times in the tooltip. */
-export function QuotaLine({ q, compact }: { q?: SubQuota; compact?: boolean }) {
-  if (!q || (!q.weekly && !q.short)) return <span className="quota muted">额度：订阅（暂无数据）</span>;
-  const cls = (p?: number) => (p === undefined ? "" : p >= 90 ? "hot" : p >= 70 ? "warm" : "");
+function SubscriptionQuota({ q, compact, hint }: { q?: SubQuota; compact: boolean; hint: string }) {
+  // Re-evaluate exactly when a displayed window expires, even when no agent is running.
+  const [, tick] = useState(0);
+  const now = Date.now();
+  const windows = [
+    { label: q?.short?.windowMins === 10080 ? "每周" : q?.shortLabel || "短周期", value: q?.short },
+    { label: "每周", value: q?.weekly },
+  ].flatMap(({ label, value }) => {
+    if (!value || !Number.isFinite(value.usedPercent) || (value.resetsAt && value.resetsAt <= now)) return [];
+    const left = Math.round(Math.max(0, Math.min(100, 100 - value.usedPercent)) * 10) / 10;
+    return [{ label, left, reset: value.resetsAt }];
+  });
+  const next = Math.min(...windows.map(w => w.reset || Infinity));
+  useEffect(() => {
+    if (!Number.isFinite(next)) return;
+    const timer = window.setTimeout(() => tick(n => n + 1), Math.max(1, next - Date.now() + 1));
+    return () => window.clearTimeout(timer);
+  }, [next]);
+  if (!q || !windows.length) return <span className="quota muted" title={hint}>额度暂无数据</span>;
   const tip = [
-    q.weekly ? `每周额度已用 ${q.weekly.usedPercent}%${q.weekly.resetsAt ? `，${resetLabel(q.weekly.resetsAt)} 重置` : ""}` : "",
-    q.short ? `${q.shortLabel}额度已用 ${q.short.usedPercent}%${q.short.resetsAt ? `，${resetLabel(q.short.resetsAt)} 重置` : ""}` : "",
-    q.plan ? `套餐：${q.plan}` : "",
-    `更新于 ${resetLabel(q.at)}`,
-  ]
-    .filter(Boolean)
-    .join("\n");
+    ...windows.map(w => w.label + "剩余 " + w.left + "%" + (w.reset ? "，" + resetLabel(w.reset) + " 重置" : "")),
+    q.plan && "套餐 " + q.plan,
+    "更新于 " + resetLabel(q.at),
+    hint,
+  ].filter(Boolean).join("\n");
   return (
     <span className="quota" title={tip}>
-      {q.weekly && (
-        <span className={"qpart " + cls(q.weekly.usedPercent)}>
-          周 <b>{q.weekly.usedPercent}%</b>
+      {!compact && "剩余"}
+      {windows.map(({ label, left }, i) => (
+        <span key={i} className={"qpart" + (left <= 10 ? " hot" : left <= 30 ? " warm" : "")}>
+          {label} <b>{left}%</b>
         </span>
-      )}
-      {q.short && (
-        <span className={"qpart " + cls(q.short.usedPercent)}>
-          {compact ? q.shortLabel.replace(" 小时", "h") : q.shortLabel} <b>{q.short.usedPercent}%</b>
-        </span>
-      )}
-      {!compact && q.weekly && q.weekly.resetsAt > 0 && <span className="qreset">周额度 {resetLabel(q.weekly.resetsAt)} 重置</span>}
+      ))}
     </span>
   );
 }
 
-export function DeepseekBalance({ q }: { q?: Quota["deepseek"] }) {
-  if (!q) return <span className="quota muted">余额：未读取</span>;
-  if (q.error && !q.balances.length)
-    return (
-      <span className="quota muted" title={q.error}>
-        余额读取失败
-      </span>
-    );
+function BalanceLine({ q, name }: { q?: ApiBalance; name: string }) {
+  if (q?.error) return <span className="quota muted" title={q.error}>余额读取失败</span>;
+  if (!q?.balances.length) return <span className="quota muted">{q?.available === false ? "余额不足" : "余额未读取"}</span>;
+  const exhausted = q.available === false || q.balances.every(b => Number(b.total) <= 0);
   return (
-    <span className="quota" title={`DeepSeek 账户余额（官方 /user/balance），更新于 ${resetLabel(q.at)}${q.error ? `\n上次刷新失败：${q.error}` : ""}`}>
-      余额 <b>{q.balances.map((b) => `${b.total} ${b.currency}`).join(" / ") || "—"}</b>
+    <span className={exhausted ? "quota hot" : "quota"} title={name + " 账户余额，更新于 " + resetLabel(q.at)}>
+      余额
+      {q.balances.map((b, i) => <b key={i}>{b.total} {b.currency}</b>)}
     </span>
   );
+}
+
+export function DeepseekBalance({ q }: { q?: ApiBalance }) {
+  return <BalanceLine q={q} name="DeepSeek" />;
+}
+
+/** The same account reading in the roster, overview and expanded task. */
+export function AgentQuota({ id, quota, auth, compact = false }: { id: string; quota: Quota; auth: AuthInfo | null; compact?: boolean }) {
+  const agent = who(id);
+  if (id === "deepseek") return <DeepseekBalance q={quota.deepseek} />;
+  if (agent.textOnly) {
+    const base = agent.api?.baseUrl;
+    if (providerFor(base)?.group === "local") return <span className="quota muted">本地模型</span>;
+    if (!balanceProvider(base)) return <span className="quota muted">暂不支持查余额</span>;
+    if (!agent.api?.hasKey) return <span className="quota muted">未配置 Key</span>;
+    return <BalanceLine q={quota.apiBalances?.[id]} name={agent.name} />;
+  }
+  const source = id === "claude" || id === "codex" ? id : agent.agy ? "gemini" : undefined;
+  if (!source) return compact ? <span className="quota muted">暂无额度信息</span> : null;
+  const login = auth?.[id]?.state;
+  if (login && login !== "ok") return <span className="quota muted">{login === "missing" ? "未安装" : "未登录"}</span>;
+  const hint = source === "claude" ? "Claude 在对话运行时上报额度" : source === "gemini" ? "可点击刷新手动读取 Antigravity 用量" : "由 Codex 读取当前账号的订阅额度";
+  return <SubscriptionQuota q={quota[source]} compact={compact} hint={hint} />;
 }
 
 // All visible, running times share one interval. Only the labels subscribe,

@@ -316,12 +316,21 @@ export interface SubQuota {
   acct?: number;
 }
 
+export interface ApiBalance {
+  available?: boolean;
+  balances: { currency: string; total: string }[];
+  error?: string;
+  at: number;
+}
+
 export interface Quota {
   claude?: SubQuota;
   codex?: SubQuota;
   /** Gemini on Antigravity (`agy usage --json`, the "Gemini Models" group) */
   gemini?: SubQuota;
-  deepseek?: { available?: boolean; balances: { currency: string; total: string }[]; error?: string; at: number };
+  deepseek?: ApiBalance;
+  /** Keyed by registry ID, never shared with the built-in DeepSeek account. */
+  apiBalances?: Record<string, ApiBalance>;
 }
 
 export interface AuthStatus {
@@ -468,6 +477,7 @@ export interface MaoApi {
   macPermissions(): Promise<MacPermissions>;
   openMacPrivacy(pane: MacPrivacyPane): Promise<void>;
   refreshBalance(): Promise<void>;
+  refreshQuota(ids: string[]): Promise<void>;
   /** read Gemini's usage once (runs agy; user-initiated) */
   refreshGemini(): Promise<void>;
   onQuota(cb: (q: Quota) => void): () => void;

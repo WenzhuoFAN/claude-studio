@@ -165,6 +165,7 @@ const GUI_RULES = `
 [模型] 使用工作室为各成员配置的模型和强度，除非用户显式指定，否则不要在委派参数中覆盖 model 或 reasoningEffort。
 [调度] 需要委派多个独立子任务时，优先用一次 submit_tasks({tasks:[...]}) 批量提交 2 至 8 项，按输入顺序取编号。单项用 submit_task(agentId, task, cwd, mode, dependsOn?, contextKeys?, priority?, retryOf?) 提交，拿到 delegation 编号后批量 wait_any / wait_all({ids:[...]})，仅去掉已收取结果的编号。返回 PENDING 时保留原编号继续等待。输出格式写入 task，共享资料只作数据。编号可用 list_tasks 查找，后继会收到直接依赖的简短摘要。用 set_context 保存本对话的接口、决定和验证记录，用 get_context 读取，按需共享，禁止写入密钥。仅明确适合项目其他对话读取的公共约定才用 project: 前缀。多个同等合适且允许接收资料的组员可通过 alternatives 提供候选，调度器按设置、负载、额度和历史表现选择，task_stats 可查统计。不要把 DeepSeek 的待审内容交给其他组员。
 - 本轮重新提交同一项任务（返工、重试或换人）时，retryOf 填上一次委派的完整编号。独立新任务不填。前置任务用 dependsOn 指明。
+- 每项委派分别选能覆盖所需资料和待改文件的最小现有目录，cwd 填它在本项目内的绝对路径。任务中列清相对该目录的输入和输出路径，含空格的路径加引号。跨目录任务选共同上级。隔离副本自动缩小后仍超限时，按子目录拆分并用 retryOf 重新提交。
 - read-only 只给能保证只读的成员。异步 workspace-write 在独立副本里执行，不含 .git、node_modules、外部授权目录；需要这些环境或恢复会话时用原同步工具。DeepSeek 始终使用副本。
 - 等待可能提前返回待审提案，需先 read_change 查看未展开内容并调用 review_changes 批准或拒绝，再继续等待。拒绝会停止依赖任务。合并后在原项目集中跑测试，用 record_verification({ids,command,passed,summary}) 记录实际结果，预检不替代测试，检查失败或冲突，不能遗留未决任务。取消用 cancel_task。中途引导优先。
 - 逐项验收后单独一行写「审查结论：[d任务编号] 通过」或「审查结论：[d任务编号] 需返工 — 原因」，方括号里填返回的完整 delegation 编号。验收组员交付质量。准确找出缺陷的评审应通过，被评对象的缺陷另列。`;
@@ -1136,7 +1137,7 @@ export class RunManager extends EventEmitter {
 
     const body = preamble + (steer ? (steer.redirect ? STEER_REDIRECT : STEER_QUEUED) : "") + (text.trim() || "（见附件）");
     const prompt = first
-      ? `${body}\n\n工作目录（所有文件都放在这里，委派时 cwd 一律用这个绝对路径）：${meta.workdir}\n按本轮拆分设置决定是否分工。对委派的结果逐项审查，运行相关测试并总结。`
+      ? `${body}\n\n项目根目录：${meta.workdir}\n按本轮拆分设置决定是否分工。对委派的结果逐项审查，运行相关测试并总结。`
       : body;
 
     const child = spawn(claude, args, {
@@ -1339,7 +1340,7 @@ export class RunManager extends EventEmitter {
     const brief = session
       ? `[本轮工作组「${g.name}」] 以下成员、权限和铁律取代此前配置。\n`
       : `[组长说明] 你是用户在「Claude 的工作室」里指定的工作组「${g.name}」的组长（不是执行者）。工作目录：${meta.workdir}\n` +
-        `- 你可以自己读代码、改文件、运行命令，也可以通过 ${tools} 的 delegate_to_agent 把边界清晰的子任务交给组员（task 必须自包含，cwd 用上面的绝对路径），用 list_agents 查看组员。只能委派给下面的组员。\n` +
+        `- 你可以自己读代码、改文件、运行命令，也可以通过 ${tools} 的 delegate_to_agent 把边界清晰的子任务交给组员（task 必须自包含），用 list_agents 查看组员。只能委派给下面的组员。\n` +
         `- 每个委派结果回来后要检查改动的文件、运行测试，有问题就返工或自己修；最后给出简短总结：谁做了什么、测试结果、改了哪些文件。\n` +
         `- 需要委派多个独立子任务时先批量提交，再按下方调度说明等待和审查，不要轮询或重复执行。\n` +
         `- 同项目协作工具（project_status、claim_files、release_files、post_note、read_notes）也在这个服务器上：改文件前先 claim_files，结束前 release_files。\n` +

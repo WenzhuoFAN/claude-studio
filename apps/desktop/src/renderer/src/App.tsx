@@ -432,7 +432,7 @@ function ConfirmModal(props: { title: string; children: ReactNode; confirm: stri
 // ------------------------------------------------------------------ sidebar
 /** Presence of an agent: off (not available) / on (available) / busy (working in some run). */
 function quotaTip(w: Who, q: Quota): string {
-  // subscription usage is not shown (it changes all the time); the lead still weighs it when dispatching
+  // Subscription windows are shown together in the dispatch panel.
   if (w !== "deepseek") return "";
   const d = q.deepseek;
   return d?.balances.length ? `\n余额：${d.balances.map((b) => `${b.total} ${b.currency}`).join(" / ")}` : "\n余额：未读取";

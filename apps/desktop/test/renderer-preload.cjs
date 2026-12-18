@@ -80,6 +80,10 @@ window.mao = new Proxy(
       updateListeners.add(fn);
       return () => updateListeners.delete(fn);
     },
+    onQuota: (fn) => {
+      window.quotaChanged = fn;
+      return () => {};
+    },
     onAgentsChanged: (fn) => {
       window.agentsChanged = fn;
       return () => {};

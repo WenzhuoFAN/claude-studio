@@ -356,8 +356,8 @@ button:disabled { cursor: default; }
 
 .quota { display: inline-flex; flex-wrap: wrap; gap: 8px; align-items: baseline; color: var(--muted); }
 .quota b { color: var(--text); font-variant-numeric: tabular-nums; }
-.qpart.warm b { color: #f0c25c; } .qpart.hot b { color: #ff8a8a; }
-.qreset { color: var(--dim); font-size: 11.5px; }
+.qpart.warm b { color: var(--warn); }
+.qpart.hot b, .quota.hot b { color: var(--bad); }
 .feed-item { display: flex; gap: 8px; align-items: flex-start; }
 .feed-item .sdot { margin-top: 6px; }
 .feed-item.waiting { color: #b3a9ff; }

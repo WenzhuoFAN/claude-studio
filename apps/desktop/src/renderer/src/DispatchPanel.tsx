@@ -3,7 +3,7 @@ import { DEFAULT_GROUP_ID, allGroups, newGroupId, resolveGroup, type GroupPreset
 import { DEFAULT_OPTS } from "../../shared/models";
 import type { AgentDef, AuthInfo, Board, Project, Quota, RunEvent, RunMeta } from "../../shared/types";
 import { type deriveTasks, dispatchUsage, fmtSec, fmtTokens, leadWaiting, who } from "./derive";
-import { Avatar, DeepseekBalance, STATUS_TEXT, Ticking, cleanError } from "./display";
+import { AgentQuota, Avatar, STATUS_TEXT, Ticking, cleanError } from "./display";
 import { DispatchTasks } from "./DispatchTasks";
 import { useDispatchExpansion, type DispatchExpansion } from "./dispatchExpansion";
 import { WorkspaceIcon } from "./WorkspaceIcon";
@@ -158,12 +158,73 @@ const WorkGroupCard = memo(function WorkGroupCard({
   );
 });
 
-type SummaryProps = Pick<PanelProps, "model" | "usage" | "running" | "visible" | "events" | "quota" | "presets" | "agents"> & PanelDisclosure & {
+const QUOTA_PREVIEW = 6;
+
+type GroupQuotaProps = Pick<PanelProps, "agents" | "presets" | "meta" | "running" | "quota" | "auth"> & {
+  expansion: DispatchExpansion;
+};
+
+const GroupQuota = memo(function GroupQuota({ agents, presets, meta, running, quota, auth, expansion }: GroupQuotaProps) {
+  const selected = meta ? meta.options?.groupId : newGroupId(presets);
+  const group = resolveGroup(presets, selected, agents);
+  const lead = running && meta?.turnLead ? meta.turnLead : group.lead;
+  const ids = [...new Set([lead, group.lead, ...group.members.map(m => m.id)])];
+  const { expanded, setExpanded } = expansion;
+  const open = expanded.quota !== false;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const refresh = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      await mao.refreshQuota(ids);
+    } catch {
+      setError("刷新失败，请稍后重试");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="card group-quota" aria-label="剩余额度与余额">
+      <div className="quota-head">
+        <button className="quota-toggle" aria-expanded={open} onClick={() => setExpanded("quota", !open)}>
+          <b>剩余额度</b>
+          <WorkspaceIcon name="right" size={14} />
+        </button>
+        {open && (
+          <button className="quota-refresh" disabled={busy} onClick={refresh} aria-label="刷新额度和余额"
+            title="手动读取工作组的订阅额度和 API 余额，包含已关闭后台读取的 Gemini。Claude 在对话运行时更新。">
+            <WorkspaceIcon name="refresh" size={13} />{busy ? "刷新中…" : "刷新"}
+          </button>
+        )}
+      </div>
+      {open && (
+        <div className="quota-list">
+          {(expanded.allQuotas ? ids : ids.slice(0, QUOTA_PREVIEW)).map(id => (
+            <div key={id} className="quota-row" data-member={id}>
+              <Avatar who={id} size={19} />
+              <span className="quota-name" title={who(id).name}>{who(id).name}</span>
+              <AgentQuota id={id} quota={quota} auth={auth} compact />
+            </div>
+          ))}
+          {ids.length > QUOTA_PREVIEW && (
+            <button className="linkbtn quota-more" aria-expanded={!!expanded.allQuotas} onClick={() => setExpanded("allQuotas", !expanded.allQuotas)}>
+              {expanded.allQuotas ? "收起更多成员" : "查看其余 " + (ids.length - QUOTA_PREVIEW) + " 位成员"}
+            </button>
+          )}
+          {error && <div role="alert" className="bad-text">{error}</div>}
+        </div>
+      )}
+    </section>
+  );
+});
+
+type SummaryProps = Pick<PanelProps, "model" | "usage" | "running" | "visible" | "events" | "quota" | "auth" | "presets" | "agents"> & PanelDisclosure & {
   meta: RunMeta;
   partial: boolean;
 };
 
-function Overview({ meta, running, visible, model, usage: compact, partial, events, presets, agents, quota, open, onToggle }: SummaryProps) {
+function Overview({ meta, running, visible, model, usage: compact, partial, events, presets, agents, quota, auth, open, onToggle }: SummaryProps) {
   const usage = useMemo(
     () => (open && meta.tokens ? dispatchUsage(model, events, meta, partial) : compact),
     [compact, open, model, events, meta.tokens, partial],
@@ -268,7 +329,7 @@ function Overview({ meta, running, visible, model, usage: compact, partial, even
                       </>
                     )}
                   </div>
-                  {id === "deepseek" && <DeepseekBalance q={quota.deepseek} />}
+                  <AgentQuota id={id} quota={quota} auth={auth} />
                 </div>
               </div>
             );
@@ -374,6 +435,7 @@ export function DispatchPanel(props: PanelProps) {
       </div>
       <div className="panel-body">
         {project && <WorkGroupCard project={project} meta={meta} agents={agents} running={running} presets={presets} expansion={expansion} onManage={props.onManageGroups} />}
+        {(project || meta) && <GroupQuota agents={agents} presets={presets} meta={meta} running={running} quota={props.quota} auth={props.auth} expansion={expansion} />}
         {!meta ? (
           <div className="empty-small pad">开始对话后，这里会显示每个子任务由谁负责、实时进度和组长的审查结论。</div>
         ) : (
@@ -399,6 +461,7 @@ export function DispatchPanel(props: PanelProps) {
                 presets={presets}
                 agents={agents}
                 quota={props.quota}
+                auth={props.auth}
                 open={expanded.overview === true}
                 onToggle={() => setExpanded("overview", !expanded.overview)}
               />

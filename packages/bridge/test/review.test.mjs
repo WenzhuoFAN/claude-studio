@@ -13,6 +13,113 @@ function folder(t) {
   return dir;
 }
 
+function largeFile(file) {
+  fs.writeFileSync(file, "");
+  fs.truncateSync(file, 33 * 1024 ** 2);
+}
+
+test("an inferred scope skips unrelated siblings even in a small project", async (t) => {
+  const root = folder(t);
+  fs.mkdirSync(path.join(root, "客户端", "src"), { recursive: true });
+  fs.writeFileSync(path.join(root, "客户端", "src", "one.ts"), "local");
+  fs.writeFileSync(path.join(root, "unrelated.txt"), "unrelated");
+  const s = await reviews.stageBefore(root, "修改「客户端/src/one.ts」，新增 客户端/src/two.ts。");
+  t.after(() => reviews.discardStage(s));
+  assert.equal(s.narrowed, false);
+  assert.deepEqual([...s.before.keys()], ["客户端/src/one.ts"]);
+  assert.equal(fs.existsSync(path.join(s.cwd, "unrelated.txt")), false);
+});
+
+test("an oversized subtree retries with only the requested inputs, keeping conflict checks", async (t) => {
+  const root = folder(t);
+  fs.mkdirSync(path.join(root, "src"));
+  const file = path.join(root, "src", "one.ts");
+  fs.writeFileSync(file, "local");
+  largeFile(path.join(root, "src", "huge.bin"));
+  const s = await reviews.stageBefore(root, "Edit src/one.ts");
+  assert.equal(s.narrowed, true);
+  assert.deepEqual([...s.before.keys()], ["src/one.ts"]);
+  fs.writeFileSync(path.join(s.cwd, "src/one.ts"), "new");
+  fs.writeFileSync(file, "concurrent");
+  const p = await reviews.stageAfter(s);
+  assert.deepEqual(p.files.modified, ["src/one.ts"]);
+  assert.deepEqual((await reviews.review(p.id, "approve")).conflicts, ["src/one.ts"]);
+  assert.equal(fs.readFileSync(file, "utf8"), "concurrent");
+  await reviews.review(p.id, "reject");
+});
+
+test("on case-insensitive volumes the copy and review use the spelling on disk", async (t) => {
+  const root = folder(t);
+  fs.mkdirSync(path.join(root, "ToolSuite"));
+  const file = path.join(root, "ToolSuite", "App.js");
+  fs.writeFileSync(file, "before");
+  if (!fs.existsSync(path.join(root, "toolsuite", "app.js"))) return t.skip("case-sensitive volume");
+  largeFile(path.join(root, "ToolSuite", "model.bin"));
+  const s = await reviews.stageBefore(root, "Work in ./toolsuite/ on toolsuite/app.js");
+  t.after(() => reviews.discardStage(s));
+  assert.equal(s.focus, "ToolSuite");
+  assert.deepEqual([...s.before.keys()], ["ToolSuite/App.js"]);
+  fs.writeFileSync(path.join(s.cwd, s.focus, "App.js"), "after");
+  const p = await reviews.stageAfter(s);
+  assert.deepEqual(p.files.modified, ["ToolSuite/App.js"]);
+  await reviews.review(p.id, "approve");
+  assert.equal(fs.readFileSync(file, "utf8"), "after");
+});
+
+test("retry keeps files named relative to the selected directory and checks the output boundary", async (t) => {
+  const root = folder(t);
+  const sub = path.join(root, "tools", "desktop app");
+  fs.mkdirSync(path.join(sub, "src"), { recursive: true });
+  const needed = ["CONTRACT.md", "package.json", "src/main.js"];
+  for (const file of needed) fs.writeFileSync(path.join(sub, file), file);
+  largeFile(path.join(sub, "huge.bin"));
+  const s = await reviews.stageBefore(root, 'Work in "tools/desktop app". Read "tools/desktop app/CONTRACT.md", package.json and src/main.js.');
+  t.after(() => reviews.discardStage(s));
+  assert.equal(s.focus, "tools/desktop app");
+  assert.equal(s.narrowed, true);
+  assert.deepEqual([...s.before.keys()].sort(), needed.map((file) => "tools/desktop app/" + file));
+  fs.writeFileSync(path.join(s.cwd, "outside.js"), "unrelated");
+  await assert.rejects(reviews.stageAfter(s), /超出本次隔离工作目录/);
+  assert.equal(fs.existsSync(path.join(root, "outside.js")), false);
+});
+
+test("a multi-directory copy includes all named paths and preserves the requested layout", async (t) => {
+  const root = folder(t);
+  for (const dir of ["src", "tests", "other"]) {
+    fs.mkdirSync(path.join(root, dir));
+    fs.writeFileSync(path.join(root, dir, "test.js"), dir);
+  }
+  const s = await reviews.stageBefore(root, "Edit ./src/test.js and tests\\test.js.");
+  t.after(() => reviews.discardStage(s));
+  assert.deepEqual([...s.before.keys()].sort(), ["src/test.js", "tests/test.js"]);
+});
+
+test("an unscoped oversized copy retries without caches, but never drops a named oversized input", async (t) => {
+  const root = folder(t);
+  fs.mkdirSync(path.join(root, "cache"));
+  largeFile(path.join(root, "cache", "model.bin"));
+  largeFile(path.join(root, "weights.safetensors"));
+  fs.writeFileSync(path.join(root, "index.js"), "source");
+  const s = await reviews.stageBefore(root, "Improve the app");
+  t.after(() => reviews.discardStage(s));
+  assert.equal(s.narrowed, true);
+  assert.deepEqual([...s.before.keys()], ["index.js"]);
+  await assert.rejects(reviews.stageBefore(root, "Edit cache/model.bin"), /自动缩小范围后仍.*model\.bin.*32 MiB/);
+  await assert.rejects(reviews.stageBefore(root, "Read weights.safetensors"), /weights\.safetensors.*32 MiB/);
+});
+
+test("path hints cannot enter skipped directories or follow a symlink outside the project", async (t) => {
+  const root = folder(t), external = folder(t);
+  fs.writeFileSync(path.join(external, "outside.txt"), "private");
+  fs.symlinkSync(external, path.join(root, "linked"), "junction");
+  fs.mkdirSync(path.join(root, "node_modules"));
+  fs.writeFileSync(path.join(root, "node_modules", "ignored.txt"), "ignored");
+  fs.writeFileSync(path.join(root, "local.txt"), "local");
+  const s = await reviews.stageBefore(root, "Inspect linked/outside.txt, ../external, node_modules/ignored.txt");
+  t.after(() => reviews.discardStage(s));
+  assert.deepEqual([...s.before.keys()], ["local.txt"]);
+});
+
 test("rejecting one worker never rewinds a concurrent editor in another file", async (t) => {
   const root = folder(t);
   fs.writeFileSync(path.join(root, "a"), "uncommitted");

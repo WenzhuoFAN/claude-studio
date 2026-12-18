@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-type Disclosure = "group" | "rules" | "overview" | "feed" | `${"task" | "attempt" | "activity" | "files"}:${string}`;
+type Disclosure = "group" | "rules" | "quota" | "allQuotas" | "overview" | "feed" | `${"task" | "attempt" | "activity" | "files"}:${string}`;
 type Expanded = Partial<Record<Disclosure, boolean>>;
 
 function readExpanded(key: string | undefined): Expanded {
