@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { balanceProvider, providerFor } from "../../shared/providers";
 import type { ApiBalance, AuthInfo, Quota, RunMeta, SubQuota } from "../../shared/types";
 import { fmtSec, who } from "./derive";
@@ -44,6 +44,21 @@ function resetLabel(ms: number) {
   return sameDay ? `今天 ${hm}` : `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
 }
 
+function QuotaRing({ label, left }: { label: string; left: number }) {
+  // Match the scheduler's high, medium and low remaining quota thresholds.
+  const color = left >= 60 ? "var(--ok)" : left >= 30 ? "var(--warn)" : "var(--deepseek)";
+  const style = { "--quota-left": `${left}%`, "--quota-color": color } as CSSProperties;
+  return (
+    <span className="qpart">
+      <span className="qpart-label" aria-hidden="true">{label}</span>
+      <span className="quota-ring" style={style} role="meter" aria-label={label + "剩余额度"}
+        aria-valuemin={0} aria-valuemax={100} aria-valuenow={left} aria-valuetext={left + "%"}>
+        <b>{left}</b>
+      </span>
+    </span>
+  );
+}
+
 function SubscriptionQuota({ q, compact, hint }: { q?: SubQuota; compact: boolean; hint: string }) {
   // Re-evaluate exactly when a displayed window expires, even when no agent is running.
   const [, tick] = useState(0);
@@ -70,12 +85,10 @@ function SubscriptionQuota({ q, compact, hint }: { q?: SubQuota; compact: boolea
     hint,
   ].filter(Boolean).join("\n");
   return (
-    <span className="quota" title={tip}>
+    <span className="quota subscription-quota" title={tip}>
       {!compact && "剩余"}
       {windows.map(({ label, left }, i) => (
-        <span key={i} className={"qpart" + (left <= 10 ? " hot" : left <= 30 ? " warm" : "")}>
-          {label} <b>{left}%</b>
-        </span>
+        <QuotaRing key={i} label={label} left={left} />
       ))}
     </span>
   );

@@ -88,6 +88,14 @@ window.mao = new Proxy(
       window.agentsChanged = fn;
       return () => {};
     },
+    onEnvChanged: (fn) => {
+      window.envChanged = fn;
+      return () => {};
+    },
+    onActivity: (fn) => {
+      window.activityChanged = fn;
+      return () => {};
+    },
     onEvent: (fn) => {
       window.liveEvent = fn;
       return () => {};
