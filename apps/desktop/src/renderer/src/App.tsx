@@ -966,10 +966,12 @@ function EnvBanner({ env, onRefresh, onOpenPaths }: { env: EnvStatus | null; onR
 }
 
 // ------------------------------------------------------------------ chat
+type ChatTool = { ev: Extract<RunEvent, { k: "tool" }>; result?: Extract<RunEvent, { k: "tool_result" }> };
+
 type ChatItem =
   | { type: "user"; ev: RunEvent & { k: "user" }; acked?: boolean }
   | { type: "text"; ev: RunEvent & { k: "text" } }
-  | { type: "tools"; items: { ev: RunEvent & { k: "tool" }; result?: RunEvent & { k: "tool_result" } }[] }
+  | { type: "tools"; items: ChatTool[] }
   | { type: "delegate"; ev: RunEvent & { k: "delegate" }; result?: RunEvent & { k: "delegate_result" }; last?: WorkerAct; acts: number; detached?: boolean; ended?: string; endedT?: number }
   | { type: "verdict"; ev: RunEvent & { k: "verdict" } }
   | { type: "note"; ev: RunEvent & { k: "note" } }
@@ -980,7 +982,7 @@ type ChatItem =
 
 function buildChat(events: RunEvent[]): ChatItem[] {
   const out: ChatItem[] = [];
-  const toolIdx = new Map<string, { ev: any; result?: any }>();
+  const toolIdx = new Map<string, ChatTool>();
   const delIdx = new Map<string, ChatItem & { type: "delegate" }>();
   const steerIdx = new Map<string, { acked: boolean }>();
   const stderrTail: string[] = [];
@@ -1083,6 +1085,59 @@ function buildChat(events: RunEvent[]): ChatItem[] {
 
 function stripVerdict(text: string) {
   return text.replace(/^.*审查结论[:：].*$/gm, "").trim();
+}
+
+function ToolLine({ item: { ev, result } }: { item: ChatTool }) {
+  const name = ev.name.replace(/^mcp__[^_]+__/, "");
+  return (
+    <div className={"toolline" + (result?.isError ? " err" : "")} title={result?.preview}>
+      <span className={"tname" + (ev.name.startsWith("mcp__") ? " collab" : "")}>{TOOL_LABEL[name] ?? name}</span>
+      <span className="tsum">{ev.summary}</span>
+      {result?.isError && <span className="terr">{denyReason(result.preview)}</span>}
+    </div>
+  );
+}
+
+function ToolLog({ items, onToggle }: { items: ChatTool[]; onToggle: () => void }) {
+  const [open, setOpen] = useState(false);
+  const failed = items.filter(({ result }) => result?.isError).length;
+  return (
+    <details className="tool-log" onToggle={e => {
+      setOpen(e.currentTarget.open);
+      // Let the new height settle before deciding whether the reader is still at the end.
+      requestAnimationFrame(onToggle);
+    }}>
+      <summary>
+        <WorkspaceIcon name="right" size={13} />
+        <span>{items.length} 次工具调用</span>
+        {failed > 0 && <span className="tool-fail-count">{failed} 次失败</span>}
+      </summary>
+      {open && <div className="tool-log-rows">
+        {items.map(item => <ToolLine key={item.ev.seq} item={item} />)}
+      </div>}
+    </details>
+  );
+}
+
+type ToolSection =
+  | { kind: "log"; items: ChatTool[] }
+  | { kind: "mac"; item: ChatTool; stopped: boolean }
+  | { kind: "approval"; item: ChatTool };
+
+function toolSections(items: ChatTool[]): ToolSection[] {
+  const sections: ToolSection[] = [];
+  for (const item of items) {
+    const { ev, result } = item;
+    const shell = ev.name === "Bash" || ev.name === "PowerShell";
+    const stopped = shell && !!result?.isError && result.preview.includes("[Mac 系统权限]");
+    const last = sections.at(-1);
+    // Keep permission actions in the timeline even when surrounding logs are folded.
+    if (IS_MAC && (stopped || ev.name === "mcp__mao-bridge__check_mac_permissions")) sections.push({ kind: "mac", item, stopped });
+    else if (shell && result?.isError && isDenied(result.preview)) sections.push({ kind: "approval", item });
+    else if (last?.kind === "log") last.items.push(item);
+    else sections.push({ kind: "log", items: [item] });
+  }
+  return sections;
 }
 
 /** A downloaded installer stays recheckable until the user installs or dismisses it. */
@@ -1441,27 +1496,24 @@ function ChatView(props: { onMacPermissions: (trigger: HTMLButtonElement) => voi
           case "tools":
             return (
               <div key={seq} data-seq={seq} className="tools">
-                {it.items.map(({ ev, result }) => {
-                  const stopped = ev.name === "Bash" && result?.isError && result.preview.includes("[Mac 系统权限]");
-                  if (IS_MAC && (stopped || ev.name === "mcp__mao-bridge__check_mac_permissions")) {
+                {toolSections(it.items).map(section => {
+                  if (section.kind === "log") return <ToolLog key={section.items[0].ev.seq} items={section.items} onToggle={onScroll} />;
+                  const { ev, result } = section.item;
+                  if (section.kind === "mac") {
                     const report = result?.preview?.replace(/^.*?\[Mac 系统权限\]\s*/, "").split("。")[0];
                     return (
-                      <div key={ev.id} className="toolline mac-preflight" title={result?.preview}>
-                        <span className="tname">{stopped ? "命令已暂停" : "Mac 权限检查"}</span>
-                        {stopped && <span className="tsum" title={ev.cmd ?? ev.summary}>{ev.summary}</span>}
+                      <div key={ev.seq} className="toolline mac-preflight" title={result?.preview}>
+                        <span className="tname">{section.stopped ? "命令已暂停" : "Mac 权限检查"}</span>
+                        {section.stopped && <span className="tsum" title={ev.cmd ?? ev.summary}>{ev.summary}</span>}
                         <span className={result?.isError ? "blocked" : ""}>{report || ev.summary}</span>
                         <button className="linkbtn mac-permission-link" onClick={e => props.onMacPermissions(e.currentTarget)}>检查系统权限</button>
                       </div>
                     );
                   }
                   return (
-                    <Fragment key={ev.id}>
-                      <div className={"toolline " + (result?.isError ? "err" : "")} title={result?.preview ?? ""}>
-                        <span className={"tname" + (ev.name.startsWith("mcp__") ? " collab" : "")}>{TOOL_LABEL[ev.name.replace(/^mcp__[^_]+__/, "")] ?? ev.name.replace(/^mcp__[^_]+__/, "")}</span>
-                        <span className="tsum">{ev.summary}</span>
-                        {result?.isError && <span className="terr">{denyReason(result.preview)}</span>}
-                      </div>
-                      {result?.isError && (ev.name === "Bash" || ev.name === "PowerShell") && isDenied(result.preview) && props.meta && (
+                    <Fragment key={ev.seq}>
+                      <ToolLine item={section.item} />
+                      {props.meta && (
                         <DenyCard tool={ev.name} cmd={ev.cmd ?? ev.summary} meta={props.meta} project={props.project} running={props.running} />
                       )}
                     </Fragment>
