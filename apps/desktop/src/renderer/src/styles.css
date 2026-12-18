@@ -298,7 +298,17 @@ button:disabled { cursor: default; }
 
 /* ---------- presence avatars */
 .presence { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 4px; max-height: 86px; overflow-y: auto; }
-.pres { position: relative; flex: none; width: 30px; height: 30px; border-radius: 50%; display: inline-grid; place-items: center; }
+.pres {
+  position: relative;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  display: inline-grid;
+  place-items: center;
+  /* The rotating layer must not enlarge the avatar list's scroll area. */
+  overflow: clip;
+}
 .pres .avatar.img { border: 0; transition: filter .3s, opacity .3s; }
 .pres.off .avatar.img { filter: grayscale(1) brightness(.6); opacity: .55; }
 .pres:is(.on, .busy) { box-shadow: 0 0 6px rgba(58, 220, 143, .4); }
