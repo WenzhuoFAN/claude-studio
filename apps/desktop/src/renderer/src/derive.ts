@@ -345,6 +345,7 @@ export interface AgentInfo {
   avatar?: string;
   /** API (text-only) agent */
   textOnly?: boolean;
+  api?: AgentDef["openai"];
   /** runs Antigravity CLI (Gemini): its quota is the Google subscription's */
   agy?: boolean;
 }
@@ -374,6 +375,7 @@ export function setRegistry(list: AgentDef[], avatars: Record<string, string>, b
       color: a.color || "#9aa4b2",
       avatar: avatars[a.id] ?? builtinAvatars[a.id],
       textOnly: a.type === "openai",
+      api: a.openai,
       agy: a.builtin === "gemini" || (a.type === "cli" && /(^|[\\/])agy(\.exe)?$/i.test(a.cli?.exe ?? "")),
     };
   }

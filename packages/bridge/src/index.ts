@@ -126,7 +126,7 @@ const taskFields = {
   agentId: z.string(),
   alternatives: z.array(z.string()).max(8).optional().describe("Other equally qualified, authorized members. The scheduler may select any of these."),
   task: z.string().min(1),
-  cwd: z.string(),
+  cwd: z.string().describe("Smallest existing absolute directory containing all inputs and outputs. Give paths relative to it in the task. Isolated copies use the task's paths to narrow the scope."),
   mode: modeSchema,
   dependsOn: z.array(z.string()).max(20).optional(),
   priority: z.number().int().min(0).max(10).optional(),
@@ -350,7 +350,7 @@ server.registerTool(
     ),
 );
 
-async function runMember(agentId: string, a: Request, asyncTask: boolean): Promise<Outcome> {
+async function runMember(agentId: string, a: Request, asyncTask: boolean, assignment: string): Promise<Outcome> {
   validate(agentId, a);
   const unavailable = unavailableReason(agentId, await unavailableMembers(agentId));
   if (unavailable) throw new Error(unavailable.content[0].text);
@@ -360,16 +360,22 @@ async function runMember(agentId: string, a: Request, asyncTask: boolean): Promi
   if (cancelled()) throw new Error("已取消");
   const isolate = deepseek || (asyncTask && a.mode === "workspace-write" && def?.type !== "openai");
   if (isolate) {
-    const stage = await stageBefore(a.cwd);
+    const stage = await stageBefore(a.cwd, assignment, cancelled);
+    const cwd = path.join(stage.cwd, stage.focus);
+    const scope = stage.focus ? `工作目录为 ${stage.focus}。` : "";
+    const relative = stage.focus ? `任务中以 ${stage.focus}/ 开头的相对路径请去掉此前缀。` : "";
+    const retry = stage.narrowed ? "副本超限后已自动缩小范围重试。" : "";
     let r: AgentResult | string;
     try {
       if (cancelled()) throw new Error("已取消");
+      let body = a.task.replaceAll(a.cwd, () => stage.cwd);
+      if (path.sep === "\\") body = body.replaceAll(a.cwd.replaceAll("\\", "/"), () => stage.cwd.replaceAll("\\", "/"));
       const task =
-        "[隔离任务] 只操作当前副本，使用相对路径。没有 .git 和已安装的依赖。不要访问原目录，最终集成测试由组长执行。\n" + a.task.replaceAll(a.cwd, stage.cwd);
+        `[隔离任务] ${scope}${relative}${retry}只操作当前副本，使用相对路径。副本可能只含任务相关文件，缺少必需资料时报告缺失路径。没有 .git 和已安装的依赖。不要访问原目录，最终集成测试由组长执行。\n` + body;
       r = await isolatedScope.run(true, () =>
         deepseek
-          ? delegateToDeepseek({ task, cwd: stage.cwd, timeoutSec: a.timeoutSec, model: a.model })
-          : runOther(agentId, def, { ...a, cwd: stage.cwd, task }, false),
+          ? delegateToDeepseek({ task, cwd, timeoutSec: a.timeoutSec, model: a.model })
+          : runOther(agentId, def, { ...a, cwd, task }, false),
       );
       if (typeof r === "string") throw new Error(r);
     } catch (err) {
@@ -386,7 +392,7 @@ async function runMember(agentId: string, a: Request, asyncTask: boolean): Promi
       throw new Error("已取消");
     }
     if (proposal) r.filesChanged = proposal.files;
-    return { result: r, reviewId: proposal?.id, checks: proposal?.checks };
+    return { result: r, reviewId: proposal?.id, checks: proposal?.checks, workspace: scope + retry };
   }
   const codex = agentId === "codex" || def?.builtin === "codex";
   const claude = agentId === "claude";

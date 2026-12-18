@@ -1,19 +1,22 @@
-// Subscription quota (Claude, Codex) and DeepSeek balance. Sources:
+// Subscription quota and API balances. Sources:
 //  - Claude:   `rate_limit_event` lines in `claude -p --output-format stream-json` (five_hour / seven_day utilization)
 //  - Codex:    `codex app-server` JSON-RPC `account/rateLimits/read` (primary = short window, secondary = weekly)
 //  - Gemini:   `agy usage --json` (Antigravity CLI; "Gemini Models" group: 5-hour and weekly remaining fraction)
 //  - DeepSeek: GET https://api.deepseek.com/user/balance (official API, Bearer DEEPSEEK_API_KEY; key never logged)
-// Last known values are cached in <userData>/data/quota.json for startup.
+// Only built-ins are cached in <userData>/data/quota.json for startup.
 import { spawn } from "node:child_process";
 import os from "node:os";
 import { createReadStream, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import path from "node:path";
 import { EventEmitter } from "node:events";
-import type { Quota, QuotaWindow } from "../shared/types";
+import type { AgentDef, Quota, QuotaWindow } from "../shared/types";
 import { deepseekKey, locateAgy, locateCodex } from "../../../../packages/bridge/src/locate";
 import { refreshAgyUsage } from "./antigravity";
 import { DATA } from "./paths";
+import { balanceProvider } from "../shared/providers";
+import type { AgentStore } from "./agents";
+import { fetchBalance } from "./balances";
 
 export { parseAgyUsage } from "./antigravity";
 
@@ -26,6 +29,7 @@ const statMtime = (f: string) => {
 };
 
 const FILE = path.join(DATA, "quota.json");
+const demoMode = () => process.env.MAO_DEMO_MODE === "1";
 /** Codex's sign-in file: only its modification time is looked at (a new login = another account maybe). */
 const codexAuthFile = () => path.join(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), "auth.json");
 /** A Codex reading older than this is not trusted for "used up" (the account may have changed, the window reset). */
@@ -37,8 +41,13 @@ export class QuotaTracker extends EventEmitter {
   private geminiWanted = false;
   private balanceRequest?: AbortController;
 
-  constructor() {
+  private readonly agents?: Pick<AgentStore, "all" | "keyForEndpoint">;
+  private readonly accounts = new Map<string, { config: AgentDef["openai"]; request: AbortController }>();
+
+  constructor(agents?: Pick<AgentStore, "all" | "keyForEndpoint">) {
     super();
+    this.agents = agents;
+    if (demoMode()) return;
     try {
       if (existsSync(FILE)) {
         const cached: Quota | null = JSON.parse(readFileSync(FILE, "utf8"));
@@ -64,6 +73,7 @@ export class QuotaTracker extends EventEmitter {
    * fresh ones are read; `onSwitch` lets the member status forget a usage limit noted for the old account.
    */
   watchCodexAccount(onSwitch: () => void) {
+    if (demoMode()) return;
     setInterval(() => {
       const m = statMtime(codexAuthFile());
       if (m === this.codexAcct) return;
@@ -83,7 +93,10 @@ export class QuotaTracker extends EventEmitter {
 
   private changed(source: keyof Quota) {
     try {
-      writeFileSync(FILE, JSON.stringify(this.q, null, 2));
+      if (source !== "apiBalances") {
+        const { apiBalances, ...builtins } = this.q;
+        writeFileSync(FILE, JSON.stringify(builtins, null, 2));
+      }
     } catch {
       /* ignore */
     }
@@ -92,6 +105,7 @@ export class QuotaTracker extends EventEmitter {
 
   /** At startup: take the newest `rate_limit_event` from saved Claude transcripts (if newer than the cache). */
   async seedClaudeFromLogs(files: string[]) {
+    if (demoMode()) return;
     const newest = files.map((file) => ({ file, at: statMtime(file) })).sort((a, b) => b.at - a.at);
     for (const { file, at } of newest) {
       if (at <= (this.q.claude?.at ?? 0)) break;
@@ -117,6 +131,7 @@ export class QuotaTracker extends EventEmitter {
 
   /** From a stream-json `rate_limit_event`. */
   fromClaudeEvent(info: any, at = Date.now()) {
+    if (demoMode()) return;
     const w = info?.unifiedWindows ?? {};
     const win = (x: any): QuotaWindow | undefined =>
       x && typeof x.utilization === "number" ? { usedPercent: Math.round(x.utilization * 1000) / 10, resetsAt: (x.resetsAt ?? 0) * 1000, status: x.status } : undefined;
@@ -126,7 +141,7 @@ export class QuotaTracker extends EventEmitter {
 
   /** Ask Codex's app-server for the account's rate limits. */
   refreshCodex(): Promise<void> {
-    if (this.cancelCodex) return Promise.resolve();
+    if (demoMode() || this.cancelCodex) return Promise.resolve();
     let exe: string;
     try {
       exe = locateCodex();
@@ -217,7 +232,7 @@ export class QuotaTracker extends EventEmitter {
   }
   /** Ask Antigravity CLI for the signed-in Google account's quota (`agy usage --json`; no files are read). */
   refreshGemini(): Promise<void> {
-    if (process.env.MAO_DEMO_MODE === "1") return Promise.resolve();
+    if (demoMode()) return Promise.resolve();
     const exe = locateAgy();
     if (!exe) return Promise.resolve();
     // Concurrent usage checks share a single callback, including a re-enable.
@@ -239,32 +254,50 @@ export class QuotaTracker extends EventEmitter {
   }
 
   async refreshDeepseek(): Promise<void> {
-    if (process.env.MAO_DEMO_MODE === "1") return; // screenshots: never show the account balance
+    if (demoMode()) return;
     const key = deepseekKey();
     if (!key) return this.forgetDeepseek();
     this.balanceRequest?.abort();
     const request = this.balanceRequest = new AbortController();
-    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(20_000)]);
-    try {
-      const res = await fetch("https://api.deepseek.com/user/balance", { signal, headers: { Authorization: `Bearer ${key}`, Accept: "application/json" } });
-      if (request.signal.aborted) return;
-      if (!res.ok) {
-        this.q.deepseek = { ...(this.q.deepseek ?? { balances: [] }), error: `HTTP ${res.status}`, at: Date.now() };
-      } else {
-        const j: any = await res.json();
-        if (request.signal.aborted) return;
-        if (typeof j?.is_available !== "boolean") throw new Error("余额响应缺少可用状态");
-        this.q.deepseek = {
-          available: j.is_available,
-          balances: (j.balance_infos ?? []).map((b: any) => ({ currency: String(b.currency), total: String(b.total_balance) })),
-          at: Date.now(),
-        };
-      }
-    } catch (e: any) {
-      if (request.signal.aborted) return;
-      this.q.deepseek = { ...(this.q.deepseek ?? { balances: [] }), error: String(e?.message ?? e).slice(0, 120), at: Date.now() };
-    }
+    const balance = await fetchBalance("deepseek", key, request.signal);
+    if (request.signal.aborted) return;
+    this.q.deepseek = balance;
     this.balanceRequest = undefined;
     this.changed("deepseek");
+  }
+
+  /** AgentStore replaces the connection object on save, even when only the Key changed.
+   * Drop the previous account before waiting for a new value. Custom balances stay in memory. */
+  async refreshApiBalances(scope?: "changed" | string[]): Promise<void> {
+    if (!this.agents || demoMode()) return;
+    const agents = this.agents;
+    const enabled = agents.all().filter(a => a.enabled && a.type === "openai" && a.openai?.hasKey);
+    let cleared = false;
+    for (const [id, account] of this.accounts) {
+      if (enabled.some(a => a.id === id && a.openai === account.config)) continue;
+      account.request.abort();
+      this.accounts.delete(id);
+      if (this.q.apiBalances?.[id]) {
+        delete this.q.apiBalances[id];
+        cleared = true;
+      }
+    }
+    if (cleared) this.changed("apiBalances");
+    await Promise.all(enabled.map(async ({ id, openai }) => {
+      const provider = balanceProvider(openai?.baseUrl);
+      if (!provider || (Array.isArray(scope) && !scope.includes(id))) return;
+      const previous = this.accounts.get(id);
+      if (scope === "changed" && previous) return;
+      previous?.request.abort();
+      const request = new AbortController();
+      this.accounts.set(id, { config: openai, request });
+      const key = agents.keyForEndpoint(id, openai?.baseUrl);
+      const balance = key
+        ? await fetchBalance(provider, key, request.signal)
+        : { balances: [], at: Date.now(), error: "无法读取保存的 Key" };
+      if (request.signal.aborted) return;
+      (this.q.apiBalances ??= {})[id] = balance;
+      this.changed("apiBalances");
+    }));
   }
 }

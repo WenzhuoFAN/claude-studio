@@ -76,3 +76,18 @@ export function sameEndpoint(saved?: string, draft?: string): boolean {
   const clean = (s?: string) => s?.trim().replace(/\/+$/, "");
   return !!clean(saved) && clean(saved) === clean(draft);
 }
+
+/** Only exact API base URLs qualify for automatic balance requests. */
+export function balanceProvider(baseUrl?: string) {
+  if (sameEndpoint(baseUrl, "https://api.deepseek.com/v1")) return "deepseek";
+  const p = providerFor(baseUrl);
+  if (!p || !sameEndpoint(baseUrl, p.baseUrl)) return;
+  switch (p.key) {
+    case "deepseek":
+    case "zhipu":
+    case "moonshot":
+    case "moonshot-intl":
+    case "openrouter":
+      return p.key;
+  }
+}

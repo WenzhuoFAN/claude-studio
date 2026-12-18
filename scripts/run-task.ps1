@@ -63,7 +63,7 @@ if (-not ($Workdir + '\').StartsWith($rootFull, [StringComparison]::OrdinalIgnor
 $prompt = @"
 $Task
 
-工作目录（所有文件都放在这里；委派时 cwd 一律用这个绝对路径）：$Workdir
+项目根目录：$Workdir。每项委派的 cwd 选项目内能覆盖所需资料和待改文件的最小现有目录，使用绝对路径。
 请按 CLAUDE.md 的分工规则执行：先规划，再委派给 Codex / DeepSeek，逐个审查结果并运行测试，最后给出分工总结。
 "@
 

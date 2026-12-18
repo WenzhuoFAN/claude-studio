@@ -81,7 +81,9 @@ powershell -ExecutionPolicy Bypass -File .\scripts\start-desktop.ps1
 - 用 `submit_tasks` 一次提交 2 至 8 个独立任务。先校验整批参数、工作组权限和依赖编号，再按优先级与并发上限调度。返回编号顺序与输入顺序一致。运行中每个任务单独检查可用性、执行结果和审批状态。
 - **依赖**。组长通过 `submit_task` 提交单项，用 `dependsOn` 指定前置任务，`priority` 的取值为 0–10，越大越早开始。用 `wait_any` 或 `wait_all` 等结果。等待约 45 秒或收到新引导时可能返回 `PENDING`，保留原编号继续等待。用 `list_tasks` 查状态，用 `cancel_task` 取消单项。前置任务执行失败、被取消、部分改动被拒绝或已知验证未通过时，尚未开始的依赖任务会被标记为失败。本轮再次委派同一项工作时，用 `retryOf` 填上一次委派的编号，即使换人也能保留完整记录。
 - **资料**。组长可用 `set_context`、`get_context` 保存和取回接口约定等资料。共享资料只提供数据，输出格式和验收要求写在任务正文里。评审任务按成员的交付质量验收，准确发现缺陷也算通过。默认仅当前对话可用，键以 `project:` 开头才在同项目的对话间共享。子任务只接收组长通过 `contextKeys` 选中的提交时版本和直接依赖的简短摘要。不要写入密钥。用空字符串删除过期条目。
-- **副本**。DeepSeek 和通过 `submit_task` 或 `submit_tasks` 执行的文件编辑任务在临时工作副本中运行，包含本地未提交的内容，跳过符号链接、`.git`、`node_modules`、`dist` 和常见缓存目录，也不额外挂载附件和外部授权路径。上限为 6 万个文件、单文件 32 MiB、总计 1 GiB、每项待审内容 64 MiB。大项目可指定更小的工作目录。工作副本用于分开改动，操作系统层面的限制取决于各工具的沙箱。自定义命令行程序仍需可信。
+- **副本范围**。DeepSeek 和通过 `submit_task` 或 `submit_tasks` 执行的文件编辑任务使用临时副本。组长按每项任务选择能覆盖输入和输出的最小现有目录。协作层根据任务中列出的路径复制相关子目录和文件，保留未提交的内容和原有相对路径。跨目录任务可列出多条路径，含空格的路径加引号。没有可识别的路径时，以组长指定的工作目录为范围。
+- **超限重试**。复制前先检查文件数量和大小。超过 6 万个文件、单文件 32 MiB 或总计 1 GiB 时，自动收窄到任务点名的路径，跳过未点名的缓存、备份和常见模型或压缩包文件，重试一次。仍超限时停止并提示拆分任务。重试发生在启动成员之前。每项待审内容仍限 64 MiB。
+- **隔离边界**。副本跳过符号链接、`.git`、`node_modules`、`dist` 和常见缓存目录，也不额外挂载附件和外部授权路径。工作副本用于分开改动，操作系统层面的限制取决于各工具的沙箱。自定义命令行程序仍需可信。
 - **审查**。等待期间可能先收到待审改动。组长用 `read_change` 分页阅读，按审查编号用 `review_changes` 批准或拒绝，可指定文件。批准前逐文件比较原内容，冲突文件保持待审，已写入的文件不会随其他文件的拒绝而回滚。未决提案仅在本轮有效。JSON 和冲突标记预检通过后仍需在原项目构建、测试，组长可用 `record_verification` 按任务编号登记实际结果。预检或实际验证失败后，单独批准文件不会放行依赖任务。修复后重新运行验证并登记通过，才可以提交新的依赖任务。已经失败的任务需重新提交。已开始的任务和已写入的文件不会自动回滚。
 - **兼容性**。需要已安装依赖、Git 信息、外部授权路径或续接原会话时，组长仍可用原有同步工具。除 DeepSeek 外，同步编辑直接写入原工作目录，同一调度器内串行执行。停止任务不会撤销已经写入的内容。
 
@@ -112,16 +114,22 @@ powershell -ExecutionPolicy Bypass -File .\scripts\start-desktop.ps1
 
 ### 额度与余额（数据来源）
 
-界面只显示 DeepSeek 余额和每个对话的用量。Claude / Codex / Gemini 的 5 小时和每周额度照常读取，但不再显示：组长看到的成员列表里每人标「本周剩余额度：多 / 中 / 少」（剩 60% 以上 / 30–60% / 30% 以下），需要分工时可在能胜任的成员中优先选择剩余额度较多的成员。
+「分工面板 → 剩余额度」列出当前工作组的组长和成员。订阅按周期显示剩余百分比，鼠标悬停可看重置时间和更新时间。按量计费的 API 显示账户余额和币种。未开始对话也能查看，超过六人可展开其余成员。展开任务和对话概览也能查看参与者的当前额度。对话的 token 统计单独保留。
+
+点击「刷新」可手动查询工作组的额度和余额，包括关闭了后台读取的 Gemini。Claude 仅在运行对话时上报额度。已过重置时间的读数会隐藏，缺少数据或查询失败时不会显示成零。组长仍按原有策略参考每周剩余额度安排工作。
 
 | 数据 | 来源 | 说明 |
 |---|---|---|
 | Claude 周额度 / 5 小时额度 | `claude -p --output-format stream-json` 输出里的 `rate_limit_event`（`seven_day` / `five_hour` 的 utilization 和重置时间） | 只在有对话运行时更新；启动时用最近一次记录。 |
-| Codex 周额度 / 5 小时额度 | `codex app-server` 的 `account/rateLimits/read`（secondary = 周，primary = 5 小时） | 启动时、每次 Codex 委派结束后、每 10 分钟刷新。 |
-| DeepSeek 余额 | 官方接口 `GET https://api.deepseek.com/user/balance`（用 DEEPSEEK_API_KEY，不写日志） | 启动时和每次 DeepSeek 委派结束后刷新。 |
+| ChatGPT（Codex）订阅额度 | `codex app-server` 的 `account/rateLimits/read` | 按账号返回的周期显示，只有 168 小时周期时显示每周额度。 |
+| Gemini 订阅额度 | Antigravity CLI 的 `agy usage --json` | 后台读取开关在「设置 → 智能体 → Gemini」。 |
+| DeepSeek 余额 | [账户余额接口](https://api-docs.deepseek.com/api/get-user-balance/) | 分币种显示，内置和自定义智能体各用自己的 Key。 |
+| 智谱 GLM 余额 | 智谱控制台的 `query-customer-account-report` | 显示按量付费账户的可用余额。控制台接口可能变动。 |
+| Kimi 余额 | [国内站](https://platform.kimi.com/docs/api/balance)和[国际站](https://platform.kimi.ai/docs/api/balance)的 `available_balance` | 国内站显示 CNY，国际站显示 USD。 |
+| OpenRouter 余额 | [账户积分接口](https://openrouter.ai/docs/api/api-reference/credits/get-credits) | 仅在现有 Key 有查询权限时可用。 |
 | 每个对话的用量 | Claude：每轮 `result` 的 usage；Codex / DeepSeek：bridge 返回的 tokens（DeepSeek 运行中也会实时累计） | Claude 和 Codex 是订阅制，所以不显示金额。 |
 
-最近一次读到的值缓存在 `%APPDATA%\Claude 的工作室\data\quota.json`。
+除 Claude 外，以上数据在启动时、对应委派结束后和每 10 分钟刷新，Gemini 自动刷新受后台读取开关控制。内置智能体的读数缓存在应用数据目录的 `data/quota.json`。自定义 API 仅对已适配的服务商地址查询余额，读数仅保存在内存中。更换接口或 Key 时清除原读数。
 
 ### 编辑长文
 
@@ -329,7 +337,7 @@ claude-studio/
 - Codex 工作区编辑任务默认允许联网，组长可以传 `allowNetwork: false` 关闭。
 - **任务中引导要等 Claude 做完当前这一步**：Claude 正在长时间思考或执行一条命令时，引导消息要等这一步结束才送到（委派除外：委派会转到后台，引导马上送到）。急的话用「立即改向」。
 - Claude Code 等待一次委派的上限由 `MCP_TOOL_TIMEOUT` 控制，脚本已设为“委派超时 + 2 分钟”。
-- 普通改动报告会跳过依赖和常见输出目录，根据文件元数据复用未变化文件的摘要。隔离编辑单独计算完整基线，首次处理大项目会更慢。
+- 普通改动报告会跳过依赖和常见输出目录，根据文件元数据复用未变化文件的摘要。隔离编辑为选入副本的文件单独计算基线，审批写回时检查原文件是否有并发改动。
 - dsh 会自动读取上级目录的 CLAUDE.md；bridge 在每个任务前加了“你是执行者、不要再委派”的说明，CLAUDE.md 顶部也写了这句。
 
 ## 设置与添加智能体

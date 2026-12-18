@@ -21,6 +21,18 @@ const SKIP = new Set([
 ]);
 export type Snapshot = Map<string, string>;
 export const digest = (data: Buffer) => createHash("sha256").update(data).digest("hex");
+export const skipEntry = (name: string) => SKIP.has(name);
+
+export class SnapshotLimitError extends Error {
+  constructor(reason: string) {
+    super(`超过隔离副本限制：${reason}。未写入项目，请指定更小的工作目录或拆分任务。`);
+  }
+}
+
+function checkSize(rel: string, size: number, total: number) {
+  if (size > 32 * 1024 ** 2) throw new SnapshotLimitError(`${rel} 单文件超过 32 MiB`);
+  if (total > 1024 ** 3) throw new SnapshotLimitError(`总计超过 1 GiB（${rel}）`);
+}
 
 // Reuse digests only for identical metadata on the same inode. Never use a cached
 // fingerprint for a merge baseline, or for an isolated worker's output.
@@ -33,22 +45,40 @@ async function hashFile(file: string, size: number) {
 }
 
 // Limit both open descriptors and outstanding reads, even in a single huge directory.
-export async function snapshot(root: string, copyTo?: string, isolated = false): Promise<Snapshot> {
+export async function snapshot(root: string, copyTo?: string, isolated = false, include?: (rel: string, dir: boolean) => boolean): Promise<Snapshot> {
   const files: string[] = [];
+  const dirs: string[] = [];
   const walk = async (dir: string) => {
     const entries = await readdir(path.join(root, dir), { withFileTypes: true });
     for (const e of entries) {
-      if (SKIP.has(e.name)) continue;
+      if (skipEntry(e.name)) continue;
       const rel = dir ? dir + "/" + e.name : e.name;
+      if (copyTo && include && !include(rel, e.isDirectory())) continue;
       if (path.join(root, rel) === copyTo) continue;
       if (e.isDirectory()) {
-        if (copyTo) await mkdir(path.join(copyTo, rel));
+        if (copyTo) dirs.push(rel);
         await walk(rel);
-      } else if (e.isFile()) files.push(rel);
-      else if (isolated && !copyTo) throw new Error("隔离任务不能提交链接或特殊文件：" + rel);
+      } else if (e.isFile()) {
+        files.push(rel);
+        if ((copyTo || isolated) && files.length > 60000) throw new SnapshotLimitError("文件数量超过 6 万个");
+      } else if (isolated && !copyTo) throw new Error("隔离任务不能提交链接或特殊文件：" + rel);
     }
   };
   await walk("");
+  // Reject an oversized plan before copying any files. Recheck sizes during
+  // the copy as a concurrent editor can still change a source file.
+  if (copyTo) {
+    let total = 0;
+    for (let i = 0; i < files.length; i += 12) {
+      const batch = files.slice(i, i + 12);
+      const stats = await Promise.all(batch.map((rel) => lstat(path.join(root, rel))));
+      for (const [j, st] of stats.entries()) {
+        total += st.size;
+        checkSize(batch[j], st.size, total);
+      }
+    }
+    for (const rel of dirs) await mkdir(path.join(copyTo, rel));
+  }
   const snap: Snapshot = new Map();
   let bytes = 0;
   for (let i = 0; i < files.length; i += 12) {
@@ -64,8 +94,7 @@ export async function snapshot(root: string, copyTo?: string, isolated = false):
           return;
         }
         bytes += Number(st.size);
-        if ((copyTo || isolated) && (st.size > 32 * 1024 ** 2 || bytes > 1024 ** 3 || files.length > 60000))
-          throw new Error("项目超过隔离副本限制（单文件 32 MiB、总计 1 GiB 或 6 万个文件），未写入项目。请缩小工作目录。");
+        if (copyTo || isolated) checkSize(rel, Number(st.size), bytes);
         const dest = copyTo ? path.join(copyTo, rel) : full;
         if (copyTo) await copyFile(full, dest, constants.COPYFILE_FICLONE | constants.COPYFILE_EXCL);
         const fp = await hashFile(dest, Number(st.size));

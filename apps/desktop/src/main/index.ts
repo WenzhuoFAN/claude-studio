@@ -487,6 +487,16 @@ function registerIpc() {
     ipcMain.handle("openMacPrivacy", (_e, pane: MacPrivacyPane) => shell.openExternal(macPrivacyUrl(pane)));
   }
   ipcMain.handle("refreshBalance", () => Promise.all([quota.refreshDeepseek(), geminiBackground() ? quota.refreshGemini() : undefined]));
+  ipcMain.handle("refreshQuota", async (_e, ids: string[]) => {
+    const group = agents.all().filter(a => a.enabled && ids.includes(a.id));
+    // A manual refresh can run agy even with background checks off. Claude only reports during work.
+    await Promise.all([
+      group.some(a => a.builtin === "codex") && quota.refreshCodex(),
+      group.some(a => a.builtin === "deepseek") && quota.refreshDeepseek(),
+      group.some(isAntigravity) && quota.refreshGemini(),
+      quota.refreshApiBalances(ids),
+    ]);
+  });
   ipcMain.handle("refreshGemini", () => quota.refreshGemini());
   ipcMain.handle("getBoard", (_e, pid: string) => readBoard(boardPath(pid)));
   ipcMain.handle("getActivity", () => runs.activity());
@@ -937,7 +947,8 @@ app.whenReady().then(async () => {
   } catch {
     /* the prompt rule still applies */
   }
-  quota = new QuotaTracker();
+  quota = new QuotaTracker(agents);
+  agents.on("changed", () => void quota.refreshApiBalances("changed"));
   quota.on("changed", (q, source) => {
     win?.webContents.send("quota", q);
     // a fresh reading with room left ends a usage limit noted from a failed delegation
@@ -955,6 +966,7 @@ app.whenReady().then(async () => {
     const a = agents.get(who);
     if (who === "codex") quota.refreshCodex();
     else if (who === "deepseek") quota.refreshDeepseek();
+    else if (a?.type === "openai") void quota.refreshApiBalances([who]);
     else if (a && isAntigravity(a) && geminiBackground()) quota.refreshGemini();
   });
   void quota
@@ -967,9 +979,15 @@ app.whenReady().then(async () => {
     .catch(() => {});
   quota.refreshCodex();
   quota.refreshDeepseek();
+  void quota.refreshApiBalances();
   if (geminiBackground()) quota.refreshGemini();
   else quota.forgetGemini();
-  setInterval(() => (quota.refreshCodex(), geminiBackground() && quota.refreshGemini()), 10 * 60 * 1000);
+  setInterval(() => {
+    quota.refreshCodex();
+    if (geminiBackground()) quota.refreshGemini();
+    quota.refreshDeepseek();
+    void quota.refreshApiBalances();
+  }, 10 * 60 * 1000);
   const idleAgyUpdate = () => {
     if (!runs.list().some((r) => r.status === "running")) updateAgyIfDue(path.join(DATA, "agy-update.txt"));
   };

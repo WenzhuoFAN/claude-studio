@@ -64,6 +64,7 @@ const api: MaoApi = {
   macPermissions: () => ipcRenderer.invoke("macPermissions"),
   openMacPrivacy: (pane) => ipcRenderer.invoke("openMacPrivacy", pane),
   refreshBalance: () => ipcRenderer.invoke("refreshBalance"),
+  refreshQuota: (ids) => ipcRenderer.invoke("refreshQuota", ids),
   refreshGemini: () => ipcRenderer.invoke("refreshGemini"),
   onQuota: (cb) => on("quota", cb),
   onActivity: (cb) => on("activity", cb),

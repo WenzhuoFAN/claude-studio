@@ -188,3 +188,154 @@ test("corrupt quota cache entries cannot break startup or hide a valid member", 
   fs.writeFileSync(cache, JSON.stringify({ gemini: good, deepseek: { at: 1 } }));
   assert.deepEqual(new QuotaTracker().q, { gemini: good });
 });
+
+function apiAgent(id, baseUrl) {
+  return { id, enabled: true, type: "openai", openai: { baseUrl, hasKey: true, model: "test" } };
+}
+
+function withApiAgents(list) {
+  return new QuotaTracker({
+    all: () => list.map(a => ({ ...a })),
+    keyForEndpoint: (id, url) => list.some(a => a.id === id && a.openai?.baseUrl === url) ? "fixture-" + id : null,
+  });
+}
+
+test("balances belong to the configured API agent and use its provider's available funds and currency", async t => {
+  const tracker = withApiAgents([
+    apiAgent("glm", "https://open.bigmodel.cn/api/paas/v4"),
+    apiAgent("kimi", "https://api.moonshot.cn/v1/"),
+    apiAgent("intl", "https://api.moonshot.ai/v1"),
+    apiAgent("ds", "https://api.deepseek.com/v1"),
+    apiAgent("router", "https://openrouter.ai/api/v1"),
+  ]);
+  const fixtures = {
+    "https://open.bigmodel.cn/api/biz/account/query-customer-account-report": ["glm", { success: true, data: { availableBalance: "0.00", totalSpendAmount: 90 } }],
+    "https://api.moonshot.cn/v1/users/me/balance": ["kimi", { code: 0, data: { available_balance: 49.58894, cash_balance: 3, voucher_balance: 46.58894 } }],
+    "https://api.moonshot.ai/v1/users/me/balance": ["intl", { code: 0, data: { available_balance: -1.25 } }],
+    "https://api.deepseek.com/user/balance": ["ds", { is_available: true, balance_infos: [{ currency: "CNY", total_balance: "6.10" }, { currency: "USD", total_balance: "0.03" }] }],
+    "https://openrouter.ai/api/v1/credits": ["router", { data: { total_credits: 10.2, total_usage: 8.1 } }],
+  };
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    const [id, body] = fixtures[url];
+    calls.push([id, options.headers.Authorization, options.redirect]);
+    return Response.json(body);
+  });
+  await tracker.refreshApiBalances();
+  assert.deepEqual(calls.sort(), ["ds", "glm", "intl", "kimi", "router"].map(id => [id, "Bearer fixture-" + id, "error"]));
+  const q = tracker.q.apiBalances;
+  assert.deepEqual(q.glm.balances, [{ currency: "CNY", total: "0.00" }]);
+  assert.deepEqual(q.kimi.balances, [{ currency: "CNY", total: "49.58894" }]);
+  assert.deepEqual(q.intl.balances, [{ currency: "USD", total: "-1.25" }]);
+  assert.deepEqual(q.ds.balances, [{ currency: "CNY", total: "6.10" }, { currency: "USD", total: "0.03" }]);
+  assert.deepEqual(q.router.balances, [{ currency: "USD", total: "2.1" }]);
+  assert.equal(tracker.q.deepseek, undefined);
+  assert.doesNotMatch(JSON.stringify(tracker.q), /fixture-|totalSpendAmount/);
+  tracker.fromClaudeEvent(info(0.3));
+  assert.doesNotMatch(fs.readFileSync(cache, "utf8"), /apiBalances|49.58894/);
+  calls.length = 0;
+  await tracker.refreshApiBalances(["kimi"]);
+  assert.deepEqual(calls.map(x => x[0]), ["kimi"]);
+});
+
+test("unrecognized addresses, local models, missing keys, disabled agents and demo mode never request balances", async t => {
+  const list = [
+    apiAgent("proxy", "https://api.moonshot.cn.other.test/v1"),
+    apiAgent("path", "https://api.moonshot.cn/v1/proxy"),
+    apiAgent("case", "https://api.moonshot.cn/V1"),
+    apiAgent("local", "http://127.0.0.1:11434/v1"),
+    apiAgent("http", "http://api.deepseek.com"),
+    { ...apiAgent("off", "https://api.deepseek.com"), enabled: false },
+    apiAgent("no-key", "https://api.deepseek.com"),
+  ];
+  list.at(-1).openai.hasKey = false;
+  const tracker = withApiAgents(list);
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({}));
+  await tracker.refreshApiBalances();
+  process.env.MAO_DEMO_MODE = "1";
+  try {
+    list.push(apiAgent("hidden", "https://api.deepseek.com"));
+    await tracker.refreshApiBalances();
+  } finally {
+    delete process.env.MAO_DEMO_MODE;
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("changing an API account clears the old reading immediately and ignores late responses after a removal", async t => {
+  const list = [apiAgent("agent", "https://api.moonshot.cn/v1")];
+  const tracker = withApiAgents(list);
+  const pending = [];
+  t.mock.method(globalThis, "fetch", (_url, opts) => new Promise(resolve => pending.push({ resolve, opts })));
+  const first = tracker.refreshApiBalances();
+  pending[0].resolve(Response.json({ code: 0, data: { available_balance: 123 } }));
+  await first;
+  assert.equal(tracker.q.apiBalances.agent.balances[0].total, "123");
+  await tracker.refreshApiBalances("changed");
+  assert.equal(pending.length, 1);
+  list[0] = apiAgent("agent", "https://api.moonshot.cn/v1");
+  const second = tracker.refreshApiBalances("changed");
+  assert.equal(tracker.q.apiBalances?.agent, undefined);
+  list.pop();
+  await tracker.refreshApiBalances("changed");
+  assert.equal(pending[1].opts.signal.aborted, true);
+  pending[1].resolve(Response.json({ code: 0, data: { available_balance: 100 } }));
+  await second;
+  assert.equal(tracker.q.apiBalances?.agent, undefined);
+});
+
+test("failed balance responses cannot leak payloads, report zero or keep an old amount looking current", async t => {
+  const tracker = withApiAgents([apiAgent("agent", "https://api.moonshot.cn/v1")]);
+  const replies = [
+    Response.json({ code: 0, data: { available_balance: 40 } }),
+    Response.json({ code: 0, data: { available_balance: null } }),
+    Response.json({ code: 12, data: { available_balance: 0 } }),
+    Response.json({ message: "private" }, { status: 403 }),
+    new Response("private"),
+  ];
+  t.mock.method(globalThis, "fetch", async () => {
+    if (!replies.length) throw new Error("private");
+    return replies.shift();
+  });
+  await tracker.refreshApiBalances();
+  for (let i = 0; i < 5; ++i) {
+    await tracker.refreshApiBalances();
+    const q = tracker.q.apiBalances.agent;
+    assert.ok(q.error);
+    assert.deepEqual(q.balances, []);
+    assert.doesNotMatch(JSON.stringify(q), /private|fixture-/);
+  }
+});
+
+test("losing access to a stored API key cannot leave the previous balance on screen", async t => {
+  const agent = apiAgent("kimi", "https://api.moonshot.cn/v1");
+  let key = "test-key";
+  const tracker = new QuotaTracker({ all: () => [agent], keyForEndpoint: () => key });
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({ code: 0, data: { available_balance: 42 } }));
+  await tracker.refreshApiBalances();
+  assert.equal(tracker.q.apiBalances.kimi.balances[0].total, "42");
+  key = null;
+  await tracker.refreshApiBalances();
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.equal(tracker.q.apiBalances.kimi?.balances[0], undefined);
+});
+
+test("a demo session cannot display cached or live personal quota or balance data", async () => {
+  fs.writeFileSync(cache, JSON.stringify({
+    claude: { at: 1, short: { usedPercent: 24, resetsAt: 123456 } },
+    deepseek: { at: 1, balances: [{ currency: "CNY", total: "123" }] },
+  }));
+  process.env.MAO_DEMO_MODE = "1";
+  try {
+    const tracker = new QuotaTracker();
+    assert.deepEqual(tracker.q, {});
+    tracker.fromClaudeEvent(info(0.5));
+    await tracker.seedClaudeFromLogs([transcript(record(0.75))]);
+    const pending = tracker.refreshCodex();
+    assert.deepEqual(tracker.q, {});
+    assert.equal(calls.length, 0);
+    await pending;
+  } finally {
+    delete process.env.MAO_DEMO_MODE;
+  }
+});

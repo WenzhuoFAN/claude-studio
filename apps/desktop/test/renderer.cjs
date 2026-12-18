@@ -86,6 +86,7 @@ app
     await require("./compact-check.cjs")(win);
     await require("./status-check.cjs")(win);
     await require("./dispatch-check.cjs")(win);
+    await require("./dispatch-quota-check.cjs")(win);
     await require("./update-banner-check.cjs")(win);
     await require("./settings-check.cjs")(win);
     await require("./mac-permissions-check.cjs")(win);

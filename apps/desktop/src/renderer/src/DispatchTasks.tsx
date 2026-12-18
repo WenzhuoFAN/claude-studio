@@ -1,7 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useState } from "react";
 import type { AuthInfo, Quota } from "../../shared/types";
 import { ACT_ICON, blockedBy, fmtSec, fmtTokens, taskState, who, type Card, type deriveTasks, type DispatchTask, type TaskCategory } from "./derive";
-import { Avatar, cleanError, DeepseekBalance, Ticking } from "./display";
+import { AgentQuota, Avatar, cleanError, Ticking } from "./display";
 import { WorkspaceIcon } from "./WorkspaceIcon";
 import type { DispatchExpansion } from "./dispatchExpansion";
 
@@ -210,7 +210,8 @@ function Attempt({ card: c, label, current, context, controls }: { card: Card; l
           {c.verdict.text}
         </div>
       )}
-      {open && (c.who === "deepseek" ? <DeepseekBalance q={quota.deepseek} /> : who(c.who).textOnly && <span className="quota muted">文本结果由组长落地</span>)}
+      {open && <AgentQuota id={c.who} quota={quota} auth={auth} />}
+      {open && who(c.who).textOnly && <span className="quota muted">文本结果由组长落地</span>}
       {open && <AttemptActions card={c} expansion={expansion} cancelling={controls.cancelling.has(c.id)} onCancel={canCancel ? () => controls.onCancel(c.id) : undefined} />}
     </li>
   );
