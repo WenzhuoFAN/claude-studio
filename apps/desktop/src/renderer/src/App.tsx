@@ -1421,9 +1421,12 @@ function ChatView(props: { onMacPermissions: (trigger: HTMLButtonElement) => voi
               <div key={seq} data-seq={seq} className={"msg claude" + (it.ev.who ? " lead-" + it.ev.who : "")}>
                 <Avatar who={it.ev.who ?? "claude"} size={30} />
                 <div className="body">
-                  <div className="msg-tools">
+                  <div className="msg-header">
                     <b>{who(it.ev.who ?? "claude").name}</b>
                     <MsgTime t={it.ev.t} />
+                  </div>
+                  <Md text={t} />
+                  <div className="msg-tools">
                     <button onClick={() => copyText(t)} title="复制这条回复（Markdown 原文）">
                       复制
                     </button>
@@ -1431,7 +1434,6 @@ function ChatView(props: { onMacPermissions: (trigger: HTMLButtonElement) => voi
                       复制纯文本
                     </button>
                   </div>
-                  <Md text={t} />
                 </div>
               </div>
             ) : null;

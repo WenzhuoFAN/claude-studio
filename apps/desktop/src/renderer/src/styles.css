@@ -693,9 +693,8 @@ button:disabled { cursor: default; }
 
 /* replies: copy + 局部标注 */
 .msg.claude .body { position: relative; }
-.msg-tools { display: flex; align-items: center; gap: 9px; margin-bottom: 3px; min-height: 23px; font-size: 13px; }
-.msg-tools button { opacity: 0; transition: opacity .15s; }
-.msg.claude:hover .msg-tools button, .msg-tools button:focus-visible { opacity: 1; }
+.msg-header { display: flex; align-items: center; gap: 9px; margin-bottom: 3px; min-height: 23px; font-size: 13px; }
+.msg-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin-top: 8px; }
 .msg-tools button, .code-copy { background: var(--bg2); border: 1px solid var(--line2); color: var(--muted); border-radius: 6px; padding: 1px 8px; font: inherit; font-size: 11.5px; cursor: pointer; }
 .msg-tools button:hover, .code-copy:hover { color: var(--text); border-color: var(--claude); }
 .md pre { position: relative; }
