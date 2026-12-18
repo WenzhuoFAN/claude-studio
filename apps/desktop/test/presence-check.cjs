@@ -44,6 +44,23 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
       const before = ring(avatar(extra.id)).transform;
       await wait();
       check(ring(avatar(extra.id)).transform !== before, "Online light doesn't move");
+
+      const list = document.querySelector(".presence");
+      list.style.width = "238px"; // Exactly fits six 30px avatars, five 10px gaps and two 4px paddings.
+      const animations = list.getAnimations({subtree:true}).filter(animation => animation.animationName === "presence-flow");
+      check(animations.length === 5, "Expected five animated rings");
+      animations.forEach(animation => animation.pause());
+      for (const phase of [0, 400, 800, 1200]) {
+        animations.forEach(animation => { animation.currentTime = phase; });
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const avatars = [...list.querySelectorAll(".pres")];
+        check(list.scrollHeight === list.clientHeight && list.scrollWidth === list.clientWidth,
+          "The rotating rings created a scrollbar at " + phase + "ms");
+        check(avatars.length === 6 && avatars.every(node => node.offsetTop === avatars[0].offsetTop),
+          "An avatar wrapped even though the row fit");
+      }
+      list.style.removeProperty("width");
+      animations.forEach(animation => animation.play());
     }
 
     window.activityChanged({codex:1});
