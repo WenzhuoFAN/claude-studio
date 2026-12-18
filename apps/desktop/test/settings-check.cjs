@@ -63,7 +63,36 @@ module.exports = (win) =>
     one(".s-defaults button.primary").click();
     await wait();
     check(!window.savedPatch.smartSplit && !("claudeModel" in window.savedPatch), "Saving scheduling also rewrote an unrelated preference");
-    for (const id of ["groups", "agents", "rules", "data", "about"]) await page(id);
+    await page("groups");
+    const oldAgents = await window.mao.listAgents();
+    const oldSave = window.mao.saveGroupPreset;
+    let savedGroup;
+    try {
+      window.agentsChanged([...oldAgents,
+        {id:"custom-api",type:"openai",enabled:true,name:"自选组长",openai:{baseUrl:"http://localhost",model:"test"}},
+        {id:"custom-cli",type:"cli",enabled:true,name:"本地助手",cli:{exe:"local",args:""}},
+        {id:"deepseek",type:"builtin",builtin:"deepseek",enabled:true,name:"DeepSeek"},
+        {id:"off",type:"cli",enabled:false,name:"已停用",cli:{exe:"local",args:""}},
+      ]);
+      window.mao.saveGroupPreset = async g => {savedGroup=g;};
+      await wait();
+      one(".s-groups .sec-head button.btn").click();
+      await wait();
+      const lead = one('.gp-editor select[aria-label="组长"]');
+      const values = [...lead.options].map(o=>o.value);
+      check(["custom-api","custom-cli","deepseek"].every(id=>values.includes(id)) && !values.includes("off"), "Incorrect custom leads");
+      lead.value="custom-api";
+      lead.dispatchEvent(new Event("change",{bubbles:true}));
+      await wait();
+      check(one(".gp-editor [role=note]").innerText.includes("接口"), "Missing API disclosure");
+      one(".gp-editor .wg-actions .primary").click();
+      await wait();
+      check(savedGroup.lead==="custom-api" && !savedGroup.members.some(m=>m.id===savedGroup.lead), "Custom lead not saved or duplicated");
+    } finally {
+      window.mao.saveGroupPreset = oldSave;
+      window.agentsChanged(oldAgents);
+    }
+    for (const id of ["agents", "rules", "data", "about"]) await page(id);
     const row = () => one(".update-row");
     check(row().offsetHeight && row().innerText.includes("1.3.51"), "Missing pending release");
     row().querySelector(".check-update").click();

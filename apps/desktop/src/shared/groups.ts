@@ -8,16 +8,28 @@ export const DEFAULT_GROUP_ID = "default";
 export const MEMBER_ROLE = "组员";
 export const DEPUTY_ROLE = "副组长";
 
-/** Agents that can lead: Claude, Codex, or a Gemini agent that runs Antigravity CLI. */
 export const isAgyAgent = (a: AgentDef) => a.builtin === "gemini" || (a.type === "cli" && /(^|[\\/])agy(\.exe)?$/i.test(a.cli?.exe ?? ""));
+/** Native leads drive MCP themselves. Other adapters make decisions through the bridge. */
+export function leadKind(a?: AgentDef) {
+  if (!a?.enabled) return;
+  if (a.builtin === "codex") return "codex";
+  if (isAgyAgent(a)) return "agy";
+  if (a.builtin === "deepseek" || (a.type === "cli" && a.cli?.exe) || (a.type === "openai" && a.openai?.model && a.openai.baseUrl)) return "coordinator";
+}
+
+export function canLeadPlan(a: AgentDef) {
+  const kind = leadKind(a);
+  return kind === "coordinator" ? a.type === "openai" : !!kind;
+}
+
 export function leadChoices(agents: AgentDef[]): { id: string; name: string }[] {
   return [
     { id: "claude", name: "Claude" },
-    ...agents.filter((a) => a.enabled && (a.builtin === "codex" || isAgyAgent(a))).map((a) => ({ id: a.id, name: a.name })),
+    ...agents.filter(leadKind).map((a) => ({ id: a.id, name: a.name })),
   ];
 }
-/** Who can be 副组长: a member that can lead too (Claude / ChatGPT / Gemini), other than the 组长. */
-export const deputyChoices = (agents: AgentDef[], lead: string) => leadChoices(agents).filter((x) => x.id !== lead);
+/** The deputy is called in read-only mode. */
+export const deputyChoices = (agents: AgentDef[], lead: string) => leadChoices(agents.filter(canLeadPlan)).filter((x) => x.id !== lead);
 
 /** Claude as a member of a group someone else leads (it is not in the agent registry: it is always there). */
 export const CLAUDE_MEMBER: AgentDef = { id: "claude", name: "Claude", type: "builtin", color: "#d97757", role: "架构设计、复杂实现、疑难排查、代码审查", canEdit: true, canRun: true, enabled: true };
@@ -44,7 +56,7 @@ export function defaultGroup(agents: AgentDef[], order: string[] = []): WorkGrou
 function normalize(g: WorkGroup, agents: AgentDef[]): WorkGroup {
   const on = new Set(memberPool(agents, g.lead).map((a) => a.id));
   const members = g.members.filter((m) => on.has(m.id));
-  const deputy = g.deputy && g.deputy !== g.lead && members.some((m) => m.id === g.deputy) ? g.deputy : undefined;
+  const deputy = members.some((m) => m.id === g.deputy) && deputyChoices(agents, g.lead).some(d => d.id === g.deputy) ? g.deputy : undefined;
   return { ...g, deputy, members: posts(members, deputy) };
 }
 

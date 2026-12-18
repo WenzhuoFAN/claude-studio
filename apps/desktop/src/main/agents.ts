@@ -1,4 +1,5 @@
 import { AGY_OLD_ROLE, AGY_ROLE, antigravityAgent, isAntigravity } from "./antigravity";
+import { apiCapabilities } from "../../../../packages/bridge/src/apiAccess";
 import { agyInstallPath, locateAgy } from "../../../../packages/bridge/src/locate";
 // Agent registry for the app: <userData>/data/agents.json (read by the bridge too),
 // avatars in <userData>/data/avatars/<id>.png, API keys encrypted (see secretstore.ts)
@@ -124,6 +125,15 @@ export class AgentStore extends EventEmitter {
         const b = geminiBuiltin();
         Object.assign(a, { type: "cli", cli: b.cli, canEdit: true, canRun: true });
       }
+    // Legacy API entries always stored false for both flags. Only an explicit projectAccess is a user choice.
+    for (const a of list) if (a.type === "openai" && a.openai && typeof a.openai === "object") {
+      a.openai.projectAccess ??= "run";
+      Object.assign(a, apiCapabilities(a.openai.projectAccess));
+      if (typeof a.role === "string")
+        a.role = a.role.replace(/^(通过 API 接入的.+模型)，适合写代码片段、文档、方案和第二意见评审，无法直接访问项目文件。$/, "$1，适合编程、测试、故障排查和代码审查。");
+      if (a.role === "本机运行的免费模型（DeepSeek V4.1-Flash 量化版，通过 OpenAI 兼容接口）：适合写文档、注释、简单函数和第二意见评审；速度较慢，不能直接改文件，由 Claude 落地。")
+        a.role = "本机运行的免费模型，适合写文档、注释、简单函数和第二意见评审。";
+    }
     // 1.1.1: DeepSeek runs commands now (sandboxed, supervised). Update the old default description.
     const ds = list.find((a) => a.builtin === "deepseek");
     if (ds) {
@@ -212,18 +222,18 @@ export class AgentStore extends EventEmitter {
       if (old?.openai?.hasKey && apiKey === undefined && (def.type !== "openai" || !sameEndpoint(old.openai.baseUrl, def.openai?.baseUrl))) {
         throw new Error("接口已变更，请填写新 Key 或确认删除原 Key");
       }
+      const projectAccess = def.openai?.projectAccess ?? old?.openai?.projectAccess ?? "run";
       const next: AgentDef = {
         id,
         name,
         type: def.type,
         color: def.color || "#9aa4b2",
         role: def.role ?? "",
-        canEdit: def.type === "openai" ? false : !!def.canEdit,
-        canRun: def.type === "openai" ? false : !!def.canRun,
+        ...(def.type === "openai" ? apiCapabilities(projectAccess) : { canEdit: !!def.canEdit, canRun: !!def.canRun }),
         enabled: def.enabled !== false,
         avatar: def.avatar ?? old?.avatar,
         cli: def.type === "cli" ? def.cli : undefined,
-        openai: def.type === "openai" ? { baseUrl: def.openai!.baseUrl.trim().replace(/\/+$/, ""), model: def.openai!.model.trim() } : undefined,
+        openai: def.type === "openai" ? { baseUrl: def.openai!.baseUrl.trim().replace(/\/+$/, ""), model: def.openai!.model.trim(), projectAccess } : undefined,
         defaultModel: def.type === "cli" ? def.defaultModel?.trim() || undefined : undefined,
         defaultEffort: def.defaultEffort?.trim() || undefined,
       };

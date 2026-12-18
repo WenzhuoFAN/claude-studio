@@ -9,6 +9,10 @@ import dafeiyuAvatar from "./assets/avatars/dafeiyu.png";
 
 const mao = window.mao;
 
+export const projectAccessLabels = {
+  run: "读写文件和运行命令", edit: "读写文件", read: "只读文件", text: "仅对话",
+};
+
 /** Bundled image URL → PNG data URL (what setAgentAvatar expects). */
 async function toPngDataUrl(url: string): Promise<string> {
   const blob = await (await fetch(url)).blob();
@@ -32,7 +36,7 @@ const blankAgent = (): AgentDef => ({
   canRun: false,
   enabled: true,
   cli: { exe: "", args: "", input: "stdin", output: "text", answerField: "", healthCmd: "", loginCmd: "" },
-  openai: { baseUrl: "", model: "" },
+  openai: { baseUrl: "", model: "", projectAccess: "run" },
 });
 
 // ------------------------------------------------------------------ add / edit agent
@@ -91,7 +95,7 @@ export function AgentEditor({ initial, onClose, onSaved }: {
     if (templateAvatar.current && avatar === templateAvatar.current) setAvatar(null);
     templateAvatar.current = null;
     autoName.current = p?.label ?? "";
-    const nextRole = p ? `通过 API 接入的${p.label}模型，适合写代码片段、文档、方案和第二意见评审，看不到项目文件，由组长落地。` : "";
+    const nextRole = p ? `通过 API 接入的${p.label}模型，适合编程、测试、故障排查和代码审查。` : "";
     autoRole.current = nextRole;
     if (p?.baseUrl !== d.openai?.baseUrl) setApiKey("");
     setD((x) => {
@@ -321,7 +325,17 @@ export function AgentEditor({ initial, onClose, onSaved }: {
                       : `没检测到模型列表${found.error ? "：" + found.error : ""}。${foundModels.length ? "下拉里是常用模型，" : ""}可以直接填写模型名。`}
                   </span>
                 )}
-                <div className="muted small">API 智能体只能返回文字和代码。它不能查看或修改项目文件、运行命令，结果由组长应用和验证。</div>
+                <label className="field">
+                  <span>项目权限</span>
+                  <select aria-label="项目权限" value={d.openai!.projectAccess ?? "run"}
+                    onChange={e => setApi({ projectAccess: e.target.value as NonNullable<AgentDef["openai"]>["projectAccess"] })}>
+                    {Object.entries(projectAccessLabels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+                  </select>
+                </label>
+                <div className="muted small">
+                  {d.openai!.projectAccess === "text" ? "不提供项目工具。担任组长时仍可委派和审查。" :
+                    "在隔离副本中工作，读取的内容和命令输出会发往所选接口。组员的改动由组长审查，组长自己的改动由你批准。计划模式始终只读。"}
+                </div>
               </div>
             ) : (
               <div className="ae-fields">

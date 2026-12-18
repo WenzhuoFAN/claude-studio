@@ -8,7 +8,7 @@ import { AgentSettings } from "./AgentSettings";
 import { MacPermissionsPage } from "./MacPermissions";
 import { Help } from "./Help";
 
-import { DEFAULT_GROUP_ID, allGroups, deputyChoices, leadChoices, memberPool, newGroupId, type GroupPresets } from "../../shared/groups";
+import { DEFAULT_GROUP_ID, allGroups, deputyChoices, leadChoices, leadKind, memberPool, newGroupId, type GroupPresets } from "../../shared/groups";
 import { NO_COAUTHOR_LABEL } from "../../shared/hardrules";
 const mao = (window as unknown as { mao: MaoApi }).mao;
 
@@ -31,12 +31,13 @@ function GroupPresetsSection({ agents, presets }: { agents: AgentDef[]; presets:
     [ids[i], ids[j]] = [ids[j], ids[i]];
     run(() => mao.orderGroupPresets(ids));
   };
+  const firstLead = leadChoices(agents).some(a => a.id === "codex") ? "codex" : "claude";
   const fresh = (): WorkGroup => ({
     id: "",
     name: "",
-    lead: "codex",
+    lead: firstLead,
     deputy: agents.some((a) => a.enabled && a.id === "gemini") ? "gemini" : undefined,
-    members: memberPool(agents, "codex").map((a) => ({ id: a.id, role: "组员" })),
+    members: memberPool(agents, firstLead).map((a) => ({ id: a.id, role: "组员" })),
   });
   return (
     <section className="s-full s-groups">
@@ -118,6 +119,8 @@ function GroupPresetEditor({ agents, group, builtin, onClose }: { agents: AgentD
   const [g, setG] = useState<WorkGroup>(group);
   const [err, setErr] = useState("");
   const leads = leadChoices(agents);
+  const leader = agents.find(a => a.id === g.lead);
+  const missing = !leads.some(l => l.id === g.lead);
   const pool = memberPool(agents, g.lead);
   const isIn = (id: string) => g.members.some((m) => m.id === id);
   const toggle = (id: string, on: boolean) =>
@@ -154,7 +157,8 @@ function GroupPresetEditor({ agents, group, builtin, onClose }: { agents: AgentD
           </label>
           <label className="field">
             <span>组长</span>
-            <select value={g.lead} onChange={(e) => setG({ ...g, lead: e.target.value, deputy: g.deputy === e.target.value ? undefined : g.deputy, members: g.members.filter((m) => m.id !== e.target.value) })}>
+            <select aria-label="组长" value={g.lead} onChange={(e) => setG({ ...g, lead: e.target.value, deputy: g.deputy === e.target.value ? undefined : g.deputy, members: g.members.filter((m) => m.id !== e.target.value) })}>
+              {missing && <option disabled value={g.lead}>{nameOf(g.lead)}（已停用或移除）</option>}
               {leads.map((l) => (
                 <option key={l.id} value={l.id}>
                   {l.name}
@@ -162,6 +166,17 @@ function GroupPresetEditor({ agents, group, builtin, onClose }: { agents: AgentD
               ))}
             </select>
           </label>
+          {missing ? <div className="small bad-text">请更换组长，或在「智能体」里重新启用它。</div> :
+            leadKind(leader) === "coordinator" ? (
+              <div className="small muted" role="note">
+                {nameOf(g.lead)} 负责回复、分工和审查。
+                {leader?.type === "openai" ? <>
+                  {leader.openai?.projectAccess === "text" ? "项目操作需委派给组员。" :
+                    "可按「智能体」中的项目权限独立工作，自己的改动由你批准。"}
+                  对话、工具输出和委派结果会发往配置的接口。
+                </> : "项目操作需委派给组员。该组长不支持计划模式。"}
+              </div>
+            ) : <div className="small muted">在「智能体」里添加并启用自定义 API 或命令行智能体后，也能在这里选为组长。</div>}
           <label className="field">
             <span>副组长</span>
             <select
@@ -213,7 +228,7 @@ function GroupPresetEditor({ agents, group, builtin, onClose }: { agents: AgentD
         </div>
       </div>
       <div className="row wg-actions">
-        <button className="btn small primary" onClick={save}>
+          <button className="btn small primary" disabled={missing} onClick={save}>
           保存
         </button>
         <button className="btn small" onClick={onClose}>

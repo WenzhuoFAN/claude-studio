@@ -9,7 +9,7 @@ import type { Activity, Attachment, RunEvent, RunEventBody, RunMeta, RunOptions,
 import { locateAgy, locateCodex } from "../../../../packages/bridge/src/locate";
 import { isUsageLimit } from "./memberstatus";
 import { modelTitle, plainTitle } from "./titles";
-import { CLAUDE_MEMBER, isAgyAgent, leadName } from "../shared/groups";
+import { CLAUDE_MEMBER, canLeadPlan, isAgyAgent, leadKind, leadName } from "../shared/groups";
 import { resumeMessage } from "./resume";
 import { ClaudeLines, writeUserMessage } from "./messageStream";
 import { adopt, runAttachDir } from "./attachments";
@@ -134,13 +134,14 @@ function teamRoster(
     // ChatGPT / Gemini have the same abilities as the 组长 under this conversation's permission (none in 计划)
     .map((a) => (isAgyAgent(a) || a.builtin === "codex" || a.id === "claude" ? { ...a, canRun: perm !== "plan", canEdit: perm !== "plan" } : a));
   if (!on.length) return { text: "", available: false };
+  const coordinator = leadKind(agents.find(a => a.id === group?.lead)) === "coordinator";
   let available = false;
   let deputy: string | undefined;
   const lines = on.map((a) => {
     const how = a.builtin === "codex" ? "delegate_to_codex" : a.builtin === "deepseek" ? "delegate_to_deepseek" : `delegate_to_agent agentId="${a.id}"`;
-    const can = a.type === "openai" ? "只回文字（由你落地）" : `改文件${a.canEdit ? "✓" : "✗"} 跑命令${a.canRun ? "✓" : "✗"}`;
+    const can = a.openai?.projectAccess === "text" ? "只回文字和代码" : perm === "plan" ? "只读" : `改文件${a.canEdit ? "✓" : "✗"} 跑命令${a.canRun ? "✓" : "✗"}`;
     const agy = isAgyAgent(a);
-    const extra = (agy ? "；长上下文通读、审查、第二意见，用 Google 订阅额度" : "") + (a.builtin === "deepseek" ? "；改动要你审查批准后才写入（review_changes）" : "");
+    const extra = (agy ? "；长上下文通读、审查、第二意见，用 Google 订阅额度" : "") + ((a.builtin === "deepseek" || (a.type === "openai" && a.canEdit)) && perm !== "plan" ? "；改动要你审查批准后才写入（review_changes）" : "");
     const post = a.id === group?.deputy ? "【副组长】" : "";
     const st = state?.(a.id);
     if (st?.ok !== false) {
@@ -149,7 +150,7 @@ function teamRoster(
     }
     const tail = st && !st.ok ? `｜⛔ 不可用：${st.note}` : st?.note ? `｜⚠ ${st.note}` : "";
     const left = quotaOf?.(a.id) || "未知";
-    return `- ${post}${a.name}（${a.id}）${clip(a.role || "通用", 60)}${extra}｜${can}｜${how}${tail}｜本周剩余额度：${left}`;
+    return `- ${post}${a.name}（${a.id}）${clip(a.role || "通用", 60)}${extra}｜${can}${coordinator ? "" : "｜" + how}${tail}｜本周剩余额度：${left}`;
   });
   const head = group && group.id !== "default" ? `[工作组「${group.name}」] 只能委派给这些组员，按各自擅长和状态分工。` : "[团队成员] 以这份列表为准，按各自擅长和状态分工。";
   const lead = group?.lead ?? "claude";
@@ -166,7 +167,7 @@ const GUI_RULES = `
 [调度] 需要委派多个独立子任务时，优先用一次 submit_tasks({tasks:[...]}) 批量提交 2 至 8 项，按输入顺序取编号。单项用 submit_task(agentId, task, cwd, mode, dependsOn?, contextKeys?, priority?, retryOf?) 提交，拿到 delegation 编号后批量 wait_any / wait_all({ids:[...]})，仅去掉已收取结果的编号。返回 PENDING 时保留原编号继续等待。输出格式写入 task，共享资料只作数据。编号可用 list_tasks 查找，后继会收到直接依赖的简短摘要。用 set_context 保存本对话的接口、决定和验证记录，用 get_context 读取，按需共享，禁止写入密钥。仅明确适合项目其他对话读取的公共约定才用 project: 前缀。多个同等合适且允许接收资料的组员可通过 alternatives 提供候选，调度器按设置、负载、额度和历史表现选择，task_stats 可查统计。不要把 DeepSeek 的待审内容交给其他组员。
 - 本轮重新提交同一项任务（返工、重试或换人）时，retryOf 填上一次委派的完整编号。独立新任务不填。前置任务用 dependsOn 指明。
 - 每项委派分别选能覆盖所需资料和待改文件的最小现有目录，cwd 填它在本项目内的绝对路径。任务中列清相对该目录的输入和输出路径，含空格的路径加引号。跨目录任务选共同上级。隔离副本自动缩小后仍超限时，按子目录拆分并用 retryOf 重新提交。
-- read-only 只给能保证只读的成员。异步 workspace-write 在独立副本里执行，不含 .git、node_modules、外部授权目录；需要这些环境或恢复会话时用原同步工具。DeepSeek 始终使用副本。
+- read-only 只给能保证只读的成员。异步 workspace-write 在独立副本里执行，不含 .git、node_modules、外部授权目录；需要这些环境或恢复会话时用支持原项目执行的同步工具。DeepSeek 和 API 成员始终使用副本，API 成员可在副本中独立测试和修复，改动仍须审查。
 - 等待可能提前返回待审提案，需先 read_change 查看未展开内容并调用 review_changes 批准或拒绝，再继续等待。拒绝会停止依赖任务。合并后在原项目集中跑测试，用 record_verification({ids,command,passed,summary}) 记录实际结果，预检不替代测试，检查失败或冲突，不能遗留未决任务。取消用 cancel_task。中途引导优先。
 - 逐项验收后单独一行写「审查结论：[d任务编号] 通过」或「审查结论：[d任务编号] 需返工 — 原因」，方括号里填返回的完整 delegation 编号。验收组员交付质量。准确找出缺陷的评审应通过，被评对象的缺陷另列。`;
 
@@ -830,7 +831,8 @@ export class RunManager extends EventEmitter {
       ...(process.env.MAO_SIM_CODEX_LOGGED_OUT ? { MAO_SIM_CODEX_LOGGED_OUT: process.env.MAO_SIM_CODEX_LOGGED_OUT } : {}),
       // test override (env) wins over the setting
       MAO_LOGIN_WAIT_SEC: process.env.MAO_LOGIN_WAIT_SEC || String(settings.loginWaitSec),
-      ...(meta.projectId ? { MAO_BOARD_PATH: boardPath(meta.projectId), MAO_PROJECT_DIR: meta.workdir, MAO_CONVERSATION_ID: meta.id } : {}),
+      MAO_PROJECT_DIR: meta.workdir,
+      ...(meta.projectId ? { MAO_BOARD_PATH: boardPath(meta.projectId), MAO_CONVERSATION_ID: meta.id } : {}),
       MAO_DEFAULT_TIMEOUT_SEC: String(settings.delegateTimeoutSec),
       MAO_AGENTS_PATH: this.ctx.agentsFile,
       MAO_APP_URL: this.ctx.appUrl,
@@ -856,7 +858,7 @@ export class RunManager extends EventEmitter {
     return { env, team };
   }
 
-  /** One turn of a conversation, by the lead of its work group (Claude, or Codex / Gemini). */
+  /** One turn of a conversation, by the lead of its work group. */
   private turn(id: string, text: string, first: boolean, files: Attachment[] = [], steer?: SteerTurn, silent = false) {
     const meta = this.meta(id)!;
     const g = this.ctx.group?.(meta) ?? { id: "default", name: "默认", lead: "claude", members: [] };
@@ -889,7 +891,11 @@ export class RunManager extends EventEmitter {
     const cur = this.ctx.group?.(meta);
     const at = groups.findIndex((g) => g.id === cur?.id);
     const tried = [...new Set([...(meta.triedGroups ?? []), ...(cur ? [cur.id] : [])])];
-    const usable = (x: string) => (x === "claude" || !!agents.find((a) => a.id === x)?.enabled) && (this.ctx.memberState?.(x)?.ok ?? true);
+    const usable = (x: string) => {
+      const agent = agents.find(a => a.id === x);
+      const supported = agent && (meta.options?.permission === "plan" ? canLeadPlan(agent) : leadKind(agent));
+      return (x === "claude" || supported) && (this.ctx.memberState?.(x)?.ok ?? true);
+    };
     const next = [...groups.slice(at + 1), ...groups.slice(0, Math.max(0, at))].find((g) => !tried.includes(g.id) && g.lead !== lead && usable(g.lead));
     const why = clip(reason.split("\n").find((l) => isUsageLimit(l)) ?? "", 120);
     if (!next) {
@@ -1293,8 +1299,23 @@ export class RunManager extends EventEmitter {
     this.writeInput(id, act, prompt, files);
   }
 
+  /** Stateless leads get recent dialogue, never raw tool logs or other conversations. */
+  private leadHistory(meta: RunMeta, lead: string) {
+    const seen = meta.leadSeen?.[lead];
+    if (!seen) return "";
+    const lines: string[] = [];
+    let scanned = 0;
+    for (const e of reverseHistory(path.join(this.dir(meta.id), "events.jsonl"))) {
+      if (++scanned > 2048 || lines.length >= 20) break;
+      if (e.seq > seen) continue;
+      if (e.k === "text" && e.who !== lead) break;
+      if (e.k === "user" || e.k === "text") lines.unshift((e.k === "user" ? "用户 " : "组长 ") + clip(e.text, 3000));
+    }
+    return lines.length ? "[近期对话，仅供参考]\n" + lines.join("\n").slice(-12000) + "\n" : "";
+  }
+
   /**
-   * A turn led by Codex or Gemini (Antigravity) instead of Claude (a custom 工作组). The lead gets the same
+   * Non-Claude leads use native MCP (Codex / Antigravity) or a bridge-managed turn. They get the same
    * bridge tools over MCP (delegate to the group's members, board, file claims, notes) and a lead brief.
    * Codex: `codex exec --json` with the bridge as an MCP server in -c config, continued with `exec resume`.
    * Antigravity: the bridge registered as MCP server "claude-studio" for the run (its env comes from agy's).
@@ -1303,7 +1324,7 @@ export class RunManager extends EventEmitter {
     const meta = this.meta(id)!;
     const agents = this.ctx.agents();
     const def = agents.find((a) => a.id === g.lead);
-    const kind: "codex" | "agy" = g.lead === "codex" || def?.builtin === "codex" ? "codex" : "agy";
+    const kind = leadKind(def);
     const name = leadName(g.lead, agents);
     if (steer) for (const sid of steer.sids) this.push(id, { k: "steer_ack", sid });
     else if (!silent) this.push(id, files.length ? { k: "user", text, attachments: files } : { k: "user", text });
@@ -1315,10 +1336,14 @@ export class RunManager extends EventEmitter {
       this.saveMeta({ ...this.meta(id)!, status: act.stopped ? "stopped" : "failed", endedAt: Date.now() });
       if (act.redirect) this.deliverQueued(id, act);
     };
-    if (!def?.enabled || (def.builtin !== "codex" && !isAgyAgent(def))) return fail("组长已停用或无法带队，请在工作组中更换组长。");
+    if (!def || !kind) return fail("组长已停用或无法带队，请在工作组中更换组长。");
+    if (meta.options?.permission === "plan" && !canLeadPlan(def))
+      return fail(`${name} 不支持只读计划，请选择 API 智能体、Claude、Codex 或 Gemini 带队。`);
     let exe = "";
     try {
-      exe = kind === "codex" ? locateCodex() : (locateAgy() ?? "");
+      if (kind === "coordinator") exe = process.execPath;
+      else if (kind === "codex") exe = locateCodex();
+      else exe = (def.builtin === "gemini" ? locateAgy() : def.cli?.exe) ?? "";
     } catch {
       /* not found */
     }
@@ -1371,7 +1396,25 @@ export class RunManager extends EventEmitter {
     let childEnv: NodeJS.ProcessEnv = { ...process.env, ...attributionGitEnv(st.hardRules?.noCoAuthor !== false) };
     let stdin: string;
     let releaseBridge: (() => void) | undefined;
-    if (kind === "codex") {
+    if (kind === "coordinator") {
+      args = [BRIDGE, "--lead"];
+      childEnv = { ...childEnv, ...env, MAO_PROJECT_DIR: meta.workdir };
+      const split = st.smartSplit === false ? "仅在用户明确要求分工时拆分任务。" : "复杂任务优先批量派发独立工作。";
+      stdin = [
+        `你是工作组「${g.name}」的组长 ${name}。${def.role || ""}${split}`,
+        perm === "plan" ? "当前为计划模式，只允许只读分析和只读委派。" :
+          def.type === "openai" && def.openai?.projectAccess !== "text"
+            ? "可以独立使用本轮的项目工具，直接编辑会在回复前请用户审批。若也要委派，请先审完组员的提案再操作自己的副本。"
+            : "需要读写文件或运行测试时，委派给具备相应能力的组员。",
+        team.text || "本轮没有可委派的组员。",
+        team.deputy ? "需要讨论时用 consult_deputy 咨询副组长。" : "",
+        isOwnSource(meta.workdir) ? SELF_RULES : "",
+        this.leadHistory(meta, g.lead), handoff,
+        steer ? (steer.redirect ? STEER_REDIRECT : STEER_QUEUED) : "",
+        "[当前用户请求]", text,
+        files.length ? "只提供附件名称，未读取附件内容：" + files.map(f => f.name).join("、") : "",
+      ].filter(Boolean).join("\n");
+    } else if (kind === "codex") {
       const sandbox = perm === "plan" ? "read-only" : perm === "full" ? "danger-full-access" : "workspace-write";
       const toml = (v: string) => JSON.stringify(v);
       const mcp = [
@@ -1476,7 +1519,24 @@ export class RunManager extends EventEmitter {
         this.push(id, { k: "stderr", text: clip(line, 500) });
         return;
       }
-      if (kind === "codex") {
+      if (kind === "coordinator") {
+        if (ev.type === "action") {
+          tail.flush();
+          const tool = "mcp__mao-bridge__" + ev.tool;
+          this.push(id, { k: "tool", id: ev.id, name: tool, summary: ev.summary || toolSummary(tool, ev.arguments) });
+        } else if (ev.type === "action_result") {
+          this.push(id, { k: "tool_result", id: ev.id, isError: ev.failed, preview: clip(ev.summary, 300) });
+        } else if (ev.type === "answer" || ev.type === "error") {
+          tokens = ev.tokens ?? 0;
+          if (ev.type === "answer") {
+            say(ev.text);
+            ok = true;
+          } else {
+            leadErrors.push(ev.text);
+            this.push(id, { k: "stderr", text: ev.text });
+          }
+        }
+      } else if (kind === "codex") {
         if (ev.type === "thread.started" && ev.thread_id) this.saveMeta({ ...this.meta(id)!, leadSessions: { ...this.meta(id)!.leadSessions, [g.lead]: ev.thread_id } });
         const it = ev.item ?? {};
         if (ev.type === "item.completed") {

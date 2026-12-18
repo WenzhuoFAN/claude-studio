@@ -374,7 +374,7 @@ export function setRegistry(list: AgentDef[], avatars: Record<string, string>, b
       role: a.role,
       color: a.color || "#9aa4b2",
       avatar: avatars[a.id] ?? builtinAvatars[a.id],
-      textOnly: a.type === "openai",
+      textOnly: a.type === "openai" && a.openai?.projectAccess === "text",
       api: a.openai,
       agy: a.builtin === "gemini" || (a.type === "cli" && /(^|[\\/])agy(\.exe)?$/i.test(a.cli?.exe ?? "")),
     };
