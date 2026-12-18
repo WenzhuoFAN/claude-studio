@@ -85,6 +85,7 @@ app
     await require("./composer-check.cjs")(win);
     await require("./compact-check.cjs")(win);
     await require("./status-check.cjs")(win);
+    await require("./presence-check.cjs")(win);
     await require("./dispatch-check.cjs")(win);
     await require("./dispatch-quota-check.cjs")(win);
     await require("./update-banner-check.cjs")(win);

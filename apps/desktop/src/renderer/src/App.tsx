@@ -875,9 +875,8 @@ function Sidebar(props: {
         </div>
         <div className="presence">
           {team.map(({ id, state, tip }) => (
-            <span key={id} className={"pres " + id + " " + state} title={tip} aria-label={tip} style={acc(id)}>
-              <Avatar who={id} size={30} />
-              {id === "claude" && env && !env.bridgeBuilt ? <i className="bridge-dot" /> : <i className="presence-dot" />}
+            <span key={id} className={"pres " + state} data-agent={id} role="img" title={tip} aria-label={tip}>
+              <Avatar who={id} size={26} />
             </span>
           ))}
         </div>

@@ -26,36 +26,53 @@ async function checkQuotas() {
   };
   const row = id => el('.quota-row[data-member="' + id + '"]');
   const has = (id, text) => check(row(id)?.innerText.includes(text), id + " missing " + text + ": " + row(id)?.innerText);
+  const checkRing = (id, period, value, color) => {
+    const meter = row(id)?.querySelector('[role="meter"][aria-label="' + period + '剩余额度"]');
+    check(meter?.getAttribute("aria-valuenow") === String(value) && meter.innerText === String(value), id + " missing ring for " + period);
+    check(meter.getAttribute("aria-valuetext") === value + "%", id + " missing accessible percentage");
+    const expected = getComputedStyle(document.documentElement).getPropertyValue(color).trim();
+    const style = getComputedStyle(meter);
+    check(style.getPropertyValue("--quota-left").trim() === value + "%", id + " wrong arc length");
+    check(style.getPropertyValue("--quota-color").trim() === expected, id + " wrong quota color");
+    check(getComputedStyle(meter, "::before").backgroundImage.includes("conic-gradient"), id + " missing visible arc");
+    const box = meter.getBoundingClientRect();
+    const center = meter.querySelector("b").getBoundingClientRect();
+    check(box.width === box.height && Math.abs(box.x + box.width / 2 - center.x - center.width / 2) < 1
+      && Math.abs(box.y + box.height / 2 - center.y - center.height / 2) < 1, id + " percentage not centered in a circle");
+    check(box.width <= 32, id + " quota ring is too large for the compact panel");
+    check(center.width <= box.width - 5, id + " percentage overlaps the ring");
+  };
   const choose = async id => { window.choose(id); await wait(); };
   try {
     window.agentsChanged(list);
     window.quotaChanged(q);
     await choose("b");
     if (el(".app.right-closed")) { el(".side-toggle.right").click(); await wait(); }
-    has("claude", "85.8%");
-    has("claude", "9%");
     check(row("claude").querySelector(".quota").title.includes("重置"), "Reset time missing");
-    has("codex", "周");
-    has("codex", "69%");
-    has("gemini", "0%");
-    has("gemini", "100%");
+    checkRing("claude", "5 小时", 85.8, "--ok");
+    checkRing("claude", "每周", 9, "--deepseek");
+    checkRing("codex", "每周", 69, "--ok");
+    checkRing("gemini", "5 小时", 0, "--deepseek");
+    checkRing("gemini", "每周", 100, "--ok");
     has("deepseek", "21.50 CNY");
     has("deepseek", "0.47 USD");
     const name = row("deepseek").querySelector(".quota-name");
     check(name.clientWidth >= name.scrollWidth, "Narrow panel truncated the built-in name");
     has("kimi", "9.12345 CNY");
     has("glm", "0.00 CNY");
+    check(["deepseek", "kimi", "glm"].every(id => !row(id).querySelector('[role="meter"]')), "API balances should still be displayed as money");
     check(row("glm").querySelector(".hot") && !row("deepseek").querySelector(".hot"), "No warning on an empty API account");
     if (navigator.platform.startsWith("Mac"))
       check(row("deepseek").clientHeight === row("kimi").clientHeight, "Two short currency balances should fit on one row");
     for (const [selector, detail, expected] of [
-      [".task-toggle", ".task-detail", "85.8%"],
-      [".overview-toggle", ".overview-body", "69%"],
+      [".task-toggle", ".task-detail", "85.8"],
+      [".overview-toggle", ".overview-body", "69"],
     ]) {
       const toggle = el(selector);
       const wasOpen = toggle.getAttribute("aria-expanded") === "true";
       if (!wasOpen) { toggle.click(); await wait(); }
-      check(el(detail)?.innerText.includes(expected), detail + " missing remaining quota");
+      const meter = el(detail)?.querySelector('[role="meter"][aria-valuenow="' + expected + '"]');
+      check(meter?.innerText === expected, detail + " missing remaining quota circle");
       if (!wasOpen) { toggle.click(); await wait(); }
     }
     check(!row("off") && !row("proxy"), "Large group or disabled agent expanded by default");
@@ -80,11 +97,17 @@ async function checkQuotas() {
     check(refreshed.includes("glm") && !refreshed.includes("off"), "Refresh did not respect enabled group");
     has("kimi", "失败");
     has("gemini", "暂无");
-    has("claude", "9%");
-    check(!row("claude").innerText.includes("0%"), "Expired short limit appears exhausted");
-    window.quotaChanged({ ...q, codex: { ...q.codex, short: { usedPercent: 10, resetsAt: Date.now() + 350 } } });
+    checkRing("claude", "每周", 9, "--deepseek");
+    check(!row("claude").querySelector('[role="meter"][aria-label="5 小时剩余额度"]'), "Expired short limit appears exhausted");
+    window.quotaChanged({ ...q, codex: { ...q.codex, short: { ...q.codex.short, usedPercent: 40, resetsAt } },
+      gemini: { ...q.gemini, short: { usedPercent: 70, resetsAt }, weekly: { usedPercent: 70.1, resetsAt } } });
     await wait();
-    has("codex", "90%");
+    checkRing("codex", "每周", 60, "--ok");
+    checkRing("gemini", "5 小时", 30, "--warn");
+    checkRing("gemini", "每周", 29.9, "--deepseek");
+    window.quotaChanged({ ...q, codex: { ...q.codex, short: { ...q.codex.short, usedPercent: 10, resetsAt: Date.now() + 350 } } });
+    await wait();
+    checkRing("codex", "每周", 90, "--ok");
     await new Promise(resolve => setTimeout(resolve, 400));
     has("codex", "暂无");
     el(".quota-toggle").click();
