@@ -1,7 +1,8 @@
 import { useEffect, useState, type CSSProperties } from "react";
 import { balanceProvider, providerFor } from "../../shared/providers";
-import type { ApiBalance, AuthInfo, Quota, RunMeta, SubQuota } from "../../shared/types";
+import type { ApiBalance, AuthInfo, GlmPack, Quota, RunMeta, SubQuota } from "../../shared/types";
 import { fmtSec, who } from "./derive";
+import { WorkspaceIcon } from "./WorkspaceIcon";
 import claudeAvatar from "./assets/avatars/claude.png";
 import codexAvatar from "./assets/avatars/codex.png";
 import deepseekAvatar from "./assets/avatars/deepseek.png";
@@ -59,9 +60,18 @@ function QuotaRing({ label, left }: { label: string; left: number }) {
   );
 }
 
+// Refresh idle panels at expiry. A resource pack can outlive the maximum timer delay.
+function useQuotaExpiry(next: number) {
+  const [tick, refresh] = useState(0);
+  useEffect(() => {
+    if (!Number.isFinite(next)) return;
+    const delay = Math.min(2_147_483_647, Math.max(1, next - Date.now() + 1));
+    const timer = window.setTimeout(() => refresh(n => n + 1), delay);
+    return () => window.clearTimeout(timer);
+  }, [next, tick]);
+}
+
 function SubscriptionQuota({ q, compact, hint }: { q?: SubQuota; compact: boolean; hint: string }) {
-  // Re-evaluate exactly when a displayed window expires, even when no agent is running.
-  const [, tick] = useState(0);
   const now = Date.now();
   const windows = [
     { label: q?.short?.windowMins === 10080 ? "每周" : q?.shortLabel || "短周期", value: q?.short },
@@ -71,12 +81,7 @@ function SubscriptionQuota({ q, compact, hint }: { q?: SubQuota; compact: boolea
     const left = Math.round(Math.max(0, Math.min(100, 100 - value.usedPercent)) * 10) / 10;
     return [{ label, left, reset: value.resetsAt }];
   });
-  const next = Math.min(...windows.map(w => w.reset || Infinity));
-  useEffect(() => {
-    if (!Number.isFinite(next)) return;
-    const timer = window.setTimeout(() => tick(n => n + 1), Math.max(1, next - Date.now() + 1));
-    return () => window.clearTimeout(timer);
-  }, [next]);
+  useQuotaExpiry(Math.min(...windows.map(w => w.reset || Infinity)));
   if (!q || !windows.length) return <span className="quota muted" title={hint}>额度暂无数据</span>;
   const tip = [
     ...windows.map(w => w.label + "剩余 " + w.left + "%" + (w.reset ? "，" + resetLabel(w.reset) + " 重置" : "")),
@@ -94,10 +99,10 @@ function SubscriptionQuota({ q, compact, hint }: { q?: SubQuota; compact: boolea
   );
 }
 
-function BalanceLine({ q, name }: { q?: ApiBalance; name: string }) {
+function BalanceLine({ q, name, warn = true }: { q?: ApiBalance; name: string; warn?: boolean }) {
   if (q?.error) return <span className="quota muted" title={q.error}>余额读取失败</span>;
   if (!q?.balances.length) return <span className="quota muted">{q?.available === false ? "余额不足" : "余额未读取"}</span>;
-  const exhausted = q.available === false || q.balances.every(b => Number(b.total) <= 0);
+  const exhausted = warn && (q.available === false || q.balances.every(b => Number(b.total) <= 0));
   return (
     <span className={exhausted ? "quota hot" : "quota"} title={name + " 账户余额，更新于 " + resetLabel(q.at)}>
       余额
@@ -106,12 +111,79 @@ function BalanceLine({ q, name }: { q?: ApiBalance; name: string }) {
   );
 }
 
+const packDate = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai" });
+const packTime = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", dateStyle: "medium", timeStyle: "medium" });
+const packCount = new Intl.NumberFormat("en-US");
+
+function groupPacks(packs: GlmPack[]) {
+  const groups = new Map<string, { scope: string; unit: GlmPack["unit"]; total: number; items: GlmPack[] }>();
+  for (const pack of packs) {
+    const { scope, unit } = pack;
+    // Unrecognized products may have different eligibility even if the unit is the same.
+    const key = scope === "其他专属" ? "other-" + groups.size : scope + "/" + unit;
+    const group = groups.get(key) ?? { scope, unit, total: 0, items: [] };
+    group.total += pack.remaining;
+    group.items.push(pack);
+    groups.set(key, group);
+  }
+  return [...groups.values()].sort((a, b) => Number(b.scope === "通用") - Number(a.scope === "通用"));
+}
+
+function GlmQuota({ q, model }: { q: ApiBalance; model?: string }) {
+  const [open, setOpen] = useState(false);
+  const now = Date.now();
+  const packs = (q.packs ?? []).filter(p => !p.expiresAt || p.expiresAt > now)
+    .sort((a, b) => (a.expiresAt ?? Infinity) - (b.expiresAt ?? Infinity));
+  useQuotaExpiry(packs[0]?.expiresAt ?? Infinity);
+  const groups = groupPacks(packs);
+  const selected = model?.trim().toLowerCase();
+  return (
+    <>
+      <div className="glm-quota" title={"更新于 " + resetLabel(q.at)}>
+        {groups.map(({ scope, unit, total }) => unit === "tokens" && (scope === "通用" || scope === selected) && (
+          <span key={scope} className="quota" title={scope === "通用" ? "通用资源包" : model + " 专属资源包"}>
+            {scope === "通用" ? "通用" : "本模型专属"} <b>{packCount.format(total)} tokens</b>
+          </span>
+        ))}
+        <div className="glm-funds">
+          <BalanceLine q={q} name="智谱" warn={!packs.length && !q.packError} />
+          {q.packError ? <span title={q.packError}>资源包读取失败</span> : !packs.length ? <span>无可用资源包</span> : (
+            <button type="button" className="linkbtn" aria-expanded={open} onClick={() => setOpen(!open)}>
+              {packs.length} 个资源包 <WorkspaceIcon name="right" size={12} />
+            </button>
+          )}
+        </div>
+      </div>
+      {open && packs.length > 0 && (
+        <div className="glm-pack-list" aria-label="智谱资源包">
+          {groups.map(({ scope, unit, total, items }, i) => (
+            <div key={i}>
+              <div className="glm-pack-line">
+                <span>{scope.replace(/^glm-/, "GLM-").replace(/-flashx$/, "-FlashX").replace(/-flash$/, "-Flash")}</span>
+                <b>{packCount.format(total)} {unit}</b>
+              </div>
+              {items.map(({ remaining, expiresAt }, j) => (
+                <div key={j} className="glm-pack-line muted">
+                  <span title={expiresAt ? "北京时间 " + packTime.format(expiresAt) : undefined}>
+                    {expiresAt ? packDate.format(expiresAt) + " 到期" : "到期时间未知"}
+                  </span>
+                  {items.length > 1 && <span>{packCount.format(remaining)} {unit}</span>}
+                </div>
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+
 export function DeepseekBalance({ q }: { q?: ApiBalance }) {
   return <BalanceLine q={q} name="DeepSeek" />;
 }
 
 /** The same account reading in the roster, overview and expanded task. */
-export function AgentQuota({ id, quota, auth, compact = false }: { id: string; quota: Quota; auth: AuthInfo | null; compact?: boolean }) {
+export function AgentQuota({ id, quota, auth, model, compact = false }: { id: string; quota: Quota; auth: AuthInfo | null; model?: string; compact?: boolean }) {
   const agent = who(id);
   if (id === "deepseek") return <DeepseekBalance q={quota.deepseek} />;
   if (agent.api) {
@@ -119,7 +191,9 @@ export function AgentQuota({ id, quota, auth, compact = false }: { id: string; q
     if (providerFor(base)?.group === "local") return <span className="quota muted">本地模型</span>;
     if (!balanceProvider(base)) return <span className="quota muted">暂不支持查余额</span>;
     if (!agent.api?.hasKey) return <span className="quota muted">未配置 Key</span>;
-    return <BalanceLine q={quota.apiBalances?.[id]} name={agent.name} />;
+    const q = quota.apiBalances?.[id];
+    if (q?.packs || q?.packError) return <GlmQuota q={q} model={model || agent.api.model} />;
+    return <BalanceLine q={q} name={agent.name} />;
   }
   const source = id === "claude" || id === "codex" ? id : agent.agy ? "gemini" : undefined;
   if (!source) return compact ? <span className="quota muted">暂无额度信息</span> : null;

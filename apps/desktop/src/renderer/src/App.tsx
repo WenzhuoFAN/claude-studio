@@ -2537,6 +2537,7 @@ function AppInner() {
         earlier={earlier?.state}
         loadEarlier={loadEarlier}
         model={dispatch}
+        agentModels={shownOpts.agentModels}
         usage={usage}
         meta={meta}
         project={project}
@@ -2552,7 +2553,7 @@ function AppInner() {
         onOpenRun={selectRun}
       />
     ),
-    [panelScope, showRight, showSettings, earlier, dispatch, usage, meta, project, events, running, board, runs, quota, auth, agents, presets],
+    [panelScope, showRight, showSettings, earlier, dispatch, shownOpts.agentModels, usage, meta, project, events, running, board, runs, quota, auth, agents, presets],
   );
   const sidebar = useMemo(
     () => (
