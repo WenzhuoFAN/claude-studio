@@ -22,6 +22,7 @@ import { chromeConnected, chromeInfo } from "./chrome";
 import { installGitHooks } from "./attribution";
 import type { AgentModelList, Attachment, BlobPart, CodexModel, EnvStatus, MacPrivacyPane, RunOptions } from "../shared/types";
 import { cleanStaging, imagePath, preview, stageBlob, stageFiles } from "./attachments";
+import { installEditContextMenu } from "./editContextMenu";
 
 // macOS: an app started from Finder has a minimal PATH and no shell variables (API keys): load the login shell's.
 loginShellEnv();
@@ -318,6 +319,7 @@ function createWindow() {
   // X hides to the tray (设置 → 关闭窗口时最小化到托盘); Ctrl+Q quits for real.
   win.on("close", (e) => onWindowClose(e));
   win.on("session-end", markQuitting); // Windows is logging off / shutting down
+  installEditContextMenu(win);
   win.webContents.on("before-input-event", (e, i) => {
     // (macOS: ⌘Q comes from the app menu and goes through before-quit)
     if (process.platform === "win32" && i.type === "keyDown" && i.control && !i.alt && !i.shift && i.key.toLowerCase() === "q") {
