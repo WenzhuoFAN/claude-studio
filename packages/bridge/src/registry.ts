@@ -8,6 +8,7 @@
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { apiCapabilities } from "./apiAccess.js";
 import { freshUserEnv, locateAgy } from "./locate.js";
 import { isolatedScope, delegationScope, cancellers, preCancelled, reportTask, runAgent, type AgentResult, type Parser, type Usage } from "./runner.js";
 import { grantDir, grantsNote, hardRulesNote, pathGrants } from "./agents.js";
@@ -34,7 +35,7 @@ export interface AgentDef {
     healthCmd?: string;
     loginCmd?: string;
   };
-  openai?: { baseUrl: string; model: string; hasKey?: boolean };
+  openai?: { baseUrl: string; model: string; hasKey?: boolean; projectAccess?: "text" | "read" | "edit" | "run" };
   /** Default model when Claude does not pass one (DeepSeek, CLI agents via {model}). API agents use openai.model. */
   defaultModel?: string;
   /** Default reasoning / thinking level (DeepSeek, CLI agents via {effort}, API agents as reasoning_effort). */
@@ -81,6 +82,7 @@ function readRegistry(): AgentDef[] {
       /* ignore */
     }
     return list.map((a) => {
+      if (a.type === "openai" && a.openai) Object.assign(a, apiCapabilities(a.openai.projectAccess));
       const choice = ov[a.id];
       if (!choice) return a;
       return {
@@ -270,7 +272,7 @@ export function cliHealthy(def: AgentDef): Promise<boolean> {
 }
 
 /** Ask the desktop app to run an OpenAI-compatible agent (the app holds the key). */
-export async function runOpenAiAgent(def: AgentDef, task: string, cwd: string, timeoutSec: number, model?: string): Promise<AgentResult> {
+export async function runOpenAiAgent(def: AgentDef, task: string, cwd: string, timeoutSec: number, model?: string, asLead = false, projectTools = false): Promise<AgentResult> {
   const url = process.env.MAO_APP_URL;
   const token = process.env.MAO_APP_TOKEN;
   const started = Date.now();
@@ -308,7 +310,8 @@ export async function runOpenAiAgent(def: AgentDef, task: string, cwd: string, t
         timeoutSec,
         model: model || def.openai?.model,
         effort: def.defaultEffort,
-        logDir: process.env.MAO_LOG_DIR,
+        ...(asLead || projectTools ? { asLead, projectTools, endpoint: def.openai?.baseUrl, access: def.openai?.projectAccess ?? "run" } : {}),
+        logDir: asLead || projectTools ? undefined : process.env.MAO_LOG_DIR,
       }),
       signal: AbortSignal.any([abort.signal, AbortSignal.timeout((timeoutSec + 15) * 1000)]),
     });

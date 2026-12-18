@@ -15,6 +15,7 @@ interface Stage {
   focus: string;
   narrowed: boolean;
   before: Snapshot;
+  allowed?: (rel: string) => boolean;
 }
 interface Change {
   path: string;
@@ -46,7 +47,7 @@ function cleanup() {
 process.once("exit", cleanup);
 process.once("SIGTERM", () => process.exit(143));
 
-export async function stageBefore(dir: string, task = "", cancelled = () => false): Promise<Stage> {
+export async function stageBefore(dir: string, task = "", cancelled = () => false, allowed?: (rel: string) => boolean): Promise<Stage> {
   const root = realpathSync(dir);
   const plan = planWorkspace(dir, task);
   const prepare = async (narrowed: boolean): Promise<Stage> => {
@@ -56,8 +57,9 @@ export async function stageBefore(dir: string, task = "", cancelled = () => fals
     try {
       if (!path.relative(root, cwd).startsWith(".." + path.sep) && !path.isAbsolute(path.relative(root, cwd)))
         throw new Error("工作目录不能包含系统临时目录，请选择项目子目录");
-      const before = await snapshot(root, cwd, true, narrowed ? plan.narrower : plan.includes);
-      return { root, cwd, before, focus: plan.focus, narrowed };
+      const includes = narrowed ? plan.narrower : plan.includes;
+      const before = await snapshot(root, cwd, true, (rel, dir) => (!allowed || allowed(rel)) && includes(rel, dir));
+      return { root, cwd, before, focus: plan.focus, narrowed, allowed };
     } catch (e) {
       await discardStage({ cwd });
       if (!(e instanceof SnapshotLimitError)) throw e;
@@ -76,6 +78,7 @@ export async function stageAfter(s: Stage) {
     const changes: Change[] = [];
     let bytes = 0;
     for (const rel of [...files.added, ...files.modified, ...files.deleted]) {
+      if (s.allowed && !s.allowed(rel)) throw new Error("隔离任务不能提交受保护的文件：" + rel);
       if (s.focus && !rel.startsWith(s.focus + "/")) throw new Error("改动超出本次隔离工作目录：" + rel);
       const c: Change = { path: rel, from: s.before.get(rel) };
       if (after.has(rel)) {

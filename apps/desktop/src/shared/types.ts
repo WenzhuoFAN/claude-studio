@@ -96,7 +96,7 @@ export type RunEventBody =
   /** A delegation was moved to the background so Claude could read a steering message (bridge id bg). */
   | { k: "delegate_detached"; id: string; bg: string }
   | { k: "init"; model: string; mcp: string; sessionId: string }
-  /** who: the lead that wrote it when it is not Claude (a work group led by Codex / Gemini) */
+  /** who: the lead that wrote it, omitted for Claude */
   | { k: "text"; text: string; who?: string }
   | { k: "tool"; id: string; name: string; summary: string; /** full command (Bash / PowerShell) */ cmd?: string }
   | { k: "tool_result"; id: string; isError: boolean; preview: string }
@@ -164,7 +164,7 @@ export interface RunOptions {
 
 /**
  * 工作组: who leads a conversation and which members it may delegate to, with their roles.
- * lead: "claude", "codex" or the id of the Gemini (Antigravity) agent.
+ * lead: "claude" or an enabled agent's registry ID.
  */
 export interface WorkGroup {
   id: string;

@@ -101,7 +101,7 @@ export function DeepseekBalance({ q }: { q?: ApiBalance }) {
 export function AgentQuota({ id, quota, auth, compact = false }: { id: string; quota: Quota; auth: AuthInfo | null; compact?: boolean }) {
   const agent = who(id);
   if (id === "deepseek") return <DeepseekBalance q={quota.deepseek} />;
-  if (agent.textOnly) {
+  if (agent.api) {
     const base = agent.api?.baseUrl;
     if (providerFor(base)?.group === "local") return <span className="quota muted">本地模型</span>;
     if (!balanceProvider(base)) return <span className="quota muted">暂不支持查余额</span>;

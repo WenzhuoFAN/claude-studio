@@ -3,7 +3,7 @@ import type { AgentDef, AgentTestResult, Quota, Settings, SetupInfo, SetupTool }
 import { providerFor } from "../../shared/providers";
 import { modelChoice } from "../../shared/models";
 import { AgentDefaults } from "./AgentDefaults";
-import { AgentEditor } from "./AgentEditor";
+import { AgentEditor, projectAccessLabels } from "./AgentEditor";
 import { AgentPath } from "./AgentPaths";
 import { KeyBox, phase, SetupControls, SetupFooter, useAgentSetup, type Phase } from "./AgentSetup";
 import { Avatar, cleanError, DeepseekBalance } from "./display";
@@ -149,6 +149,12 @@ function AgentCard({ agent, info, open, onToggle, onRecheck, settings, saveSetti
               <span role="status" className={test.ok ? "small ok-text" : "small bad-text"}>
                 {test.ok ? "连接成功" : "连接失败"} · {test.durationSec}s {test.error || test.text}
               </span>
+            )}
+            {custom && api && (
+              <div className="agent-line">
+                <span className="agent-label">项目权限</span>
+                <span className="small">{projectAccessLabels[agent.openai?.projectAccess ?? "run"]}</span>
+              </div>
             )}
             {custom && api && (
               <KeyBox name={name} stored={!!agent.openai?.hasKey} keyUrl={providerFor(endpoint)?.keyUrl} onSave={async key => {

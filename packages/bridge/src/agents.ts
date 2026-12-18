@@ -512,7 +512,7 @@ function dshModelPatch(dsh: string, model: string | undefined, effort: string | 
   return f;
 }
 
-export async function delegateToDeepseek(a: { task: string; cwd: string; timeoutSec?: number; model?: string }): Promise<AgentResult> {
+export async function delegateToDeepseek(a: { task: string; cwd: string; timeoutSec?: number; model?: string; asLead?: boolean }): Promise<AgentResult> {
   const cwd = checkCwd(a.cwd);
   if (process.env.MAO_PERMISSION === "plan") throw new Error("计划模式下 DeepSeek 不支持只读执行");
   const dsh = locateDsh();
@@ -552,9 +552,9 @@ export async function delegateToDeepseek(a: { task: string; cwd: string; timeout
     windowsVerbatimArguments: isCmd,
     cwd,
     env,
-    task: hardRulesNote() + WORKER_PREAMBLE + grantsNote() + (process.env.MAO_DSH_COMMANDS !== "0" ? DSH_COMMAND_RULES : DSH_NO_COMMANDS) + a.task,
+    task: hardRulesNote() + (a.asLead ? "" : WORKER_PREAMBLE + grantsNote() + (process.env.MAO_DSH_COMMANDS !== "0" ? DSH_COMMAND_RULES : DSH_NO_COMMANDS)) + a.task,
     timeoutSec: a.timeoutSec ?? DEFAULT_TIMEOUT_SEC,
-    parser: new DshParser(cwd, [...(att ? [att] : []), ...pathGrants().filter((g) => g.write).map(grantDir)], process.env.MAO_DSH_COMMANDS !== "0"),
+    parser: new DshParser(cwd, [...(att ? [att] : []), ...pathGrants().filter((g) => g.write).map(grantDir)], !a.asLead && process.env.MAO_DSH_COMMANDS !== "0"),
     secrets: key ? [key] : [],
   }).then((r) => ({ ...r, model: (model || "默认") + (effort ? ` · ${effort}` : "") }));
 }

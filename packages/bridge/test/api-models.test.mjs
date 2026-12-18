@@ -167,7 +167,8 @@ test("streaming API requires a successful completion and consumes the final data
     provider.close();
     provider.closeAllConnections();
   });
-  const run = (name) => callOpenAi({ name, openai: { model: "local", baseUrl: "http://127.0.0.1:" + provider.address().port + "/" + name } }, null, "check", 1);
+  const run = (name) =>
+    callOpenAi({ name, openai: { model: "local", baseUrl: "http://127.0.0.1:" + provider.address().port + "/" + name } }, null, "check", 1);
   for (const name of ["error", "length", "eof"]) {
     await t.test(name, async () => {
       const r = await run(name);
@@ -186,4 +187,318 @@ test("streaming API requires a successful completion and consumes the final data
     assert.equal(r.ok, true);
     assert.equal(r.text, "片段");
   });
+});
+
+test("an API lead delegates through the real group, reviews staged edits and uses its selected model", async (t) => {
+  const { execFile } = await import("node:child_process");
+  const { startAppServer } = await desktopRelay();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "studio-api-lead-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const project = path.join(dir, "project");
+  fs.mkdirSync(project);
+  const edited = path.join(project, "output.txt");
+  const prompts = [];
+  const provider = http.createServer(async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    const p = JSON.parse(raw);
+    prompts.push({ ...p, written: fs.existsSync(edited) });
+    const prompt = p.messages.at(-1).content;
+    const review = prompt.match(/审查编号 (r[\w-]+)/)?.[1];
+    const submit = (agentId) => ({ studioTool: "submit_task", arguments: { agentId, task: "do it", mode: "workspace-write" } });
+    const step = [submit("outsider"), submit("worker"), { studioTool: "review_changes", arguments: { id: review, decision: "approve" } }][
+      prompts.length - 1
+    ];
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ choices: [{ message: { content: step ? JSON.stringify(step) : "已审查并写入" } }], usage: { total_tokens: 3 } }));
+  });
+  provider.listen(0, "127.0.0.1");
+  await once(provider, "listening");
+  t.after(() => provider.close());
+  const worker = path.join(dir, "worker.cjs");
+  fs.writeFileSync(worker, 'process.stdin.resume();require("fs").writeFileSync("output.txt","proposal");console.log("done")');
+  const defs = [
+    {
+      id: "my-api",
+      name: "定制",
+      enabled: true,
+      type: "openai",
+      openai: { model: "configured", baseUrl: "http://127.0.0.1:" + provider.address().port },
+    },
+    ...["worker", "outsider"].map((id) => ({
+      id,
+      name: id,
+      enabled: true,
+      type: "cli",
+      canEdit: true,
+      cli: { exe: process.execPath, args: JSON.stringify(worker), input: "stdin", output: "text" },
+    })),
+  ];
+  const registry = path.join(dir, "agents.json");
+  fs.writeFileSync(registry, JSON.stringify(defs));
+  const factory = t.mock.method(http, "createServer");
+  const relay = await startAppServer({ get: (id) => defs.find((a) => a.id === id), secret: () => null });
+  t.after(() => factory.mock.calls[0].result.close());
+  const result = await new Promise((resolve, reject) => {
+    const child = execFile(
+      process.execPath,
+      [fileURLToPath(new URL("../dist/index.js", import.meta.url)), "--lead"],
+      {
+        cwd: project,
+        timeout: 8000,
+        env: {
+          ...process.env,
+          MAO_APP_URL: relay.url,
+          MAO_APP_TOKEN: relay.token,
+          MAO_AGENTS_PATH: registry,
+          MAO_AGENT_MODELS: JSON.stringify({ "my-api": { model: "chosen", effort: "high" } }),
+          MAO_PROJECT_DIR: project,
+          MAO_LOG_DIR: path.join(dir, "logs"),
+          MAO_LEAD: "my-api",
+          MAO_TURN_ID: "turn",
+          MAO_GROUP: JSON.stringify({ lead: "my-api", members: [{ id: "worker" }] }),
+        },
+      },
+      (error, out) => (error ? reject(error) : resolve(out)),
+    );
+    child.stdin.end("请帮忙修改文件");
+  });
+  assert.equal(prompts.length, 4, result);
+  assert.match(prompts[0].messages[0].content, /组长/);
+  assert.doesNotMatch(prompts[0].messages[0].content, /接受委派/);
+  assert.equal(prompts[0].model, "chosen");
+  assert.equal(prompts[0].reasoning_effort, "high");
+  assert.match(prompts[1].messages.at(-1).content, /不在这个对话的工作组/);
+  assert.match(prompts[2].messages.at(-1).content, /proposal/);
+  assert.deepEqual(
+    prompts.map((p) => p.written),
+    [false, false, false, true],
+  );
+  assert.equal(fs.readFileSync(edited, "utf8"), "proposal");
+  const final = JSON.parse(result.trim().split("\n").at(-1));
+  assert.deepEqual(final, { type: "answer", text: "已审查并写入", tokens: 12 });
+});
+
+const tool = (studioTool, args = {}) => JSON.stringify({ studioTool, arguments: args });
+
+async function apiProject(t, steps, options = {}) {
+  const { startAppServer } = await desktopRelay();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "studio-api-tools-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const project = path.join(dir, "project");
+  fs.mkdirSync(project);
+  fs.writeFileSync(path.join(project, "math.js"), "module.exports = 1;\n");
+  fs.writeFileSync(path.join(project, ".env"), "forbidden-value");
+  const prompts = [];
+  const provider = http.createServer(async (req, res) => {
+    if (req.url === "/sandbox-probe") return res.end("network reached");
+    req.setEncoding("utf8");
+    let raw = "";
+    for await (const part of req) raw += part;
+    const p = JSON.parse(raw);
+    prompts.push(p.messages.at(-1).content);
+    const content = steps.shift() ?? "done";
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ choices: [{ message: { content } }], usage: { total_tokens: 3 } }));
+  });
+  provider.listen(0, "127.0.0.1");
+  await once(provider, "listening");
+  t.after(() => provider.close());
+  const def = {
+    id: "glm",
+    name: "GLM",
+    type: "openai",
+    enabled: true,
+    canEdit: false,
+    canRun: false,
+    openai: { model: "glm", baseUrl: "http://127.0.0.1:" + provider.address().port, projectAccess: options.access },
+  };
+  const reg = path.join(dir, "agents.json");
+  fs.writeFileSync(reg, JSON.stringify([def]));
+  const factory = t.mock.method(http, "createServer");
+  const relay = await startAppServer({ get: () => def, secret: () => null }, undefined, options.review);
+  t.after(() => factory.mock.calls[0].result.close());
+  const env = {
+    MAO_APP_URL: relay.url,
+    MAO_APP_TOKEN: relay.token,
+    MAO_AGENTS_PATH: reg,
+    MAO_PROJECT_DIR: project,
+    MAO_LOG_DIR: path.join(dir, "logs"),
+    MAO_PERMISSION: options.permission || "auto",
+  };
+  const entry = fileURLToPath(new URL("../dist/index.js", import.meta.url));
+  const runLead = async () => {
+    const { execFile } = await import("node:child_process");
+    return new Promise((resolve, reject) => {
+      const child = execFile(
+        process.execPath,
+        [entry, "--lead"],
+        { cwd: project, timeout: 10000, env: { ...process.env, ...env, MAO_GROUP: JSON.stringify({ lead: "glm", members: [] }), MAO_LEAD: "glm" } },
+        (err, out) => (err ? reject(new Error(out + err.message)) : resolve(JSON.parse(out.trim().split("\n").at(-1)))),
+      );
+      child.stdin.end("修复 math.js");
+    });
+  };
+  const client = new Client({ name: "api-tools", version: "1" });
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [entry], env }));
+  t.after(() => client.close());
+  const call = async (name, args) => (await client.callTool({ name, arguments: args })).content[0].text;
+  const member = async (mode = "workspace-write") => call("delegate_to_agent", { agentId: "glm", cwd: project, task: "检查并修复项目", mode });
+  return {
+    project,
+    dir,
+    prompts,
+    call,
+    member,
+    runLead,
+    port: provider.address().port,
+    read: () => fs.readFileSync(path.join(project, "math.js"), "utf8"),
+  };
+}
+
+const runTest = tool("run_command", { program: "node", args: ["--test"], cwd: "./" });
+const fix = tool("edit_file", { path: "math.js", oldText: "= 1", newText: "= 2" });
+test(
+  "API member diagnoses a real failing test, fixes and retests only in the isolated copy",
+  { skip: process.platform !== "darwin" && !fs.existsSync("/usr/bin/bwrap") },
+  async (t) => {
+    const a = await apiProject(t, [tool("list_files"), runTest, tool("read_file", { path: "math.js" }), fix, runTest, "修复完成"]);
+    const outside = path.join(a.dir, "external.txt");
+    fs.writeFileSync(outside, "outside");
+    fs.writeFileSync(
+      path.join(a.project, "math.test.js"),
+      `
+    const fs=require("node:fs"),assert=require("node:assert/strict");
+    assert.equal(process.env.MAO_APP_TOKEN,undefined);
+    assert.equal(fs.existsSync(".env"),false);
+    assert.throws(()=>fs.readFileSync(${JSON.stringify(outside)}));
+    assert.throws(()=>fs.writeFileSync(${JSON.stringify(outside)},"modified"));
+    require("node:test")("offline", async () => {
+      await assert.rejects(fetch("http://127.0.0.1:${a.port}/sandbox-probe"));
+    });
+    assert.equal(require("./math.js"),2,"wrong answer");
+    console.log("verified-result");`,
+    );
+    const result = await a.member();
+    assert.match(result, /审查编号/);
+    assert.match(a.prompts[2], /退出码 1[\s\S]+wrong answer/);
+    assert.match(a.prompts[3], /module.exports = 1/);
+    assert.match(a.prompts[5], /退出码 0[\s\S]+verified-result/);
+    assert.match(result, /node --test/);
+    const logs = path.join(a.dir, "logs");
+    const logged = fs.readdirSync(logs).filter((f) => f.endsWith("_glm.jsonl"));
+    assert.equal(logged.length, 1);
+    for (const file of logged) {
+      assert.doesNotMatch(fs.readFileSync(path.join(logs, file), "utf8"), /module.exports|verified-result|forbidden-value/);
+    }
+    assert.equal(a.read(), "module.exports = 1;\n");
+    assert.equal(fs.readFileSync(outside, "utf8"), "outside");
+    const id = result.match(/审查编号 (r\w+)/)[1];
+    assert.match(await a.call("review_changes", { id, decision: "approve" }), /已批准/);
+    assert.equal(a.read(), "module.exports = 2;\n");
+  },
+);
+
+test("API member rejects traversal, secrets, unsupported commands and preserves conflict checks", async (t) => {
+  const a = await apiProject(t, [
+    tool("read_file", { path: "../external" }),
+    tool("read_file", { path: ".env" }),
+    tool("run_command", { program: "sh", args: ["-c", "echo unsafe"] }),
+    fix,
+  ]);
+  const sub = await a.call("submit_task", { agentId: "glm", cwd: a.project, mode: "workspace-write", task: "修复项目" });
+  const id = sub.match(/delegation: (\w+)/)?.[1];
+  assert.ok(id, sub);
+  const out = await a.call("wait_all", { ids: [id] });
+  assert.match(out, /审查编号/);
+  assert.match(a.prompts[1], /拒绝/);
+  assert.match(a.prompts[2], /敏感/);
+  assert.match(a.prompts[3], /不允许/);
+  assert.doesNotMatch(a.prompts.join(""), /forbidden-value/);
+  fs.writeFileSync(path.join(a.project, "math.js"), "local change");
+  const reviewId = out.match(/审查编号 (r\w+)/)[1];
+  assert.match(await a.call("review_changes", { id: reviewId, decision: "approve" }), /冲突/);
+  await a.call("review_changes", { id: reviewId, decision: "reject" });
+  assert.equal(a.read(), "local change");
+});
+
+for (const mode of ["read-only", "plan", "read"])
+  test("API project tools respect " + mode, async (t) => {
+    const a = await apiProject(t, [tool("read_file", { path: "math.js" }), fix, runTest, "只读分析完成"], {
+      permission: mode === "plan" ? "plan" : "auto",
+      access: mode === "read" ? "read" : undefined,
+    });
+    const result = await a.member(mode === "plan" ? "workspace-write" : "read-only");
+    assert.doesNotMatch(result, /审查编号/);
+    assert.match(a.prompts[1], /module.exports = 1/);
+    assert.match(a.prompts[2], /拒绝/);
+    assert.match(a.prompts[3], /拒绝/);
+    assert.equal(a.read(), "module.exports = 1;\n");
+  });
+
+for (const decision of [false, true])
+  test("API leader alone requires user approval before applying its own work " + decision, async (t) => {
+    let asked = false;
+    const a = await apiProject(t, [fix, "已在副本修复"], {
+      review: async ({ detail }) => {
+        asked = true;
+        assert.match(detail, /math.js/);
+        assert.equal(a.read(), "module.exports = 1;\n");
+        return decision;
+      },
+    });
+    const final = await a.runLead();
+    assert.ok(asked);
+    assert.match(final.text, decision ? /已批准/ : /拒绝/);
+    assert.equal(a.read(), decision ? "module.exports = 2;\n" : "module.exports = 1;\n");
+  });
+
+test("edit-only API members may create and delete files, but cannot run commands or bypass selective review", async (t) => {
+  const a = await apiProject(
+    t,
+    [tool("write_file", { path: "src/new.js", content: "new" }), tool("delete_file", { path: "math.js" }), runTest, "已提交"],
+    { access: "edit" },
+  );
+  const result = await a.member();
+  assert.match(a.prompts[3], /拒绝/);
+  assert.match(result, /审查编号/);
+  assert.equal(fs.existsSync(path.join(a.project, "src/new.js")), false);
+  assert.equal(a.read(), "module.exports = 1;\n");
+  const id = result.match(/审查编号 (r\w+)/)[1];
+  await a.call("review_changes", { id, decision: "approve", files: ["src/new.js"] });
+  await a.call("review_changes", { id, decision: "reject" });
+  assert.equal(fs.readFileSync(path.join(a.project, "src/new.js"), "utf8"), "new");
+  assert.equal(a.read(), "module.exports = 1;\n");
+});
+
+test("text-only API profiles never interpret replies as project operations", async (t) => {
+  const a = await apiProject(t, [fix], { access: "text" });
+  const result = await a.member("read-only");
+  assert.equal(a.prompts.length, 1);
+  assert.doesNotMatch(a.prompts[0], /项目工具/);
+  assert.doesNotMatch(result, /审查编号/);
+  assert.match(await a.member(), /不能直接改文件/);
+  assert.equal(a.read(), "module.exports = 1;\n");
+});
+
+test("an API lead never self-approves if the desktop approval handler is unavailable", async (t) => {
+  const a = await apiProject(t, [fix, "提交修改"]);
+  await assert.rejects(a.runLead(), /无法请求用户审批/);
+  assert.equal(a.read(), "module.exports = 1;\n");
+});
+
+test("cancelling an API worker during a test discards all partial changes", { skip: process.platform !== "darwin" }, async (t) => {
+  const a = await apiProject(t, [fix, tool("run_command", { program: "node", args: ["wait.js"] }), "完成"]);
+  fs.writeFileSync(path.join(a.project, "wait.js"), "setTimeout(()=>{},15000)");
+  const sub = await a.call("submit_task", { agentId: "glm", cwd: a.project, task: "检查项目", mode: "workspace-write" });
+  const id = sub.match(/delegation: (\w+)/)[1];
+  const limit = Date.now() + 3000;
+  while (a.prompts.length < 2 && Date.now() < limit) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(a.prompts.length, 2);
+  await new Promise((resolve) => setTimeout(resolve, 125));
+  await a.call("cancel_task", { id, reason: "停止测试" });
+  const result = await a.call("wait_all", { ids: [id] });
+  assert.match(result, /cancelled/);
+  assert.doesNotMatch(result, /审查编号/);
+  assert.equal(a.read(), "module.exports = 1;\n");
 });

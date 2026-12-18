@@ -86,6 +86,7 @@ export async function snapshot(root: string, copyTo?: string, isolated = false, 
       files.slice(i, i + 12).map(async (rel) => {
         const full = path.join(root, rel);
         const st = await lstat(full, { bigint: true });
+        if (isolated && !copyTo && st.nlink !== 1n) throw new Error("隔离任务不能提交硬链接：" + rel);
         if (!st.isFile()) throw new Error("文件类型发生变化 " + rel);
         const key = [st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs].join(":");
         const cached = !isolated && !copyTo ? fingerprints.get(full) : undefined;

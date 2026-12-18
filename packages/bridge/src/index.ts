@@ -5,7 +5,8 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { DEFAULT_TIMEOUT_SEC, checkCwd, claudeMember, delegateToClaude, delegateToCodex, delegateToDeepseek } from "./agents.js";
-import { cliHealthy, isAgyAgent, readAgents, runCliAgent, runOpenAiAgent, type AgentDef } from "./registry.js";
+import { runApiMember } from "./apiWork.js";
+import { cliHealthy, isAgyAgent, readAgents, runCliAgent, type AgentDef } from "./registry.js";
 import { ensureAgentLogin, readAuth } from "./auth.js";
 import { claimFiles, collabEnabled, postNote, projectStatus, readNotes, releaseFiles, takeUnread, waitForFiles } from "./collab.js";
 import { isolatedScope, delegationScope, preCancelled, type AgentResult } from "./runner.js";
@@ -100,7 +101,7 @@ function validate(agentId: string, a: Request, registry = readAgents()) {
       throw new Error("该成员无法保证只读，计划或只读任务请改派给支持只读的成员");
     a.mode = "read-only";
   }
-  if (a.mode === "workspace-write" && (def?.canEdit === false || def?.type === "openai")) {
+  if (a.mode === "workspace-write" && def?.canEdit === false) {
     throw new Error("该成员不能直接改文件，请改派只读分析任务或选择可以编辑的成员");
   }
   a.cwd = checkCwd(a.cwd);
@@ -257,11 +258,6 @@ server.registerTool(
   ({ id, file, offset }) => guard(() => text(reviewText(id, file, offset))),
 );
 
-process.stdin.on("close", () => {
-  scheduler.close();
-  setTimeout(() => process.exit(0), 3000).unref();
-});
-
 server.registerTool(
   "delegate_to_codex",
   {
@@ -326,7 +322,7 @@ server.registerTool(
 // ---------------------------------------------------------------- registry-driven agents
 const agentSummary = (a: AgentDef) =>
   `- ${a.id}（${a.name}）${a.enabled ? "" : "【已停用】"}：${a.role || "（未填写擅长）"}；` +
-  `${a.type === "openai" ? "API 文本型：只返回文字/代码，不能直接改文件或运行命令，由你来落地" : `${a.canEdit ? "能改文件" : "不能改文件"}，${a.canRun ? "能运行命令" : "不能运行命令"}`}`;
+  `${a.openai?.projectAccess === "text" ? "仅文本" : `${a.canEdit ? "能改文件" : "不能改文件"}，${a.canRun ? "能运行命令" : "不能运行命令"}`}`;
 
 server.registerTool(
   "list_agents",
@@ -358,7 +354,8 @@ async function runMember(agentId: string, a: Request, asyncTask: boolean, assign
   const deepseek = agentId === "deepseek" || def?.builtin === "deepseek";
   const cancelled = () => preCancelled.has(delegationScope.getStore()!);
   if (cancelled()) throw new Error("已取消");
-  const isolate = deepseek || (asyncTask && a.mode === "workspace-write" && def?.type !== "openai");
+  if (def?.type === "openai") return runApiMember(def, a, assignment, cancelled);
+  const isolate = deepseek || (asyncTask && a.mode === "workspace-write");
   if (isolate) {
     const stage = await stageBefore(a.cwd, assignment, cancelled);
     const cwd = path.join(stage.cwd, stage.focus);
@@ -452,7 +449,6 @@ async function runOther(agentId: string, def: AgentDef | undefined, a: Parameter
     if (wait) return wait;
     return runCliAgent(def, a.task, dir, t, a.model, a.resumeId, a.mode === "read-only", autoResume);
   }
-  if (def.type === "openai") return runOpenAiAgent(def, a.task, dir, t, a.model);
   return `不支持的智能体类型：${def.type}`;
 }
 
@@ -462,7 +458,7 @@ server.registerTool(
     title: "Delegate to agent",
     description:
       "Delegate a self-contained task to any registered agent by id (see list_agents). Codex and DeepSeek also keep their own tools. " +
-      "Text-only (API) agents cannot edit files: they return text or code that YOU must apply and verify. Always review the result.",
+      "API members use isolated project tools according to list_agents. Review their staged changes via review_changes.",
     inputSchema: {
       agentId: z.string().describe("Agent id from list_agents"),
       task: z.string().min(1).describe("Complete, self-contained instructions"),
@@ -470,7 +466,7 @@ server.registerTool(
       mode: z
         .enum(["read-only", "workspace-write"])
         .optional()
-        .describe("For Codex, Claude and Antigravity: read-only for analysis or review, workspace-write to allow edits"),
+        .describe("For Codex, Claude, API and Antigravity: read-only for analysis or review, workspace-write to allow edits"),
       model: z.string().optional().describe("Optional model override (if the agent supports {model})"),
       timeoutSec: z.number().int().positive().max(3600).optional(),
       fresh: z
@@ -620,4 +616,14 @@ if (process.env.MAO_APP_URL && process.env.MAO_APP_TOKEN) {
     /* app not reachable: keep the inherited environment */
   }
 }
-await server.connect(new StdioServerTransport());
+if (process.argv[2] === "--lead") {
+  if (!GROUP || GROUP.lead !== process.env.MAO_LEAD || inGroup(process.env.MAO_LEAD ?? "")) throw new Error("工作组组长配置无效");
+  const { runLead } = await import("./lead.js");
+  await runLead(server, scheduler);
+} else {
+  process.stdin.on("close", () => {
+    scheduler.close();
+    setTimeout(() => process.exit(0), 3000).unref();
+  });
+  await server.connect(new StdioServerTransport());
+}

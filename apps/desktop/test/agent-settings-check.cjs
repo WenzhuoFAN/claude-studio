@@ -95,6 +95,9 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     check(all(".provider-row").length===3 && all(".provider-chip").length>=24,"Lost provider presets");
     await click(button("智谱 GLM"));
     const edit = one(".agent-editor");
+    const access = one('select[aria-label="项目权限"]', edit);
+    check(access.value === "run" && access.options.length === 4, "Default API tool permissions missing");
+    access.value = "read"; access.dispatchEvent(new Event("change",{bubbles:true})); await wait();
     const model = one("input[list]",edit);
     check(model.value==="glm-5.4" && !probes.length,"Preset model or key gating broken");
     const key = one("input[type=password]",edit);
@@ -112,6 +115,7 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     check(edit.innerText.includes("HTTP 404") && one('option[value="deepseek-flash"]',edit),"Manual fallback list missing");
     await input(model,"manual-model");
     await click(button("保存",edit));
+    check(saved.at(-1)[0].openai.projectAccess === "read", "Project access lost when changing provider");
     check(saved.at(-1)[0].openai.model==="manual-model" && saved.at(-1)[1]==="second-fixture","Manual model or key lost on save");
     check(one(".agent-summary",card("created")).getAttribute("aria-expanded")==="true","New agent not selected");
     check(!document.body.innerText.includes("second-fixture"),"A key appeared on the card");

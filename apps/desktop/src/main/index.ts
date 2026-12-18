@@ -221,7 +221,7 @@ function otherPresets(): { key: string; label: string; note: string; def: AgentD
         name: "本地大肥鱼",
         type: "openai",
         color: "#4FB6D8",
-        role: "本机运行的免费模型（DeepSeek V4.1-Flash 量化版，通过 OpenAI 兼容接口）：适合写文档、注释、简单函数和第二意见评审；速度较慢，不能直接改文件，由 Claude 落地。",
+        role: "本机运行的免费模型（DeepSeek V4.1-Flash 量化版，通过 OpenAI 兼容接口）：适合写文档、注释、简单函数和第二意见评审；速度较慢。",
         canEdit: false,
         canRun: false,
         enabled: true,
@@ -851,7 +851,13 @@ app.whenReady().then(async () => {
     return net.fetch(pathToFileURL(file).href);
   });
   agents = new AgentStore();
-  const appSrv = await startAppServer(agents, macPermissions);
+  const appSrv = await startAppServer(agents, macPermissions, async ({ name, project, detail }) => {
+    const choice = await dialog.showMessageBox({
+      type: "question", title: "审查组长的改动", message: name + " 请求将隔离副本中的改动写入项目",
+      detail: project + "\n\n" + detail, buttons: ["拒绝", "批准写入"], defaultId: 0, cancelId: 0, noLink: true,
+    });
+    return choice.response === 1;
+  });
   agents.on("changed", (list) => win?.webContents.send("agentsChanged", list));
   // live member availability (login / key / quota / usage limits reported by delegations), for the lead and the bridge
   const statusSrc: StatusSources = {

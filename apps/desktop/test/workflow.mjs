@@ -3,6 +3,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
+import { once } from "node:events";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,7 +25,8 @@ function desktopFixture(t) {
   const exe = (name) => path.join(bin, name);
   fs.symlinkSync(process.execPath, exe("node"));
   const shim = "#!/usr/bin/env node\nimport(" + JSON.stringify(fixture.href) + ").catch(error=>{console.error(error);process.exit(1)});\n";
-  for (const file of [exe("claude"), exe("codex"), exe("dsh"), path.join(profile, "tools/agy/agy")]) fs.writeFileSync(file, shim, { mode: 0o755 });
+  for (const file of [exe("claude"), exe("codex"), exe("dsh"), exe("coordinator"), path.join(profile, "tools/agy/agy")])
+    fs.writeFileSync(file, shim, { mode: 0o755 });
   fs.writeFileSync(
     path.join(profile, "data/settings.json"),
     JSON.stringify({
@@ -64,48 +67,156 @@ function desktopFixture(t) {
   return { dir, profile, project, launch };
 }
 
-test("desktop dispatches a staged edit, reviews it, verifies it and runs the dependent task before exit", { skip: process.platform !== "darwin" }, async (t) => {
+test(
+  "desktop dispatches a staged edit, reviews it, verifies it and runs the dependent task before exit",
+  { skip: process.platform !== "darwin" },
+  async (t) => {
+    const { profile, project, launch } = desktopFixture(t);
+    await launch({ MAO_AUTOQUIT: "1", MAO_AUTORUN_WORKDIR: project, MAO_AUTORUN_TASK: "验证多人协作" });
+    const logs = path.join(profile, "runs");
+    const run = path.join(logs, fs.readdirSync(logs)[0]);
+    const read = (name) => fs.readFileSync(path.join(run, name), "utf8");
+    const meta = JSON.parse(read("meta.json"));
+    const events = read("events.jsonl")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    assert.equal(
+      meta.status,
+      "done",
+      events
+        .filter((e) => e.k === "stderr" || e.k === "result")
+        .map((e) => e.text)
+        .join("\n"),
+    );
+    assert.deepEqual(meta.tokens, { claude: 90, codex: 240 });
+    assert.equal(JSON.parse(fs.readFileSync(path.join(project, "fixture.json"), "utf8")).result, "回归测试");
+    const ofKind = (k) => events.filter((e) => e.k === k);
+    assert.equal(ofKind("delegate_result").filter((e) => e.ok).length, 3);
+    assert.equal(ofKind("verification").filter((e) => e.passed && e.command === "JSON.parse").length, 2);
+    const [first, second, redo] = ofKind("delegate");
+    assert.deepEqual(redo.dependsOn, [first.id]);
+    assert.equal(redo.parentId, second.id);
+    const model = deriveTasks(deriveCards(events));
+    assert.equal(model.counts.done, 2);
+    assert.equal(model.byId.get(redo.id).task.number, 2);
+    assert.equal(model.reworks, 1);
+    assert.equal(model.byId.get(redo.id).card.resumed, true);
+    const reviews = ofKind("task_review");
+    assert.equal(reviews.length, 1);
+    assert.ok(reviews[0].approved);
+    assert.ok(reviews[0].seq < ofKind("task_started")[1].seq);
+    assert.ok(ofKind("delegate_result").at(-1).seq < ofKind("text")[0].seq);
+    assert.equal(events.at(-1).k, "exit");
+    assert.deepEqual(
+      ofKind("note").map((e) => e.text),
+      ["开始本轮检查"],
+    );
+  },
+);
+
+for (const lead of ["local", "deepseek"]) {
+  test(`desktop runs a full delegated edit under a ${lead} lead`, { skip: process.platform !== "darwin" }, async (t) => {
+    const { dir, profile, project, launch } = desktopFixture(t);
+    const settings = path.join(profile, "data/settings.json");
+    fs.writeFileSync(
+      settings,
+      JSON.stringify({
+        ...JSON.parse(fs.readFileSync(settings, "utf8")),
+        groupPresets: [{ id: "test", name: "测试", lead, members: [{ id: "codex", role: "组员" }] }],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(profile, "data/agents.json"),
+      JSON.stringify([
+        {
+          id: "local",
+          name: "本地助手",
+          type: "cli",
+          enabled: true,
+          cli: { exe: path.join(dir, "bin/coordinator"), args: "", input: "stdin", output: "text" },
+        },
+      ]),
+    );
+    await launch({ MAO_AUTOQUIT: "1", MAO_AUTORUN_GROUP: "test", MAO_AUTORUN_WORKDIR: project, MAO_AUTORUN_TASK: "创建样例" });
+    const logs = path.join(profile, "runs");
+    const run = path.join(logs, fs.readdirSync(logs)[0]);
+    const events = fs
+      .readFileSync(path.join(run, "events.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    const meta = JSON.parse(fs.readFileSync(path.join(run, "meta.json"), "utf8"));
+    assert.equal(meta.turnLead, lead);
+    assert.equal(meta.status, "done", JSON.stringify(events.slice(-6)));
+    assert.ok(events.some((e) => e.k === "delegate" && e.who === "codex"));
+    assert.ok(events.some((e) => e.k === "task_review" && e.approved));
+    assert.ok(events.some((e) => e.k === "text" && e.who === lead && e.text === "已验收组员提交"));
+    assert.equal(JSON.parse(fs.readFileSync(path.join(project, "fixture.json"), "utf8")).result, "回归测试");
+  });
+}
+
+test("a solo API lead uses managed Node to inspect and test a project without delegating", { skip: process.platform !== "darwin" }, async (t) => {
   const { profile, project, launch } = desktopFixture(t);
-  await launch({ MAO_AUTOQUIT: "1", MAO_AUTORUN_WORKDIR: project, MAO_AUTORUN_TASK: "验证多人协作" });
+  const prompts = [];
+  const provider = http.createServer(async (req, res) => {
+    req.setEncoding("utf8");
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    res.writeHead(200, { "content-type": "application/json" });
+    if (!req.url.endsWith("/chat/completions")) return res.end('{"data":[]}');
+    const prompt = JSON.parse(raw).messages.at(-1).content;
+    if (!prompt.includes("工作室组长协议")) return res.end('{"choices":[{"message":{"content":"项目测试"}}]}');
+    prompts.push(prompt);
+    const step = [
+      { studioTool: "read_file", arguments: { path: "package.json" } },
+      { studioTool: "run_command", arguments: { program: "npm", args: ["test"] } },
+    ][prompts.length - 1];
+    res.end(JSON.stringify({ choices: [{ message: { content: step ? JSON.stringify(step) : "已执行项目测试" } }] }));
+  });
+  provider.listen(0, "127.0.0.1");
+  await once(provider, "listening");
+  t.after(() => provider.close());
+  const node = path.dirname(path.dirname(process.execPath));
+  fs.symlinkSync(node, path.join(profile, "tools/node"));
+  fs.writeFileSync(path.join(project, "package.json"), JSON.stringify({ scripts: { test: "node --test" } }));
+  fs.writeFileSync(path.join(project, "smoke.test.js"), 'console.log("test-passed-in-workspace")');
+  const settings = path.join(profile, "data/settings.json");
+  fs.writeFileSync(
+    settings,
+    JSON.stringify({
+      ...JSON.parse(fs.readFileSync(settings, "utf8")),
+      groupPresets: [{ id: "solo", name: "单人组", lead: "kimi", members: [] }],
+    }),
+  );
+  fs.writeFileSync(
+    path.join(profile, "data/agents.json"),
+    JSON.stringify([
+      {
+        id: "kimi",
+        name: "Kimi",
+        type: "openai",
+        enabled: true,
+        canEdit: false,
+        canRun: false,
+        openai: { baseUrl: "http://127.0.0.1:" + provider.address().port, model: "kimi-local" },
+      },
+    ]),
+  );
+  await launch({ MAO_AUTOQUIT: "1", MAO_AUTORUN_GROUP: "solo", MAO_AUTORUN_WORKDIR: project, MAO_AUTORUN_TASK: "执行项目测试" });
   const logs = path.join(profile, "runs");
   const run = path.join(logs, fs.readdirSync(logs)[0]);
-  const read = (name) => fs.readFileSync(path.join(run, name), "utf8");
-  const meta = JSON.parse(read("meta.json"));
-  const events = read("events.jsonl")
+  const events = fs
+    .readFileSync(path.join(run, "events.jsonl"), "utf8")
     .trim()
     .split("\n")
     .map((line) => JSON.parse(line));
-  assert.equal(
-    meta.status,
-    "done",
-    events
-      .filter((e) => e.k === "stderr" || e.k === "result")
-      .map((e) => e.text)
-      .join("\n"),
-  );
-  assert.deepEqual(meta.tokens, { claude: 90, codex: 240 });
-  assert.equal(JSON.parse(fs.readFileSync(path.join(project, "fixture.json"), "utf8")).result, "回归测试");
-  const ofKind = (k) => events.filter((e) => e.k === k);
-  assert.equal(ofKind("delegate_result").filter((e) => e.ok).length, 3);
-  assert.equal(ofKind("verification").filter((e) => e.passed && e.command === "JSON.parse").length, 2);
-  const [first, second, redo] = ofKind("delegate");
-  assert.deepEqual(redo.dependsOn, [first.id]);
-  assert.equal(redo.parentId, second.id);
-  const model = deriveTasks(deriveCards(events));
-  assert.equal(model.counts.done, 2);
-  assert.equal(model.byId.get(redo.id).task.number, 2);
-  assert.equal(model.reworks, 1);
-  assert.equal(model.byId.get(redo.id).card.resumed, true);
-  const reviews = ofKind("task_review");
-  assert.equal(reviews.length, 1);
-  assert.ok(reviews[0].approved);
-  assert.ok(reviews[0].seq < ofKind("task_started")[1].seq);
-  assert.ok(ofKind("delegate_result").at(-1).seq < ofKind("text")[0].seq);
-  assert.equal(events.at(-1).k, "exit");
-  assert.deepEqual(
-    ofKind("note").map((e) => e.text),
-    ["开始本轮检查"],
-  );
+  assert.equal(prompts.length, 3, JSON.stringify(events.slice(-4)));
+  assert.match(prompts[1], /node --test/);
+  assert.match(prompts[2], /test-passed-in-workspace/, prompts[2].slice(-850));
+  assert.ok(events.some((e) => e.k === "text" && e.who === "kimi" && e.text === "已执行项目测试"));
+  assert.ok(events.some((e) => e.k === "tool_result" && !e.isError && e.preview === "退出码 0"));
+  assert.ok(!events.some((e) => e.k === "delegate"));
 });
 
 // Runs in the production renderer via the development-only screenshot fixture.
@@ -140,7 +251,9 @@ async function checkHistoryAndImages() {
     transfer.items.add(new File([png], "图片 #1.png", { type: "image/png" }));
     result.bytes = png.size;
     const start = performance.now();
-    document.querySelector(".composer textarea").dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: transfer }));
+    document
+      .querySelector(".composer textarea")
+      .dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: transfer }));
     const thumbnail = await waitFor(() => document.querySelector(".editing img.att-thumb")?.naturalWidth, "native thumbnail");
     result.thumbnail = thumbnail;
     result.previewMs = Math.round(performance.now() - start);
@@ -155,45 +268,52 @@ async function checkHistoryAndImages() {
   console.log("__QUIT__");
 }
 
-test("desktop pages long history, stages a real pasted image in chunks and opens the full-size original", { skip: process.platform !== "darwin" }, async (t) => {
-  const { profile, project, launch, dir } = desktopFixture(t);
-  const work = path.join(profile, "runs", "history");
-  fs.mkdirSync(work, { recursive: true });
-  const startedAt = Date.now() - 20000;
-  fs.writeFileSync(path.join(profile, "data/projects.json"), JSON.stringify([{ id: "p", name: "临时项目", folder: project, createdAt: startedAt }]));
-  fs.writeFileSync(
-    path.join(work, "meta.json"),
-    JSON.stringify({
-      id: "history",
-      title: "历史记录测试",
-      titleBy: "user",
-      workdir: project,
-      projectId: "p",
-      startedAt,
-      status: "done",
-      options: {},
-    }),
-  );
-  const rows = Array.from({ length: 20000 }, (_, i) => JSON.stringify({ k: "text", text: "历史记录 " + i, seq: i + 1, t: startedAt + i }));
-  fs.writeFileSync(path.join(work, "events.jsonl"), rows.join("\n") + "\n");
-  const script = path.join(dir, "check.js");
-  fs.writeFileSync(script, "(" + checkHistoryAndImages.toString() + ")()");
-  await launch({ MAO_SHOW_RUN: "history", MAO_UI_SCRIPT: script });
-  const staging = path.join(profile, "attachments", "_staging");
-  const files = fs.readdirSync(staging).flatMap((d) => fs.readdirSync(path.join(staging, d)).map((f) => path.join(staging, d, f)));
-  const report = JSON.parse(
-    fs.readFileSync(
-      files.find((f) => f.endsWith("report.json")),
-      "utf8",
-    ),
-  );
-  assert.ok(!report.error, JSON.stringify(report));
-  assert.equal(report.firstPage, 240);
-  assert.equal(report.secondPage, 480);
-  assert.equal(report.last, "20000");
-  assert.ok(report.bytes > 1024 * 1024);
-  assert.equal(fs.statSync(files.find((f) => f.endsWith(".png"))).size, report.bytes);
-  assert.ok(report.thumbnail > 0 && report.thumbnail < report.original);
-  assert.equal(report.original, 900);
-  console.log("Desktop history and image checks", report);
-});
+test(
+  "desktop pages long history, stages a real pasted image in chunks and opens the full-size original",
+  { skip: process.platform !== "darwin" },
+  async (t) => {
+    const { profile, project, launch, dir } = desktopFixture(t);
+    const work = path.join(profile, "runs", "history");
+    fs.mkdirSync(work, { recursive: true });
+    const startedAt = Date.now() - 20000;
+    fs.writeFileSync(
+      path.join(profile, "data/projects.json"),
+      JSON.stringify([{ id: "p", name: "临时项目", folder: project, createdAt: startedAt }]),
+    );
+    fs.writeFileSync(
+      path.join(work, "meta.json"),
+      JSON.stringify({
+        id: "history",
+        title: "历史记录测试",
+        titleBy: "user",
+        workdir: project,
+        projectId: "p",
+        startedAt,
+        status: "done",
+        options: {},
+      }),
+    );
+    const rows = Array.from({ length: 20000 }, (_, i) => JSON.stringify({ k: "text", text: "历史记录 " + i, seq: i + 1, t: startedAt + i }));
+    fs.writeFileSync(path.join(work, "events.jsonl"), rows.join("\n") + "\n");
+    const script = path.join(dir, "check.js");
+    fs.writeFileSync(script, "(" + checkHistoryAndImages.toString() + ")()");
+    await launch({ MAO_SHOW_RUN: "history", MAO_UI_SCRIPT: script });
+    const staging = path.join(profile, "attachments", "_staging");
+    const files = fs.readdirSync(staging).flatMap((d) => fs.readdirSync(path.join(staging, d)).map((f) => path.join(staging, d, f)));
+    const report = JSON.parse(
+      fs.readFileSync(
+        files.find((f) => f.endsWith("report.json")),
+        "utf8",
+      ),
+    );
+    assert.ok(!report.error, JSON.stringify(report));
+    assert.equal(report.firstPage, 240);
+    assert.equal(report.secondPage, 480);
+    assert.equal(report.last, "20000");
+    assert.ok(report.bytes > 1024 * 1024);
+    assert.equal(fs.statSync(files.find((f) => f.endsWith(".png"))).size, report.bytes);
+    assert.ok(report.thumbnail > 0 && report.thumbnail < report.original);
+    assert.equal(report.original, 900);
+    console.log("Desktop history and image checks", report);
+  },
+);

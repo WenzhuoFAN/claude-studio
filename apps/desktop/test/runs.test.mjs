@@ -4,6 +4,53 @@ import fs from "node:fs";
 import path from "node:path";
 import { syncBuiltinESMExports } from "node:module";
 import { main, calls, registrations, stageBlob, studio, settings, opts, project, agents, fail, finish } from "./run-fixture.mjs";
+import { leadChoices, deputyChoices } from "../src/shared/groups.ts";
+
+const custom = [
+  { id: "api", type: "openai", name: "自定义 API", enabled: true, openai: { model: "chat", baseUrl: "http://localhost" } },
+  { id: "tool", type: "cli", name: "本地助手", enabled: true, cli: { exe: "assistant" } },
+  { id: "deepseek", builtin: "deepseek", type: "builtin", name: "DeepSeek", enabled: true },
+];
+const ledBy = (lead) => ({ ...settings, groupPresets: [{ id: "team", name: "测试组", lead, members: [{ id: "codex" }] }] });
+
+test("all enabled adapters can lead, but only read-only adapters can be deputies", () => {
+  const roster = [...agents, ...custom, { ...custom[0], id: "off", enabled: false }];
+  assert.deepEqual(
+    leadChoices(roster).map((a) => a.id),
+    ["claude", "codex", "api", "tool", "deepseek"],
+  );
+  assert.deepEqual(
+    deputyChoices(roster, "codex").map((a) => a.id),
+    ["claude", "api"],
+  );
+});
+
+test("a custom lead owns the run, keeps its conversation and reports its own usage", async () => {
+  const app = studio(ledBy("api"), [...agents, ...custom]);
+  const m = await app.start("第一条请求", project, "p", { ...opts, groupId: "team" });
+  const call = calls[0];
+  assert.equal(call.command, process.execPath);
+  assert.equal(call.args.at(-1), "--lead");
+  assert.match(call.input, /第一条请求/);
+  assert.match(call.input, /Codex/);
+  assert.equal(app.activity().api, 1);
+  finish(call, { type: "answer", text: "第一条回复", tokens: 19 });
+  assert.equal(app.meta(m.id).status, "done");
+  assert.equal(app.meta(m.id).tokens.api, 19);
+  assert.ok(app.events(m.id).some((e) => e.k === "text" && e.who === "api" && e.text === "第一条回复"));
+  await app.send(m.id, "继续");
+  assert.match(calls[1].input, /第一条请求[\s\S]+第一条回复[\s\S]+继续/);
+  finish(calls[1], { type: "answer", text: "好了" });
+});
+
+test("a disabled or non-read-only lead cannot start a plan or silently become Gemini", async () => {
+  for (const lead of ["tool", "deepseek", "missing"]) {
+    const app = studio(ledBy(lead), [...agents, ...custom]);
+    const m = await app.start("计划", project, "p", { ...opts, groupId: "team", permission: "plan" });
+    assert.equal(app.meta(m.id).status, "failed");
+    assert.equal(calls.length, 0);
+  }
+});
 
 test("failed attachment validation never creates a phantom running conversation or changes an existing one", async () => {
   const app = studio();
@@ -377,6 +424,26 @@ test("startup skips mismatched run ids and damaged metadata without modifying an
     assert.equal(fs.readFileSync(file, "utf8"), before);
     assert.equal(next.meta("broken-" + i), null);
     assert.equal(next.events(good.id).filter((e) => e.k === "exit").length, 1);
+  }
+});
+
+test("existing and new API agents gain isolated tools, explicit access limits persist", async (t) => {
+  const { AgentStore, AGENTS_FILE } = await import(new URL("agents.ts", main));
+  fs.mkdirSync(path.dirname(AGENTS_FILE), { recursive: true });
+  const legacy = { ...custom[0], canEdit: false, canRun: false, role: "通过 API 接入的智谱 GLM模型，适合写代码片段、文档、方案和第二意见评审，无法直接访问项目文件。" };
+  fs.writeFileSync(AGENTS_FILE, JSON.stringify([legacy, { ...legacy, id: "kimi", role: "我的自定义说明" }]));
+  t.after(() => fs.unwatchFile(AGENTS_FILE));
+  const store = new AgentStore();
+  const glm = store.get("api");
+  assert.ok(glm.canEdit && glm.canRun);
+  assert.doesNotMatch(glm.role, /无法直接访问/);
+  assert.equal(store.get("kimi").role, "我的自定义说明");
+  const added = store.upsert({ ...custom[0], id: "new" });
+  assert.ok(added.canEdit && added.canRun);
+  for (const [projectAccess, edit, run] of [["text", false, false], ["read", false, false], ["edit", true, false], ["run", true, true]]) {
+    const next = store.upsert({ ...glm, openai: { ...glm.openai, projectAccess } });
+    assert.deepEqual([next.canEdit, next.canRun], [edit, run]);
+    assert.equal(JSON.parse(fs.readFileSync(AGENTS_FILE, "utf8")).find(a => a.id === glm.id).openai.projectAccess, projectAccess);
   }
 });
 

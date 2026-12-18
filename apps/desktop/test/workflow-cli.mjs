@@ -7,7 +7,22 @@ import { createRequire } from "node:module";
 
 const program = path.basename(process.argv[1]);
 const verb = process.argv[2];
-if (program === "claude" && verb === "auth") console.log('{"loggedIn":true}');
+if (program === "dsh" && process.argv.includes("--dump-config")) console.log("- id: agent-default-model\n  config:\n    provider: deepseek-official\n    model: test");
+else if (program === "coordinator" || (program === "dsh" && process.argv.includes("--json"))) {
+  const text = fs.readFileSync(0, "utf8");
+  assert.match(text, /工作室组长协议/);
+  assert.doesNotMatch(text, /You are a worker engineer/);
+  assert.ok(!process.env.MAO_APP_TOKEN && !process.env.MAO_PROJECT_DIR);
+  assert.match(process.cwd(), /studio-lead-/);
+  const id = text.match(/审查编号 (r[\w-]+)/)?.[1];
+  const result = text.includes("已批准写入") || text.includes("已批准 1 个文件")
+    ? "已验收组员提交"
+    : JSON.stringify(id
+      ? {studioTool:"review_changes", arguments:{id,decision:"approve"}}
+      : {studioTool:"submit_task", arguments:{agentId:"codex",mode:"workspace-write",task:"构建本地样例"}});
+  console.log(program === "dsh" ? JSON.stringify({type:"final",text:result,reason:{kind:"completed"}}) : result);
+}
+else if (program === "claude" && verb === "auth") console.log('{"loggedIn":true}');
 else if (program === "codex" && (verb === "login" || verb === "app-server")) process.exitCode = 0;
 else if (program === "codex" && verb === "exec") {
   const args = process.argv;
