@@ -86,6 +86,7 @@ app
     await require("./editing-check.cjs")(win);
     await require("./compact-check.cjs")(win);
     await require("./status-check.cjs")(win);
+    await require("./tool-log-check.cjs")(win);
     await require("./presence-check.cjs")(win);
     await require("./dispatch-check.cjs")(win);
     await require("./dispatch-quota-check.cjs")(win);
