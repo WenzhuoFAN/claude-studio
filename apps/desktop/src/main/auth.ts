@@ -48,6 +48,8 @@ interface Flow {
 export class AuthManager extends EventEmitter {
   info: AuthInfo = { codex: { state: "ok", at: 0 }, claude: { state: "ok", at: 0 } };
   private requestTimer: NodeJS.Timeout;
+  private readonly enabled: () => boolean;
+  private readonly bridgeBusy: () => boolean;
   private stopped = false;
   private flows: Partial<Record<string, Flow>> = {};
   /** Registry lookup for agents other than codex / claude (set by index.ts). */
@@ -60,8 +62,10 @@ export class AuthManager extends EventEmitter {
     return def ? cliHealthy(def) : Promise.resolve(true);
   }
 
-  constructor() {
+  constructor(enabled = () => true, bridgeBusy = () => true) {
     super();
+    this.enabled = enabled;
+    this.bridgeBusy = bridgeBusy;
     mkdirSync(AUTH_DIR, { recursive: true });
     // A stale "needed"/"logging_in" from a previous session: re-check below.
     this.requestTimer = setInterval(() => this.watchRequests(), 1500);
@@ -92,21 +96,25 @@ export class AuthManager extends EventEmitter {
   }
 
   /** Startup check of both CLIs. */
-  async checkAll() {
-    for (const a of ["codex", "claude"]) await this.checkOne(a);
+  async checkAll(autoLogin = true) {
+    if (!this.enabled()) return;
+    for (const a of ["codex", "claude"]) await this.checkOne(a, autoLogin);
   }
-  private async checkOne(agent: string) {
+  private async checkOne(agent: string, autoLogin = true) {
+    if (!this.enabled()) return;
     if (!this.installed(agent)) return this.missing(agent);
     // MAO_NO_AUTO_LOGIN=1 (tests): never open a browser by itself; the card / banner offers 登录.
     const before = this.info[agent];
     const ok = await this.check(agent);
-    if (this.stopped || this.info[agent] !== before || this.flows[agent]) return;
-    if (!ok) process.env.MAO_NO_AUTO_LOGIN ? this.finish(agent, { state: "cancelled", reason: "需要登录", at: Date.now() }) : this.startLogin(agent, "需要登录");
-    else this.finish(agent, { state: "ok", at: Date.now() });
+    if (this.stopped || !this.enabled() || this.info[agent] !== before || this.flows[agent]) return;
+    if (ok) this.finish(agent, { state: "ok", at: Date.now() });
+    else if (!autoLogin || process.env.MAO_NO_AUTO_LOGIN) this.finish(agent, { state: "cancelled", reason: "需要登录", at: Date.now() });
+    else this.startLogin(agent, "需要登录");
   }
 
   /** The 「程序路径」 setting changed: re-check what was missing (or is missing now). */
   async recheckInstalled() {
+    if (!this.enabled()) return;
     for (const a of ["codex", "claude"]) {
       const st = this.info[a]?.state;
       const now = this.installed(a);
@@ -117,6 +125,7 @@ export class AuthManager extends EventEmitter {
 
   /** The bridge asks for a Codex login by writing codex.json. */
   private watchRequests() {
+    if (!this.enabled() || !this.bridgeBusy()) return;
     let files: string[] = [];
     try {
       files = readdirSync(AUTH_DIR).filter((f) => f.endsWith(".json"));
@@ -133,12 +142,14 @@ export class AuthManager extends EventEmitter {
 
   /** Called when a Claude run failed in a way that looks like an auth problem. */
   async claudeMaybeLoggedOut() {
+    if (!this.enabled()) return;
     const before = this.info.claude;
     if (this.flows.claude || before?.state === "signed_out" || !this.installed("claude")) return;
     if (!(await claudeLoggedIn()) && this.info.claude === before) this.startLogin("claude", "登录已失效");
   }
 
   startLogin(agent: string, reason: string) {
+    if (!this.enabled()) return;
     if (this.stopped || this.flows[agent]) return; // only one login process per agent
     if (!this.installed(agent)) return this.missing(agent);
     let proc: ChildProcess | null = null;
@@ -260,6 +271,10 @@ export class AuthManager extends EventEmitter {
     else if (await this.check(agent)) return this.finish(agent, { state: "ok", at: Date.now() });
     if (this.flows[agent]) return this.reopen(agent);
     this.startLogin(agent, relogin ? "重新登录" : "需要登录");
+  }
+
+  suspend() {
+    for (const agent of Object.keys(this.flows)) this.cancel(agent);
   }
 
   stopAll() {

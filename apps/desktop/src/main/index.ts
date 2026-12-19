@@ -438,6 +438,7 @@ function registerIpc() {
   });
   ipcMain.handle("cancelInstall", (_e, id: string) => installer.cancel(id as any));
   ipcMain.handle("loginAction", async (_e, id: string, action: string) => {
+    accounts.requireWorkspace();
     if (id !== "claude" && id !== "codex") throw new Error("未知的智能体");
     if (action === "logout") await auth.logout(id);
     else await auth.login(id, action === "relogin");
@@ -958,15 +959,17 @@ app.whenReady().then(async () => {
     win?.webContents.send("activity", a);
     keepAwake(Object.values(a).some((count) => count > 0));
   });
-  auth = new AuthManager();
+  auth = new AuthManager(() => accounts.status().mode !== "guest", () => runs.list().some(r => r.status === "running"));
   auth.findAgent = (id) => agents.get(id);
   auth.on("changed", (a) => {
     win?.webContents.send("auth", a);
     pushSetup();
   });
   runs.on("claudeAuthSuspect", () => auth.claudeMaybeLoggedOut());
-  auth.checkAll();
-  chromeInfo(loadSettings().browserMode).catch(() => {});
+  if (accounts.status().mode !== "guest") {
+    auth.checkAll(accounts.status().mode === "legacy");
+    chromeInfo(loadSettings().browserMode).catch(() => {});
+  }
   try {
     installGitHooks(); // 铁律「不擅自署名」 for the agents' git commits
   } catch {
@@ -979,7 +982,8 @@ app.whenReady().then(async () => {
     () => !runs.list().some(r => r.status === "running"),
     () => {
       const owner = accounts.status().user?.id ?? accounts.status().mode;
-      if (owner !== quotaOwner) {
+      const ownerChanged = owner !== quotaOwner;
+      if (ownerChanged) {
         clearAccountLimits();
         quotaOwner = owner;
       }
@@ -988,7 +992,9 @@ app.whenReady().then(async () => {
       quota.forgetDeepseek();
       agents.loadProfile();
       modelsCache = null;
-      auth.recheckInstalled();
+      if (accounts.status().mode === "guest") auth.suspend();
+      else if (ownerChanged) void auth.checkAll(false);
+      else auth.recheckInstalled();
       win?.webContents.send("groupPresets", getPresets());
       win?.webContents.send("envChanged");
       pushSetup();
@@ -1043,7 +1049,7 @@ app.whenReady().then(async () => {
     void quota.refreshApiBalances();
   }, 10 * 60 * 1000);
   const idleAgyUpdate = () => {
-    if (!runs.list().some((r) => r.status === "running")) updateAgyIfDue(path.join(DATA, "agy-update.txt"));
+    if (accounts.status().mode !== "guest" && !runs.list().some((r) => r.status === "running")) updateAgyIfDue(path.join(DATA, "agy-update.txt"));
   };
   if (!process.env.MAO_SMOKE) {
     setTimeout(idleAgyUpdate, 3 * 60 * 1000);
