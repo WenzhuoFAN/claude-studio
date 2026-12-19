@@ -226,6 +226,58 @@ test("Codex and Gemini preflight results remain visible even when the CLI consid
   }
 });
 
+test("Codex reports a tool as soon as it begins and records its completion without a duplicate call", async () => {
+  const app = studio();
+  const m = await app.start("检查工具进度", project, "p", {...opts,groupId:"second"});
+  const command = {id:"cmd",type:"command_execution",command:"npm test",status:"in_progress",exit_code:null};
+  calls[0].line({type:"item.started",item:command});
+  const tools = () => app.events(m.id).filter(e => e.k === "tool" || e.k === "tool_result");
+  assert.deepEqual(tools().map(e => [e.k,e.id,e.started,e.summary]), [["tool","cmd",true,"npm test"]]);
+  calls[0].line({type:"item.started",item:command});
+  calls[0].line({type:"item.completed",item:{...command,status:"completed",exit_code:0}});
+  assert.deepEqual(tools().map(e => [e.k,e.id,e.isError]), [["tool","cmd",undefined],["tool_result","cmd",false]]);
+  calls[0].line({type:"item.completed",item:{id:"late",type:"command_execution",command:"git status",status:"failed",exit_code:1}});
+  assert.deepEqual(tools().slice(2).map(e=>[e.k,e.id,e.started,e.isError]), [
+    ["tool","late",undefined,undefined], ["tool_result","late",undefined,true],
+  ]);
+  calls[0].line({type:"item.started",item:{id:"edit",type:"file_change",changes:[],status:"in_progress"}});
+  calls[0].line({type:"item.completed",item:{id:"edit",type:"file_change",changes:[{path:"src/app.ts"}],status:"completed"}});
+  assert.equal(tools().at(-1).tool.summary,"src/app.ts");
+  finish(calls[0], {type:"turn.completed"});
+});
+
+test("Gemini reports ACTIVE tool steps before DONE, preserves results and ignores MCP schema reads", async () => {
+  const app = studio(agyGroup, [gemini]);
+  const m = await app.start("检查工具进度", project, "p", agyOptions);
+  await tick();
+  registrations[0].finish(null);
+  await tick();
+  const step = (state, step_index, tool_name, parameters) =>
+    calls[0].line({step_update:{step_type:"tool",state,step_index,tool_name,tool_info:{parameters}}});
+  step("ACTIVE",1,"read_file",{Path:"/home/example/antigravity-cli/mcp/schema"});
+  step("DONE",1,"read_file",{Path:"/home/example/antigravity-cli/mcp/schema"});
+  step("ACTIVE",2,"run_command",{CommandLine:"npm test"});
+  const tools = () => app.events(m.id).filter(e => e.k === "tool" || e.k === "tool_result");
+  assert.deepEqual(tools().map(e=>[e.k,e.id,e.started,e.summary]), [["tool","agy-2",true,"npm test"]]);
+  step("DONE",2,"run_command",{CommandLine:"npm test"});
+  assert.deepEqual(tools().map(e=>[e.k,e.id,e.isError]), [["tool","agy-2",undefined],["tool_result","agy-2",false]]);
+  step("ACTIVE",3,"edit_file",{Path:"app.ts"});
+  step("ERROR",3,"edit_file",{Path:"app.ts"});
+  assert.deepEqual(tools().slice(2).map(e=>[e.k,e.id,e.isError]), [["tool","agy-3",undefined],["tool_result","agy-3",true]]);
+  finish(calls[0], {event:"result",result:{status:"SUCCESS"}});
+});
+
+test("Claude records even an empty successful tool result so live activity can settle", async () => {
+  const app = studio();
+  const m = await app.start("检查", project, "p", opts);
+  calls[0].line({type:"assistant",message:{content:[{type:"tool_use",id:"read",name:"Read",input:{file_path:"README.md"}}]}});
+  const tools = () => app.events(m.id).filter(e => e.k === "tool" || e.k === "tool_result");
+  assert.equal(tools()[0].started,true);
+  calls[0].line({type:"user",message:{content:[{type:"tool_result",tool_use_id:"read",content:""}]}});
+  assert.deepEqual(tools().map(e=>[e.k,e.id,e.isError]), [["tool","read",undefined],["tool_result","read",false]]);
+  finish(calls[0]);
+});
+
 test("parallel Gemini leads share async setup and removing the bridge cannot race the next turn", async () => {
   const app = studio(agyGroup, [gemini]);
   const a = await app.start("检查", project, "p", agyOptions);

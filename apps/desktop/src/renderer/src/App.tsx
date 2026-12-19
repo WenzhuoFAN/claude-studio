@@ -931,7 +931,7 @@ function EnvBanner({ env, onRefresh, onOpenPaths }: { env: EnvStatus | null; onR
 }
 
 // ------------------------------------------------------------------ chat
-type ChatTool = { ev: Extract<RunEvent, { k: "tool" }>; result?: Extract<RunEvent, { k: "tool_result" }> };
+type ChatTool = { ev: Extract<RunEvent, { k: "tool" }>; result?: Extract<RunEvent, { k: "tool_result" }>; pending: boolean };
 
 type ChatItem =
   | { type: "user"; ev: RunEvent & { k: "user" }; acked?: boolean }
@@ -952,10 +952,14 @@ function buildChat(events: RunEvent[]): ChatItem[] {
   const steerIdx = new Map<string, { acked: boolean }>();
   const stderrTail: string[] = [];
   let gotResult = false;
+  const settleTools = () => {
+    for (const item of toolIdx.values()) item.pending = false;
+  };
   for (const ev of events) {
     const last = out[out.length - 1];
     switch (ev.k) {
       case "user": {
+        if (!ev.steer || ev.steer === "redirect") settleTools();
         const u = { type: "user" as const, ev, acked: false };
         if (ev.sid) steerIdx.set(ev.sid, u);
         out.push(u);
@@ -980,7 +984,7 @@ function buildChat(events: RunEvent[]): ChatItem[] {
         out.push({ type: "text", ev });
         break;
       case "tool": {
-        const item = { ev };
+        const item = { ev, pending: ev.started === true };
         toolIdx.set(ev.id, item);
         if (last?.type === "tools") last.items.push(item);
         else out.push({ type: "tools", items: [item] });
@@ -988,7 +992,11 @@ function buildChat(events: RunEvent[]): ChatItem[] {
       }
       case "tool_result": {
         const it = toolIdx.get(ev.id);
-        if (it) it.result = ev;
+        if (it) {
+          it.result = ev;
+          it.pending = false;
+          if (ev.tool) it.ev = { ...it.ev, ...ev.tool };
+        }
         break;
       }
       case "delegate": {
@@ -1017,6 +1025,7 @@ function buildChat(events: RunEvent[]): ChatItem[] {
         out.push({ type: "note", ev });
         break;
       case "result":
+        settleTools();
         gotResult = true;
         out.push({ type: "result", ev });
         break;
@@ -1032,6 +1041,7 @@ function buildChat(events: RunEvent[]): ChatItem[] {
         else out.push({ type: "stderr", seq: ev.seq, lines: [ev.text] });
         break;
       case "exit":
+        settleTools();
         // delegations still running when claude exited were killed with it
         for (const d of delIdx.values()) if (!d.result && !d.ended) {
           d.ended = ev.redirect ? "已打断" : ev.stopped ? "已停止" : "已中断";
@@ -1063,18 +1073,55 @@ function ToolLine({ item: { ev, result } }: { item: ChatTool }) {
   );
 }
 
-function ToolLog({ items, onToggle }: { items: ChatTool[]; onToggle: () => void }) {
+const TOOL_ACTION: Record<string, string> = {
+  Bash: "运行命令", PowerShell: "运行命令", run_command: "运行命令",
+  Read: "读取文件", read_file: "读取文件",
+  Write: "写入文件", write_file: "写入文件",
+  Edit: "编辑文件", MultiEdit: "编辑文件", edit_file: "编辑文件",
+  Glob: "查找文件", Grep: "搜索内容", grep_search: "搜索内容", list_directory: "查看目录",
+  update_steps: "更新任务计划", TodoWrite: "更新任务计划", manage_task: "管理任务",
+  record_verification: "记录验证结果", consult_deputy: "与副组长讨论", search_web: "搜索网页",
+};
+
+function toolProgress(items: ChatTool[]): string {
+  // Parallel tool calls may finish out of order. Show the newest call that
+  // is actually still running, or the last action if the model is between calls.
+  let latest = items[items.length - 1];
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    if (item.pending) {
+      latest = item;
+      break;
+    }
+  }
+  const { ev, pending } = latest;
+  const name = ev.name.replace(/^mcp__[^_]+__/, "");
+  const action = TOOL_ACTION[name] ?? TOOL_LABEL[name]?.replace(/^🌐 /, "") ?? name;
+  // Structured arguments remain available in the expanded log.
+  const subject = ev.summary?.trim() ?? "";
+  const detail = subject && (action === "运行命令" || !/^[{\[]/.test(subject)) ? " · " + subject : "";
+  return (pending ? "正在" : "最近操作 · ") + action + detail;
+}
+
+function ToolLog({ items, live, onToggle }: { items: ChatTool[]; live: boolean; onToggle: () => void }) {
   const [open, setOpen] = useState(false);
   const failed = items.filter(({ result }) => result?.isError).length;
+  const progress = live ? toolProgress(items) : "";
   return (
-    <details className="tool-log" onToggle={e => {
+    <details className="tool-log" data-live={live || undefined} onToggle={e => {
       setOpen(e.currentTarget.open);
       // Let the new height settle before deciding whether the reader is still at the end.
       requestAnimationFrame(onToggle);
     }}>
       <summary>
         <WorkspaceIcon name="right" size={13} />
-        <span>{items.length} 次工具调用</span>
+        {live && (
+          <>
+            <WorkspaceIcon name="terminal" size={15} />
+            <span className="tool-live-status" title={progress} aria-live="polite">{progress}</span>
+          </>
+        )}
+        <span className="tool-log-count">{items.length} 次工具调用</span>
         {failed > 0 && <span className="tool-fail-count">{failed} 次失败</span>}
       </summary>
       {open && <div className="tool-log-rows">
@@ -1290,6 +1337,17 @@ type EarlierPage = { cursor: number; state: "ready" | "loading" | "failed" };
 
 function ChatView(props: { onMacPermissions: (trigger: HTMLButtonElement) => void; refreshTail: (stillFollowing: () => boolean) => void; earlier: EarlierPage | null; loadEarlier: () => void; historyAnchor: React.Ref<() => void>; assignments: ReturnType<typeof deriveTasks>["byId"]; events: RunEvent[]; running: boolean; meta: RunMeta | null; project: Project | null; welcome: Omit<WelcomeProps, "project">; authWait?: (id: string) => boolean; annots?: Annot[]; onAnnotate?: (a: { seq: number; quote: string; note: string }) => void }) {
   const items = useMemo(() => buildChat(props.events), [props.events]);
+  const activeTool = useMemo(() => {
+    if (!props.running) return;
+    for (let i = items.length - 1; i >= 0; i--) {
+      const group = items[i];
+      if (group.type === "tools") {
+        for (let j = group.items.length - 1; j >= 0; j--) {
+          if (group.items[j].pending) return group.items[j];
+        }
+      }
+    }
+  }, [items, props.running]);
   const ref = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [readingHistory, setReadingHistory] = useState(false);
@@ -1461,8 +1519,12 @@ function ChatView(props: { onMacPermissions: (trigger: HTMLButtonElement) => voi
           case "tools":
             return (
               <div key={seq} data-seq={seq} className="tools">
-                {toolSections(it.items).map(section => {
-                  if (section.kind === "log") return <ToolLog key={section.items[0].ev.seq} items={section.items} onToggle={onScroll} />;
+                {toolSections(it.items).map((section, index, sections) => {
+                  if (section.kind === "log") return (
+                    <ToolLog key={section.items[0].ev.seq} items={section.items}
+                      live={props.running && (activeTool ? section.items.includes(activeTool) : it === items.at(-1) && index === sections.length - 1)}
+                      onToggle={onScroll} />
+                  );
                   const { ev, result } = section.item;
                   if (section.kind === "mac") {
                     const report = result?.preview?.replace(/^.*?\[Mac 系统权限\]\s*/, "").split("。")[0];

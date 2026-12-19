@@ -1197,7 +1197,7 @@ export class RunManager extends EventEmitter {
             const name: string = c.name ?? "";
             if (name !== "ToolSearch") {
               const cmd = (name === "Bash" || name === "PowerShell") && typeof c.input?.command === "string" ? c.input.command : undefined;
-              this.push(id, { k: "tool", id: c.id, name, summary: toolSummary(name, c.input), ...(cmd ? { cmd } : {}) });
+              this.push(id, { k: "tool", id: c.id, name, summary: toolSummary(name, c.input), started: true, ...(cmd ? { cmd } : {}) });
             }
           }
         }
@@ -1211,9 +1211,7 @@ export class RunManager extends EventEmitter {
           if (c.type !== "tool_result") continue;
           const txt = resultText(c.content);
           tail.flush();
-          if (txt || c.is_error) {
-            this.push(id, { k: "tool_result", id: c.tool_use_id, isError: !!c.is_error, preview: clip(txt, 300) });
-          }
+          this.push(id, { k: "tool_result", id: c.tool_use_id, isError: !!c.is_error, preview: clip(txt, 300) });
         }
       } else if (ev.type === "rate_limit_event") {
         this.emit("claudeQuota", ev.rate_limit_info);
@@ -1507,6 +1505,24 @@ export class RunManager extends EventEmitter {
       for (const v of verdicts(t)) this.push(id, v);
     };
     const mcpText = (r: any) => (Array.isArray(r?.content) ? r.content.map((c: any) => c?.text ?? "").join("\n") : typeof r === "string" ? r : JSON.stringify(r ?? ""));
+    // Codex and Gemini both report a start and a completion. Keep one history
+    // row per tool, including clients which only send the completion event.
+    type ToolEvent = Extract<RunEventBody, { k: "tool" }>;
+    const reportedTools = new Map<string, ToolEvent | null>();
+    const reportTool = (
+      tool: ToolEvent,
+      outcome?: { isError: boolean; preview: string },
+    ) => {
+      if (!tool.id || !tool.name) return;
+      const previous = reportedTools.get(tool.id);
+      if (previous === null) return;
+      if (!previous) this.push(id, { ...tool, ...(outcome ? {} : { started: true }) });
+      if (outcome) {
+        const changed = previous && (previous.name !== tool.name || previous.summary !== tool.summary || previous.cmd !== tool.cmd);
+        this.push(id, { k: "tool_result", id: tool.id, ...outcome, ...(changed ? { tool: { name: tool.name, summary: tool.summary, cmd: tool.cmd } } : {}) });
+        reportedTools.set(tool.id, null);
+      } else if (!previous) reportedTools.set(tool.id, tool);
+    };
 
     const onLine = (line: string) => {
       if (!line.trim()) return;
@@ -1523,7 +1539,7 @@ export class RunManager extends EventEmitter {
         if (ev.type === "action") {
           tail.flush();
           const tool = "mcp__mao-bridge__" + ev.tool;
-          this.push(id, { k: "tool", id: ev.id, name: tool, summary: ev.summary || toolSummary(tool, ev.arguments) });
+          this.push(id, { k: "tool", id: ev.id, name: tool, summary: ev.summary || toolSummary(tool, ev.arguments), started: true });
         } else if (ev.type === "action_result") {
           this.push(id, { k: "tool_result", id: ev.id, isError: ev.failed, preview: clip(ev.summary, 300) });
         } else if (ev.type === "answer" || ev.type === "error") {
@@ -1539,19 +1555,31 @@ export class RunManager extends EventEmitter {
       } else if (kind === "codex") {
         if (ev.type === "thread.started" && ev.thread_id) this.saveMeta({ ...this.meta(id)!, leadSessions: { ...this.meta(id)!.leadSessions, [g.lead]: ev.thread_id } });
         const it = ev.item ?? {};
-        if (ev.type === "item.completed") {
-          if (it.type === "agent_message") say(String(it.text ?? ""));
+        if (ev.type === "item.started" || ev.type === "item.completed") {
+          const completed = ev.type === "item.completed";
+          if (it.type === "agent_message" && completed) say(String(it.text ?? ""));
           else if (it.type === "command_execution") {
-            this.push(id, { k: "tool", id: it.id, name: "Bash", summary: clip(String(it.command ?? ""), 160), cmd: String(it.command ?? "") });
-            if (it.exit_code) this.push(id, { k: "tool_result", id: it.id, isError: true, preview: clip(`Exit code ${it.exit_code} ${it.aggregated_output ?? ""}`, 300) });
+            const isError = it.status === "failed" || (typeof it.exit_code === "number" && it.exit_code !== 0);
+            const cmd = String(it.command ?? "");
+            reportTool(
+              { k: "tool", id: it.id, name: "Bash", summary: clip(cmd, 160), cmd },
+              completed ? { isError, preview: isError ? clip(`Exit code ${it.exit_code ?? "unknown"} ${it.aggregated_output ?? ""}`, 300) : "" } : undefined,
+            );
           } else if (it.type === "file_change") {
-            this.push(id, { k: "tool", id: it.id, name: "Edit", summary: (it.changes ?? []).map((c: any) => c.path).join(", ") });
+            const isError = it.status === "failed";
+            reportTool(
+              { k: "tool", id: it.id, name: "Edit", summary: (it.changes ?? []).map((c: any) => c.path).join(", ") },
+              completed ? { isError, preview: isError ? "文件修改失败" : "" } : undefined,
+            );
           } else if (it.type === "mcp_tool_call") {
-            const txt = it.error ? String(it.error.message ?? it.error) : mcpText(it.result);
             tail.flush();
-            this.push(id, { k: "tool", id: it.id, name: `mcp__mao-bridge__${it.tool}`, summary: toolSummary(`mcp__mao-bridge__${it.tool}`, it.arguments) });
-            if (it.error || it.tool === "check_mac_permissions")
-              this.push(id, { k: "tool_result", id: it.id, isError: !!(it.error || it.result?.isError || it.status === "failed"), preview: clip(txt, 300) });
+            const tool = `mcp__mao-bridge__${it.tool}`;
+            const isError = !!(it.error || it.result?.isError || it.status === "failed");
+            const txt = completed && (isError || it.tool === "check_mac_permissions") ? (it.error ? String(it.error.message ?? it.error) : mcpText(it.result)) : "";
+            reportTool(
+              { k: "tool", id: it.id, name: tool, summary: toolSummary(tool, it.arguments) },
+              completed ? { isError, preview: clip(txt, 300) } : undefined,
+            );
           }
         } else if (ev.type === "turn.completed") {
           ok = true;
@@ -1580,14 +1608,17 @@ export class RunManager extends EventEmitter {
             const isMcp = su.tool_name === "call_mcp_tool";
             const tool = isMcp ? `mcp__mao-bridge__${p.ToolName ?? p.toolName ?? ""}` : String(su.tool_name ?? "");
             const input = isMcp ? (p.Arguments ?? {}) : p;
-            if (su.state === "DONE" || su.state === "ERROR") {
-              const resTxt = info.error ? String(info.error.message ?? "") : mcpText(info.result ?? info.output ?? "");
+            if (su.state === "ACTIVE" || su.state === "DONE" || su.state === "ERROR") {
+              if (su.tool_name === "read_file" && /antigravity-cli[\\/]mcp/.test(String(p.Path ?? ""))) return; // reading a tool schema
               if (isMcp) tail.flush();
-                if (su.tool_name === "read_file" && /antigravity-cli[\\/]mcp/.test(String(p.Path ?? ""))) return; // reading a tool schema
-                const cmd = typeof p.CommandLine === "string" ? p.CommandLine : undefined;
-                this.push(id, { k: "tool", id: sid, name: cmd ? "Bash" : tool, summary: cmd ? clip(cmd, 160) : toolSummary(tool, { file_path: p.Path ?? p.TargetFile ?? p.AbsolutePath, ...input }), ...(cmd ? { cmd } : {}) });
-                if (su.state === "ERROR" || tool === "mcp__mao-bridge__check_mac_permissions")
-                  this.push(id, { k: "tool_result", id: sid, isError: !!(su.state === "ERROR" || info.error || info.result?.isError || info.output?.isError), preview: clip(resTxt, 300) });
+              const cmd = typeof p.CommandLine === "string" ? p.CommandLine : undefined;
+              const completed = su.state !== "ACTIVE";
+              const isError = !!(su.state === "ERROR" || info.error || info.result?.isError || info.output?.isError);
+              const txt = completed && (isError || tool === "mcp__mao-bridge__check_mac_permissions") ? (info.error ? String(info.error.message ?? info.error) : mcpText(info.result ?? info.output ?? "")) : "";
+              reportTool(
+                { k: "tool", id: sid, name: cmd ? "Bash" : tool, summary: cmd ? clip(cmd, 160) : toolSummary(tool, { file_path: p.Path ?? p.TargetFile ?? p.AbsolutePath, ...input }), ...(cmd ? { cmd } : {}) },
+                completed ? { isError, preview: clip(txt, 300) } : undefined,
+              );
             }
           }
         } else if (ev.event === "result") {
