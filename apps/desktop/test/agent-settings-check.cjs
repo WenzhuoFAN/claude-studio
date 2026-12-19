@@ -93,6 +93,7 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     await click(button("取消",existing));
     await click(one(".agent-add"));
     check(all(".provider-row").length===3 && all(".provider-chip").length>=24,"Lost provider presets");
+    check(all(".provider-chip").filter(chip=>!chip.innerText.includes("自定义")).every(chip=>one("img.provider-mark",chip)),"A preset is missing its provider logo");
     await click(button("智谱 GLM"));
     const edit = one(".agent-editor");
     const access = one('select[aria-label="项目权限"]', edit);

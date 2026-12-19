@@ -8,6 +8,14 @@ const on = (channel: string, cb: (...a: any[]) => void) => {
 };
 
 const api: MaoApi = {
+  getAccount: () => ipcRenderer.invoke("getAccount"),
+  onAccountChanged: (cb) => on("accountChanged", cb),
+  requestAccountEmail: email => ipcRenderer.invoke("requestAccountEmail", email),
+  loginAccountEmail: (challenge, code, migrate) => ipcRenderer.invoke("loginAccountEmail", challenge, code, migrate),
+  loginAccountGoogle: migrate => ipcRenderer.invoke("loginAccountGoogle", migrate),
+  cancelAccountLogin: () => ipcRenderer.invoke("cancelAccountLogin"),
+  syncAccount: choice => ipcRenderer.invoke("syncAccount", choice),
+  logoutAccount: () => ipcRenderer.invoke("logoutAccount"),
   status: (fresh) => ipcRenderer.invoke("status", !!fresh),
   defaultWorkdir: () => ipcRenderer.invoke("defaultWorkdir"),
   pickDir: (current) => ipcRenderer.invoke("pickDir", current),
@@ -43,7 +51,7 @@ const api: MaoApi = {
   installUpdate: (state, version) => ipcRenderer.invoke("installUpdate", state, version),
   onUpdate: (cb) => on("update", cb),
   onTrayNew: (cb) => on("trayNew", cb),
-  pickImage: () => ipcRenderer.invoke("pickImage"),
+  pickImage: purpose => ipcRenderer.invoke("pickImage", purpose),
   chromeCheck: () => ipcRenderer.invoke("chromeCheck"),
   pickExecutable: () => ipcRenderer.invoke("pickExecutable"),
   detectAgentPath: (id) => ipcRenderer.invoke("detectAgentPath", id),

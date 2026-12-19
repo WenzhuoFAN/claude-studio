@@ -1,0 +1,125 @@
+// Real Electron main/preload/renderer, local test account server and independent data directories.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { promisify } from "node:util";
+import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import os from "node:os";
+import { fileURLToPath } from "node:url";
+import electron from "electron";
+import { createAccountServer } from "../../accounts/server.mjs";
+
+const run = promisify(execFile);
+const code = "31415926", email = "studio-test@example.test";
+const avatar = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aLMsAAAAASUVORK5CYII=";
+const fixtureAgent = { id: "glm-test", name: "GLM", type: "openai", color: "#3859FF", role: "test", enabled: true, canEdit: true, canRun: true,
+  openai: { baseUrl: "https://open.bigmodel.cn/api/paas/v4", model: "glm-test", projectAccess: "run" }, brand: "zhipu" };
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+test("legacy import, empty signed-out profile, account restoration on a second device, logout and durable session", { skip: process.platform !== "darwin" }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "studio-account-flow-"));
+  const deviceA = path.join(root, "device-a"), deviceB = path.join(root, "device-b");
+  const home = path.join(root, "home");
+  fs.mkdirSync(path.join(deviceA, "data"), { recursive: true });
+  fs.mkdirSync(deviceB);
+  fs.mkdirSync(home);
+  fs.writeFileSync(path.join(deviceA, "data/settings.json"), JSON.stringify({ claudeModel: "sonnet", appearance: "glass", parallelTasks: 2 }));
+  fs.writeFileSync(path.join(deviceA, "data/agents.json"), JSON.stringify([fixtureAgent]));
+  let mailed = 0;
+  const server = createAccountServer({ origin: "http://127.0.0.1", database: path.join(root, "accounts.sqlite"), encryptionKey: randomBytes(32).toString("hex") }, {
+    allowHttp: true, verificationCode: () => code, sendCode: async (recipient, otp) => { assert.equal(recipient, email); assert.equal(otp, code); mailed++; },
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const deviceKeys = new Map([deviceA, deviceB].map(dir => [dir, randomBytes(32).toString("hex")]));
+  t.after(async () => {
+    server.close();
+    await once(server, "close");
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const desktop = fileURLToPath(new URL("../", import.meta.url));
+  async function visit(profile, label, script) {
+    const file = path.join(root, label + ".js");
+    const reportName = label + ".json";
+    const wrapped = `(async()=>{
+      const mao=window.mao, check=(ok,msg)=>{if(!ok)throw new Error(msg)}, wait=ms=>new Promise(r=>setTimeout(r,ms));
+      const login=async migrate=>{const challenge=await mao.requestAccountEmail(${JSON.stringify(email)}); return mao.loginAccountEmail(challenge,${JSON.stringify(code)},migrate)};
+      let report={ok:false};
+      try{
+        ${script}
+        report={ok:true};
+      } catch(e){report={ok:false,error:String(e.message||e)}}
+      await mao.stageBlob(${JSON.stringify(reportName)},"application/json",new TextEncoder().encode(JSON.stringify(report)));
+      console.log("__QUIT__");
+    })()`;
+    fs.writeFileSync(file, wrapped);
+    const result = await run(electron, [desktop, "--disable-background-networking", "--no-first-run"], {
+      cwd: desktop, timeout: 60_000, killSignal: "SIGKILL",
+      env: { HOME: os.homedir(), SHELL: "/bin/sh", USER: process.env.USER, LOGNAME: process.env.USER, LANG: "en_US.UTF-8",
+        PATH: "/usr/bin:/bin:/usr/sbin:/sbin", CODEX_HOME: path.join(home, ".codex"),
+        MAO_USER_DATA: profile, MAO_ACCOUNT_TEST_ORIGIN: origin, MAO_ACCOUNT_TEST_KEY: deviceKeys.get(profile), MAO_SHELL_ENV_DONE: "1",
+        MAO_DEMO_MODE: "1", MAO_NO_AUTO_LOGIN: "1", MAO_UI_SCRIPT: file },
+    });
+    const staging = path.join(profile, "attachments", "_staging");
+    const files = fs.readdirSync(staging, { recursive: true }).map(f => path.join(staging, f));
+    const output = files.find(f => f.endsWith(reportName));
+    assert.ok(output, "Missing account workflow report for " + label);
+    const report = JSON.parse(fs.readFileSync(output, "utf8"));
+    assert.ok(report.ok, label + ": " + report.error);
+    return result;
+  }
+  await visit(deviceA, "import", `
+    check((await mao.getAccount()).mode==="legacy","Legacy profile is missing");
+    await mao.saveAgent(${JSON.stringify(fixtureAgent)},"glm-test-key");
+    await mao.setAgentAvatar("glm-test",${JSON.stringify(avatar)});
+    await mao.setApiKey("deepseek","test-deepseek-key");
+    await mao.saveGroupPreset({id:"fixture-group",name:"Fixture",lead:"codex",members:[{id:"glm-test",role:"组员"}]});
+    const status=await login(true);
+    check(status.mode==="account" && !status.legacyAvailable && status.sync==="synced","Legacy migration did not complete: "+JSON.stringify(status));
+    check((await mao.listAgents()).find(a=>a.id==="glm-test")?.openai?.hasKey,"API credential disappeared");
+    check((await mao.agentAvatars())["glm-test"]===${JSON.stringify(avatar)},"Custom avatar disappeared");
+    check((await mao.getSettings()).parallelTasks===2,"Legacy settings disappeared");
+    await mao.syncAccount();
+  `);
+  for (const name of ["agents.json", "settings.json", "secrets.json", "apikeys.json", "avatars"])
+    assert.equal(fs.existsSync(path.join(deviceA, "data", name)), false, "Legacy file still exists: " + name);
+  const saved = JSON.parse(fs.readFileSync(path.join(deviceA, "data/account-session.json"), "utf8"));
+  assert.ok(saved.encryptedToken && !("token" in saved));
+  await visit(deviceB, "restore", `
+    check((await mao.getAccount()).mode==="guest","Fresh install is not signed out");
+    check((await mao.listAgents()).length===0,"Guest has private or builtin agents");
+    await wait(200);
+    check(document.querySelector(".account-landing"),"Guest login entry is missing");
+    document.querySelector(".account-settings-link").click();
+    await wait(100);
+    check(!document.querySelector("[data-agent-card]"),"Guest settings show agents");
+    document.querySelector(".settings-head .back").click();
+    const status=await login(false);
+    check(status.mode==="account" && status.user.id===${JSON.stringify(saved.user.id)},"Different account restored");
+    check((await mao.listAgents()).find(a=>a.id==="glm-test")?.openai?.hasKey,"Synced API credential missing");
+    check((await mao.agentAvatars())["glm-test"]===${JSON.stringify(avatar)},"Synced avatar missing");
+    check((await mao.getGroupPresets()).groupPresets.some(g=>g.id==="fixture-group"),"Synced workgroup missing");
+    check((await mao.getSettings()).parallelTasks===2,"Synced settings missing");
+    await mao.saveSettings({parallelTasks:6});
+    check((await mao.syncAccount()).sync==="synced","Device B failed to upload");
+    const out=await mao.logoutAccount();
+    check(out.mode==="guest" && (await mao.listAgents()).length===0,"Logout exposed previous agents");
+  `);
+  assert.equal(fs.existsSync(path.join(deviceB, "data/account-session.json")), false);
+  await visit(deviceA, "reopen", `
+    check((await mao.getAccount()).mode==="account","Session was not remembered");
+    const s=await mao.syncAccount();
+    check(s.sync==="synced","Device A did not sync: "+JSON.stringify(s));
+    check((await mao.getSettings()).parallelTasks===6,"Device A did not receive device B setting");
+    check((await mao.listAgents()).some(a=>a.id==="glm-test" && a.openai?.hasKey),"Agent or key was lost");
+    check((await mao.agentAvatars())["glm-test"]===${JSON.stringify(avatar)},"Avatar lost after sync");
+  `);
+  assert.equal(mailed, 2);
+  const db = fs.readFileSync(path.join(root, "accounts.sqlite-wal"));
+  assert.equal(db.includes(Buffer.from("glm-test-key")), false);
+  assert.equal(db.includes(Buffer.from("test-deepseek-key")), false);
+});

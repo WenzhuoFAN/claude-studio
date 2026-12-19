@@ -36,6 +36,13 @@ jobs:
           if gh release view "v$WANT" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "release v$WANT already exists"; exit 1; fi
         # gh needs a token even to read
         shell: bash
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Account server tests
+        run: |
+          npm ci --prefix apps/accounts --no-audit --no-fund
+          npm test --prefix apps/accounts
     env:
       GH_TOKEN: ${{ github.token }}
 

@@ -53,6 +53,7 @@ const data = {
     codexEffort: "medium",
   },
   agentModels: { models: ["flash", "pro", "gemini-pro-orchestrator"], efforts: {flash: ["low","medium","high","xhigh"], pro: ["low","medium","high"], "gemini-pro-orchestrator":[] } },
+  getAccount: { mode: "legacy", sync: "idle", legacyAvailable: false, profileEpoch: 0 },
   getQuota: {},
   getUpdate: { state: "idle" },
   setupInfo: { tools: [], jobs: {} },
@@ -80,6 +81,7 @@ window.mao = new Proxy(
       updateListeners.add(fn);
       return () => updateListeners.delete(fn);
     },
+    onAccountChanged: (fn) => { window.accountChanged = fn; return () => {}; },
     onQuota: (fn) => {
       window.quotaChanged = fn;
       return () => {};

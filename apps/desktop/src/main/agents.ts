@@ -5,16 +5,18 @@ import { agyInstallPath, locateAgy } from "../../../../packages/bridge/src/locat
 // avatars in <userData>/data/avatars/<id>.png, API keys encrypted (see secretstore.ts)
 // in <userData>/data/secrets.json. Keys are never written in plain text, sent to the renderer, or logged.
 import { decryptSecret, encryptSecret } from "./secretstore";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, watchFile, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, unlinkSync, unwatchFile, watchFile, writeFileSync } from "node:fs";
 import path from "node:path";
 import { EventEmitter } from "node:events";
 import type { AgentDef } from "../../../../packages/bridge/src/registry";
 import { DATA } from "./paths";
-import { sameEndpoint } from "../shared/providers";
+import { profileFile, profileIsGuest, writePrivateJson } from "./profileStorage";
+import { PROVIDERS, sameEndpoint, validProviderLogo } from "../shared/providers";
 
 export const AGENTS_FILE = path.join(DATA, "agents.json");
-const SECRETS_FILE = path.join(DATA, "secrets.json");
+const secretsFile = () => profileFile("secrets.json");
 export const AVATAR_DIR = path.join(DATA, "avatars");
+const avatarDir = () => profileFile("avatars");
 
 export const BUILTINS: AgentDef[] = [
   {
@@ -51,35 +53,45 @@ export function geminiBuiltin(): AgentDef {
   return { ...antigravityAgent(locateAgy() ?? agyInstallPath()), builtin: "gemini" };
 }
 
-const writeJson = (f: string, v: unknown) => {
-  const tmp = f + ".tmp";
-  writeFileSync(tmp, JSON.stringify(v, null, 2));
-  renameSync(tmp, f);
-};
 
 export class AgentStore extends EventEmitter {
   private list: AgentDef[] = [];
 
   private lastWrite = 0;
 
+  private watched?: string;
+  get file() { return profileFile("agents.json"); }
+
   constructor() {
     super();
-    mkdirSync(AVATAR_DIR, { recursive: true });
+    this.loadProfile(false);
+  }
+
+  private readonly onFile = (cur: import("node:fs").Stats) => {
+    if (!cur.mtimeMs || Math.abs(cur.mtimeMs - this.lastWrite) < 5) return;
+    if (this.load()) this.emit("changed", this.all());
+  };
+
+  loadProfile(emit = true) {
+    if (this.watched) unwatchFile(this.watched, this.onFile);
+    this.list = [];
+    mkdirSync(avatarDir(), { recursive: true, mode: 0o700 });
     this.load();
-    this.save(false);
-    // Pick up edits made outside this window (another app window, the bridge, a setup script).
-    watchFile(AGENTS_FILE, { interval: 1500 }, (cur) => {
-      if (!cur.mtimeMs || Math.abs(cur.mtimeMs - this.lastWrite) < 5) return;
-      if (this.load()) this.emit("changed", this.all());
-    });
+    this.save(emit);
+    this.watched = this.file;
+    watchFile(this.watched, { interval: 1500 }, this.onFile);
   }
 
   /** Read agents.json. A file that can't be parsed is kept as a backup instead of being overwritten. */
   private load(): boolean {
+    if (profileIsGuest()) {
+      this.list = [];
+      return true;
+    }
     let list: AgentDef[] = [];
     let damaged = false;
     try {
-      const raw = existsSync(AGENTS_FILE) ? JSON.parse(readFileSync(AGENTS_FILE, "utf8").replace(/^\uFEFF/, "")) : [];
+      const raw = existsSync(this.file) ? JSON.parse(readFileSync(this.file, "utf8").replace(/^\uFEFF/, "")) : [];
       if (Array.isArray(raw)) {
         list = raw.filter((a) => typeof a?.id === "string" && a.id && typeof a.name === "string" && (a.cli?.args == null || typeof a.cli.args === "string"));
         damaged = list.length !== raw.length;
@@ -91,7 +103,7 @@ export class AgentStore extends EventEmitter {
       // Keep valid entries on initial load. Ignore an incomplete external
       // edit when a working list already exists in memory.
       try {
-        copyFileSync(AGENTS_FILE, AGENTS_FILE.replace(/\.json$/, `.unreadable-${Date.now()}.json`));
+        copyFileSync(this.file, this.file.replace(/\.json$/, `.unreadable-${Date.now()}.json`));
       } catch {
         /* the following save may fail too */
       }
@@ -117,7 +129,7 @@ export class AgentStore extends EventEmitter {
         openai: undefined,
       });
     }
-    for (const b of BUILTINS) if (!list.some((a) => a.id === b.id)) list.push({ ...b });
+    for (const b of profileIsGuest() ? [] : BUILTINS) if (!list.some((a) => a.id === b.id)) list.push({ ...b });
     for (const a of list) if (a.builtin && a.builtin !== "gemini") a.type = "builtin";
     // built-in Gemini: fixed connection (program found again, args / parser from the app)
     for (const a of list)
@@ -175,9 +187,9 @@ export class AgentStore extends EventEmitter {
 
   private save(emit = true) {
     for (const a of this.list) if (a.type === "openai" && a.openai) a.openai.hasKey = !!this.secret(a.id);
-    writeJson(AGENTS_FILE, this.list);
+    writePrivateJson(this.file, this.list);
     try {
-      this.lastWrite = statSync(AGENTS_FILE).mtimeMs;
+      this.lastWrite = statSync(this.file).mtimeMs;
     } catch {
       /* ignore */
     }
@@ -223,6 +235,7 @@ export class AgentStore extends EventEmitter {
         throw new Error("接口已变更，请填写新 Key 或确认删除原 Key");
       }
       const projectAccess = def.openai?.projectAccess ?? old?.openai?.projectAccess ?? "run";
+      if (def.logo != null && !validProviderLogo(def.logo)) throw new Error("Logo 图片格式不正确或文件过大");
       const next: AgentDef = {
         id,
         name,
@@ -232,6 +245,8 @@ export class AgentStore extends EventEmitter {
         ...(def.type === "openai" ? apiCapabilities(projectAccess) : { canEdit: !!def.canEdit, canRun: !!def.canRun }),
         enabled: def.enabled !== false,
         avatar: def.avatar ?? old?.avatar,
+        brand: PROVIDERS.some(p => p.key === def.brand) ? def.brand : undefined,
+        logo: def.logo,
         cli: def.type === "cli" ? def.cli : undefined,
         openai: def.type === "openai" ? { baseUrl: def.openai!.baseUrl.trim().replace(/\/+$/, ""), model: def.openai!.model.trim(), projectAccess } : undefined,
         defaultModel: def.type === "cli" ? def.defaultModel?.trim() || undefined : undefined,
@@ -273,7 +288,7 @@ export class AgentStore extends EventEmitter {
     this.list = this.list.filter((x) => x.id !== id);
     this.setSecret(id, null);
     try {
-      unlinkSync(path.join(AVATAR_DIR, `${id}.png`));
+      unlinkSync(path.join(avatarDir(), `${id}.png`));
     } catch {
       /* no avatar */
     }
@@ -282,10 +297,11 @@ export class AgentStore extends EventEmitter {
 
   /** Save a cropped avatar (PNG data URL from the renderer). */
   setAvatar(id: string, dataUrl: string) {
-    const m = dataUrl.match(/^data:image\/png;base64,(.+)$/);
-    if (!m) throw new Error("头像格式不对");
-    writeFileSync(path.join(AVATAR_DIR, `${id}.png`), Buffer.from(m[1], "base64"));
     const a = this.get(id);
+    if (!a || !/^[a-z0-9][a-z0-9-]{0,40}$/.test(id)) throw new Error("没有这个智能体");
+    const m = typeof dataUrl === "string" && dataUrl.length <= 900_000 && dataUrl.match(/^data:image\/png;base64,([A-Za-z0-9+/=]+)$/);
+    if (!m) throw new Error("头像格式不对或文件过大");
+    writeFileSync(path.join(avatarDir(), `${id}.png`), Buffer.from(m[1], "base64"), { mode: 0o600 });
     if (a) {
       a.avatar = `${id}.png`;
       this.save();
@@ -294,9 +310,9 @@ export class AgentStore extends EventEmitter {
 
   avatarDataUrl(id: string): string | null {
     const a = this.get(id);
-    if (!a?.avatar) return null;
+    if (!a?.avatar || a.avatar !== id + ".png" || !/^[a-z0-9][a-z0-9-]{0,40}$/.test(id)) return null;
     try {
-      return "data:image/png;base64," + readFileSync(path.join(AVATAR_DIR, a.avatar)).toString("base64");
+      return "data:image/png;base64," + readFileSync(path.join(avatarDir(), a.avatar)).toString("base64");
     } catch {
       return null;
     }
@@ -305,7 +321,7 @@ export class AgentStore extends EventEmitter {
   // ---------------------------------------------------------- secrets (encrypted)
   private secrets(): Record<string, string> {
     try {
-      return JSON.parse(readFileSync(SECRETS_FILE, "utf8"));
+      return JSON.parse(readFileSync(secretsFile(), "utf8"));
     } catch {
       return {};
     }
@@ -315,7 +331,7 @@ export class AgentStore extends EventEmitter {
     const s = this.secrets();
     if (!key) delete s[id];
     else s[id] = encryptSecret(key);
-    writeJson(SECRETS_FILE, s);
+    writePrivateJson(secretsFile(), s);
   }
 
   /** Drafts may still have the original agent ID after changing providers. */

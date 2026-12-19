@@ -13,7 +13,7 @@ import { EventEmitter } from "node:events";
 import type { AgentDef, Quota, QuotaWindow } from "../shared/types";
 import { deepseekKey, locateAgy, locateCodex } from "../../../../packages/bridge/src/locate";
 import { refreshAgyUsage } from "./antigravity";
-import { DATA } from "./paths";
+import { profileFile, profileIsGuest } from "./profileStorage";
 import { balanceProvider } from "../shared/providers";
 import type { AgentStore } from "./agents";
 import { fetchBalance } from "./balances";
@@ -28,8 +28,8 @@ const statMtime = (f: string) => {
   }
 };
 
-const FILE = path.join(DATA, "quota.json");
-const demoMode = () => process.env.MAO_DEMO_MODE === "1";
+const file = () => profileFile("quota.json");
+const demoMode = () => process.env.MAO_DEMO_MODE === "1" || profileIsGuest();
 /** Codex's sign-in file: only its modification time is looked at (a new login = another account maybe). */
 const codexAuthFile = () => path.join(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), "auth.json");
 /** A Codex reading older than this is not trusted for "used up" (the account may have changed, the window reset). */
@@ -49,8 +49,8 @@ export class QuotaTracker extends EventEmitter {
     this.agents = agents;
     if (demoMode()) return;
     try {
-      if (existsSync(FILE)) {
-        const cached: Quota | null = JSON.parse(readFileSync(FILE, "utf8"));
+      if (existsSync(file())) {
+        const cached: Quota | null = JSON.parse(readFileSync(file(), "utf8"));
         for (const id of ["claude", "codex", "gemini"] as const) {
           const q = cached?.[id];
           if (q && Number.isFinite(q.at) && [q.short, q.weekly].every((w) => !w || (Number.isFinite(w.usedPercent) && Number.isFinite(w.resetsAt)))) this.q[id] = q;
@@ -93,9 +93,9 @@ export class QuotaTracker extends EventEmitter {
 
   private changed(source: keyof Quota) {
     try {
-      if (source !== "apiBalances") {
+      if (source !== "apiBalances" && !demoMode()) {
         const { apiBalances, ...builtins } = this.q;
-        writeFileSync(FILE, JSON.stringify(builtins, null, 2));
+        writeFileSync(file(), JSON.stringify(builtins, null, 2));
       }
     } catch {
       /* ignore */

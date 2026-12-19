@@ -1,7 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useState } from "react";
 import type { AuthInfo, Quota } from "../../shared/types";
 import { ACT_ICON, blockedBy, fmtSec, fmtTokens, taskState, who, type Card, type deriveTasks, type DispatchTask, type TaskCategory } from "./derive";
-import { AgentQuota, Avatar, cleanError, Ticking } from "./display";
+import { AgentQuota, PresenceAvatar, cleanError, Ticking } from "./display";
 import { WorkspaceIcon } from "./WorkspaceIcon";
 import type { DispatchExpansion } from "./dispatchExpansion";
 
@@ -364,7 +364,7 @@ export const DispatchTasks = memo(function DispatchTasks(props: Props) {
               title={original.task.slice(0, 500)}
               onClick={() => setExpanded(`task:${task.id}`, !open)}
             >
-              <Avatar who={current.who} size={28} />
+              <PresenceAvatar who={current.who} size={28} />
               <span className="dispatch-label">
                 <b>
                   <span className="task-number">#{task.number}</span> {title}

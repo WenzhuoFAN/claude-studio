@@ -4,6 +4,8 @@ import { useUpdateStatus } from "./useUpdateStatus";
 import type { AgentDef, AppInfo, MaoApi, Quota, Settings, UpdateStatus, WorkGroup } from "../../shared/types";
 import { IS_MAC } from "./App";
 import { Avatar, BUILTIN_AVATARS, cleanError } from "./display";
+import type { AccountStatus } from "../../shared/account";
+import { AccountPage } from "./AccountPage";
 import { AgentSettings } from "./AgentSettings";
 import { MacPermissionsPage } from "./MacPermissions";
 import { Help } from "./Help";
@@ -349,6 +351,7 @@ function UpdateRow({ status: s }: { status: UpdateStatus | null }) {
 // ------------------------------------------------------------------ settings page
 const settingsPages = [
   ["agents", "智能体"],
+  ["account", "账号与同步"],
   ["groups", "工作组"],
   ["models", "任务调度"],
   ["appearance", "外观与窗口"],
@@ -365,12 +368,16 @@ export function SettingsPage({
   presets,
   focus,
   initialAgent,
+  account,
+  onAccount,
   onClose,
 }: {
   agents: AgentDef[];
   quota: Quota;
   presets: GroupPresets | null;
-  focus?: "groups" | "permissions";
+  focus?: "groups" | "permissions" | "account";
+  account: AccountStatus;
+  onAccount: (s: AccountStatus) => void;
   initialAgent?: string;
   onClose: () => void;
 }) {
@@ -402,6 +409,11 @@ export function SettingsPage({
     mao.getSettings().then(setS);
     mao.appInfo().then(setInfo);
   }, []);
+  useEffect(() => {
+    mao.getSettings().then(setS);
+    setPending({});
+  }, [account.mode, account.user?.id]);
+  useEffect(() => { mao.getSettings().then(setS); }, [account.profileEpoch]);
 
   // Scheduling edits are a draft. Auto-saved switches and model changes must
   // neither commit that draft early nor discard it with an older settings copy.
@@ -457,7 +469,7 @@ export function SettingsPage({
       </div>
       <div className="settings-shell">
         <nav className="settings-nav" aria-label="设置分类">
-          {settingsPages.map(([id, name]) => id === "permissions" && !IS_MAC ? null : (
+          {settingsPages.map(([id, name]) => (id === "permissions" && !IS_MAC) || (account.mode === "guest" && !["agents", "account", "about", "permissions", "data"].includes(id)) ? null : (
             <button key={id} data-page={id} aria-current={page === id ? "page" : undefined} onClick={() => open(id)}>
               <WorkspaceIcon name={id} size={18} />
               {name}
@@ -470,9 +482,14 @@ export function SettingsPage({
           {/* Load a section once, then keep its drafts and installation progress alive. */}
           {visited.includes("agents") && (
             <div className="settings-page" hidden={page !== "agents"}>
-              {s && <AgentSettings agents={agents} quota={quota} settings={s} saveSettings={saveNow} initialAgent={initialAgent} />}
+              {account.mode === "guest" ? <section className="s-half">
+                <h3>智能体 <span className="muted">0</span></h3>
+                <p className="muted">登录账号后连接智能体或同步你已有的配置。</p>
+                <button className="btn primary" onClick={() => open("account")}>登录 / 注册</button>
+              </section> : s && <AgentSettings key={account.user?.id ?? "legacy"} agents={agents} quota={quota} settings={s} saveSettings={saveNow} initialAgent={initialAgent} />}
             </div>
           )}
+          {visited.includes("account") && <div className="settings-page" hidden={page !== "account"}><AccountPage status={account} onStatus={onAccount} /></div>}
           {visited.includes("groups") && (
             <div className="settings-page" hidden={page !== "groups"}>
               <GroupPresetsSection agents={agents} presets={presets} />

@@ -13,6 +13,7 @@
     "test": "node --test test/*.test.mjs",
     "bench": "electron-vite build && node --test test/bench.mjs && node test/stream-memory.mjs && electron test/renderer.cjs --bench",
     "test:workflow": "npm --prefix ../../packages/bridge run build && electron-vite build && node --test test/workflow.mjs",
+    "test:accounts": "electron-vite build && node --test test/account-workflow.mjs",
     "test:renderer": "electron-vite build && electron test/renderer.cjs",
     "typecheck": "tsc -p .",
     "dist": "npm --prefix ../../packages/bridge run build && electron-vite build && electron-builder --win nsis --publish never",

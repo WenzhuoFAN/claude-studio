@@ -2,7 +2,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, net, proto
 import { macPrivacyUrl, readMacPermissions } from "./macPermissions";
 import { pathToFileURL } from "node:url";
 import { resumeMessage } from "./resume";
-import { clearLimit, earliestBack, memberState, noteDelegationError, noteDelegationOk, quotaLeft, delegationStatus, type StatusSources } from "./memberstatus";
+import { clearAccountLimits, clearLimit, earliestBack, memberState, noteDelegationError, noteDelegationOk, quotaLeft, delegationStatus, type StatusSources } from "./memberstatus";
 import { catalogEfforts, validateModelOptions } from "../shared/models";
 import { agyCatalog, fetchApiModels, listedEfforts } from "./modelCatalog";
 import { allGroups, resolveGroup } from "../shared/groups";
@@ -15,7 +15,7 @@ import path from "node:path";
 import { redactText } from "../shared/redact";
 import { agyCachedLogin, agyModels, agyStatus, isAntigravity, openAgyLogin, forgetAgyStatus, updateAgyIfDue } from "./antigravity";
 import { deepseekKey, freshUserEnv, locateAgy, locateCodex, locateDsh, killTree, loginShellEnv, quietAgyUpdater, useManagedPath } from "../../../../packages/bridge/src/locate";
-import { applyKeys, keyInfo, setKey } from "./apikeys";
+import { applyKeys, keyEvents, keyInfo, setKey } from "./apikeys";
 import { ToolInstaller } from "./tools";
 import { browserMode, forgetVersions, setupInfo } from "./setup";
 import { chromeConnected, chromeInfo } from "./chrome";
@@ -34,10 +34,12 @@ import { RunManager } from "./runs";
 import { ProjectStore } from "./projects";
 import { QuotaTracker } from "./quota";
 import { AuthManager } from "./auth";
-import { AGENTS_FILE, AgentStore } from "./agents";
+import { AgentStore } from "./agents";
+import { Accounts } from "./accounts";
+import type { SyncChoice } from "../shared/account";
 import { callOpenAi, setStatusProvider, startAppServer } from "./appserver";
 import { edgeEvent } from "./history";
-import { geminiBackground, loadSettings, saveSettings } from "./settings";
+import { geminiBackground, loadSettings, saveSettings, settingsEvents } from "./settings";
 import { Updater } from "./updater";
 import { currentBundle } from "./macupdate";
 import { applyAgentPaths, refreshAgentPaths, detectAgentPath, diagnostics, testAgentPath } from "./agentpaths";
@@ -61,6 +63,7 @@ let projects: ProjectStore;
 let quota: QuotaTracker;
 let auth: AuthManager;
 let agents: AgentStore;
+let accounts: Accounts;
 let installer: ToolInstaller;
 const setupCtx = () => ({ auth, installer, agents: () => agents.all() });
 const osUser = () => {
@@ -350,6 +353,14 @@ function createWindow() {
 }
 
 function registerIpc() {
+  ipcMain.handle("getAccount", () => accounts.status());
+  ipcMain.handle("requestAccountEmail", (_e, email: string) => accounts.requestEmail(String(email ?? "")));
+  ipcMain.handle("loginAccountEmail", (_e, challenge: string, code: string, migrate: boolean) => accounts.loginEmail(String(challenge ?? ""), String(code ?? ""), migrate === true));
+  ipcMain.handle("loginAccountGoogle", (_e, migrate: boolean) => accounts.loginGoogle(migrate === true));
+  ipcMain.handle("cancelAccountLogin", () => accounts.cancelLogin());
+  ipcMain.handle("syncAccount", (_e, choice?: SyncChoice) => accounts.sync(choice));
+  ipcMain.handle("logoutAccount", () => accounts.logout());
+
   // fresh = 「重新检测」: look for the programs again (one may have been installed since)
   ipcMain.handle("status", (_e, fresh?: boolean) => {
     if (fresh) {
@@ -380,9 +391,9 @@ function registerIpc() {
   ipcMain.handle("getUpdate", () => updater.status);
   ipcMain.handle("checkUpdate", () => updater.check());
   ipcMain.handle("installUpdate", (_event, state, version) => requestUpdate(state, version));
-  ipcMain.handle("saveAgent", (_e, def: AgentDef, apiKey?: string | null) => agents.upsert(def, apiKey));
-  ipcMain.handle("removeAgent", (_e, id: string) => agents.remove(id));
-  ipcMain.handle("setAgentDefaults", (_e, id: string, model?: string | null, effort?: string | null) => agents.setDefaults(id, model == null ? null : String(model), effort == null ? null : String(effort)));
+  ipcMain.handle("saveAgent", (_e, def: AgentDef, apiKey?: string | null) => { accounts.requireWorkspace(); return agents.upsert(def, apiKey); });
+  ipcMain.handle("removeAgent", (_e, id: string) => { accounts.requireWorkspace(); return agents.remove(id); });
+  ipcMain.handle("setAgentDefaults", (_e, id: string, model?: string | null, effort?: string | null) => { accounts.requireWorkspace(); return agents.setDefaults(id, model == null ? null : String(model), effort == null ? null : String(effort)); });
   ipcMain.handle("agentModels", async (_e, id: string) => {
     const agent = agents.get(id);
     const source = agent?.openai ?? agent?.cli;
@@ -395,14 +406,14 @@ function registerIpc() {
     const key = apiKey === undefined ? agents.keyForEndpoint(id, baseUrl) : apiKey;
     return fetchApiModels(String(baseUrl ?? ""), key);
   });
-  ipcMain.handle("setAgentAvatar", (_e, id: string, png: string) => agents.setAvatar(id, png));
+  ipcMain.handle("setAgentAvatar", (_e, id: string, png: string) => { accounts.requireWorkspace(); return agents.setAvatar(id, png); });
   ipcMain.handle("testAgent", (_e, def: AgentDef, apiKey?: string | null) => testAgent(def, apiKey));
   ipcMain.handle("chromeCheck", async () => {
     const c = locateClaude();
     return c ? chromeConnected(c, os.homedir()) : null;
   });
-  ipcMain.handle("pickImage", async () => {
-    const r = await dialog.showOpenDialog(win!, { title: "选择头像图片", properties: ["openFile"], filters: [{ name: "图片", extensions: ["png", "jpg", "jpeg", "webp", "gif", "bmp"] }] });
+  ipcMain.handle("pickImage", async (_e, purpose?: "logo") => {
+    const r = await dialog.showOpenDialog(win!, { title: purpose === "logo" ? "选择 Logo 图片" : "选择头像图片", properties: ["openFile"], filters: [{ name: "图片", extensions: ["png", "jpg", "jpeg", "webp", "gif", "bmp"] }] });
     if (r.canceled || !r.filePaths[0]) return null;
     const f = r.filePaths[0];
     const ext = path.extname(f).slice(1).toLowerCase().replace("jpg", "jpeg");
@@ -434,6 +445,7 @@ function registerIpc() {
   });
   ipcMain.handle("setApiKey", (_e, id: string, key: string) => {
     if (id !== "deepseek") throw new Error("未知的 Key");
+    accounts.requireWorkspace();
     setKey(id, String(key ?? ""));
     clearLimit(id);
     quota.forgetDeepseek();
@@ -456,6 +468,7 @@ function registerIpc() {
   });
   ipcMain.handle("getSettings", () => loadSettings());
   ipcMain.handle("saveSettings", (_e, s: Partial<Settings>) => {
+    accounts.requireWorkspace();
     // 工作组预设 have their own calls: a settings form holding an older copy must not write them back
     if (s && typeof s === "object") for (const k of ["groupPresets", "defaultGroupId", "defaultMemberOrder"] as const) delete (s as any)[k];
     const before = JSON.stringify(loadSettings().agentPaths ?? {});
@@ -511,6 +524,7 @@ function registerIpc() {
   });
   ipcMain.handle("createProject", (_e, name: string, folder: string) => projects.create(name, folder));
   ipcMain.handle("resumeRun", (_e, id: string) => {
+    accounts.requireWorkspace();
     const m = runs.meta(id);
     if (!m) throw new Error("没有这个对话");
     if (!m.sessionId) throw new Error("这个对话还没有可继续的会话：请直接重新描述任务");
@@ -549,7 +563,7 @@ function registerIpc() {
   });
   // 工作组预设
   ipcMain.handle("getGroupPresets", () => getPresets());
-  ipcMain.handle("saveGroupPreset", (_e, g: WorkGroup | null, del?: string) => savePreset(g, del ? String(del) : undefined, projects));
+  ipcMain.handle("saveGroupPreset", (_e, g: WorkGroup | null, del?: string) => { accounts.requireWorkspace(); return savePreset(g, del ? String(del) : undefined, projects); });
   ipcMain.handle("orderGroupPresets", (_e, ids: unknown) => orderPresets(Array.isArray(ids) ? ids.map(String) : []));
   ipcMain.handle("setDefaultGroup", (_e, id: string) => setDefaultPreset(String(id ?? "")));
   ipcMain.handle("setDefaultMemberOrder", (_e, ids: unknown) => setDefaultOrder(Array.isArray(ids) ? ids.map(String) : []));
@@ -567,6 +581,7 @@ function registerIpc() {
     return dir;
   });
   ipcMain.handle("startRun", (_e, task: string, projectId: string, options?: Partial<RunOptions>, attachments?: Attachment[]) => {
+    accounts.requireWorkspace();
     if (!task?.trim() && !attachments?.length) throw new Error("任务不能为空");
     task = String(task ?? "");
     const project = projects.get(projectId);
@@ -609,10 +624,11 @@ function registerIpc() {
   });
   ipcMain.handle("codexModels", () => codexModels());
   ipcMain.handle("buildBridge", () => buildBridge());
-  ipcMain.handle("sendMessage", (_e, id: string, text: string, attachments?: Attachment[]) => runs.send(id, text, attachments));
-  ipcMain.handle("steerRun", (_e, id: string, text: string, attachments: Attachment[] | undefined, mode: string) =>
-    runs.steer(id, String(text ?? ""), attachments, mode === "redirect" ? "redirect" : mode === "queue" ? "queue" : "steer"),
-  );
+  ipcMain.handle("sendMessage", (_e, id: string, text: string, attachments?: Attachment[]) => { accounts.requireWorkspace(); return runs.send(id, text, attachments); });
+  ipcMain.handle("steerRun", (_e, id: string, text: string, attachments: Attachment[] | undefined, mode: string) => {
+    accounts.requireWorkspace();
+    return runs.steer(id, String(text ?? ""), attachments, mode === "redirect" ? "redirect" : mode === "queue" ? "queue" : "steer");
+  });
   ipcMain.handle("cancelTask", (_e, id: string, task: string) => runs.cancelTask(id, task));
   ipcMain.handle("stopRun", (_e, id: string) => runs.stop(id));
   ipcMain.handle("openPath", (_e, p: string) => {
@@ -837,10 +853,11 @@ function migrateLegacyRuns() {
 
 app.whenReady().then(async () => {
   migrateRepoData();
+  takeOverOldKeys();
+  accounts = new Accounts();
   applyAgentPaths(loadSettings()); // 「程序路径」 overrides, before anything looks for the CLIs
   useManagedPath(); // app-installed Node.js / CLIs (userData/tools) first on PATH for everything we start
   quietAgyUpdater(); // Windows: agy's detached updater would flash a terminal window
-  takeOverOldKeys(); // macOS, once: keys saved by 1.3.48 and older
   applyKeys(); // DEEPSEEK_API_KEY / GEMINI_API_KEY saved in Settings
   installer = new ToolInstaller();
   installer.on("changed", () => pushSetup());
@@ -914,7 +931,7 @@ app.whenReady().then(async () => {
       const source = agent?.openai ?? agent?.cli;
       return catalogEfforts(id, model, modelsCache, source && memberCatalogs.get(source));
     },
-    agentsFile: AGENTS_FILE,
+    get agentsFile() { return agents.file; },
     appUrl: appSrv.url,
     appToken: appSrv.token,
     projectRules: (pid) => projects.get(pid)?.allowRules ?? [],
@@ -928,7 +945,7 @@ app.whenReady().then(async () => {
   });
   projects = new ProjectStore();
   try {
-    migrateProjectGroups(projects);
+    if (accounts.status().mode === "legacy") migrateProjectGroups(projects);
   } catch (e) {
     console.error("[groups] migration failed", e);
   }
@@ -956,6 +973,35 @@ app.whenReady().then(async () => {
     /* the prompt rule still applies */
   }
   quota = new QuotaTracker(agents);
+  accounts.on("changed", status => win?.webContents.send("accountChanged", status));
+  let quotaOwner = accounts.status().user?.id ?? accounts.status().mode;
+  accounts.attach(
+    () => !runs.list().some(r => r.status === "running"),
+    () => {
+      const owner = accounts.status().user?.id ?? accounts.status().mode;
+      if (owner !== quotaOwner) {
+        clearAccountLimits();
+        quotaOwner = owner;
+      }
+      applyKeys();
+      applyAgentPaths(loadSettings());
+      quota.forgetDeepseek();
+      agents.loadProfile();
+      modelsCache = null;
+      auth.recheckInstalled();
+      win?.webContents.send("groupPresets", getPresets());
+      win?.webContents.send("envChanged");
+      pushSetup();
+      if (accounts.status().mode !== "guest") {
+        void quota.refreshDeepseek();
+        if (geminiBackground()) void quota.refreshGemini();
+        else quota.forgetGemini();
+      }
+    },
+  );
+  agents.on("changed", () => accounts.changedSoon());
+  settingsEvents.on("changed", () => accounts.changedSoon());
+  keyEvents.on("changed", () => accounts.changedSoon());
   agents.on("changed", () => void quota.refreshApiBalances("changed"));
   quota.on("changed", (q, source) => {
     win?.webContents.send("quota", q);

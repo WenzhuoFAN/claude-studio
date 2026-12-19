@@ -30,8 +30,7 @@
 .dispatch-label b { font-weight: 600; font-size: 13.5px; }
 .dispatch-label small, .task-progress .ov-head span, .dispatch-mini { color: var(--muted); font-size: 12px; }
 .wg-avatars { display: flex; align-items: center; padding-right: 2px; }
-.wg-avatars .avatar.img { border-width: 1.5px; box-shadow: 0 0 0 2px var(--bg3); }
-.wg-avatars .avatar + .avatar { margin-left: -9px; }
+.wg-avatars .pres + .pres { margin-left: -5px; }
 .wg-settings { padding: 3px var(--edge) 12px; display: grid; gap: 11px; grid-template-columns: minmax(0, 1fr); }
 .wg-note { font-size: 12px; padding: 0 var(--edge) 10px; color: var(--warn); overflow-wrap: anywhere; }
 .wg-note.bad-text { color: var(--bad); }
@@ -211,6 +210,6 @@
   .wg-members { column-gap: 6px; }
   .wg-m { font-size: 12px; gap: 4px; }
   .wg-members .tag.role { padding-inline: 3px; }
-  .wg-avatars .avatar + .avatar { margin-left: -11px; }
+  .wg-avatars .pres + .pres { margin-left: -7px; }
   .dispatch-mini { font-size: 11.5px; }
 }

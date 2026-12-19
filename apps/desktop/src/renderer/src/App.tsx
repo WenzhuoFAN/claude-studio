@@ -1,9 +1,5 @@
 import { Component, Fragment, memo, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import logoClaude from "./brand/claude.svg";
-import logoOpenAI from "./brand/openai.svg";
-import logoGemini from "./brand/gemini.svg";
-import logoDeepseek from "./brand/deepseek.svg";
 import { marked } from "marked";
 import DOMPurify from "dompurify";
 import { PERMISSIONS } from "../../shared/types";
@@ -11,7 +7,7 @@ import { DEFAULT_OPTS, catalogEfforts, modelChoice, savedModelOptions, setModelC
 import { shown } from "./privacy";
 import { previewOf, stageInput } from "./attachments";
 import { MAX_COUNT } from "../../shared/attachmentLimits";
-import { isAgyAgent, newGroupId, resolveGroup, type GroupPresets } from "../../shared/groups";
+import { newGroupId, resolveGroup, type GroupPresets } from "../../shared/groups";
 import type {
   Permission,
   WorkGroup,
@@ -34,9 +30,13 @@ import type {
   RunOptions,
   PathCheck,
 } from "../../shared/types";
-import { Avatar, BUILTIN_AVATARS, STATUS_TEXT, Ticking, acc, cleanError } from "./display";
+import { Avatar, PresenceAvatar, BUILTIN_AVATARS, STATUS_TEXT, Ticking, acc, cleanError } from "./display";
 import { DispatchPanel } from "./DispatchPanel";
+import { PresenceContext, presence } from "./presence";
+import { AgentLogo } from "./AgentLogo";
 import { SettingsPage } from "./Settings";
+import { AccountPage } from "./AccountPage";
+import type { AccountStatus } from "../../shared/account";
 import { WorkspaceIcon } from "./WorkspaceIcon";
 import { useUpdateStatus } from "./useUpdateStatus";
 import { ComposerInput } from "./ComposerInput";
@@ -430,25 +430,6 @@ function ConfirmModal(props: { title: string; children: ReactNode; confirm: stri
 }
 
 // ------------------------------------------------------------------ sidebar
-/** Presence of an agent: off (not available) / on (available) / busy (working in some run). */
-function quotaTip(w: Who, q: Quota): string {
-  // Subscription windows are shown together in the dispatch panel.
-  if (w !== "deepseek") return "";
-  const d = q.deepseek;
-  return d?.balances.length ? `\n余额：${d.balances.map((b) => `${b.total} ${b.currency}`).join(" / ")}` : "\n余额：未读取";
-}
-
-function presence(w: Who, env: EnvStatus | null, act: Activity, q: Quota, auth?: AuthInfo): { state: "off" | "on" | "busy"; tip: string } {
-  const a = w === "deepseek" ? undefined : auth?.[w];
-  // (registry agents with a login command share the same auth mechanism)
-  if (env && a && a.state !== "ok") {
-    const why = a.state === "timeout" ? "登录等待超时" : a.state === "cancelled" ? "已取消登录" : (a.reason ?? "需要登录");
-    return { state: "off", tip: `${who(w).name}：需要登录（${why}）` };
-  }
-  const r = presenceBase(w, env, act);
-  return { ...r, tip: r.tip + (env ? quotaTip(w, q) : "") };
-}
-
 function AuthBanner({ auth }: { auth: AuthInfo | null }) {
   if (!auth) return null;
   const rows = Object.keys(auth).filter((a) => a !== "deepseek" && auth[a] && auth[a].state !== "ok" && auth[a].state !== "missing" && auth[a].state !== "signed_out");
@@ -490,28 +471,6 @@ function AuthBanner({ auth }: { auth: AuthInfo | null }) {
   );
 }
 
-function presenceBase(w: Who, env: EnvStatus | null, act: Activity): { state: "off" | "on" | "busy"; tip: string } {
-  if (!env) return { state: "off", tip: `${who(w).name}：检测中…` };
-  let ok: boolean;
-  let why = "";
-  if (w === "claude") {
-    ok = !!env.claude;
-    why = ok ? (env.bridgeBuilt ? "Bridge 已就绪" : "⚠ Bridge 未编译，无法委派") : "未安装或没有找到";
-  } else if (w !== "deepseek" && w !== "codex") {
-    why = env.agents?.[w] ?? "";
-    ok = !why;
-  } else if (w === "codex") {
-    ok = !!env.codex;
-    why = ok ? "" : "未安装或没有找到";
-  } else {
-    ok = !!env.dsh && env.deepseekKey;
-    why = !env.dsh ? "未安装或没有找到" : env.deepseekKey ? "" : "缺少 DEEPSEEK_API_KEY";
-  }
-  const n = act[w] ?? 0;
-  if (!ok) return { state: "off", tip: `${who(w).name}：不可用（${why}）` };
-  if (n > 0) return { state: "busy", tip: `${who(w).name}：工作中（${n} ${w === "claude" ? "个对话" : "个委派"}）${why ? " · " + why : ""}` };
-  return { state: "on", tip: `${who(w).name}：在线，空闲${why ? " · " + why : ""}` };
-}
 
 type Selection = { kind: "run"; id: string } | { kind: "new"; projectId: string } | null;
 
@@ -528,6 +487,8 @@ function Sidebar(props: {
   onNewConversation: (projectId: string) => void;
   onNewProject: () => void;
   onSettings: () => void;
+  account: AccountStatus;
+  onAccount: () => void;
   onRename: (p: Project) => void;
   onRemove: (p: Project) => void;
   env: EnvStatus | null;
@@ -875,12 +836,16 @@ function Sidebar(props: {
         </div>
         <div className="presence">
           {team.map(({ id, state, tip }) => (
-            <span key={id} className={"pres " + state} data-agent={id} role="img" title={tip} aria-label={tip}>
-              <Avatar who={id} size={26} />
-            </span>
+            <PresenceAvatar key={id} who={id} size={30} presence={{ state, tip }} />
           ))}
         </div>
       </div>
+      <button className="side-account" onClick={props.onAccount} title={props.account.user?.email ?? "登录工作室，开启跨设备同步"}>
+        <WorkspaceIcon name="account" size={18} />
+        <span>{props.account.user?.name || props.account.user?.email || "登录 / 注册"}</span>
+        {props.account.mode === "account" && <i className={"account-indicator " + props.account.sync} />}
+        <WorkspaceIcon name="right" size={14} />
+      </button>
       <button className="side-settings" title="设置（智能体、默认模型、数据目录…）" onClick={props.onSettings}>
         <WorkspaceIcon name="settings" size={18} /> 设置 <WorkspaceIcon name="right" size={14} />
       </button>
@@ -1692,9 +1657,9 @@ function ResumeBar({ meta }: { meta: RunMeta }) {
 const CLAUDE_MODELS = ["opus", "sonnet", "fable", "haiku"];
 const CLAUDE_MODEL_TEXT: Record<string, string> = { opus: "Opus", sonnet: "Sonnet", fable: "Fable", haiku: "Haiku" };
 
-function loadOpts(): RunOptions {
+function loadOpts(key = "runOptions"): RunOptions {
   try {
-    return savedModelOptions(JSON.parse(localStorage.getItem("runOptions") ?? "{}"));
+    return savedModelOptions(JSON.parse(localStorage.getItem(key) ?? "{}"));
   } catch {
     return DEFAULT_OPTS;
   }
@@ -1966,12 +1931,6 @@ const FULL_CONFIRM =
   "切换到「完全权限」？\n\n" +
   "Claude 将可以不经询问运行任何命令（和 Claude 桌面版的最高权限一样），用的是你这台电脑上的账号：可以删除或改动任何文件、使用 SSH 密钥、运行 docker / launchctl、推送代码等。ChatGPT 的委派也不再有沙箱，Gemini（Antigravity）也能运行命令。\n\n" +
   "只在你信任这个任务时使用。它只对你选择的对话生效（中途切换从下一条消息开始），随时可以点「⚠ 完全权限」改回白名单。";
-const LOGOS: Record<string, string> = { claude: logoClaude, codex: logoOpenAI, gemini: logoGemini, deepseek: logoDeepseek };
-/** Official logo of the agent's provider; the avatar for agents without one. */
-function AgentLogo({ id, a }: { id: string; a?: AgentDef }) {
-  const k = id === "claude" || id === "codex" ? id : a?.builtin === "deepseek" ? "deepseek" : a && isAgyAgent(a) ? "gemini" : "";
-  return k ? <img className="chip-logo" src={LOGOS[k]} alt="" /> : <Avatar who={id} size={18} />;
-}
 /** Line icons for the composer toolbar (currentColor). */
 function Icon({ name }: { name: "shield" | "bolt" | "plan" | "warn" }) {
   const p: Record<string, ReactNode> = {
@@ -2172,7 +2131,9 @@ function AppInner() {
   const [auth, setAuth] = useState<AuthInfo | null>(null);
   const [agents, setAgents] = useState<AgentDef[]>([]);
   const [regVer, setRegVer] = useState(0);
-  const [showSettings, setShowSettings] = useState<boolean | "groups" | "permissions" | "claude" | "codex" | "deepseek">(false);
+  const [showSettings, setShowSettings] = useState<boolean | "groups" | "permissions" | "account" | "claude" | "codex" | "deepseek">(false);
+  const [account, setAccount] = useState<AccountStatus>({ mode: "legacy", sync: "idle", legacyAvailable: false, profileEpoch: 0 });
+  const [accountLoaded, setAccountLoaded] = useState(false);
   const permissionTrigger = useRef<HTMLButtonElement | null>(null);
   const [presets, setPresets] = useState<GroupPresets | null>(null);
   // Keep separate preferences for compact and wide windows.
@@ -2253,7 +2214,8 @@ function AppInner() {
     try {
       // permission is per project (Project.permission), never carried over globally
       const { paths: _p, permission: _m, allowOnce: _a, ...keep } = o;
-      localStorage.setItem("runOptions", JSON.stringify({ version: 2, overrides: keep }));
+      const key = account.mode === "account" ? "runOptions:" + account.user!.id : "runOptions";
+      localStorage.setItem(key, JSON.stringify({ version: 2, overrides: keep }));
     } catch {
       /* ignore */
     }
@@ -2275,6 +2237,7 @@ function AppInner() {
     mao.getAuth().then(setAuth);
     loadAgents();
     mao.getSettings().then(setModelSettings);
+    mao.getAccount().then(setAccount).catch(() => setAccount({ mode: "guest", sync: "offline", legacyAvailable: false, profileEpoch: 0, error: "无法读取本机账号配置" })).finally(() => setAccountLoaded(true));
     // Dropping a file anywhere else must not navigate the window to it.
     const stopDrop = (e: DragEvent) => {
       if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
@@ -2285,6 +2248,7 @@ function AppInner() {
       () => window.removeEventListener("dragover", stopDrop),
       () => window.removeEventListener("drop", stopDrop),
       mao.onAgentsChanged((l) => loadAgents(l)),
+      mao.onAccountChanged(setAccount),
       mao.onAuth(setAuth),
       mao.onEnvChanged(refreshEnv),
       mao.onActivity(setActivity),
@@ -2319,6 +2283,16 @@ function AppInner() {
     ];
     return () => offs.forEach((f) => f());
   }, []);
+
+  useEffect(() => {
+    if (accountLoaded) mao.getSettings().then(setModelSettings);
+  }, [accountLoaded, account.profileEpoch]);
+  useEffect(() => {
+    if (!accountLoaded) return;
+    if (account.mode === "account" && account.user) setOptsState(loadOpts("runOptions:" + account.user.id));
+    else if (account.mode === "legacy") setOptsState(loadOpts());
+    else setOptsState({ ...DEFAULT_OPTS });
+  }, [accountLoaded, account.mode, account.user?.id]);
 
   const showTail = (page: { events: RunEvent[]; olderCursor?: number }) => {
     setEarlier(page.olderCursor === undefined ? null : { cursor: page.olderCursor, state: "ready" });
@@ -2582,6 +2556,7 @@ function AppInner() {
   const panelScope = meta ? "run:" + meta.id : project ? "draft:" + project.id : undefined;
   const panel = useMemo(
     () => (
+      <PresenceContext.Provider value={{ env, activity, quota, auth, agents }}>
       <DispatchPanel
         key={panelScope}
         scope={panelScope}
@@ -2604,8 +2579,9 @@ function AppInner() {
         onManageGroups={() => setShowSettings("groups")}
         onOpenRun={selectRun}
       />
+      </PresenceContext.Provider>
     ),
-    [panelScope, showRight, showSettings, earlier, dispatch, shownOpts.agentModels, usage, meta, project, events, running, board, runs, quota, auth, agents, presets],
+    [env, activity, panelScope, showRight, showSettings, earlier, dispatch, shownOpts.agentModels, usage, meta, project, events, running, board, runs, quota, auth, agents, presets],
   );
   const sidebar = useMemo(
     () => (
@@ -2623,11 +2599,13 @@ function AppInner() {
         onNewProject={openNewProject}
         onRename={(p) => setModal(<RenameModal project={p} onClose={() => setModal(null)} />)}
         onSettings={() => setShowSettings(true)}
+        account={account}
+        onAccount={() => setShowSettings("account")}
         onRemove={removeProject}
         env={env}
       />
     ),
-    [projects, runs, boards, usage.total, activity, quota, auth, sel, env, projectId, regVer],
+    [projects, runs, boards, usage.total, activity, quota, auth, sel, env, projectId, regVer, account],
   );
 
   const workspace = (
@@ -2825,14 +2803,22 @@ function AppInner() {
   );
   return (
     <>
-      {workspace}
+      {!accountLoaded ? <div className="account-landing" aria-label="正在加载账号" /> : account.mode === "guest" ? (
+        <div className="account-landing" inert={!!showSettings}>
+          <button className="btn account-settings-link" onClick={() => setShowSettings(true)}><WorkspaceIcon name="settings" /> 设置</button>
+          <div className="account-landing-card"><img src={BUILTIN_AVATARS.claude} alt="" className="account-app-icon" /><AccountPage status={account} onStatus={setAccount} /></div>
+          <UpdateBanner />
+        </div>
+      ) : workspace}
       {showSettings && (
         <SettingsPage
           agents={agents}
           quota={quota}
           presets={presets}
-          focus={showSettings === "groups" || showSettings === "permissions" ? showSettings : undefined}
-          initialAgent={typeof showSettings === "string" && showSettings !== "groups" && showSettings !== "permissions" ? showSettings : undefined}
+          account={account}
+          onAccount={setAccount}
+          focus={showSettings === "groups" || showSettings === "permissions" || showSettings === "account" ? showSettings : undefined}
+          initialAgent={typeof showSettings === "string" && showSettings !== "groups" && showSettings !== "permissions" && showSettings !== "account" ? showSettings : undefined}
           onClose={() => {
             setShowSettings(false);
             requestAnimationFrame(() => {

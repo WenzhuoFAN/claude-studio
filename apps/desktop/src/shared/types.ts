@@ -1,4 +1,5 @@
 // Types shared by main, preload and renderer.
+import type { AccountStatus, SyncChoice } from "./account";
 import type { Board } from "../../../../packages/bridge/src/board";
 export type { Board, ConvState, Note, Claim } from "../../../../packages/bridge/src/board";
 
@@ -416,6 +417,14 @@ export interface SetupInfo {
 }
 
 export interface MaoApi {
+  getAccount(): Promise<AccountStatus>;
+  onAccountChanged(cb: (status: AccountStatus) => void): () => void;
+  requestAccountEmail(email: string): Promise<string>;
+  loginAccountEmail(challenge: string, code: string, importLegacy: boolean): Promise<AccountStatus>;
+  loginAccountGoogle(importLegacy: boolean): Promise<AccountStatus>;
+  cancelAccountLogin(): Promise<void>;
+  syncAccount(choice?: SyncChoice): Promise<AccountStatus>;
+  logoutAccount(): Promise<AccountStatus>;
   /** 安装与登录 cards */
   /** ask: the user pressed 重新检测 (runs agy even when background agy runs are off) */
   setupInfo(versions?: boolean, ask?: boolean): Promise<SetupInfo>;
@@ -473,7 +482,7 @@ export interface MaoApi {
   /** GET {baseUrl}/models for the add/edit dialog. apiKey: typed key, null = no key, undefined = the saved key of agent id. */
   probeModels(baseUrl: string, apiKey?: string | null, id?: string): Promise<AgentModelList>;
   onAgentsChanged(cb: (agents: AgentDef[]) => void): () => void;
-  pickImage(): Promise<string | null>;
+  pickImage(purpose?: "logo"): Promise<string | null>;
   pickExecutable(): Promise<string | null>;
   /** 「自动检测」: where the app finds the program with no override */
   detectAgentPath(id: AgentPathId): Promise<string | null>;

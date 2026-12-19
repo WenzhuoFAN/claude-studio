@@ -1,0 +1,395 @@
+import { createServer } from "node:http";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import { chmodSync, mkdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { OAuth2Client } from "google-auth-library";
+
+const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
+const MAX_PROFILE = 12 * 1024 * 1024;
+const token = () => randomBytes(32).toString("base64url");
+const digest = value => createHash("sha256").update(value).digest("hex");
+function same(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  const left = Buffer.from(a), right = Buffer.from(b);
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+const isRecord = value => value !== null && typeof value === "object" && !Array.isArray(value);
+const cleanEmail = value => {
+  const email = typeof value === "string" ? value.trim().toLowerCase() : "";
+  if (email.length > 254 || !/^[^\s@<>]+@[^\s@<>.]+(?:\.[^\s@<>.]+)+$/.test(email)) throw new HttpError(400, "请输入有效的邮箱地址");
+  // Gmail delivers dotted names and + aliases to the same account.
+  const [name, host] = email.split("@");
+  return host === "gmail.com" || host === "googlemail.com" ? name.split("+")[0].replaceAll(".", "") + "@gmail.com" : email;
+};
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function jsonBody(req, limit = 64 * 1024) {
+  if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new HttpError(415, "需要 JSON 请求");
+  if (Number(req.headers["content-length"]) > limit) throw new HttpError(413, "请求过大");
+  let size = 0;
+  const buffers = [];
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) throw new HttpError(413, "请求过大");
+    buffers.push(chunk);
+  }
+  try {
+    const value = JSON.parse(Buffer.concat(buffers).toString("utf8"));
+    if (!isRecord(value)) throw new Error();
+    return value;
+  } catch {
+    throw new HttpError(400, "请求格式错误");
+  }
+}
+
+function openDb(filename) {
+  if (filename !== ":memory:") mkdirSync(path.dirname(filename), { recursive: true, mode: 0o700 });
+  const db = new DatabaseSync(filename);
+  if (filename !== ":memory:") chmodSync(filename, 0o600);
+  db.exec(`
+    PRAGMA journal_mode=WAL;
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY, email TEXT NOT NULL, name TEXT NOT NULL, google_sub TEXT UNIQUE, email_login INTEGER NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS email_identity ON users(email) WHERE email_login=1;
+    CREATE TABLE IF NOT EXISTS sessions (
+      hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS profiles (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, revision INTEGER NOT NULL, cipher TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS rates (
+      key TEXT NOT NULL, bucket INTEGER NOT NULL, hits INTEGER NOT NULL, expires INTEGER NOT NULL, PRIMARY KEY(key,bucket)
+    );
+  `);
+  return db;
+}
+
+function crypt(key, user, revision, profile) {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  cipher.setAAD(Buffer.from(user + ":" + revision));
+  const body = Buffer.concat([cipher.update(JSON.stringify(profile)), cipher.final()]);
+  return Buffer.concat([iv, cipher.getAuthTag(), body]).toString("base64");
+}
+
+function decrypt(key, user, revision, value) {
+  const bytes = Buffer.from(value, "base64");
+  const cipher = createDecipheriv("aes-256-gcm", key, bytes.subarray(0, 12));
+  cipher.setAAD(Buffer.from(user + ":" + revision));
+  cipher.setAuthTag(bytes.subarray(12, 28));
+  return JSON.parse(Buffer.concat([cipher.update(bytes.subarray(28)), cipher.final()]).toString("utf8"));
+}
+
+function validateProfile(profile) {
+  if (!isRecord(profile) || profile.schema !== 1 || !Array.isArray(profile.agents) || profile.agents.length > 80 ||
+      !isRecord(profile.settings) || !isRecord(profile.avatars) || !isRecord(profile.keys) ||
+      !isRecord(profile.builtinKeys)) throw new HttpError(400, "同步配置格式无效");
+  const ids = new Set();
+  for (const a of profile.agents) {
+    if (!isRecord(a) || typeof a.id !== "string" || !/^[a-z0-9][a-z0-9-]{0,40}$/.test(a.id) ||
+        a.id === "claude" || ids.has(a.id) || typeof a.name !== "string" || a.name.length > 200 ||
+        !["builtin", "openai", "cli"].includes(a.type)) throw new HttpError(400, "智能体格式无效");
+    if (a.logo != null && (typeof a.logo !== "string" || a.logo.length > 180_000 ||
+        !/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/=]+$/.test(a.logo))) throw new HttpError(400, "Logo 格式无效");
+    ids.add(a.id);
+  }
+  for (const [id, value] of Object.entries(profile.avatars)) {
+    if (!ids.has(id) || typeof value !== "string" || value.length > 900_000 ||
+        !/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(value)) throw new HttpError(400, "头像格式无效");
+  }
+  for (const [id, entry] of Object.entries(profile.keys)) {
+    if (!ids.has(id) || !isRecord(entry) || typeof entry.baseUrl !== "string" ||
+        typeof entry.key !== "string" || entry.key.length > 8192 || !entry.key || /\s/.test(entry.key) ||
+        !profile.agents.some(a => a.id === id && a.type === "openai" && a.openai?.baseUrl === entry.baseUrl))
+      throw new HttpError(400, "API Key 与智能体接口不匹配");
+  }
+  for (const [id, value] of Object.entries(profile.builtinKeys)) {
+    if (id !== "deepseek" || typeof value !== "string" || !value || value.length > 8192 || /\s/.test(value))
+      throw new HttpError(400, "内置智能体 Key 格式无效");
+  }
+  if (Buffer.byteLength(JSON.stringify(profile)) > MAX_PROFILE) throw new HttpError(413, "同步资料过大");
+}
+
+const publicUser = u => ({ id: u.id, email: u.email, name: u.name });
+const escapeHtml = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+function html(title, content) {
+  return `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)} · Claude 的工作室</title><style>body{font:16px/1.7 system-ui,sans-serif;background:#14161b;color:#e7e8ee;max-width:680px;padding:48px 24px;margin:auto}h1{font-size:26px;color:#f7a884}a{color:#a9c3ff}small{color:#a0a8b5}main{padding:26px;background:#20232a;border:1px solid #383c46;border-radius:12px}p{overflow-wrap:anywhere}</style><main><small>Claude 的工作室</small><h1>${escapeHtml(title)}</h1>${content}</main></html>`;
+}
+
+async function resendCode(config, email, code) {
+  if (!config.resendKey || !config.mailFrom) throw new HttpError(503, "邮件服务暂不可用，请稍后重试或使用 Google 登录");
+  const response = await fetch("https://api.resend.com/emails", {
+    method: "POST", redirect: "error", signal: AbortSignal.timeout(15_000),
+    headers: { Authorization: "Bearer " + config.resendKey, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      from: config.mailFrom, to: [email], subject: "Claude 的工作室 · 邮箱登录验证码",
+      text: `你的登录验证码为 ${code}，10 分钟内有效。请在工作室应用内输入。若非本人操作，请忽略此邮件。\nClaude 的工作室`,
+    }),
+  });
+  if (!response.ok) throw new HttpError(503, "验证码发送失败，请稍后重试");
+}
+
+export function createAccountServer(config, test = {}) {
+  if (!/^[a-f0-9]{64}$/i.test(config.encryptionKey)) throw new Error("A 32 byte encryption key is required");
+  const origin = new URL(config.origin);
+  if (origin.protocol !== "https:" && !test.allowHttp) throw new Error("HTTPS public origin required");
+  if (origin.pathname !== "/" || origin.search || origin.hash || origin.username || origin.password) throw new Error("Invalid public origin");
+  const key = Buffer.from(config.encryptionKey, "hex");
+  const db = openDb(config.database);
+  const google = config.googleClientId && config.googleClientSecret
+    ? new OAuth2Client(config.googleClientId, config.googleClientSecret, origin.origin + "/auth/google/callback") : null;
+  const sendCode = test.sendCode ?? ((email, code) => resendCode(config, email, code));
+  const emailChallenges = new Map();
+  const googleChallenges = new Map();
+
+  function rate(name, identity, period, max) {
+    const time = Date.now();
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.prepare("DELETE FROM rates WHERE expires < ?").run(time);
+      const k = digest(name + ":" + identity);
+      const bucket = Math.floor(time / period);
+      const row = db.prepare("SELECT hits FROM rates WHERE key=? AND bucket=?").get(k, bucket);
+      if ((row?.hits ?? 0) >= max) throw new HttpError(429, "操作过于频繁，请稍后重试");
+      db.prepare("INSERT INTO rates(key,bucket,hits,expires) VALUES(?,?,1,?) ON CONFLICT(key,bucket) DO UPDATE SET hits=hits+1")
+        .run(k, bucket, (bucket + 1) * period);
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  function prune(map) {
+    for (const [id, challenge] of map) if (challenge.expires <= Date.now()) map.delete(id);
+    if (map.size >= 10_000) throw new HttpError(503, "登录请求过多，请稍后重试");
+  }
+
+  const byId = id => db.prepare("SELECT * FROM users WHERE id=?").get(id);
+  const byEmail = email => db.prepare("SELECT * FROM users WHERE email=? AND email_login=1").get(email);
+  function emailUser(email) {
+    const existing = byEmail(email);
+    if (existing) return existing;
+    const id = randomUUID();
+    db.prepare("INSERT INTO users(id,email,name,email_login) VALUES(?,?,?,1)").run(id, email, email.split("@")[0]);
+    return byId(id);
+  }
+
+  function googleUser(claims) {
+    if (!claims?.sub || claims.email_verified !== true || !claims.email) throw new HttpError(401, "Google 未验证账号邮箱");
+    const email = cleanEmail(claims.email);
+    const existing = db.prepare("SELECT * FROM users WHERE google_sub=?").get(claims.sub);
+    if (existing) return existing;
+    // Only link an email identity when Google is the authoritative mailbox provider.
+    const authoritative = email.endsWith("@gmail.com");
+    const account = authoritative ? byEmail(email) : undefined;
+    if (account?.google_sub) throw new HttpError(409, "该邮箱已绑定其他 Google 账号");
+    if (account) {
+      db.prepare("UPDATE users SET google_sub=?,name=? WHERE id=?").run(claims.sub, String(claims.name || account.name).slice(0, 200), account.id);
+      return byId(account.id);
+    }
+    const id = randomUUID();
+    db.prepare("INSERT INTO users(id,email,name,google_sub,email_login) VALUES(?,?,?,?,?)")
+      .run(id, email, String(claims.name || email.split("@")[0]).slice(0, 200), claims.sub, Number(authoritative));
+    return byId(id);
+  }
+
+  function newSession(user) {
+    const secret = token();
+    db.prepare("DELETE FROM sessions WHERE expires < ?").run(Date.now());
+    db.prepare("INSERT INTO sessions VALUES(?,?,?)").run(digest(secret), user.id, Date.now() + 90 * DAY);
+    return { user: publicUser(user), token: secret };
+  }
+
+  function authenticate(req) {
+    const secret = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization ?? "")?.[1];
+    const session = secret && db.prepare("SELECT user_id FROM sessions WHERE hash=? AND expires > ?").get(digest(secret), Date.now());
+    if (!session) throw new HttpError(401, "登录已失效，请重新登录");
+    return { user: byId(session.user_id), hash: digest(secret) };
+  }
+
+  function readProfile(user) {
+    const row = db.prepare("SELECT revision,cipher FROM profiles WHERE user_id=?").get(user.id);
+    return row ? { revision: row.revision, profile: decrypt(key, user.id, row.revision, row.cipher) } : { revision: 0, profile: null };
+  }
+
+  function respond(res, status, value) {
+    res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+    res.end(JSON.stringify(value));
+  }
+
+  function page(res, status, title, content) {
+    res.writeHead(status, { "Content-Type": "text/html; charset=utf-8" });
+    res.end(html(title, content));
+  }
+
+  const server = createServer(async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'");
+    try {
+      const url = new URL(req.url, origin.origin);
+      const route = req.method + " " + url.pathname;
+      const ip = String(req.headers["cf-connecting-ip"] || req.socket.remoteAddress || "").slice(0, 100);
+      // The service is bound to loopback and exposed only through its dedicated tunnel.
+      if (route === "GET /health" || route === "GET /v1/status")
+        return respond(res, 200, { ok: true, google: !!google, email: !!(config.resendKey && config.mailFrom) || !!test.sendCode });
+      if (route === "GET /") return page(res, 200, "账号与同步", '<p>跨设备同步智能体配置、头像、API 接入信息和工作组设置。请从桌面应用登录。</p><p><a href="https://github.com/WenzhuoFAN/claude-studio/releases">下载工作室</a> · <a href="/privacy">隐私政策</a></p>');
+      if (route === "GET /privacy") return page(res, 200, "隐私政策",
+        '<p>工作室账号服务使用你的邮箱或 Google 账号标识完成登录。Google 登录只请求基本身份、邮箱和个人资料。</p><p>你主动登录与同步后，服务器保存你的智能体配置、自定义头像、工作组、应用偏好和所保存的 API Key。同步资料使用 HTTPS 传输，在服务端加密存储，仅通过你自己的已认证账号读取。服务由工作室维护者的 Mac 运行；Cloudflare 提供 HTTPS 转接，Resend 投递邮箱验证码。</p><p>项目文件、对话历史、CLI 登录凭据及系统权限仍由各设备管理。可在应用退出登录。申请删除账号和云端资料或咨询隐私相关问题，请联系 <a href="mailto:' + escapeHtml(config.supportEmail ?? "") + '">' + escapeHtml(config.supportEmail ?? "") + '</a>。</p>');
+      if (route === "POST /v1/auth/email/start") {
+        const { email: address } = await jsonBody(req);
+        const email = cleanEmail(address);
+        rate("email-ip", ip, 10 * MINUTE, 6);
+        rate("email-address", email, 10 * MINUTE, 2);
+        rate("email-day", "global", DAY, 80);
+        prune(emailChallenges);
+        const id = token();
+        const code = test.verificationCode?.() ?? String(randomInt(0, 100_000_000)).padStart(8, "0");
+        await sendCode(email, code);
+        emailChallenges.set(id, { email, digest: createHmac("sha256", key).update(id + code).digest("hex"), expires: Date.now() + 10 * MINUTE, attempts: 0 });
+        return respond(res, 200, { challenge: id, expiresIn: 600 });
+      }
+      if (route === "POST /v1/auth/email/finish") {
+        const { challenge, code } = await jsonBody(req);
+        rate("verify-ip", ip, 10 * MINUTE, 40);
+        const pending = emailChallenges.get(challenge);
+        if (!pending || pending.expires <= Date.now()) {
+          emailChallenges.delete(challenge);
+          throw new HttpError(401, "验证码已失效，请重新发送");
+        }
+        pending.attempts++;
+        if (pending.attempts >= 5) emailChallenges.delete(challenge);
+        if (typeof code !== "string" || !/^\d{8}$/.test(code) ||
+            !same(pending.digest, createHmac("sha256", key).update(challenge + code).digest("hex")))
+          throw new HttpError(401, "验证码不正确或已失效");
+        emailChallenges.delete(challenge);
+        return respond(res, 200, newSession(emailUser(pending.email)));
+      }
+      if (route === "POST /v1/auth/google/start") {
+        if (!google) throw new HttpError(503, "Google 登录未配置");
+        rate("google-ip", ip, 10 * MINUTE, 20);
+        prune(googleChallenges);
+        const id = token(), pollSecret = token();
+        googleChallenges.set(id, { pollHash: digest(pollSecret), state: token(), nonce: token(), verifier: token(), expires: Date.now() + 10 * MINUTE, status: "pending" });
+        return respond(res, 200, { challenge: id, pollSecret, url: origin.origin + "/auth/google/start?challenge=" + id });
+      }
+      if (route === "GET /auth/google/start") {
+        const id = url.searchParams.get("challenge");
+        const pending = googleChallenges.get(id);
+        if (!pending || pending.expires <= Date.now() || pending.status !== "pending" || !google)
+          return page(res, 400, "登录已失效", "<p>请回到工作室重新发起登录。</p>");
+        const browser = token();
+        pending.browserHash = digest(browser);
+        res.setHeader("Set-Cookie", "studio_oauth=" + browser + "; Secure; HttpOnly; SameSite=Lax; Path=/auth/google/callback; Max-Age=600");
+        const location = google.generateAuthUrl({
+          scope: ["openid", "email", "profile"], access_type: "online", prompt: "select_account",
+          state: id + "." + pending.state, nonce: pending.nonce,
+          code_challenge: createHash("sha256").update(pending.verifier).digest("base64url"), code_challenge_method: "S256",
+        });
+        res.writeHead(302, { Location: location });
+        return res.end();
+      }
+      if (route === "GET /auth/google/callback") {
+        const [id, state] = (url.searchParams.get("state") ?? "").split(".");
+        const pending = googleChallenges.get(id);
+        const browser = /(?:^|;\s*)studio_oauth=([A-Za-z0-9_-]{43})(?:;|$)/.exec(req.headers.cookie || "")?.[1];
+        if (!google || !pending || pending.expires <= Date.now() || pending.status !== "pending" ||
+            !same(pending.state, state) || !browser || !same(pending.browserHash, digest(browser)))
+          return page(res, 400, "登录请求已失效", "<p>请回到工作室重新发起登录。</p>");
+        pending.status = "verifying";
+        res.setHeader("Set-Cookie", "studio_oauth=; Secure; HttpOnly; SameSite=Lax; Path=/auth/google/callback; Max-Age=0");
+        try {
+          const code = url.searchParams.get("code");
+          if (!code || url.searchParams.has("error")) throw new Error("OAuth refused");
+          const { tokens } = await google.getToken({ code, codeVerifier: pending.verifier, redirect_uri: origin.origin + "/auth/google/callback" });
+          const ticket = await google.verifyIdToken({ idToken: tokens.id_token, audience: config.googleClientId });
+          const claims = ticket.getPayload();
+          if (!same(claims?.nonce, pending.nonce)) throw new Error("Invalid nonce");
+          pending.userId = googleUser(claims).id;
+          pending.status = "done";
+          return page(res, 200, "Google 登录成功", "<p>已完成验证，可以关闭此页面并回到工作室继续。</p>");
+        } catch {
+          pending.status = "error";
+          return page(res, 400, "Google 登录未完成", "<p>请回到工作室重试。</p>");
+        }
+      }
+      if (route === "POST /v1/auth/google/poll") {
+        const { challenge, pollSecret } = await jsonBody(req);
+        const pending = googleChallenges.get(challenge);
+        if (!pending || pending.expires <= Date.now() || typeof pollSecret !== "string" || !same(pending.pollHash, digest(pollSecret)))
+          throw new HttpError(401, "登录请求已失效，请重新登录");
+        if (pending.status === "error") {
+          googleChallenges.delete(challenge);
+          throw new HttpError(401, "Google 登录未完成");
+        }
+        if (pending.status !== "done") return respond(res, 202, { pending: true });
+        googleChallenges.delete(challenge);
+        return respond(res, 200, newSession(byId(pending.userId)));
+      }
+      const allowed = ["GET /v1/profile", "PUT /v1/profile", "POST /v1/auth/logout"];
+      if (!allowed.includes(route)) throw new HttpError(404, "接口不存在");
+      const { user, hash } = authenticate(req);
+      if (route === "POST /v1/auth/logout") {
+        db.prepare("DELETE FROM sessions WHERE hash=?").run(hash);
+        return respond(res, 200, { ok: true });
+      }
+      rate("profile", user.id, MINUTE, 120);
+      if (route === "GET /v1/profile") {
+        const revision = db.prepare("SELECT revision FROM profiles WHERE user_id=?").get(user.id)?.revision ?? 0;
+        if (revision > 0 && url.searchParams.get("revision") === String(revision))
+          return respond(res, 200, { user: publicUser(user), revision, unchanged: true });
+        return respond(res, 200, { user: publicUser(user), ...readProfile(user) });
+      }
+      const { baseRevision, profile } = await jsonBody(req, MAX_PROFILE + 4096);
+      if (!Number.isSafeInteger(baseRevision) || baseRevision < 0) throw new HttpError(400, "版本号无效");
+      validateProfile(profile);
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const current = db.prepare("SELECT revision FROM profiles WHERE user_id=?").get(user.id)?.revision ?? 0;
+        if (current !== baseRevision) {
+          db.exec("ROLLBACK");
+          return respond(res, 409, { conflict: true, revision: current });
+        }
+        const revision = current + 1;
+        db.prepare("INSERT INTO profiles VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET revision=excluded.revision,cipher=excluded.cipher")
+          .run(user.id, revision, crypt(key, user.id, revision, profile));
+        db.exec("COMMIT");
+        return respond(res, 200, { revision });
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+    } catch (error) {
+      if (!res.headersSent) respond(res, error instanceof HttpError ? error.status : 500, { error: error instanceof HttpError ? error.message : "账号服务暂时出错" });
+      else res.end();
+      if (!(error instanceof HttpError)) console.error("[accounts] request failed", error?.name ?? "Error");
+    }
+  });
+  server.requestTimeout = 30_000;
+  server.headersTimeout = 10_000;
+  server.maxHeadersCount = 40;
+  server.on("close", () => db.close());
+  return server;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  process.umask(0o077);
+  const file = process.argv[2] || process.env.STUDIO_ACCOUNT_CONFIG;
+  if (!file) throw new Error("Pass the private server config path");
+  const config = JSON.parse(readFileSync(file, "utf8"));
+  createAccountServer(config).listen(config.port || 18766, "127.0.0.1", () => console.log("[accounts] listening on loopback"));
+}

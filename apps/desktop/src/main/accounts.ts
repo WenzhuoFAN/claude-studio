@@ -1,0 +1,395 @@
+import { EventEmitter } from "node:events";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import path from "node:path";
+import { app, shell } from "electron";
+import type { AccountStatus, AccountUser, SyncChoice } from "../shared/account";
+import type { Settings } from "../shared/types";
+import { DATA } from "./paths";
+import { profileDirectory, selectProfile, writePrivateJson } from "./profileStorage";
+import { decryptSecret, encryptSecret } from "./secretstore";
+import { BUILTINS } from "./agents";
+import { DEFAULT_SETTINGS } from "./settings";
+import {
+  type AccountProfile, LEGACY_FILES, deviceSettings, emptyProfile, hasLegacyProfile,
+  mergeLegacy, normalizeProfile, profileHash, readAccountProfile, writeAccountProfile,
+} from "./accountProfile";
+
+const SERVICE = "https://studio.usesynthos.com";
+const PROFILE_ROOT = path.join(DATA, "account-profiles");
+const STATE_FILE = path.join(DATA, "account-session.json");
+const MARKER = path.join(DATA, "account-initialized.json");
+const GUEST = path.join(PROFILE_ROOT, "guest");
+const idPattern = /^[a-f0-9-]{36}$/i;
+const validHash = /^[a-f0-9]{64}$/;
+const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
+const isUser = (v: any): v is AccountUser => !!v && idPattern.test(v.id) && typeof v.email === "string" &&
+  v.email.length <= 254 && typeof v.name === "string" && v.name.length <= 200;
+
+interface Session {
+  user: AccountUser;
+  encryptedToken: string;
+  generation: string;
+  revision: number;
+  hash: string;
+  lastSynced: number;
+}
+interface Login {
+  user: AccountUser;
+  token: string;
+}
+interface Remote {
+  user: AccountUser;
+  revision: number;
+  profile: AccountProfile | null;
+  unchanged?: boolean;
+}
+class AccountError extends Error {
+  constructor(readonly code: number, message: string) { super(message); }
+}
+
+function origin() {
+  // Local account integration tests can use an isolated app data directory.
+  const local = !app.isPackaged && process.env.MAO_DEMO_MODE === "1" && process.env.MAO_USER_DATA && process.env.MAO_ACCOUNT_TEST_ORIGIN;
+  if (local && /^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(local)) return local;
+  return SERVICE;
+}
+
+function directory(session: Pick<Session, "user" | "generation">) {
+  if (!idPattern.test(session.user.id) || !idPattern.test(session.generation)) throw new Error("账号目录无效");
+  return path.join(PROFILE_ROOT, session.user.id, session.generation);
+}
+
+function storedSession(): Session | null {
+  if (!existsSync(STATE_FILE)) return null;
+  try {
+    const s = JSON.parse(readFileSync(STATE_FILE, "utf8"));
+    if (!isUser(s.user) || typeof s.encryptedToken !== "string" || !idPattern.test(s.generation) ||
+        !Number.isSafeInteger(s.revision) || s.revision < 0 || !validHash.test(s.hash) ||
+        !existsSync(path.join(directory(s), "agents.json"))) return null;
+    return s;
+  } catch { return null; }
+}
+
+const delay = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
+  if (signal.aborted) return reject(new Error("已取消登录"));
+  const onAbort = () => { clearTimeout(timer); reject(new Error("已取消登录")); };
+  const timer = setTimeout(() => { signal.removeEventListener("abort", onAbort); resolve(); }, ms);
+  signal.addEventListener("abort", onAbort, { once: true });
+});
+
+async function request(route: string, method: "GET" | "POST" | "PUT", body?: unknown, token?: string, signal?: AbortSignal): Promise<any> {
+  const timeout = AbortSignal.timeout(30_000);
+  let response: Response;
+  try {
+    response = await fetch(origin() + route, {
+      method, redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      headers: { Accept: "application/json", ...(body !== undefined ? { "Content-Type": "application/json" } : {}), ...(token ? { Authorization: "Bearer " + token } : {}) },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    });
+  } catch {
+    throw new AccountError(0, signal?.aborted ? "已取消登录" : "暂时无法连接账号服务器");
+  }
+  const reader = response.body?.getReader();
+  if (!reader) throw new AccountError(response.status, "账号服务返回空数据");
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  for (;;) {
+    const item = await reader.read();
+    if (item.done) break;
+    bytes += item.value.byteLength;
+    if (bytes > 13 * 1024 * 1024) {
+      await reader.cancel();
+      throw new AccountError(413, "云端资料过大");
+    }
+    chunks.push(Buffer.from(item.value));
+  }
+  let result: any;
+  try { result = JSON.parse(Buffer.concat(chunks).toString("utf8")); }
+  catch { throw new AccountError(response.status, "账号服务暂时不可用"); }
+  if (!response.ok) throw new AccountError(response.status, typeof result?.error === "string" ? result.error.slice(0, 180) : response.status === 409 ? "另一台设备已更新设置" : "账号请求失败");
+  return result;
+}
+
+function checkedLogin(value: any): Login {
+  if (!isUser(value?.user) || !tokenPattern.test(value?.token)) throw new Error("服务端返回无效登录信息");
+  return value;
+}
+
+async function remoteProfile(login: Login, revision?: number): Promise<Remote> {
+  const data = await request("/v1/profile" + (revision === undefined ? "" : "?revision=" + revision), "GET", undefined, login.token);
+  if (!isUser(data?.user) || data.user.id !== login.user.id || !Number.isSafeInteger(data.revision) || data.revision < 0)
+    throw new Error("云端账号信息不一致");
+  if (data.unchanged === true && revision !== undefined && data.revision === revision && revision > 0)
+    return { user: data.user, revision: data.revision, profile: null, unchanged: true };
+  if ((data.revision === 0) !== (data.profile === null) || (data.revision > 0 && !data.profile)) throw new Error("云端配置格式无效");
+  return { user: data.user, revision: data.revision, profile: data.profile ? normalizeProfile(data.profile) : null };
+}
+
+async function upload(login: Login, profile: AccountProfile, baseRevision: number) {
+  const result = await request("/v1/profile", "PUT", { baseRevision, profile }, login.token);
+  if (result?.revision !== baseRevision + 1) throw new Error("服务器未确认配置版本");
+  return result.revision as number;
+}
+
+/** Account cache selection is atomic. Previous files are removed only after the
+ * new generation and its session pointer are safely written. */
+export class Accounts extends EventEmitter {
+  private saved = storedSession();
+  private token: string | null = null;
+  private mode: AccountStatus["mode"];
+  private syncState: AccountStatus["sync"] = "idle";
+  private error?: string;
+  private epoch = 0;
+  private working?: Promise<AccountStatus>;
+  private loginAbort?: AbortController;
+  private timer?: ReturnType<typeof setTimeout>;
+  private poll?: ReturnType<typeof setInterval>;
+  private switching = false;
+  private idle = () => true;
+  private applied = () => {};
+
+  constructor() {
+    super();
+    mkdirSync(PROFILE_ROOT, { recursive: true, mode: 0o700 });
+    if (this.saved) this.token = decryptSecret(this.saved.encryptedToken);
+    if (this.saved && this.token && tokenPattern.test(this.token)) {
+      this.mode = "account";
+      selectProfile(directory(this.saved));
+    } else {
+      this.saved = null;
+      this.token = null;
+      this.mode = !existsSync(MARKER) && hasLegacyProfile(DATA) ? "legacy" : "guest";
+      selectProfile(this.mode === "legacy" ? DATA : GUEST, this.mode === "guest");
+    }
+  }
+
+  attach(idle: () => boolean, applied: () => void) {
+    this.idle = idle;
+    this.applied = applied;
+    if (this.mode === "account") this.changedSoon();
+    this.poll = setInterval(() => { if (this.mode === "account" && this.syncState !== "expired") void this.sync(); }, 20_000);
+    this.poll.unref?.();
+  }
+
+  status(): AccountStatus {
+    return { mode: this.mode, user: this.saved?.user, sync: this.syncState, legacyAvailable: hasLegacyProfile(DATA), profileEpoch: this.epoch, lastSynced: this.saved?.lastSynced, error: this.error };
+  }
+
+  private emitStatus() { this.emit("changed", this.status()); }
+  private report(sync: AccountStatus["sync"], error?: string) {
+    this.syncState = sync;
+    this.error = error;
+    this.emitStatus();
+    return this.status();
+  }
+
+  requireWorkspace() {
+    if (this.mode === "guest") throw new Error("请先登录工作室账号");
+    if (this.switching) throw new Error("正在切换账号配置，请稍后重试");
+  }
+
+  changedSoon() {
+    if (this.mode !== "account" || this.switching || this.syncState === "expired") return;
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => { void this.sync(); }, 700);
+  }
+
+  async requestEmail(email: string): Promise<string> {
+    const result = await request("/v1/auth/email/start", "POST", { email });
+    if (!tokenPattern.test(result?.challenge)) throw new Error("验证码请求无效");
+    return result.challenge;
+  }
+
+  async loginEmail(challenge: string, code: string, importLegacy: boolean): Promise<AccountStatus> {
+    return this.signIn(async signal => checkedLogin(await request("/v1/auth/email/finish", "POST", { challenge, code }, undefined, signal)), importLegacy);
+  }
+
+  async loginGoogle(importLegacy: boolean): Promise<AccountStatus> {
+    return this.signIn(async signal => {
+      const g = await request("/v1/auth/google/start", "POST", {}, undefined, signal);
+      if (!tokenPattern.test(g.challenge) || !tokenPattern.test(g.pollSecret) || g.url !== origin() + "/auth/google/start?challenge=" + g.challenge)
+        throw new Error("Google 登录地址无效");
+      await shell.openExternal(g.url);
+      const end = Date.now() + 10 * 60_000;
+      while (Date.now() < end) {
+        await delay(1800, signal);
+        const result = await request("/v1/auth/google/poll", "POST", { challenge: g.challenge, pollSecret: g.pollSecret }, undefined, signal);
+        if (!result.pending) return checkedLogin(result);
+      }
+      throw new Error("Google 登录已超时，请重新登录");
+    }, importLegacy);
+  }
+
+  cancelLogin() { this.loginAbort?.abort(); }
+
+  private async signIn(auth: (signal: AbortSignal) => Promise<Login>, importLegacy: boolean) {
+    if (this.switching || this.working) throw new Error("正在同步，请稍后登录");
+    if (this.mode === "account" && this.syncState !== "expired") throw new Error("请先退出当前账号");
+    if (!this.idle()) throw new Error("请等待当前任务结束后切换账号");
+    this.switching = true;
+    const abort = this.loginAbort = new AbortController();
+    this.report("syncing");
+    let login: Login | undefined;
+    try {
+      login = await auth(abort.signal);
+      if (abort.signal.aborted) throw new Error("已取消登录");
+      await this.activate(login, importLegacy);
+      if (!this.saved || this.saved.user.id !== login.user.id) throw new Error("账号切换未完成");
+      return this.syncState === "conflict" ? this.status() : this.report("synced");
+    } catch (e) {
+      if (login && this.token !== login.token) await request("/v1/auth/logout", "POST", {}, login.token).catch(() => {});
+      if (this.mode === "account") this.report("expired", (e as Error).message);
+      else this.report("idle", (e as Error).message);
+      throw e;
+    } finally {
+      this.switching = false;
+      this.loginAbort = undefined;
+      this.changedSoon();
+    }
+  }
+
+  private async activate(login: Login, importLegacy: boolean) {
+    let remote = await remoteProfile(login);
+    let profile = remote.profile ?? normalizeProfile({ ...emptyProfile(), settings: DEFAULT_SETTINGS, agents: BUILTINS });
+    let didImport = false;
+    let localDevice: Partial<Settings> = {};
+    const previous = this.saved;
+    if (previous) {
+      if (previous.user.id !== login.user.id) throw new Error("请使用原账号重新登录以同步本机未上传的设置");
+      const local = readAccountProfile(directory(previous));
+      localDevice = deviceSettings(directory(previous));
+      if (profileHash(local) !== previous.hash) {
+        if (remote.revision !== previous.revision && profileHash(profile) !== profileHash(local)) {
+          const next = { ...previous, encryptedToken: encryptSecret(login.token), user: login.user };
+          writePrivateJson(STATE_FILE, next);
+          this.saved = next;
+          this.token = login.token;
+          this.report("conflict", "本机和云端设置都有更改，请选择保留哪一份配置。");
+          return;
+        }
+        profile = local;
+      }
+    }
+    let legacyDigest: string | undefined;
+    if (importLegacy && hasLegacyProfile(DATA)) {
+      const legacy = readAccountProfile(DATA);
+      legacyDigest = profileHash(legacy);
+      profile = remote.profile ? mergeLegacy(profile, legacy) : legacy;
+      localDevice = deviceSettings(DATA);
+      didImport = true;
+    }
+    if (!remote.profile || profileHash(profile) !== profileHash(remote.profile)) {
+      await upload(login, profile, remote.revision);
+      remote = await remoteProfile(login);
+      if (!remote.profile || profileHash(remote.profile) !== profileHash(profile)) throw new Error("云端配置回读校验失败，本机原数据仍保留");
+    }
+    if (!remote.profile || !this.idle()) throw new Error("请等待当前任务结束后继续");
+    if (legacyDigest && profileHash(readAccountProfile(DATA)) !== legacyDigest) throw new Error("本机设置在同步期间发生变化，请重新导入");
+    const cachedDevice = this.readDeviceSettings(login.user.id);
+    this.install(login, remote, profile, { ...cachedDevice, ...localDevice });
+    if (didImport) {
+      // Migration is committed and verified on the server, and the active
+      // cache has been switched. Only old configuration files are removed.
+      for (const file of LEGACY_FILES) rmSync(path.join(DATA, file), { recursive: true, force: true });
+    }
+  }
+
+  private readDeviceSettings(id: string): Partial<Settings> {
+    try { return JSON.parse(readFileSync(path.join(PROFILE_ROOT, id, "device.json"), "utf8")); }
+    catch { return {}; }
+  }
+
+  private install(login: Login, remote: Remote, profile: AccountProfile, local: Partial<Settings>) {
+    const before = this.saved;
+    const next: Session = {
+      user: remote.user, encryptedToken: encryptSecret(login.token), generation: randomUUID(),
+      revision: remote.revision, hash: profileHash(profile), lastSynced: Date.now(),
+    };
+    const dest = directory(next);
+    try {
+      writeAccountProfile(dest, profile, local);
+      if (profileHash(readAccountProfile(dest)) !== next.hash) throw new Error("本机配置回读失败");
+      writePrivateJson(STATE_FILE, next);
+    } catch (e) {
+      rmSync(dest, { recursive: true, force: true });
+      throw e;
+    }
+    this.saved = next;
+    this.token = login.token;
+    this.mode = "account";
+    selectProfile(dest);
+    writePrivateJson(MARKER, { initialized: true });
+    this.applied();
+    this.epoch++;
+    if (before && directory(before) !== dest) rmSync(directory(before), { recursive: true, force: true });
+  }
+
+  sync(choice?: SyncChoice): Promise<AccountStatus> {
+    if (choice && choice !== "local" && choice !== "cloud") return Promise.reject(new Error("无效的同步操作"));
+    if (this.working) return this.working;
+    if (this.switching || !this.saved || !this.token || this.mode !== "account") return Promise.resolve(this.status());
+    this.working = this.doSync(choice).finally(() => { this.working = undefined; });
+    return this.working;
+  }
+
+  private async doSync(choice?: SyncChoice): Promise<AccountStatus> {
+    const session = this.saved!;
+    const login = { user: session.user, token: this.token! };
+    try {
+      const local = readAccountProfile(profileDirectory());
+      const hash = profileHash(local);
+      const dirty = hash !== session.hash;
+      const remote = await remoteProfile(login, choice === "cloud" ? undefined : session.revision);
+      if (remote.revision < session.revision || (!remote.profile && !remote.unchanged)) throw new Error("云端配置版本异常，本机资料已保留");
+      const cloudHash = remote.unchanged ? session.hash : profileHash(remote.profile!);
+      if (remote.revision !== session.revision && dirty && cloudHash !== hash && !choice)
+        return this.report("conflict", "本机和另一台设备都有未合并的修改，请选择保留哪一份配置。");
+      if (choice === "cloud" || (!dirty && remote.revision !== session.revision && cloudHash !== hash)) {
+        if (!this.idle()) return this.report("waiting", "等待本机任务结束后同步云端设置");
+        // If local edits arrived during the network request, re-evaluate
+        // instead of replacing the newly saved profile.
+        if (profileHash(readAccountProfile(profileDirectory())) !== hash) return this.report("waiting", "检测到新的本机修改，稍后继续同步");
+        this.switching = true;
+        try { this.install(login, remote, remote.profile!, deviceSettings(profileDirectory())); }
+        finally { this.switching = false; }
+        return this.report("synced");
+      }
+      let revision = remote.revision;
+      if (cloudHash !== hash && (dirty || choice === "local")) revision = await upload(login, local, remote.revision);
+      const saved = { ...session, user: remote.user, revision, hash, lastSynced: Date.now() };
+      writePrivateJson(STATE_FILE, saved);
+      this.saved = saved;
+      return this.report("synced");
+    } catch (e) {
+      const err = e as Error;
+      return this.report(e instanceof AccountError && e.code === 401 ? "expired" : e instanceof AccountError && e.code === 409 ? "conflict" : "offline", err.message);
+    }
+  }
+
+  async logout(): Promise<AccountStatus> {
+    if (this.mode !== "account" || !this.saved || !this.token) return this.status();
+    if (this.switching || !this.idle()) throw new Error("请等待当前任务结束后退出账号");
+    await this.sync();
+    if (this.switching || this.mode !== "account" || !this.saved || !this.token || !this.idle()) throw new Error("账号正在切换或本机有任务在运行");
+    const saved = this.saved;
+    const root = profileDirectory();
+    if (profileHash(readAccountProfile(root)) !== saved.hash) throw new Error("本机设置尚未同步，请先完成同步再退出");
+    this.switching = true;
+    try {
+      writePrivateJson(path.join(PROFILE_ROOT, saved.user.id, "device.json"), deviceSettings(root));
+      await request("/v1/auth/logout", "POST", {}, this.token).catch(() => {});
+      rmSync(STATE_FILE, { force: true });
+      this.saved = null;
+      this.token = null;
+      this.mode = "guest";
+      selectProfile(GUEST, true);
+      this.applied();
+      this.epoch++;
+      rmSync(directory(saved), { recursive: true, force: true });
+      return this.report("idle");
+    } finally {
+      this.switching = false;
+    }
+  }
+}

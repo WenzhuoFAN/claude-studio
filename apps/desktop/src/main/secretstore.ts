@@ -11,6 +11,7 @@ import { execFileSync } from "node:child_process";
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import os from "node:os";
 import { app, safeStorage } from "electron";
 import { DATA, USER_DIR } from "./paths";
 
@@ -42,6 +43,13 @@ let master: Buffer | undefined;
 /** Our key from the keychain; `create` makes one when there is none yet. */
 function masterKey(create: boolean): Buffer | undefined {
   if (master) return master;
+  // Only isolated development workflow fixtures can use an in-process key.
+  // Installed builds always use the stable login keychain identity.
+  const fixtureKey = process.env.MAO_ACCOUNT_TEST_KEY;
+  if (!app.isPackaged && process.env.MAO_DEMO_MODE === "1" && process.env.MAO_USER_DATA &&
+      path.resolve(USER_DIR).startsWith(path.resolve(os.tmpdir()) + path.sep + "studio-account-flow-") &&
+      /^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.MAO_ACCOUNT_TEST_ORIGIN ?? "") &&
+      fixtureKey && /^[a-f0-9]{64}$/.test(fixtureKey)) return master = Buffer.from(fixtureKey, "hex");
   const find = () => {
     try {
       const hex = execFileSync("/usr/bin/security", ["find-generic-password", "-a", ACCOUNT, "-s", SERVICE, "-w"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 60_000 }).trim();

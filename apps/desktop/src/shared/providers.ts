@@ -91,3 +91,8 @@ export function balanceProvider(baseUrl?: string) {
       return p.key;
   }
 }
+
+/** Custom toolbar logos are small PNG images created by the editor, never remote image URLs or SVG markup. */
+export function validProviderLogo(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 180_000 && /^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/=]+$/.test(value);
+}
