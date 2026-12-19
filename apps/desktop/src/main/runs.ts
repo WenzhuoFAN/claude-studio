@@ -289,6 +289,11 @@ function clip(s: string, n: number) {
   return one.length > n ? one.slice(0, n) + "…" : one;
 }
 
+function toolDescription(...values: unknown[]): string | undefined {
+  const description = values.find((value): value is string => typeof value === "string" && !!value.trim());
+  return description ? clip(description, 120) : undefined;
+}
+
 function toolSummary(name: string, input: any): string {
   if (!input || typeof input !== "object") return "";
   const short = name.replace(/^mcp__[^_]+__/, "");
@@ -1197,7 +1202,8 @@ export class RunManager extends EventEmitter {
             const name: string = c.name ?? "";
             if (name !== "ToolSearch") {
               const cmd = (name === "Bash" || name === "PowerShell") && typeof c.input?.command === "string" ? c.input.command : undefined;
-              this.push(id, { k: "tool", id: c.id, name, summary: toolSummary(name, c.input), started: true, ...(cmd ? { cmd } : {}) });
+              const description = toolDescription(c.input?.description);
+              this.push(id, { k: "tool", id: c.id, name, summary: toolSummary(name, c.input), started: true, ...(cmd ? { cmd } : {}), ...(description ? { description } : {}) });
             }
           }
         }
@@ -1518,8 +1524,9 @@ export class RunManager extends EventEmitter {
       if (previous === null) return;
       if (!previous) this.push(id, { ...tool, ...(outcome ? {} : { started: true }) });
       if (outcome) {
-        const changed = previous && (previous.name !== tool.name || previous.summary !== tool.summary || previous.cmd !== tool.cmd);
-        this.push(id, { k: "tool_result", id: tool.id, ...outcome, ...(changed ? { tool: { name: tool.name, summary: tool.summary, cmd: tool.cmd } } : {}) });
+        const description = tool.description ?? previous?.description;
+        const changed = previous && (previous.name !== tool.name || previous.summary !== tool.summary || previous.cmd !== tool.cmd || previous.description !== description);
+        this.push(id, { k: "tool_result", id: tool.id, ...outcome, ...(changed ? { tool: { name: tool.name, summary: tool.summary, cmd: tool.cmd, ...(description ? { description } : {}) } } : {}) });
         reportedTools.set(tool.id, null);
       } else if (!previous) reportedTools.set(tool.id, tool);
     };
@@ -1539,7 +1546,8 @@ export class RunManager extends EventEmitter {
         if (ev.type === "action") {
           tail.flush();
           const tool = "mcp__mao-bridge__" + ev.tool;
-          this.push(id, { k: "tool", id: ev.id, name: tool, summary: ev.summary || toolSummary(tool, ev.arguments), started: true });
+          const description = toolDescription(ev.description, ev.arguments?.description);
+          this.push(id, { k: "tool", id: ev.id, name: tool, summary: ev.summary || toolSummary(tool, ev.arguments), started: true, ...(description ? { description } : {}) });
         } else if (ev.type === "action_result") {
           this.push(id, { k: "tool_result", id: ev.id, isError: ev.failed, preview: clip(ev.summary, 300) });
         } else if (ev.type === "answer" || ev.type === "error") {
@@ -1557,18 +1565,19 @@ export class RunManager extends EventEmitter {
         const it = ev.item ?? {};
         if (ev.type === "item.started" || ev.type === "item.completed") {
           const completed = ev.type === "item.completed";
+          const description = toolDescription(it.description, it.arguments?.description);
           if (it.type === "agent_message" && completed) say(String(it.text ?? ""));
           else if (it.type === "command_execution") {
             const isError = it.status === "failed" || (typeof it.exit_code === "number" && it.exit_code !== 0);
             const cmd = String(it.command ?? "");
             reportTool(
-              { k: "tool", id: it.id, name: "Bash", summary: clip(cmd, 160), cmd },
+              { k: "tool", id: it.id, name: "Bash", summary: clip(cmd, 160), cmd, ...(description ? { description } : {}) },
               completed ? { isError, preview: isError ? clip(`Exit code ${it.exit_code ?? "unknown"} ${it.aggregated_output ?? ""}`, 300) : "" } : undefined,
             );
           } else if (it.type === "file_change") {
             const isError = it.status === "failed";
             reportTool(
-              { k: "tool", id: it.id, name: "Edit", summary: (it.changes ?? []).map((c: any) => c.path).join(", ") },
+              { k: "tool", id: it.id, name: "Edit", summary: (it.changes ?? []).map((c: any) => c.path).join(", "), ...(description ? { description } : {}) },
               completed ? { isError, preview: isError ? "文件修改失败" : "" } : undefined,
             );
           } else if (it.type === "mcp_tool_call") {
@@ -1577,7 +1586,7 @@ export class RunManager extends EventEmitter {
             const isError = !!(it.error || it.result?.isError || it.status === "failed");
             const txt = completed && (isError || it.tool === "check_mac_permissions") ? (it.error ? String(it.error.message ?? it.error) : mcpText(it.result)) : "";
             reportTool(
-              { k: "tool", id: it.id, name: tool, summary: toolSummary(tool, it.arguments) },
+              { k: "tool", id: it.id, name: tool, summary: toolSummary(tool, it.arguments), ...(description ? { description } : {}) },
               completed ? { isError, preview: clip(txt, 300) } : undefined,
             );
           }
@@ -1615,8 +1624,9 @@ export class RunManager extends EventEmitter {
               const completed = su.state !== "ACTIVE";
               const isError = !!(su.state === "ERROR" || info.error || info.result?.isError || info.output?.isError);
               const txt = completed && (isError || tool === "mcp__mao-bridge__check_mac_permissions") ? (info.error ? String(info.error.message ?? info.error) : mcpText(info.result ?? info.output ?? "")) : "";
+              const description = toolDescription(p.Description, p.description, p.Explanation, input?.description, info.description);
               reportTool(
-                { k: "tool", id: sid, name: cmd ? "Bash" : tool, summary: cmd ? clip(cmd, 160) : toolSummary(tool, { file_path: p.Path ?? p.TargetFile ?? p.AbsolutePath, ...input }), ...(cmd ? { cmd } : {}) },
+                { k: "tool", id: sid, name: cmd ? "Bash" : tool, summary: cmd ? clip(cmd, 160) : toolSummary(tool, { file_path: p.Path ?? p.TargetFile ?? p.AbsolutePath, ...input }), ...(cmd ? { cmd } : {}), ...(description ? { description } : {}) },
                 completed ? { isError, preview: clip(txt, 300) } : undefined,
               );
             }
