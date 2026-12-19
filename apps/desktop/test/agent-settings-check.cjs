@@ -47,6 +47,7 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     },
     testAgent:async (a,key)=>{ tested.push([a.id,key]); return {ok:true,text:a.name+" OK",durationSec:0.5}; },
     agentPresets:async()=>[{key:"dafeiyu",label:"本地大肥鱼",def:{id:"",name:"本地大肥鱼",type:"openai",role:"本地模型",color:"#4FB6D8",enabled:true,openai:{baseUrl:"http://127.0.0.1:18141/v1",model:"local"}}}],
+    pickImage:async()=>"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aLMsAAAAASUVORK5CYII=",
     detectAgentPath:async id=>"/demo/"+id,
     testAgentPath:async id=>({ok:true,text:id+" works"})
   };
@@ -132,6 +133,7 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     await click(button("编辑资料",card("codex")));
     const profile=one(".agent-editor",card("codex"));
     check(!one(".api-fields",profile) && !one(".seg",profile),"Cannot replace a built-in connection");
+    check(one(".ae-circle .default-provider-avatar",profile),"Built-in profile did not default to its provider logo");
     await click(one(".ae-circle",profile));
     check(one(".crop-bg",profile)?.getBoundingClientRect().height>=innerHeight,"Avatar crop must cover the viewport");
     window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape"})); await wait();

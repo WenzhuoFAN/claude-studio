@@ -4,13 +4,10 @@ import type { ApiBalance, AuthInfo, GlmPack, Quota, RunMeta, SubQuota } from "..
 import { fmtSec, who } from "./derive";
 import { WorkspaceIcon } from "./WorkspaceIcon";
 import { PresenceContext, presence, type Presence } from "./presence";
-import { providerLogo } from "./AgentLogo";
+import { defaultAgentLogo, providerLogo } from "./AgentLogo";
 import claudeAvatar from "./assets/avatars/claude.png";
-import codexAvatar from "./assets/avatars/codex.png";
-import deepseekAvatar from "./assets/avatars/deepseek.png";
-import geminiAvatar from "./assets/avatars/gemini.png";
 
-export const BUILTIN_AVATARS: Record<string, string> = { claude: claudeAvatar, codex: codexAvatar, deepseek: deepseekAvatar, gemini: geminiAvatar };
+export const STUDIO_ICON = claudeAvatar;
 /** CSS variable carrying the agent's colour (borders, rings, accents). */
 export const acc = (id: string) => ({ ["--ac" as any]: who(id).color }) as React.CSSProperties;
 
@@ -24,8 +21,8 @@ export const STATUS_TEXT: Record<RunMeta["status"], string> = {
 
 export function Avatar({ who: id, size = 26 }: { who: string; size?: number }) {
   const info = who(id);
-  const custom = id === "claude" ? claudeAvatar : (info.avatar ?? BUILTIN_AVATARS[id]);
-  const brand = custom ? undefined : validProviderLogo(info.logo) ? info.logo : providerLogo(info.api?.baseUrl, info.brand);
+  const custom = info.avatar;
+  const brand = custom ? undefined : defaultAgentLogo(id) ?? (validProviderLogo(info.logo) ? info.logo : providerLogo(info.api?.baseUrl, info.agy ? "gemini" : info.brand));
   const src = custom ?? brand;
   const style = { width: size, height: size, ...acc(id) };
   if (!src)

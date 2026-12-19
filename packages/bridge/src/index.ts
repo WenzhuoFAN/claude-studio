@@ -67,11 +67,10 @@ function unavailableReason(id: string, un: Record<string, string>) {
   );
 }
 const inGroup = (id: string) => !GROUP || GROUP.members.some((m) => m.id === id);
-const notInGroup = (id: string) =>
-  text(
-    `bridge error: ${id} 不在这个对话的工作组「${GROUP?.name ?? ""}」里。可以委派的成员：${GROUP?.members.map((m) => `${m.id}（${m.role}）`).join("、") || "（没有）"}`,
-    true,
-  );
+function currentMemberIds(registry: AgentDef[]) {
+  return registry.filter(a => a.enabled && inGroup(a.id) && a.id !== GROUP?.lead && a.id !== process.env.MAO_LEAD)
+    .map(a => `${a.name}（${a.id}）`).join("、") || "（没有）";
+}
 
 const guard = async (
   f: () => Promise<{ content: { type: "text"; text: string }[]; isError: boolean }> | { content: { type: "text"; text: string }[]; isError: boolean },
@@ -92,10 +91,12 @@ const isPlan = process.env.MAO_PERMISSION === "plan";
 const noteFiles = registerDesktopGuard(server, scheduler);
 
 function validate(agentId: string, a: Request, registry = readAgents()) {
-  if (!inGroup(agentId)) throw new Error(notInGroup(agentId).content[0].text);
   const def = registry.find((x) => x.id === agentId);
+  if (!def && !["codex", "deepseek"].includes(agentId))
+    throw new Error(`未知成员 ${agentId}。该 ID 可能来自历史会话或另一台电脑的旧配置。当前工作组成员：${currentMemberIds(registry)}。请先调用 list_agents 确认当前 ID，再重新委派。`);
+  if (!inGroup(agentId))
+    throw new Error(`${agentId} 不在这个对话的工作组「${GROUP?.name ?? ""}」里。当前工作组成员：${currentMemberIds(registry)}。请调用 list_agents 后重新选择。`);
   if (def?.enabled === false) throw new Error("成员已停用 " + agentId);
-  if (!def && !["codex", "deepseek"].includes(agentId)) throw new Error("未知成员 " + agentId);
   if (isPlan || a.mode === "read-only") {
     if (agentId === "deepseek" || def?.builtin === "deepseek" || (def?.type === "cli" && !isAgyAgent(def)))
       throw new Error("该成员无法保证只读，计划或只读任务请改派给支持只读的成员");

@@ -6,7 +6,7 @@
 //   openai   -> OpenAI-compatible chat API. Run by the desktop app (it holds the encrypted key); the bridge
 //               calls the app over 127.0.0.1 with a per-session token, so keys never reach this process.
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { apiCapabilities } from "./apiAccess.js";
 import { freshUserEnv, locateAgy } from "./locate.js";
@@ -75,17 +75,20 @@ export function readAgents(): AgentDef[] {
 
 function readRegistry(): AgentDef[] {
   const f = process.env.MAO_AGENTS_PATH;
-  if (!f || !existsSync(f)) return [];
+  if (!f) return []; // standalone bridge with the original built-in tools
   try {
-    const list: AgentDef[] = JSON.parse(readFileSync(f, "utf8"));
+    const list: AgentDef[] = JSON.parse(readFileSync(f, "utf8").replace(/^\uFEFF/, ""));
+    if (!Array.isArray(list) || list.some(a => !a || typeof a.id !== "string" || !a.id)) throw new Error("invalid registry");
     // this conversation's own choice (composer) wins over 设置's default
     let ov: Record<string, { model?: string; effort?: string | null }> = {};
     try {
-      ov = JSON.parse(process.env.MAO_AGENT_MODELS || "{}");
+      const choice = JSON.parse(process.env.MAO_AGENT_MODELS || "{}");
+      if (choice && typeof choice === "object" && !Array.isArray(choice)) ov = choice;
     } catch {
       /* ignore */
     }
     return list.map((a) => {
+      if (typeof a.name !== "string" || !a.name) a.name = a.id;
       if (a.type === "openai" && a.openai) Object.assign(a, apiCapabilities(a.openai.projectAccess));
       const choice = ov[a.id];
       if (!choice) return a;
@@ -98,7 +101,7 @@ function readRegistry(): AgentDef[] {
       };
     });
   } catch {
-    return [];
+    throw new Error("无法读取本轮已同步的智能体配置。请在工作室设置中检查账号同步状态，重新开始本轮后再委派。");
   }
 }
 
@@ -139,6 +142,10 @@ class GenericParser implements Parser {
   private use: Usage | undefined;
   private failed = false;
   private errs: string[] = [];
+  private agyText = new Map<number, string>();
+  private agyLast = { step: -1, text: "" };
+  private agyToolStep = -1;
+  private agyResponse?: string;
   constructor(private mode: "text" | "jsonl", private field?: string) {}
   onRaw(line: string) {
     if (this.mode === "text") this.lines.push(line);
@@ -147,6 +154,17 @@ class GenericParser implements Parser {
     if (this.mode === "text") {
       this.lines.push(JSON.stringify(ev));
       return;
+    }
+    const step = ev?.step_update;
+    if (step && Number.isSafeInteger(step.step_index)) {
+      if (step.step_type === "agent_response") {
+        if (typeof step.text_delta === "string")
+          this.agyText.set(step.step_index, (this.agyText.get(step.step_index) ?? "") + step.text_delta);
+        if (step.state === "DONE") {
+          if (step.step_index >= this.agyLast.step) this.agyLast = { step: step.step_index, text: this.agyText.get(step.step_index) ?? "" };
+          this.agyText.delete(step.step_index);
+        }
+      } else if (step.step_type === "tool") this.agyToolStep = Math.max(this.agyToolStep, step.step_index);
     }
     const v = this.field ? getPath(ev, this.field) : (ev?.text ?? ev?.message ?? ev?.content);
     if (ev?.role === "user") {
@@ -165,14 +183,26 @@ class GenericParser implements Parser {
     // Antigravity CLI: {"event":"result","result":{"status":"SUCCESS"|"ERROR","error":…,"denied_actions":[…]}}
     const r = ev?.event === "result" ? ev.result : undefined;
     if (r && typeof r === "object") {
+      if (typeof r.response === "string") this.agyResponse = r.response.trim();
       if (r.status && String(r.status).toUpperCase() !== "SUCCESS") this.failed = true;
       if (r.error) this.errs.push(String(r.error.message ?? r.error));
-      if (Array.isArray(r.denied_actions) && r.denied_actions.length)
+      if (Array.isArray(r.denied_actions) && r.denied_actions.length) {
         this.errs.push(`被拒绝的操作（无界面模式不能弹窗确认）：${r.denied_actions.map((d: any) => d?.display_name ?? d?.action ?? "?").join("、")}`);
+        if (!this.finalAnswer()) {
+          this.failed = true;
+          this.errs.push("智能体在权限要求处停止，未返回最终答复。只读任务请使用文件读取和搜索工具，需运行命令的任务请由有权限的成员执行。");
+        }
+      }
     }
   }
   finalAnswer() {
-    return this.mode === "text" ? this.lines.join("\n").trim() : (this.streamed || this.answer).trim();
+    if (this.mode === "text") return this.lines.join("\n").trim();
+    if (this.agyResponse !== undefined || this.agyLast.step >= 0) {
+      // Antigravity may omit result.response. Only a completed assistant
+      // response after the last tool call is a final answer.
+      return this.agyResponse || (this.agyLast.step > this.agyToolStep ? this.agyLast.text.trim() : "");
+    }
+    return (this.streamed || this.answer).trim();
   }
   usage() {
     return this.use;
@@ -223,7 +253,10 @@ export async function runCliAgent(def: AgentDef, task: string, cwd: string, time
   const quote = (a: string) => (/[\s"&|<>^]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a);
   const run = async (conversation?: string): Promise<AgentResult> => {
     const prefix = conversation && autoResume ? "[继续同一会话：下面是新的子任务]\n" : "";
-    const prompt = hardRulesNote() + grantsNote() + prefix + task;
+    const readOnlyNote = agy && (readOnly || process.env.MAO_PERMISSION === "plan")
+      ? "[只读审查] 仅使用读取文件、列目录、搜索内容等专用工具。不要调用终端、执行命令或修改文件；遇到权限限制也要汇报已核查的文件和实际结论。\n"
+      : "";
+    const prompt = hardRulesNote() + grantsNote() + prefix + readOnlyNote + task;
     const args = fillArgs(c.args ?? "", { cwd, task: c.input === "arg" ? prompt : "", model: useModel, effort: def.defaultEffort || "", dirs });
     const stdin = c.input === "stdin" ? prompt : c.input === "stream-json" ? JSON.stringify({ event: "user", message: { content: prompt } }) + "\n" : "";
     if (c.input === "arg" && !(c.args ?? "").includes("{task}")) args.push(prompt);

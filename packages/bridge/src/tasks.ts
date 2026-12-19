@@ -179,7 +179,15 @@ export class Scheduler {
   }
 
   private finish(t: Task, out?: Outcome, err?: string) {
-    const r = out?.result;
+    let r = out?.result;
+    if (r?.ok && !r.finalAnswer.trim()) {
+      const count = r.filesChanged.added.length + r.filesChanged.modified.length + r.filesChanged.deleted.length;
+      // A zero exit code is insufficient evidence of a deliverable. Keep
+      // actual file changes reviewable, but never mark a blank review done.
+      r = count || out?.reviewId
+        ? { ...r, finalAnswer: `智能体提交了 ${count} 项文件改动，但未返回文字总结，请检查实际差异。` }
+        : { ...r, ok: false, status: "failed", errors: [...r.errors, "智能体已退出，但没有返回有效答复或文件改动。请检查出错原因后重新委派或改派。"] };
+    }
     const ok = !!r?.ok && !t.cancelled;
     const status = t.cancelled ? "cancelled" : (r?.status ?? "failed");
     if (t.state === "running" && !t.cancelled) void record(t.who, r).catch(() => {});

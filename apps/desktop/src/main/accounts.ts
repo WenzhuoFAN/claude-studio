@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { app, shell } from "electron";
-import type { AccountStatus, AccountUser, SyncChoice } from "../shared/account";
+import { ACCOUNT_NAME_MAX, validAccountAvatar, type AccountIdentityPatch, type AccountStatus, type AccountUser, type SyncChoice } from "../shared/account";
 import type { Settings } from "../shared/types";
 import { DATA } from "./paths";
 import { profileDirectory, selectProfile, writePrivateJson } from "./profileStorage";
@@ -24,7 +24,8 @@ const idPattern = /^[a-f0-9-]{36}$/i;
 const validHash = /^[a-f0-9]{64}$/;
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
 const isUser = (v: any): v is AccountUser => !!v && idPattern.test(v.id) && typeof v.email === "string" &&
-  v.email.length <= 254 && typeof v.name === "string" && v.name.length <= 200;
+  v.email.length <= 254 && typeof v.name === "string" && v.name.length <= 200 &&
+  (v.avatar === undefined || validAccountAvatar(v.avatar));
 
 interface Session {
   user: AccountUser;
@@ -223,6 +224,40 @@ export class Accounts extends EventEmitter {
 
   cancelLogin() { this.loginAbort?.abort(); }
 
+  async updateIdentity(patch: AccountIdentityPatch): Promise<AccountStatus> {
+    if (!patch || typeof patch !== "object" || Array.isArray(patch) || !Object.keys(patch).length ||
+        Object.keys(patch).some(key => key !== "name" && key !== "avatar")) throw new Error("请选择要修改的账号资料");
+    const next: AccountIdentityPatch = {};
+    if (Object.hasOwn(patch, "name")) {
+      const name = typeof patch.name === "string" ? patch.name.trim() : "";
+      if (!name || name.length > ACCOUNT_NAME_MAX || /[\u0000-\u001f\u007f]/.test(name)) throw new Error("用户名须为 1 至 80 个字符");
+      next.name = name;
+    }
+    if (Object.hasOwn(patch, "avatar")) {
+      if (patch.avatar !== null && !validAccountAvatar(patch.avatar)) throw new Error("头像格式不对或文件过大");
+      next.avatar = patch.avatar;
+    }
+    // Serialize account information changes with settings sync and logout. A
+    // refresh started before the update must not overwrite the new identity.
+    while (this.working) await this.working;
+    if (this.mode !== "account" || !this.saved || !this.token || this.switching || this.syncState === "expired")
+      throw new Error("请先登录工作室账号");
+    const previous = this.saved;
+    const operation = request("/v1/account", "PUT", next, this.token).then(result => {
+      if (!isUser(result?.user) || result.user.id !== previous.user.id) throw new Error("云端账号信息不一致");
+      const saved = { ...previous, user: result.user };
+      writePrivateJson(STATE_FILE, saved);
+      this.saved = saved;
+      this.emitStatus();
+      return this.status();
+    }).catch(error => {
+      if (error instanceof AccountError && error.code === 401) this.report("expired", error.message);
+      throw error;
+    });
+    this.working = operation.catch(() => this.status()).finally(() => { this.working = undefined; });
+    return operation;
+  }
+
   private async signIn(auth: (signal: AbortSignal) => Promise<Login>, importLegacy: boolean) {
     if (this.switching || this.working) throw new Error("正在同步，请稍后登录");
     if (this.mode === "account" && this.syncState !== "expired") throw new Error("请先退出当前账号");
@@ -342,6 +377,11 @@ export class Accounts extends EventEmitter {
       const dirty = hash !== session.hash;
       const remote = await remoteProfile(login, choice === "cloud" ? undefined : session.revision);
       if (remote.revision < session.revision || (!remote.profile && !remote.unchanged)) throw new Error("云端配置版本异常，本机资料已保留");
+      if (session.user.name !== remote.user.name || session.user.avatar !== remote.user.avatar || session.user.email !== remote.user.email) {
+        const updated = { ...session, user: remote.user };
+        writePrivateJson(STATE_FILE, updated);
+        this.saved = updated;
+      }
       const cloudHash = remote.unchanged ? session.hash : profileHash(remote.profile!);
       if (remote.revision !== session.revision && dirty && cloudHash !== hash && !choice)
         return this.report("conflict", "本机和另一台设备都有未合并的修改，请选择保留哪一份配置。");

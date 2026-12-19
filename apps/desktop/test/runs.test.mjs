@@ -43,6 +43,20 @@ test("a custom lead owns the run, keeps its conversation and reports its own usa
   finish(calls[1], { type: "answer", text: "好了" });
 });
 
+test("a resumed Claude conversation receives current synced member ids instead of stale ids", async () => {
+  const roster = [...agents, {id:"kimi-x5r5",name:"Kimi",type:"openai",enabled:true,canEdit:true,canRun:true,openai:{baseUrl:"https://api.example",model:"kimi"}}];
+  const app = studio(settings, roster);
+  const m = await app.start("检查项目",project,"p",opts);
+  calls[0].line({type:"system",subtype:"init",session_id:"previous-lead-session"});
+  finish(calls[0]);
+  roster[1] = {...roster[1],id:"kimi-wopc"};
+  await app.send(m.id,"继续审核");
+  assert.ok(calls[1].args.includes("--resume"));
+  assert.match(calls[1].input,/本轮工作组成员 ID.*kimi-wopc/);
+  assert.doesNotMatch(calls[1].input,/kimi-x5r5/);
+  finish(calls[1]);
+});
+
 test("a disabled or non-read-only lead cannot start a plan or silently become Gemini", async () => {
   for (const lead of ["tool", "deepseek", "missing"]) {
     const app = studio(ledBy(lead), [...agents, ...custom]);

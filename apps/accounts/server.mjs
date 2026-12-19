@@ -68,6 +68,9 @@ function openDb(filename) {
     CREATE TABLE IF NOT EXISTS profiles (
       user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, revision INTEGER NOT NULL, cipher TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS account_identity (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, cipher TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS rates (
       key TEXT NOT NULL, bucket INTEGER NOT NULL, hits INTEGER NOT NULL, expires INTEGER NOT NULL, PRIMARY KEY(key,bucket)
     );
@@ -121,7 +124,13 @@ function validateProfile(profile) {
   if (Buffer.byteLength(JSON.stringify(profile)) > MAX_PROFILE) throw new HttpError(413, "同步资料过大");
 }
 
-const publicUser = u => ({ id: u.id, email: u.email, name: u.name });
+const validIdentityAvatar = value => {
+  if (typeof value !== "string" || value.length > 900_000 || !/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/=]+$/.test(value)) return false;
+  const bytes = Buffer.from(value.slice("data:image/png;base64,".length), "base64");
+  return bytes.length >= 24 && bytes.toString("ascii", 12, 16) === "IHDR" &&
+    bytes.readUInt32BE(16) > 0 && bytes.readUInt32BE(16) <= 512 &&
+    bytes.readUInt32BE(20) > 0 && bytes.readUInt32BE(20) <= 512;
+};
 const escapeHtml = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
 function html(title, content) {
@@ -179,6 +188,34 @@ export function createAccountServer(config, test = {}) {
 
   const byId = id => db.prepare("SELECT * FROM users WHERE id=?").get(id);
   const byEmail = email => db.prepare("SELECT * FROM users WHERE email=? AND email_login=1").get(email);
+  function identity(user) {
+    const row = db.prepare("SELECT cipher FROM account_identity WHERE user_id=?").get(user.id);
+    return row ? decrypt(key, user.id, "identity", row.cipher) : { name: user.name };
+  }
+  function publicUser(user) {
+    const { name, avatar } = identity(user);
+    return { id: user.id, email: user.email, name, ...(avatar ? { avatar } : {}) };
+  }
+  function updateIdentity(user, patch) {
+    const rename = Object.hasOwn(patch, "name"), changeAvatar = Object.hasOwn(patch, "avatar");
+    if ((!rename && !changeAvatar) || Object.keys(patch).some(k => k !== "name" && k !== "avatar"))
+      throw new HttpError(400, "请选择要修改的账号资料");
+    const name = rename && typeof patch.name === "string" ? patch.name.trim() : "";
+    if (rename && (!name || name.length > 80 || /[\u0000-\u001f\u007f]/.test(name))) throw new HttpError(400, "用户名须为 1 至 80 个字符");
+    if (changeAvatar && patch.avatar !== null && !validIdentityAvatar(patch.avatar)) throw new HttpError(400, "头像必须为有效的 PNG 图片");
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const current = identity(byId(user.id));
+      const next = { name: rename ? name : current.name, avatar: changeAvatar ? patch.avatar : current.avatar };
+      db.prepare("INSERT INTO account_identity(user_id,cipher) VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET cipher=excluded.cipher")
+        .run(user.id, crypt(key, user.id, "identity", next));
+      db.exec("COMMIT");
+      return { id: user.id, email: user.email, name: next.name, ...(next.avatar ? { avatar: next.avatar } : {}) };
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
   function emailUser(email) {
     const existing = byEmail(email);
     if (existing) return existing;
@@ -249,7 +286,7 @@ export function createAccountServer(config, test = {}) {
         return respond(res, 200, { ok: true, google: !!google, email: !!(config.resendKey && config.mailFrom) || !!test.sendCode });
       if (route === "GET /") return page(res, 200, "账号与同步", '<p>跨设备同步智能体配置、头像、API 接入信息和工作组设置。请从桌面应用登录。</p><p><a href="https://github.com/WenzhuoFAN/claude-studio/releases">下载工作室</a> · <a href="/privacy">隐私政策</a></p>');
       if (route === "GET /privacy") return page(res, 200, "隐私政策",
-        '<p>工作室账号服务使用你的邮箱或 Google 账号标识完成登录。Google 登录只请求基本身份、邮箱和个人资料。</p><p>你主动登录与同步后，服务器保存你的智能体配置、自定义头像、工作组、应用偏好和所保存的 API Key。同步资料使用 HTTPS 传输，在服务端加密存储，仅通过你自己的已认证账号读取。服务由工作室维护者的 Mac 运行；Cloudflare 提供 HTTPS 转接，Resend 投递邮箱验证码。</p><p>项目文件、对话历史、CLI 登录凭据及系统权限仍由各设备管理。可在应用退出登录。申请删除账号和云端资料或咨询隐私相关问题，请联系 <a href="mailto:' + escapeHtml(config.supportEmail ?? "") + '">' + escapeHtml(config.supportEmail ?? "") + '</a>。</p>');
+        '<p>工作室账号服务使用你的邮箱或 Google 账号标识完成登录。Google 登录只请求基本身份、邮箱和个人资料。</p><p>你主动登录与同步后，服务器保存你的账号昵称、个人头像、智能体配置、自定义头像、工作组、应用偏好和所保存的 API Key。同步资料使用 HTTPS 传输，在服务端加密存储，仅通过你自己的已认证账号读取。服务由工作室维护者的 Mac 运行；Cloudflare 提供 HTTPS 转接，Resend 投递邮箱验证码。</p><p>项目文件、对话历史、CLI 登录凭据及系统权限仍由各设备管理。可在应用退出登录。申请删除账号和云端资料或咨询隐私相关问题，请联系 <a href="mailto:' + escapeHtml(config.supportEmail ?? "") + '">' + escapeHtml(config.supportEmail ?? "") + '</a>。</p>');
       if (route === "POST /v1/auth/email/start") {
         const { email: address } = await jsonBody(req);
         const email = cleanEmail(address);
@@ -340,7 +377,7 @@ export function createAccountServer(config, test = {}) {
         googleChallenges.delete(challenge);
         return respond(res, 200, newSession(byId(pending.userId)));
       }
-      const allowed = ["GET /v1/profile", "PUT /v1/profile", "POST /v1/auth/logout"];
+      const allowed = ["GET /v1/profile", "PUT /v1/profile", "PUT /v1/account", "POST /v1/auth/logout"];
       if (!allowed.includes(route)) throw new HttpError(404, "接口不存在");
       const { user, hash } = authenticate(req);
       if (route === "POST /v1/auth/logout") {
@@ -348,6 +385,11 @@ export function createAccountServer(config, test = {}) {
         return respond(res, 200, { ok: true });
       }
       rate("profile", user.id, MINUTE, 120);
+      if (route === "PUT /v1/account") {
+        rate("identity", user.id, MINUTE, 30);
+        const patch = await jsonBody(req, 920_000);
+        return respond(res, 200, { user: updateIdentity(authenticate(req).user, patch) });
+      }
       if (route === "GET /v1/profile") {
         const revision = db.prepare("SELECT revision FROM profiles WHERE user_id=?").get(user.id)?.revision ?? 0;
         if (revision > 0 && url.searchParams.get("revision") === String(revision))

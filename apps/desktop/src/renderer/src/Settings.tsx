@@ -3,7 +3,7 @@ import { WorkspaceIcon } from "./WorkspaceIcon";
 import { useUpdateStatus } from "./useUpdateStatus";
 import type { AgentDef, AppInfo, MaoApi, Quota, Settings, UpdateStatus, WorkGroup } from "../../shared/types";
 import { IS_MAC } from "./App";
-import { Avatar, BUILTIN_AVATARS, cleanError } from "./display";
+import { Avatar, STUDIO_ICON, cleanError } from "./display";
 import type { AccountStatus } from "../../shared/account";
 import { AccountPage } from "./AccountPage";
 import { AgentSettings } from "./AgentSettings";
@@ -652,7 +652,7 @@ export function SettingsPage({
             <div className="settings-page" hidden={page !== "about"}>
               <section className="s-about">
                 <div className="about-brand">
-                  <img src={BUILTIN_AVATARS.claude} alt="" width={54} height={54} />
+                  <img src={STUDIO_ICON} alt="" width={54} height={54} />
                   <div>
                     <h3>Claude 的工作室</h3>
                     {info && (

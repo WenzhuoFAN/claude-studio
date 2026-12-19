@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
 import { once } from "node:events";
 import { createAccountServer } from "../server.mjs";
 
@@ -11,6 +12,12 @@ test("verified accounts, per-account encrypted profiles, optimistic updates, and
   const dir = mkdtempSync(path.join(tmpdir(), "studio-account-test-"));
   const messages = new Map();
   const db = path.join(dir, "accounts.sqlite");
+  // Existing installations have only the old users table and display name.
+  const legacy = new DatabaseSync(db);
+  legacy.exec("CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT NOT NULL, name TEXT NOT NULL, google_sub TEXT UNIQUE, email_login INTEGER NOT NULL)");
+  const legacyId = randomUUID();
+  legacy.prepare("INSERT INTO users(id,email,name,email_login) VALUES(?,?,?,1)").run(legacyId,"a@example.com","原用户名");
+  legacy.close();
   const server = createAccountServer({ origin: "http://127.0.0.1", database: db, encryptionKey: randomBytes(32).toString("hex") }, {
     allowHttp: true, sendCode: async (email, code) => messages.set(email, code),
   });
@@ -33,6 +40,8 @@ test("verified accounts, per-account encrypted profiles, optimistic updates, and
   }
   const a = await login("a@example.com");
   const b = await login("b@example.com");
+  assert.equal(a.user.id, legacyId);
+  assert.equal(a.user.name, "原用户名");
   assert.notEqual(a.user.id, b.user.id);
   assert.equal((await req("GET", "/v1/profile")).status, 401);
   const profile = { schema: 1, settings: { appearance: "classic" }, agents: [{ id: "custom", name: "GLM", type: "openai", openai: { baseUrl: "https://api.example", model: "glm" } }], avatars: {}, keys: { custom: { baseUrl: "https://api.example", key: "fixture-secret-482"} }, builtinKeys: {} };
@@ -41,8 +50,28 @@ test("verified accounts, per-account encrypted profiles, optimistic updates, and
   assert.deepEqual((await req("GET", "/v1/profile", undefined, a.token)).body.profile, profile);
   assert.equal((await req("GET", "/v1/profile", undefined, b.token)).body.profile, null);
   assert.equal((await req("PUT", "/v1/profile", { baseRevision: 0, profile: { ...profile, keys: { custom: { baseUrl: "https://other.example", key: "fixture" } } } }, b.token)).status, 400);
+  const avatar = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aLMsAAAAASUVORK5CYII=";
+  const nickname = "自定义昵称 fixture-913";
+  assert.equal((await req("PUT", "/v1/account", {name:nickname})).status,401);
+  assert.equal((await req("PUT", "/v1/account", {name:" "},a.token)).status,400);
+  assert.equal((await req("PUT", "/v1/account", {email:"other@example.com"},a.token)).status,400);
+  assert.equal((await req("PUT", "/v1/account", {avatar:"data:image/svg+xml,<svg/>"},a.token)).status,400);
+  const edited = await req("PUT", "/v1/account", {name:nickname,avatar}, a.token);
+  assert.equal(edited.status,200);
+  assert.deepEqual(edited.body.user,{id:a.user.id,email:a.user.email,name:nickname,avatar});
+  assert.equal((await req("GET", "/v1/profile",undefined,b.token)).body.user.avatar,undefined);
+  assert.equal((await req("GET", "/v1/profile?revision=1",undefined,a.token)).body.unchanged,true);
   const a2 = await login("a@example.com");
   assert.equal(a.user.id, a2.user.id);
+  assert.equal(a2.user.name,nickname);
+  assert.equal(a2.user.avatar,avatar);
+  const renamed = await req("PUT","/v1/account",{name:"跨端新昵称"},a2.token);
+  assert.equal(renamed.body.user.avatar,avatar);
+  const synced = await req("GET","/v1/profile?revision=1",undefined,a.token);
+  assert.equal(synced.body.user.name,"跨端新昵称");
+  assert.equal(synced.body.user.avatar,avatar);
+  assert.equal((await req("PUT","/v1/account",{avatar:null},a.token)).body.user.avatar,undefined);
+  assert.equal((await req("GET","/v1/profile?revision=1",undefined,a2.token)).body.user.avatar,undefined);
   assert.deepEqual((await req("GET", "/v1/profile", undefined, a2.token)).body.profile, profile);
   assert.equal((await req("POST", "/v1/auth/logout", {}, a.token)).status, 200);
   assert.equal((await req("GET", "/v1/profile", undefined, a.token)).status, 401);
@@ -50,6 +79,8 @@ test("verified accounts, per-account encrypted profiles, optimistic updates, and
     const data = readFileSync(file);
     assert.equal(data.includes(Buffer.from("fixture-secret-482")), false);
     assert.equal(data.includes(Buffer.from(a2.token)), false);
+    assert.equal(data.includes(Buffer.from(nickname)), false);
+    assert.equal(data.includes(Buffer.from(avatar)), false);
   }
 });
 

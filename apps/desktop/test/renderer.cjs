@@ -92,6 +92,7 @@ app
     await require("./dispatch-quota-check.cjs")(win);
     await require("./update-banner-check.cjs")(win);
     await require("./settings-check.cjs")(win);
+    await require("./account-identity-check.cjs")(win);
     await require("./mac-permissions-check.cjs")(win);
     await require("./agent-settings-check.cjs")(win);
     await require("./navigation-check.cjs")(win);

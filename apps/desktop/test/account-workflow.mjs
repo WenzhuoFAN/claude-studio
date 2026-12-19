@@ -83,6 +83,15 @@ test("legacy import, empty signed-out profile, account restoration on a second d
     check((await mao.listAgents()).find(a=>a.id==="glm-test")?.openai?.hasKey,"API credential disappeared");
     check((await mao.agentAvatars())["glm-test"]===${JSON.stringify(avatar)},"Custom avatar disappeared");
     check((await mao.getSettings()).parallelTasks===2,"Legacy settings disappeared");
+    const identity=await mao.updateAccountIdentity({name:"测试用户",avatar:${JSON.stringify(avatar)}});
+    check(identity.user.name==="测试用户"&&identity.user.avatar===${JSON.stringify(avatar)},"Account information did not save");
+    await mao.syncAccount();
+    await wait(220);
+    check(document.querySelector(".side-account img.account-avatar")?.getAttribute("src")===${JSON.stringify(avatar)},"Account avatar missing from the sidebar");
+    for(const id of ["claude","codex","deepseek","gemini"])
+      check(document.querySelector('.presence [data-agent="'+id+'"] img.provider-avatar'),"Predefined agent does not use its default provider logo: "+id);
+    check(document.querySelector('.presence [data-agent="glm-test"] img')?.getAttribute("src")===${JSON.stringify(avatar)},"A custom agent avatar was replaced by a logo");
+    await mao.setAgentAvatar("codex",${JSON.stringify(avatar)});
     await mao.syncAccount();
   `);
   for (const name of ["agents.json", "settings.json", "secrets.json", "apikeys.json", "avatars"])
@@ -100,10 +109,26 @@ test("legacy import, empty signed-out profile, account restoration on a second d
     document.querySelector(".settings-head .back").click();
     const status=await login(false);
     check(status.mode==="account" && status.user.id===${JSON.stringify(saved.user.id)},"Different account restored");
+    check(status.user.name==="测试用户"&&status.user.avatar===${JSON.stringify(avatar)},"Personal information did not sync to device B");
     check((await mao.listAgents()).find(a=>a.id==="glm-test")?.openai?.hasKey,"Synced API credential missing");
     check((await mao.agentAvatars())["glm-test"]===${JSON.stringify(avatar)},"Synced avatar missing");
+    check((await mao.agentAvatars()).codex===${JSON.stringify(avatar)},"Uploaded built-in avatar did not take precedence over its default logo");
     check((await mao.getGroupPresets()).groupPresets.some(g=>g.id==="fixture-group"),"Synced workgroup missing");
     check((await mao.getSettings()).parallelTasks===2,"Synced settings missing");
+    await wait(180);
+    document.querySelector(".side-account").click();
+    await wait(160);
+    check(document.querySelector(".account-person img.account-avatar")?.getAttribute("src")===${JSON.stringify(avatar)},"Personal avatar is missing in account settings");
+    document.querySelector(".account-person button").click();
+    await wait(80);
+    const nameField=document.querySelector(".account-identity-form input");
+    check(nameField,"Username editor missing");
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(nameField,"第二台设备昵称");
+    nameField.dispatchEvent(new Event("input",{bubbles:true}));
+    await wait(60);
+    document.querySelector(".account-identity-form button[type=submit]").click();
+    for(let i=0;i<30&&(await mao.getAccount()).user.name!=="第二台设备昵称";i++) await wait(100);
+    check((await mao.getAccount()).user.name==="第二台设备昵称"&&(await mao.getAccount()).user.avatar===${JSON.stringify(avatar)},"Editing username changed or lost the avatar");
     await mao.saveSettings({parallelTasks:6});
     check((await mao.syncAccount()).sync==="synced","Device B failed to upload");
     const out=await mao.logoutAccount();
@@ -115,6 +140,7 @@ test("legacy import, empty signed-out profile, account restoration on a second d
     const s=await mao.syncAccount();
     check(s.sync==="synced","Device A did not sync: "+JSON.stringify(s));
     check((await mao.getSettings()).parallelTasks===6,"Device A did not receive device B setting");
+    check(s.user.name==="第二台设备昵称"&&s.user.avatar===${JSON.stringify(avatar)},"Device A did not receive updated user information");
     check((await mao.listAgents()).some(a=>a.id==="glm-test" && a.openai?.hasKey),"Agent or key was lost");
     check((await mao.agentAvatars())["glm-test"]===${JSON.stringify(avatar)},"Avatar lost after sync");
   `);

@@ -4,7 +4,7 @@ import { PROVIDERS, PROVIDER_GROUPS, pickModel, providerFor, sameEndpoint, type 
 import { Help } from "./Help";
 import { who } from "./derive";
 import { cleanError } from "./display";
-import { providerLogo } from "./AgentLogo";
+import { defaultAgentLogo, providerLogo } from "./AgentLogo";
 import { AvatarCrop } from "./AvatarCrop";
 import dafeiyuAvatar from "./assets/avatars/dafeiyu.png";
 
@@ -181,7 +181,7 @@ export function AgentEditor({ initial, onClose, onSaved }: {
       set({ logo: canvas.toDataURL("image/png") });
     } catch (e) { setErr(cleanError(e)); }
   };
-  const currentLogo = d.logo || providerLogo(d.openai?.baseUrl, d.brand);
+  const currentLogo = defaultAgentLogo(d.id) ?? (d.logo || providerLogo(d.openai?.baseUrl, d.brand));
   const recrop = async () => {
     if (orig) return setCropSrc(orig);
     if (!preview) return pickAvatar();
