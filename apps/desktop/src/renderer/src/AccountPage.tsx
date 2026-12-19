@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
-import type { AccountStatus, SyncChoice } from "../../shared/account";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ACCOUNT_NAME_MAX, validAccountAvatar, type AccountIdentityPatch, type AccountStatus, type AccountUser, type SyncChoice } from "../../shared/account";
 import { cleanError } from "./display";
 import googleMark from "./brand/google.svg";
 import { WorkspaceIcon } from "./WorkspaceIcon";
+import { AvatarCrop } from "./AvatarCrop";
 
 const mao = window.mao;
 
@@ -11,15 +12,28 @@ const syncLabels: Record<AccountStatus["sync"], string> = {
   conflict: "需要处理同步冲突", expired: "登录已失效", waiting: "等待同步",
 };
 
+export function AccountAvatar({ user, size = 46 }: { user: AccountUser; size?: number }) {
+  const style = { width: size, height: size };
+  const image = useMemo(() => validAccountAvatar(user.avatar) ? user.avatar : undefined, [user.avatar]);
+  return image
+    ? <img className="account-avatar" src={image} style={style} alt="" draggable={false} />
+    : <span className="account-avatar account-initial" style={{ ...style, fontSize: Math.round(size * 0.5) }}>{(user.name || user.email || "?").slice(0, 1).toUpperCase()}</span>;
+}
+
 export function AccountPage({ status, onStatus }: { status: AccountStatus; onStatus: (s: AccountStatus) => void }) {
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
   const [challenge, setChallenge] = useState("");
-  const [busy, setBusy] = useState<"email" | "verify" | "google" | "sync" | "logout" | null>(null);
+  const [busy, setBusy] = useState<"email" | "verify" | "google" | "sync" | "logout" | "identity" | null>(null);
   const [error, setError] = useState("");
   const [migrate, setMigrate] = useState(status.legacyAvailable);
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState("");
+  const originalName = useRef("");
+  const [avatar, setAvatar] = useState<string | null | undefined>(undefined);
+  const [cropSrc, setCropSrc] = useState<string | null>(null);
   useEffect(() => { setMigrate(status.legacyAvailable); }, [status.legacyAvailable]);
-  useEffect(() => { setError(""); setChallenge(""); setCode(""); }, [status.user?.id, status.mode]);
+  useEffect(() => { setError(""); setChallenge(""); setCode(""); setEditing(false); setAvatar(undefined); setCropSrc(null); }, [status.user?.id, status.mode, status.sync === "expired"]);
 
   const act = async (kind: NonNullable<typeof busy>, work: () => Promise<void>) => {
     if (busy) return;
@@ -38,15 +52,51 @@ export function AccountPage({ status, onStatus }: { status: AccountStatus; onSta
   };
   const signedIn = status.mode === "account" && status.sync !== "expired";
   const waitingForBrowser = busy === "google";
+  const user = status.user;
+  const edit = () => {
+    setError("");
+    originalName.current = user?.name ?? "";
+    setName(originalName.current);
+    setAvatar(undefined);
+    setEditing(true);
+  };
+  const save = () => act("identity", async () => {
+    const patch: AccountIdentityPatch = {};
+    if (name.trim() !== originalName.current.trim()) patch.name = name.trim();
+    if (avatar !== undefined && avatar !== (user?.avatar ?? null)) patch.avatar = avatar;
+    if (Object.keys(patch).length) onStatus(await mao.updateAccountIdentity(patch));
+    setEditing(false);
+    setAvatar(undefined);
+  });
+  const pick = () => act("identity", async () => {
+    const src = await mao.pickImage();
+    if (src) setCropSrc(src);
+  });
+  const preview = user && { ...user, name: editing ? name : user.name, avatar: editing && avatar !== undefined ? avatar ?? undefined : user.avatar };
   return (
     <section className="account-page" aria-label="工作室账号">
       {signedIn ? (
         <>
           <div className="account-person">
-            <span className="account-initial">{(status.user?.name || status.user?.email || "?").slice(0, 1).toUpperCase()}</span>
+            {preview && <AccountAvatar user={preview} />}
             <div><h3>{status.user?.name}</h3><p>{status.user?.email}</p></div>
             <span className={"account-status " + status.sync}><i />{syncLabels[status.sync]}</span>
+            {!editing && <button className="btn small" disabled={!!busy} onClick={edit}>编辑资料</button>}
           </div>
+          {editing && <form className="account-form account-identity-form" onSubmit={e => { e.preventDefault(); void save(); }}>
+            <label className="field">
+              <span>用户名</span>
+              <input aria-label="用户名" value={name} maxLength={ACCOUNT_NAME_MAX} required disabled={!!busy} onChange={e => setName(e.target.value)} />
+            </label>
+            <div className="account-actions">
+              <button className="btn small" type="button" disabled={!!busy} onClick={() => void pick()}>更换头像</button>
+              {preview?.avatar && <button className="btn small" type="button" disabled={!!busy} onClick={() => setAvatar(null)}>移除头像</button>}
+            </div>
+            <div className="account-actions">
+              <button className="btn primary" type="submit" disabled={!!busy || !name.trim()}>保存资料</button>
+              <button className="btn" type="button" disabled={!!busy} onClick={() => { setEditing(false); setAvatar(undefined); setError(""); }}>取消</button>
+            </div>
+          </form>}
           <div className="account-sync-card">
             <h3>跨设备同步</h3>
             <p>在另一台设备登录相同账号，即可恢复智能体、模型、工作组、保存的 API Key、头像和应用设置。</p>
@@ -102,6 +152,8 @@ export function AccountPage({ status, onStatus }: { status: AccountStatus; onSta
         </>
       )}
       {error && <div role="alert" className="account-warning">{error}</div>}
+      {cropSrc && signedIn && editing && <AvatarCrop src={cropSrc} color="#d97757" outputSize={256} onCancel={() => setCropSrc(null)}
+        onDone={png => { setAvatar(png); setCropSrc(null); }} />}
     </section>
   );
 }

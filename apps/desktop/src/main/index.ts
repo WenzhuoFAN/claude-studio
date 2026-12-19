@@ -359,6 +359,7 @@ function registerIpc() {
   ipcMain.handle("loginAccountGoogle", (_e, migrate: boolean) => accounts.loginGoogle(migrate === true));
   ipcMain.handle("cancelAccountLogin", () => accounts.cancelLogin());
   ipcMain.handle("syncAccount", (_e, choice?: SyncChoice) => accounts.sync(choice));
+  ipcMain.handle("updateAccountIdentity", (_e, patch) => accounts.updateIdentity(patch));
   ipcMain.handle("logoutAccount", () => accounts.logout());
 
   // fresh = 「重新检测」: look for the programs again (one may have been installed since)

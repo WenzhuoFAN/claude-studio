@@ -57,8 +57,13 @@ export function providerLogo(base?: string, brand?: string) {
   return Object.hasOwn(assets, aliases[key] ?? key) ? assets[aliases[key] ?? key] : undefined;
 }
 
+/** The four predefined agents use the same provider marks throughout the UI. */
+export function defaultAgentLogo(id: string) {
+  return ["claude", "codex", "deepseek", "gemini"].includes(id) ? providerLogo(undefined, id) : undefined;
+}
+
 export function AgentLogo({ id, a }: { id: string; a?: AgentDef }) {
   const brand = id === "claude" || id === "codex" ? id : a?.builtin === "deepseek" ? "deepseek" : a && isAgyAgent(a) ? "gemini" : a?.brand;
-  const logo = !a?.builtin && validProviderLogo(a?.logo) ? a.logo : providerLogo(a?.openai?.baseUrl, brand);
+  const logo = !a?.builtin && validProviderLogo(a?.logo) ? a.logo : defaultAgentLogo(id) ?? providerLogo(a?.openai?.baseUrl, brand);
   return logo ? <img className="chip-logo" src={logo} alt="" /> : <WorkspaceIcon name="settings" size={18} />;
 }

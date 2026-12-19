@@ -124,7 +124,7 @@ function teamRoster(
   perm: string = "whitelist",
   state?: (id: string) => { ok: boolean; note: string },
   quotaOf?: (id: string) => string,
-): { text: string; available: boolean; deputy?: string } {
+): { text: string; available: boolean; ids: string; deputy?: string } {
   // in a work group: only its members. Everyone is 组员 (the 副组长 marked); work goes by strengths and status.
   const pick = (a: AgentDef) => (group && group.id !== "default" ? group.members.some((m) => m.id === a.id) : true);
   const on = [...(group && group.lead !== "claude" ? [CLAUDE_MEMBER] : []), ...agents]
@@ -133,10 +133,11 @@ function teamRoster(
     .map((a) => (a.builtin === "deepseek" && !dshCommands ? { ...a, canRun: false } : a))
     // ChatGPT / Gemini have the same abilities as the 组长 under this conversation's permission (none in 计划)
     .map((a) => (isAgyAgent(a) || a.builtin === "codex" || a.id === "claude" ? { ...a, canRun: perm !== "plan", canEdit: perm !== "plan" } : a));
-  if (!on.length) return { text: "", available: false };
+  if (!on.length) return { text: "", available: false, ids: "（本轮没有可委派的组员）" };
   const coordinator = leadKind(agents.find(a => a.id === group?.lead)) === "coordinator";
   let available = false;
   let deputy: string | undefined;
+  const ids: string[] = [];
   const lines = on.map((a) => {
     const how = a.builtin === "codex" ? "delegate_to_codex" : a.builtin === "deepseek" ? "delegate_to_deepseek" : `delegate_to_agent agentId="${a.id}"`;
     const can = a.openai?.projectAccess === "text" ? "只回文字和代码" : perm === "plan" ? "只读" : `改文件${a.canEdit ? "✓" : "✗"} 跑命令${a.canRun ? "✓" : "✗"}`;
@@ -144,6 +145,7 @@ function teamRoster(
     const extra = (agy ? "；长上下文通读、审查、第二意见，用 Google 订阅额度" : "") + ((a.builtin === "deepseek" || (a.type === "openai" && a.canEdit)) && perm !== "plan" ? "；改动要你审查批准后才写入（review_changes）" : "");
     const post = a.id === group?.deputy ? "【副组长】" : "";
     const st = state?.(a.id);
+    ids.push(`${a.name}（${a.id}）${st?.ok === false ? " ⛔ 暂不可用" : ""}`);
     if (st?.ok !== false) {
       available = true;
       if (a.id === group?.deputy) deputy = a.id;
@@ -156,10 +158,10 @@ function teamRoster(
   const lead = group?.lead ?? "claude";
   const mine = quotaOf?.(lead) || "未知";
   const text = (
-    `\n${head}标 ⛔ 的现在别派（委派会被直接拒绝）；超时或失败就换人。\n` +
+    `\n${head}账号切换或重新添加智能体可能改变成员列表和 ID，以本轮列表或 list_agents 为准。标 ⛔ 的现在别派（委派会被直接拒绝）；超时或失败就换人。\n` +
     `[选择成员] 需要委派时，对照协作策略给出同样胜任的候选人。优先考虑「本周剩余额度」多的成员（多 > 中 > 少），余额紧张时只派必要的工作。按量付费的 DeepSeek 适合样板代码、测试和文档。你自己本周剩余额度为${mine}。\n${lines.join("\n")}`
   );
-  return { text, available, deputy };
+  return { text, available, deputy, ids: ids.join("、") };
 }
 
 const GUI_RULES = `
@@ -1149,7 +1151,7 @@ export class RunManager extends EventEmitter {
     const body = preamble + (steer ? (steer.redirect ? STEER_REDIRECT : STEER_QUEUED) : "") + (text.trim() || "（见附件）");
     const prompt = first
       ? `${body}\n\n项目根目录：${meta.workdir}\n按本轮拆分设置决定是否分工。对委派的结果逐项审查，运行相关测试并总结。`
-      : body;
+      : `[本轮工作组成员 ID] ${team.ids}。成员配置以本轮列表为准，遇到未知成员先调用 list_agents。\n\n${body}`;
 
     const child = spawn(claude, args, {
       cwd: meta.workdir,

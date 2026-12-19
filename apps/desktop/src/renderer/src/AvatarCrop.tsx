@@ -14,7 +14,7 @@ interface View {
   y: number;
 }
 
-export function AvatarCrop({ src, color, onDone, onCancel }: { src: string; color: string; onDone: (png: string) => void; onCancel: () => void }) {
+export function AvatarCrop({ src, color, onDone, onCancel, outputSize = OUT }: { src: string; color: string; onDone: (png: string) => void; onCancel: () => void; outputSize?: number }) {
   const [img, setImg] = useState<HTMLImageElement | null>(null);
   const [err, setErr] = useState("");
   const [v, setV] = useState<View>({ s: 1, x: 0, y: 0 });
@@ -93,7 +93,7 @@ export function AvatarCrop({ src, color, onDone, onCancel }: { src: string; colo
 
   const ok = () => {
     const c = document.createElement("canvas");
-    render(c, OUT);
+    render(c, outputSize);
     onDone(c.toDataURL("image/png"));
   };
 

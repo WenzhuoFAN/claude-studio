@@ -15,6 +15,7 @@ const api: MaoApi = {
   loginAccountGoogle: migrate => ipcRenderer.invoke("loginAccountGoogle", migrate),
   cancelAccountLogin: () => ipcRenderer.invoke("cancelAccountLogin"),
   syncAccount: choice => ipcRenderer.invoke("syncAccount", choice),
+  updateAccountIdentity: patch => ipcRenderer.invoke("updateAccountIdentity", patch),
   logoutAccount: () => ipcRenderer.invoke("logoutAccount"),
   status: (fresh) => ipcRenderer.invoke("status", !!fresh),
   defaultWorkdir: () => ipcRenderer.invoke("defaultWorkdir"),

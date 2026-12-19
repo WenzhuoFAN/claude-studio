@@ -30,12 +30,12 @@ import type {
   RunOptions,
   PathCheck,
 } from "../../shared/types";
-import { Avatar, PresenceAvatar, BUILTIN_AVATARS, STATUS_TEXT, Ticking, acc, cleanError } from "./display";
+import { Avatar, PresenceAvatar, STUDIO_ICON, STATUS_TEXT, Ticking, acc, cleanError } from "./display";
 import { DispatchPanel } from "./DispatchPanel";
 import { PresenceContext, presence } from "./presence";
 import { AgentLogo } from "./AgentLogo";
 import { SettingsPage } from "./Settings";
-import { AccountPage } from "./AccountPage";
+import { AccountAvatar, AccountPage } from "./AccountPage";
 import type { AccountStatus } from "../../shared/account";
 import { WorkspaceIcon } from "./WorkspaceIcon";
 import { shortToolName, TOOL_LABEL, summarizeToolGroup } from "./toolActivity";
@@ -800,7 +800,7 @@ function Sidebar(props: {
         </div>
       </div>
       <button className="side-account" onClick={props.onAccount} title={props.account.user?.email ?? "登录工作室，开启跨设备同步"}>
-        <WorkspaceIcon name="account" size={18} />
+        {props.account.user ? <AccountAvatar user={props.account.user} size={22} /> : <WorkspaceIcon name="account" size={18} />}
         <span>{props.account.user?.name || props.account.user?.email || "登录 / 注册"}</span>
         {props.account.mode === "account" && <i className={"account-indicator " + props.account.sync} />}
         <WorkspaceIcon name="right" size={14} />
@@ -1174,7 +1174,7 @@ function Welcome({ projects, project, onPick, onNewProject }: WelcomeProps) {
   return (
     <div className="chat empty">
       <div className="welcome-min">
-        <img className="mascot" src={BUILTIN_AVATARS.claude} alt="" draggable={false} />
+        <img className="mascot" src={STUDIO_ICON} alt="" draggable={false} />
         <h1>{project ? "开始新对话" : projects.length ? "选择一个项目" : "欢迎来到 Claude 的工作室"}</h1>
         <p className="whint">
           {project
@@ -2206,7 +2206,7 @@ function AppInner() {
   });
   const loadAgents = async (list?: AgentDef[]) => {
     const l = list ?? (await mao.listAgents());
-    setRegistry(l, await mao.agentAvatars(), BUILTIN_AVATARS);
+    setRegistry(l, await mao.agentAvatars());
     setAgents(l);
     setRegVer((v) => v + 1);
     mao.status().then(setEnv);
@@ -2816,7 +2816,7 @@ function AppInner() {
       {!accountLoaded ? <div className="account-landing" aria-label="正在加载账号" /> : account.mode === "guest" ? (
         <div className="account-landing" inert={!!showSettings}>
           <button className="btn account-settings-link" onClick={() => setShowSettings(true)}><WorkspaceIcon name="settings" /> 设置</button>
-          <div className="account-landing-card"><img src={BUILTIN_AVATARS.claude} alt="" className="account-app-icon" /><AccountPage status={account} onStatus={setAccount} /></div>
+          <div className="account-landing-card"><img src={STUDIO_ICON} alt="" className="account-app-icon" /><AccountPage status={account} onStatus={setAccount} /></div>
           <UpdateBanner />
         </div>
       ) : workspace}

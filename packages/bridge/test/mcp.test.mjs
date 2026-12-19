@@ -28,6 +28,7 @@ async function setup(t, env = {}) {
       if(task.includes("BAD_JSON")) fs.writeFileSync("broken.json","{");
       if(task.includes("PRINT_ROOT")) console.log(process.env.MAO_PROJECT_DIR??"isolated");
       if(task.includes("FAIL")) process.exit(1);
+      if(task.includes("EMPTY")) process.exit(0);
       console.log("response "+task);
     }`,
   );
@@ -70,8 +71,69 @@ async function setup(t, env = {}) {
     assert.ok(id, r.text);
     return id;
   };
-  return { call, submit, cwd, logs, client };
+  return { call, submit, cwd, logs, client, registry };
 }
+
+test("a stale member id reports the synchronized registry without silently picking a different agent", async t => {
+  const { call, submit, cwd, registry } = await setup(t);
+  const list = JSON.parse(fs.readFileSync(registry,"utf8"));
+  list[0] = { ...list[0], id:"kimi-wopc", name:"Kimi" };
+  fs.writeFileSync(registry,"\uFEFF"+JSON.stringify(list));
+  const stale = await call("submit_task",{agentId:"kimi-x5r5",task:"检查",cwd,mode:"workspace-write"});
+  assert.equal(stale.error,true);
+  assert.match(stale.text,/未知成员 kimi-x5r5/);
+  assert.match(stale.text,/Kimi（kimi-wopc）.*list_agents/);
+  assert.match((await call("list_agents")).text,/kimi-wopc/);
+  assert.match((await call("wait_all",{ids:[await submit("kimi-wopc","检查")]})).text,/status: completed/);
+  fs.unlinkSync(registry);
+  const missing = await call("list_agents");
+  assert.equal(missing.error,true);
+  assert.match(missing.text,/无法读取本轮已同步的智能体配置/);
+});
+
+test("an empty worker response fails a task, but actual isolated changes remain reviewable", async t => {
+  const { call,submit,cwd } = await setup(t);
+  const blank = await call("wait_all",{ids:[await submit("alice","EMPTY")]});
+  assert.match(blank.text,/status: failed/);
+  assert.match(blank.text,/没有返回有效答复或文件改动/);
+  const changes = await call("wait_all",{ids:[await submit("bob","WRITE EMPTY")]});
+  assert.match(changes.text,/status: completed/);
+  assert.match(changes.text,/提交了 1 项文件改动/);
+  assert.match(changes.text,/审查编号/);
+  assert.equal(fs.existsSync(path.join(cwd,"worker.txt")),false);
+});
+
+test("Antigravity read-only denial is a failure and completed streamed answers are recovered", {skip:process.platform==="win32"}, async t => {
+  const {call,submit,registry}=await setup(t);
+  const exe=path.join(path.dirname(registry),"agy");
+  fs.writeFileSync(exe,`#!/bin/sh
+input=$(cat)
+if [ "$1" != "--mode" ] || [ "$2" != "plan" ]; then exit 3; fi
+case "$input" in
+  *DENIED*)
+    echo '{"step_update":{"step_type":"agent_response","step_index":1,"state":"DONE","text_delta":"准备审查"}}'
+    echo '{"step_update":{"step_type":"tool","step_index":2,"state":"DONE"}}'
+    echo '{"event":"result","result":{"status":"SUCCESS","response":"","denied_actions":[{"display_name":"终端命令"}]}}';;
+  *)
+    echo '{"step_update":{"step_type":"tool","step_index":1,"state":"DONE"}}'
+    echo '{"step_update":{"step_type":"agent_response","step_index":2,"state":"ACTIVE","text_delta":"审查"} }'
+    echo '{"step_update":{"step_type":"agent_response","step_index":2,"state":"DONE","text_delta":"通过"}}'
+    echo '{"event":"result","result":{"status":"SUCCESS","response":""}}';;
+esac
+`,{mode:0o700});
+  const list=JSON.parse(fs.readFileSync(registry,"utf8"));
+  list.push({id:"gemini-check",name:"Gemini",type:"cli",enabled:true,canEdit:true,canRun:true,
+    cli:{exe,args:"--mode auto",input:"stdin",output:"jsonl",answerField:"result.response"}});
+  fs.writeFileSync(registry,JSON.stringify(list));
+  const denied=await call("wait_all",{ids:[await submit("gemini-check","DENIED",{mode:"read-only"})]});
+  assert.match(denied.text,/status: failed/);
+  assert.match(denied.text,/无界面模式.*终端命令/);
+  assert.match(denied.text,/未返回最终答复/);
+  assert.doesNotMatch(denied.text,/answer:\s*准备审查/);
+  const streamed=await call("wait_all",{ids:[await submit("gemini-check","STREAM",{mode:"read-only"})]});
+  assert.match(streamed.text,/status: completed/);
+  assert.match(streamed.text,/审查通过/);
+});
 
 test("macOS preflight checks only the requested operation, refreshes and fails closed", async (t) => {
   const http = await import("node:http");

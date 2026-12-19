@@ -341,7 +341,7 @@ export interface AgentInfo {
   name: string;
   role: string;
   color: string;
-  /** image URL (built-in asset or data URL of a custom avatar) */
+  /** data URL of a user-supplied avatar */
   avatar?: string;
   /** API (text-only) agent */
   textOnly?: boolean;
@@ -368,14 +368,14 @@ export const isAgyWho = (id: string) => !!WHO[id]?.agy;
 /** Registry order (enabled agents), used for presence avatars. */
 export let AGENT_ORDER: string[] = ["codex", "deepseek"];
 
-export function setRegistry(list: AgentDef[], avatars: Record<string, string>, builtinAvatars: Record<string, string>) {
+export function setRegistry(list: AgentDef[], avatars: Record<string, string>) {
   for (const id of Object.keys(WHO)) if (id !== "claude" && !list.some((a) => a.id === id)) delete WHO[id];
   for (const a of list) {
     WHO[a.id] = {
       name: a.name,
       role: a.role,
       color: a.color || "#9aa4b2",
-      avatar: avatars[a.id] ?? builtinAvatars[a.id],
+      avatar: avatars[a.id],
       textOnly: a.type === "openai" && a.openai?.projectAccess === "text",
       api: a.openai,
       brand: a.brand,

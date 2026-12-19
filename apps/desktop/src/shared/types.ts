@@ -1,5 +1,5 @@
 // Types shared by main, preload and renderer.
-import type { AccountStatus, SyncChoice } from "./account";
+import type { AccountIdentityPatch, AccountStatus, SyncChoice } from "./account";
 import type { Board } from "../../../../packages/bridge/src/board";
 export type { Board, ConvState, Note, Claim } from "../../../../packages/bridge/src/board";
 
@@ -424,6 +424,7 @@ export interface MaoApi {
   loginAccountGoogle(importLegacy: boolean): Promise<AccountStatus>;
   cancelAccountLogin(): Promise<void>;
   syncAccount(choice?: SyncChoice): Promise<AccountStatus>;
+  updateAccountIdentity(patch: AccountIdentityPatch): Promise<AccountStatus>;
   logoutAccount(): Promise<AccountStatus>;
   /** 安装与登录 cards */
   /** ask: the user pressed 重新检测 (runs agy even when background agy runs are off) */
