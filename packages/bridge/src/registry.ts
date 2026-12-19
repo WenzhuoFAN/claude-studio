@@ -11,7 +11,7 @@ import path from "node:path";
 import { apiCapabilities } from "./apiAccess.js";
 import { freshUserEnv, locateAgy } from "./locate.js";
 import { isolatedScope, delegationScope, cancellers, preCancelled, reportTask, runAgent, type AgentResult, type Parser, type Usage } from "./runner.js";
-import { grantDir, grantsNote, hardRulesNote, pathGrants } from "./agents.js";
+import { claudeMember, grantDir, grantsNote, hardRulesNote, pathGrants } from "./agents.js";
 
 export interface AgentDef {
   id: string;
@@ -70,7 +70,15 @@ export function fillArgs(template: string, vars: { cwd: string; task: string; mo
 const CLAUDE: AgentDef = { id: "claude", name: "Claude", type: "builtin", color: "", role: "架构设计、复杂实现、疑难排查、代码审查", canEdit: true, canRun: true, enabled: true };
 
 export function readAgents(): AgentDef[] {
-  return [...(process.env.MAO_CLAUDE_MEMBER ? [CLAUDE] : []), ...readRegistry()];
+  const list = readRegistry();
+  if (!process.env.MAO_CLAUDE_MEMBER) return list;
+  const profile = claudeMember();
+  return [{
+    ...CLAUDE,
+    name: typeof profile?.name === "string" && profile.name.trim() ? profile.name : CLAUDE.name,
+    role: typeof profile?.role === "string" ? profile.role : CLAUDE.role,
+    color: typeof profile?.color === "string" ? profile.color : CLAUDE.color,
+  }, ...list];
 }
 
 function readRegistry(): AgentDef[] {

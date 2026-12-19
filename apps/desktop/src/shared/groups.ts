@@ -3,6 +3,7 @@
 // projects can add their own. Work is split by each member's strengths and live status, not by fixed posts.
 import type { AgentDef } from "../../../../packages/bridge/src/registry";
 import type { Settings, WorkGroup } from "./types";
+import { DEFAULT_CLAUDE_PROFILE, effectiveClaudeProfile, type ClaudeProfile } from "./claudeProfile.ts";
 
 export const DEFAULT_GROUP_ID = "default";
 export const MEMBER_ROLE = "组员";
@@ -32,7 +33,11 @@ export function leadChoices(agents: AgentDef[]): { id: string; name: string }[] 
 export const deputyChoices = (agents: AgentDef[], lead: string) => leadChoices(agents.filter(canLeadPlan)).filter((x) => x.id !== lead);
 
 /** Claude as a member of a group someone else leads (it is not in the agent registry: it is always there). */
-export const CLAUDE_MEMBER: AgentDef = { id: "claude", name: "Claude", type: "builtin", color: "#d97757", role: "架构设计、复杂实现、疑难排查、代码审查", canEdit: true, canRun: true, enabled: true };
+export const CLAUDE_MEMBER: AgentDef = { id: "claude", type: "builtin", ...DEFAULT_CLAUDE_PROFILE, canEdit: true, canRun: true, enabled: true };
+export function claudeMemberProfile(profile?: ClaudeProfile | null): AgentDef {
+  const { name, color, role } = effectiveClaudeProfile(profile);
+  return { ...CLAUDE_MEMBER, name, color, role };
+}
 /** Everyone who can be a member of a group led by `lead`. */
 export const memberPool = (agents: AgentDef[], lead: string): AgentDef[] => [...(lead === "claude" ? [] : [CLAUDE_MEMBER]), ...agents.filter((a) => a.enabled && a.id !== lead)];
 
@@ -74,4 +79,4 @@ export function resolveGroup(ps: GroupPresets | null | undefined, groupId: strin
 /** Preset new conversations use: the one picked last. */
 export const newGroupId = (ps: GroupPresets | null | undefined) => ps?.defaultGroupId || DEFAULT_GROUP_ID;
 
-export const leadName = (lead: string, agents: AgentDef[]) => (lead === "claude" ? "Claude" : (agents.find((a) => a.id === lead)?.name ?? lead));
+export const leadName = (lead: string, agents: AgentDef[], profile?: ClaudeProfile | null) => (lead === "claude" ? effectiveClaudeProfile(profile).name : (agents.find((a) => a.id === lead)?.name ?? lead));

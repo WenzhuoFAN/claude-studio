@@ -1,5 +1,6 @@
 // Types shared by main, preload and renderer.
 import type { AccountIdentityPatch, AccountStatus, SyncChoice } from "./account";
+import type { ClaudeProfile } from "./claudeProfile";
 import type { Board } from "../../../../packages/bridge/src/board";
 export type { Board, ConvState, Note, Claim } from "../../../../packages/bridge/src/board";
 
@@ -9,6 +10,8 @@ export type { AgentDef } from "../../../../packages/bridge/src/registry";
 import type { AgentDef } from "../../../../packages/bridge/src/registry";
 
 export interface Settings {
+  /** Editable presentation of the built-in Claude member, synchronized with the account. */
+  claudeProfile?: ClaudeProfile | null;
   claudeModel: string;
   claudeEffort: string;
   codexModel: string;

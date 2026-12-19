@@ -23,6 +23,7 @@ const GUEST = path.join(PROFILE_ROOT, "guest");
 const idPattern = /^[a-f0-9-]{36}$/i;
 const validHash = /^[a-f0-9]{64}$/;
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
+const PROFILE_FORMAT = 2; // includes the optional Claude presentation setting
 const isUser = (v: any): v is AccountUser => !!v && idPattern.test(v.id) && typeof v.email === "string" &&
   v.email.length <= 254 && typeof v.name === "string" && v.name.length <= 200 &&
   (v.avatar === undefined || validAccountAvatar(v.avatar));
@@ -32,6 +33,7 @@ interface Session {
   encryptedToken: string;
   generation: string;
   revision: number;
+  profileFormat?: number;
   hash: string;
   lastSynced: number;
 }
@@ -128,9 +130,18 @@ async function remoteProfile(login: Login, revision?: number): Promise<Remote> {
 }
 
 async function upload(login: Login, profile: AccountProfile, baseRevision: number) {
-  const result = await request("/v1/profile", "PUT", { baseRevision, profile }, login.token);
+  const result = await request("/v1/profile", "PUT", { baseRevision, profile, supportsClaudeProfile: true }, login.token);
   if (result?.revision !== baseRevision + 1) throw new Error("服务器未确认配置版本");
   return result.revision as number;
+}
+
+/** An older cache cannot have intentionally edited a field it did not understand. */
+function inheritClaudeProfile(local: AccountProfile, cloud: AccountProfile, session: Session): AccountProfile {
+  if (session.profileFormat !== PROFILE_FORMAT && !Object.hasOwn(local.settings, "claudeProfile") &&
+      Object.hasOwn(cloud.settings, "claudeProfile")) {
+    return { ...local, settings: { ...local.settings, claudeProfile: cloud.settings.claudeProfile } };
+  }
+  return local;
 }
 
 /** Account cache selection is atomic. Previous files are removed only after the
@@ -303,7 +314,7 @@ export class Accounts extends EventEmitter {
           this.report("conflict", "本机和云端设置都有更改，请选择保留哪一份配置。");
           return;
         }
-        profile = local;
+        profile = inheritClaudeProfile(local, profile, previous);
       }
     }
     let legacyDigest: string | undefined;
@@ -339,7 +350,7 @@ export class Accounts extends EventEmitter {
     const before = this.saved;
     const next: Session = {
       user: remote.user, encryptedToken: encryptSecret(login.token), generation: randomUUID(),
-      revision: remote.revision, hash: profileHash(profile), lastSynced: Date.now(),
+      revision: remote.revision, profileFormat: PROFILE_FORMAT, hash: profileHash(profile), lastSynced: Date.now(),
     };
     const dest = directory(next);
     try {
@@ -375,7 +386,10 @@ export class Accounts extends EventEmitter {
       const local = readAccountProfile(profileDirectory());
       const hash = profileHash(local);
       const dirty = hash !== session.hash;
-      const remote = await remoteProfile(login, choice === "cloud" ? undefined : session.revision);
+      // A previous desktop may already have synced this revision while omitting
+      // the new field. Read it in full once after the cache format is upgraded.
+      const upgrading = session.profileFormat !== PROFILE_FORMAT;
+      const remote = await remoteProfile(login, choice === "cloud" || upgrading ? undefined : session.revision);
       if (remote.revision < session.revision || (!remote.profile && !remote.unchanged)) throw new Error("云端配置版本异常，本机资料已保留");
       if (session.user.name !== remote.user.name || session.user.avatar !== remote.user.avatar || session.user.email !== remote.user.email) {
         const updated = { ...session, user: remote.user };
@@ -383,9 +397,31 @@ export class Accounts extends EventEmitter {
         this.saved = updated;
       }
       const cloudHash = remote.unchanged ? session.hash : profileHash(remote.profile!);
-      if (remote.revision !== session.revision && dirty && cloudHash !== hash && !choice)
+      const cloudChanged = remote.revision !== session.revision || (upgrading && cloudHash !== session.hash);
+      if (upgrading && dirty && !choice && remote.profile && remote.revision === session.revision) {
+        const merged = inheritClaudeProfile(local, remote.profile, session);
+        if (merged !== local) {
+          const prior = { ...remote.profile, settings: { ...remote.profile.settings } };
+          delete prior.settings.claudeProfile;
+          if (profileHash(prior) === session.hash) {
+            if (!this.idle() || profileHash(readAccountProfile(profileDirectory())) !== hash)
+              return this.report("waiting", "等待本机任务或设置修改结束后同步 Claude 资料");
+            const revision = await upload(login, merged, remote.revision);
+            const confirmed = await remoteProfile(login);
+            if (confirmed.revision !== revision || !confirmed.profile || profileHash(confirmed.profile) !== profileHash(merged))
+              return this.report("conflict", "同步期间另一台设备更新了设置，本机资料已保留");
+            if (!this.idle() || profileHash(readAccountProfile(profileDirectory())) !== hash)
+              return this.report("waiting", "检测到新的本机修改，稍后继续同步");
+            this.switching = true;
+            try { this.install(login, confirmed, merged, deviceSettings(profileDirectory())); }
+            finally { this.switching = false; }
+            return this.report("synced");
+          }
+        }
+      }
+      if (cloudChanged && dirty && cloudHash !== hash && !choice)
         return this.report("conflict", "本机和另一台设备都有未合并的修改，请选择保留哪一份配置。");
-      if (choice === "cloud" || (!dirty && remote.revision !== session.revision && cloudHash !== hash)) {
+      if (choice === "cloud" || (!dirty && cloudChanged && cloudHash !== hash)) {
         if (!this.idle()) return this.report("waiting", "等待本机任务结束后同步云端设置");
         // If local edits arrived during the network request, re-evaluate
         // instead of replacing the newly saved profile.
@@ -397,7 +433,7 @@ export class Accounts extends EventEmitter {
       }
       let revision = remote.revision;
       if (cloudHash !== hash && (dirty || choice === "local")) revision = await upload(login, local, remote.revision);
-      const saved = { ...session, user: remote.user, revision, hash, lastSynced: Date.now() };
+      const saved = { ...session, user: remote.user, revision, profileFormat: PROFILE_FORMAT, hash, lastSynced: Date.now() };
       writePrivateJson(STATE_FILE, saved);
       this.saved = saved;
       return this.report("synced");

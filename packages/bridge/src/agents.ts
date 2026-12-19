@@ -86,6 +86,9 @@ const WORKER_PREAMBLE =
 interface ClaudeMember {
   exe: string;
   model: string;
+  name?: string;
+  color?: string;
+  role?: string;
   edit: string[];
   isolated?: string[];
   read: string[];

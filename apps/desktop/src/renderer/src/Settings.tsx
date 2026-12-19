@@ -9,6 +9,7 @@ import { AccountPage } from "./AccountPage";
 import { AgentSettings } from "./AgentSettings";
 import { MacPermissionsPage } from "./MacPermissions";
 import { Help } from "./Help";
+import { who } from "./derive";
 
 import { DEFAULT_GROUP_ID, allGroups, deputyChoices, leadChoices, leadKind, memberPool, newGroupId, type GroupPresets } from "../../shared/groups";
 import { NO_COAUTHOR_LABEL } from "../../shared/hardrules";
@@ -19,7 +20,7 @@ function GroupPresetsSection({ agents, presets }: { agents: AgentDef[]; presets:
   const groups = allGroups(presets, agents);
   const [edit, setEdit] = useState<WorkGroup | null>(null);
   const [err, setErr] = useState("");
-  const nameOf = (id: string) => (id === "claude" ? "Claude" : (agents.find((a) => a.id === id)?.name ?? id));
+  const nameOf = (id: string) => (id === "claude" ? who(id).name : (agents.find((a) => a.id === id)?.name ?? id));
   const run = (f: () => Promise<unknown>) => {
     setErr("");
     f().catch((e) => setErr(cleanError(e)));
@@ -135,7 +136,7 @@ function GroupPresetEditor({ agents, group, builtin, onClose }: { agents: AgentD
     setG({ ...g, members: list });
   };
   const deps = deputyChoices(agents, g.lead);
-  const nameOf = (id: string) => (id === "claude" ? "Claude" : (agents.find((a) => a.id === id)?.name ?? id));
+  const nameOf = (id: string) => (id === "claude" ? who(id).name : (agents.find((a) => a.id === id)?.name ?? id));
   const save = async () => {
     setErr("");
     try {
@@ -163,7 +164,7 @@ function GroupPresetEditor({ agents, group, builtin, onClose }: { agents: AgentD
               {missing && <option disabled value={g.lead}>{nameOf(g.lead)}（已停用或移除）</option>}
               {leads.map((l) => (
                 <option key={l.id} value={l.id}>
-                  {l.name}
+                  {nameOf(l.id)}
                 </option>
               ))}
             </select>
@@ -191,7 +192,7 @@ function GroupPresetEditor({ agents, group, builtin, onClose }: { agents: AgentD
               <option value="">不设副组长</option>
               {deps.map((l) => (
                 <option key={l.id} value={l.id}>
-                  {l.name}
+                  {nameOf(l.id)}
                 </option>
               ))}
             </select>
@@ -201,7 +202,7 @@ function GroupPresetEditor({ agents, group, builtin, onClose }: { agents: AgentD
             <div className="gp-pool">
               {pool.map((a) => (
                 <label key={a.id} className="check">
-                  <input type="checkbox" checked={isIn(a.id)} disabled={a.id === g.deputy} onChange={(e) => toggle(a.id, e.target.checked)} /> {a.name}
+                  <input type="checkbox" checked={isIn(a.id)} disabled={a.id === g.deputy} onChange={(e) => toggle(a.id, e.target.checked)} /> {nameOf(a.id)}
                 </label>
               ))}
               {!pool.length && <span className="muted small">没有其他启用的智能体</span>}

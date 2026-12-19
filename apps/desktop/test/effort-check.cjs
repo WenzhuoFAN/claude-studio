@@ -45,8 +45,8 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     window.agentsChanged(roster);
     await wait();
     one(".side-settings").click(); await wait();
-    await open("Claude Code");
-    check(picker("Claude Code").matches('[role="radiogroup"]') && labels("Claude Code")==="Low/Medium/High/XHigh/Max","Claude Code effort names");
+    await open("Claude");
+    check(picker("Claude").matches('[role="radiogroup"]') && labels("Claude")==="Low/Medium/High/XHigh/Max","Claude Code effort names");
     await open("Codex");
     check(picker("Codex").querySelector('input[value=xhigh]')?.labels[0].offsetWidth > 0, "Official levels must be visible before opening a menu");
     check(labels("Codex")==="Low/Medium/High/Extra high/Max/Ultra","Codex effort names and model catalog");

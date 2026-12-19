@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { promisify } from "node:util";
 import { execFile } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createDecipheriv, createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -15,6 +15,7 @@ import { createAccountServer } from "../../accounts/server.mjs";
 const run = promisify(execFile);
 const code = "31415926", email = "studio-test@example.test";
 const avatar = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aLMsAAAAASUVORK5CYII=";
+const claudeProfile = { name:"Claude·工作",color:"#8967dd",role:"自定义审查职责",avatar };
 const fixtureAgent = { id: "glm-test", name: "GLM", type: "openai", color: "#3859FF", role: "test", enabled: true, canEdit: true, canRun: true,
   openai: { baseUrl: "https://open.bigmodel.cn/api/paas/v4", model: "glm-test", projectAccess: "run" }, brand: "zhipu" };
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -59,7 +60,7 @@ test("legacy import, empty signed-out profile, account restoration on a second d
     fs.writeFileSync(file, wrapped);
     const result = await run(electron, [desktop, "--disable-background-networking", "--no-first-run"], {
       cwd: desktop, timeout: 60_000, killSignal: "SIGKILL",
-      env: { HOME: os.homedir(), SHELL: "/bin/sh", USER: process.env.USER, LOGNAME: process.env.USER, LANG: "en_US.UTF-8",
+      env: { HOME: os.homedir(), TMPDIR: os.tmpdir(), SHELL: "/bin/sh", USER: process.env.USER, LOGNAME: process.env.USER, LANG: "en_US.UTF-8",
         PATH: "/usr/bin:/bin:/usr/sbin:/sbin", CODEX_HOME: path.join(home, ".codex"),
         MAO_USER_DATA: profile, MAO_ACCOUNT_TEST_ORIGIN: origin, MAO_ACCOUNT_TEST_KEY: deviceKeys.get(profile), MAO_SHELL_ENV_DONE: "1",
         MAO_DEMO_MODE: "1", MAO_NO_AUTO_LOGIN: "1", MAO_UI_SCRIPT: file },
@@ -92,12 +93,47 @@ test("legacy import, empty signed-out profile, account restoration on a second d
       check(document.querySelector('.presence [data-agent="'+id+'"] img.provider-avatar'),"Predefined agent does not use its default provider logo: "+id);
     check(document.querySelector('.presence [data-agent="glm-test"] img')?.getAttribute("src")===${JSON.stringify(avatar)},"A custom agent avatar was replaced by a logo");
     await mao.setAgentAvatar("codex",${JSON.stringify(avatar)});
-    await mao.syncAccount();
+    await mao.saveSettings({claudeProfile:${JSON.stringify(claudeProfile)}});
+    check((await mao.syncAccount()).sync==="synced","Claude profile did not upload");
+    await wait(180);
+    check(document.querySelector('.presence [data-agent="claude"] img')?.getAttribute("src")===${JSON.stringify(avatar)},"Claude avatar missing from presence after saving");
   `);
   for (const name of ["agents.json", "settings.json", "secrets.json", "apikeys.json", "avatars"])
     assert.equal(fs.existsSync(path.join(deviceA, "data", name)), false, "Legacy file still exists: " + name);
-  const saved = JSON.parse(fs.readFileSync(path.join(deviceA, "data/account-session.json"), "utf8"));
+  const sessionFile = path.join(deviceA, "data/account-session.json");
+  const saved = JSON.parse(fs.readFileSync(sessionFile, "utf8"));
   assert.ok(saved.encryptedToken && !("token" in saved));
+  // Emulate a 2.0.2 installation at the current cloud revision with a further
+  // unsynced local appearance edit. The new presentation must also survive.
+  const encrypted = Buffer.from(saved.encryptedToken.slice("k1:".length), "base64");
+  const decipher = createDecipheriv("aes-256-gcm", Buffer.from(deviceKeys.get(deviceA), "hex"), encrypted.subarray(0, 12));
+  decipher.setAuthTag(encrypted.subarray(12, 28));
+  const token = Buffer.concat([decipher.update(encrypted.subarray(28)), decipher.final()]).toString("utf8");
+  const headers = { Authorization:"Bearer "+token, "Content-Type":"application/json" };
+  const remote = await (await fetch(origin+"/v1/profile",{headers})).json();
+  assert.deepEqual(remote.profile.settings.claudeProfile,claudeProfile);
+  assert.equal(remote.revision,saved.revision);
+  const legacy = remote.profile;
+  delete legacy.settings.claudeProfile;
+  const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === "object"
+    ? Object.fromEntries(Object.keys(value).sort().map(key => [key,canonical(value[key])])) : value;
+  const oldSession = { ...saved,hash:createHash("sha256").update(JSON.stringify(canonical(legacy))).digest("hex") };
+  delete oldSession.profileFormat;
+  fs.writeFileSync(sessionFile,JSON.stringify(oldSession));
+  const localSettingsFile = path.join(deviceA,"data/account-profiles",saved.user.id,saved.generation,"settings.json");
+  const localSettings = JSON.parse(fs.readFileSync(localSettingsFile,"utf8"));
+  delete localSettings.claudeProfile;
+  localSettings.appearance = "classic";
+  fs.writeFileSync(localSettingsFile,JSON.stringify(localSettings));
+  await visit(deviceA,"upgrade-legacy-cache",`
+    const status=await mao.syncAccount();
+    check(status.sync==="synced","Legacy cache failed to merge: "+JSON.stringify(status));
+    const now=await mao.getSettings();
+    check(now.claudeProfile?.name==="Claude·工作"&&now.claudeProfile.avatar===${JSON.stringify(avatar)}&&now.appearance==="classic","Legacy upgrade lost local or cloud settings");
+  `);
+  const upgraded = await (await fetch(origin+"/v1/profile",{headers})).json();
+  assert.deepEqual(upgraded.profile.settings.claudeProfile,claudeProfile);
+  assert.equal(upgraded.profile.settings.appearance,"classic");
   await visit(deviceB, "restore", `
     check((await mao.getAccount()).mode==="guest","Fresh install is not signed out");
     check((await mao.listAgents()).length===0,"Guest has private or builtin agents");
@@ -115,7 +151,10 @@ test("legacy import, empty signed-out profile, account restoration on a second d
     check((await mao.agentAvatars()).codex===${JSON.stringify(avatar)},"Uploaded built-in avatar did not take precedence over its default logo");
     check((await mao.getGroupPresets()).groupPresets.some(g=>g.id==="fixture-group"),"Synced workgroup missing");
     check((await mao.getSettings()).parallelTasks===2,"Synced settings missing");
+    const profile=(await mao.getSettings()).claudeProfile;
+    check(profile?.name==="Claude·工作"&&profile.color==="#8967dd"&&profile.role==="自定义审查职责"&&profile.avatar===${JSON.stringify(avatar)},"Claude profile did not restore on device B");
     await wait(180);
+    check(document.querySelector('.presence [data-agent="claude"] img')?.getAttribute("src")===${JSON.stringify(avatar)},"Claude's synced avatar did not render on device B");
     document.querySelector(".side-account").click();
     await wait(160);
     check(document.querySelector(".account-person img.account-avatar")?.getAttribute("src")===${JSON.stringify(avatar)},"Personal avatar is missing in account settings");
@@ -129,7 +168,7 @@ test("legacy import, empty signed-out profile, account restoration on a second d
     document.querySelector(".account-identity-form button[type=submit]").click();
     for(let i=0;i<30&&(await mao.getAccount()).user.name!=="第二台设备昵称";i++) await wait(100);
     check((await mao.getAccount()).user.name==="第二台设备昵称"&&(await mao.getAccount()).user.avatar===${JSON.stringify(avatar)},"Editing username changed or lost the avatar");
-    await mao.saveSettings({parallelTasks:6});
+    await mao.saveSettings({parallelTasks:6,claudeProfile:{name:"Claude·跨设备",color:"#d97757",role:"自定义审查职责"}});
     check((await mao.syncAccount()).sync==="synced","Device B failed to upload");
     const out=await mao.logoutAccount();
     check(out.mode==="guest" && (await mao.listAgents()).length===0,"Logout exposed previous agents");
@@ -140,6 +179,7 @@ test("legacy import, empty signed-out profile, account restoration on a second d
     const s=await mao.syncAccount();
     check(s.sync==="synced","Device A did not sync: "+JSON.stringify(s));
     check((await mao.getSettings()).parallelTasks===6,"Device A did not receive device B setting");
+    check((await mao.getSettings()).claudeProfile?.name==="Claude·跨设备"&&!(await mao.getSettings()).claudeProfile.avatar,"Device A did not receive Claude profile edits");
     check(s.user.name==="第二台设备昵称"&&s.user.avatar===${JSON.stringify(avatar)},"Device A did not receive updated user information");
     check((await mao.listAgents()).some(a=>a.id==="glm-test" && a.openai?.hasKey),"Agent or key was lost");
     check((await mao.agentAvatars())["glm-test"]===${JSON.stringify(avatar)},"Avatar lost after sync");

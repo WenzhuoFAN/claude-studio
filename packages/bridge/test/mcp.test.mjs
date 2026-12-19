@@ -601,9 +601,12 @@ echo '{"type":"result","subtype":"success","result":"done"}'
   );
   fs.writeFileSync(
     config,
-    JSON.stringify({ exe, edit: ["--dangerously-skip-permissions", "--add-dir", dir], isolated: ["--permission-mode", "dontAsk"], read: [] }),
+    JSON.stringify({ exe, name:"Claude·审查",role:"复杂项目审查",color:"#8967dd",edit: ["--dangerously-skip-permissions", "--add-dir", dir], isolated: ["--permission-mode", "dontAsk"], read: [] }),
   );
   const { submit, call } = await setup(t, { MAO_CLAUDE_MEMBER: config, MAO_PERMISSION: "full" });
+  const roster = await call("list_agents");
+  assert.match(roster.text,/Claude·审查/);
+  assert.match(roster.text,/复杂项目审查/);
   const id = await submit("claude", "check");
   const result = await call("wait_all", { ids: [id] });
   assert.equal(result.error, false, result.text);

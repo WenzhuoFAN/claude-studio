@@ -73,6 +73,18 @@ test("verified accounts, per-account encrypted profiles, optimistic updates, and
   assert.equal((await req("PUT","/v1/account",{avatar:null},a.token)).body.user.avatar,undefined);
   assert.equal((await req("GET","/v1/profile?revision=1",undefined,a2.token)).body.user.avatar,undefined);
   assert.deepEqual((await req("GET", "/v1/profile", undefined, a2.token)).body.profile, profile);
+  const claudeProfile = {name:"Claude·审查",color:"#8967dd",role:"复杂项目审查",avatar};
+  const withClaude = { ...profile, settings: { ...profile.settings, claudeProfile } };
+  assert.equal((await req("PUT", "/v1/profile", {
+    baseRevision:1, profile:{ ...withClaude, settings:{ ...withClaude.settings, claudeProfile:{ ...claudeProfile, avatar:"data:image/svg+xml,<svg/>" } } }, supportsClaudeProfile:true,
+  }, a.token)).status,400);
+  assert.equal((await req("PUT", "/v1/profile", {baseRevision:1,profile:withClaude,supportsClaudeProfile:true},a.token)).body.revision,2);
+  assert.deepEqual((await req("GET", "/v1/profile", undefined, a2.token)).body.profile.settings.claudeProfile,claudeProfile);
+  // A 2.0.2 client saves unrelated preferences without the new field.
+  assert.equal((await req("PUT", "/v1/profile", {baseRevision:2,profile:{ ...profile,settings:{appearance:"glass"} }},a2.token)).body.revision,3);
+  assert.deepEqual((await req("GET", "/v1/profile", undefined, a.token)).body.profile.settings,{appearance:"glass",claudeProfile});
+  assert.equal((await req("PUT", "/v1/profile", {baseRevision:3,profile:{ ...profile,settings:{appearance:"glass",claudeProfile:null} },supportsClaudeProfile:true},a.token)).body.revision,4);
+  assert.equal((await req("GET", "/v1/profile", undefined, a2.token)).body.profile.settings.claudeProfile,null);
   assert.equal((await req("POST", "/v1/auth/logout", {}, a.token)).status, 200);
   assert.equal((await req("GET", "/v1/profile", undefined, a.token)).status, 401);
   for (const file of [db, db + "-wal"]) {

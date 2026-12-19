@@ -9,7 +9,7 @@ import type { Activity, Attachment, RunEvent, RunEventBody, RunMeta, RunOptions,
 import { locateAgy, locateCodex } from "../../../../packages/bridge/src/locate";
 import { isUsageLimit } from "./memberstatus";
 import { modelTitle, plainTitle } from "./titles";
-import { CLAUDE_MEMBER, canLeadPlan, isAgyAgent, leadKind, leadName } from "../shared/groups";
+import { CLAUDE_MEMBER, claudeMemberProfile, canLeadPlan, isAgyAgent, leadKind, leadName } from "../shared/groups";
 import { resumeMessage } from "./resume";
 import { ClaudeLines, writeUserMessage } from "./messageStream";
 import { adopt, runAttachDir } from "./attachments";
@@ -124,10 +124,11 @@ function teamRoster(
   perm: string = "whitelist",
   state?: (id: string) => { ok: boolean; note: string },
   quotaOf?: (id: string) => string,
+  claudeProfile?: Settings["claudeProfile"],
 ): { text: string; available: boolean; ids: string; deputy?: string } {
   // in a work group: only its members. Everyone is 组员 (the 副组长 marked); work goes by strengths and status.
   const pick = (a: AgentDef) => (group && group.id !== "default" ? group.members.some((m) => m.id === a.id) : true);
-  const on = [...(group && group.lead !== "claude" ? [CLAUDE_MEMBER] : []), ...agents]
+  const on = [...(group && group.lead !== "claude" ? [claudeMemberProfile(claudeProfile)] : []), ...agents]
     .filter((a) => a.enabled && pick(a) && a.id !== group?.lead)
     .filter((a) => perm !== "plan" || (a.builtin !== "deepseek" && (a.type !== "cli" || isAgyAgent(a))))
     .map((a) => (a.builtin === "deepseek" && !dshCommands ? { ...a, canRun: false } : a))
@@ -769,7 +770,7 @@ export class RunManager extends EventEmitter {
         if (body.k === "task_started") {
           running.add(body.id);
           this.bump(id, body.who, 1);
-          updateBoard(meta, (b) => (b.planStep = "正在执行 · " + leadName(body.who, this.ctx.agents()) + " · " + body.id));
+          updateBoard(meta, (b) => (b.planStep = "正在执行 · " + leadName(body.who, this.ctx.agents(), this.ctx.settings().claudeProfile) + " · " + body.id));
         }
         if (body.k === "delegate_result") {
           if (!active.tasks.delete(body.id)) return;
@@ -821,7 +822,7 @@ export class RunManager extends EventEmitter {
     const settings = this.ctx.settings();
     const agents = this.ctx.agents();
     const perm = meta.options?.permission ?? "whitelist";
-    const team = teamRoster(agents, settings.dshCommands !== false, g, perm, this.ctx.memberState, this.ctx.memberQuota);
+    const team = teamRoster(agents, settings.dshCommands !== false, g, perm, this.ctx.memberState, this.ctx.memberQuota, settings.claudeProfile);
     const env: Record<string, string> = {
       ELECTRON_RUN_AS_NODE: "1",
       // 「程序路径」 overrides and the PATH they need (npm CLIs start with #!/usr/bin/env node)
@@ -893,7 +894,8 @@ export class RunManager extends EventEmitter {
   private switchGroup(id: string, lead: string, reason: string, queued: Active["after"]): boolean {
     const meta = this.meta(id)!;
     const agents = this.ctx.agents();
-    const name = (x: string) => leadName(x, agents);
+    const profile = this.ctx.settings().claudeProfile;
+    const name = (x: string) => leadName(x, agents, profile);
     const groups = this.ctx.groups?.() ?? [];
     const cur = this.ctx.group?.(meta);
     const at = groups.findIndex((g) => g.id === cur?.id);
@@ -978,7 +980,8 @@ export class RunManager extends EventEmitter {
       }
     }
     if (!byWho.size) return "";
-    const names = [...byWho].reverse().map((w) => leadName(w, this.ctx.agents())).join("、");
+    const profile = this.ctx.settings().claudeProfile;
+    const names = [...byWho].reverse().map((w) => leadName(w, this.ctx.agents(), profile)).join("、");
     const asked = users.length ? `用户在这期间说过${omitted ? "（节选，更早消息见完整记录）" : ""}：\n${users.join("\n")}\n` : "";
     const first = seen === undefined;
     return (
@@ -1020,8 +1023,10 @@ export class RunManager extends EventEmitter {
     const exe = locateClaude();
     if (!exe) return {};
     const file = path.join(runDir, "claude-member.json");
-    const model = modelArgs("claude", meta.options, this.ctx.settings());
-    const base = [...model, ...(this.ctx.settings().hardRules?.noCoAuthor !== false ? ["--settings", JSON.stringify(CLAUDE_NO_ATTRIBUTION)] : [])];
+    const settings = this.ctx.settings();
+    const { name, color, role } = claudeMemberProfile(settings.claudeProfile);
+    const model = modelArgs("claude", meta.options, settings);
+    const base = [...model, ...(settings.hardRules?.noCoAuthor !== false ? ["--settings", JSON.stringify(CLAUDE_NO_ATTRIBUTION)] : [])];
     const common = [
       ...base,
       ...((meta.options?.permission ?? "whitelist") === "whitelist" ? ["--append-system-prompt", CMD_RULES] : []),
@@ -1033,6 +1038,7 @@ export class RunManager extends EventEmitter {
       file,
       JSON.stringify({
         exe,
+        name, color, role,
         model: model[model.indexOf("--model") + 1 || -1] ?? "",
         edit: [...common, ...(meta.options?.permission === "plan" ? readOnly : this.claudePermission(meta, grants))],
         read: [...common, ...readOnly],
@@ -1120,7 +1126,7 @@ export class RunManager extends EventEmitter {
       );
     let sys = inRepo ? "" : leadDoc(perm) + "\n";
     sys += GUI_RULES + (perm === "whitelist" ? CMD_RULES : "") + STEER_RULES;
-    sys += teamRules(deputy ? leadName(deputy, agents) : undefined, perm, hasDsh);
+    sys += teamRules(deputy ? leadName(deputy, agents, st.claudeProfile) : undefined, perm, hasDsh);
     if (hasDsh && st.dshCommands !== false) sys += "\n" + DSH_RULES;
     if (meta.projectId) sys += "\n" + COLLAB_RULES;
     sys += splitRule(st, team.available, perm === "plan");
@@ -1331,7 +1337,7 @@ export class RunManager extends EventEmitter {
     const agents = this.ctx.agents();
     const def = agents.find((a) => a.id === g.lead);
     const kind = leadKind(def);
-    const name = leadName(g.lead, agents);
+    const name = leadName(g.lead, agents, this.ctx.settings().claudeProfile);
     if (steer) for (const sid of steer.sids) this.push(id, { k: "steer_ack", sid });
     else if (!silent) this.push(id, files.length ? { k: "user", text, attachments: files } : { k: "user", text });
     const act: Active = { tasks: new Set(), proposals: new Set(), stopped: false, open: false, unacked: [], after: [], redirect: false };
@@ -1380,7 +1386,7 @@ export class RunManager extends EventEmitter {
       `- 权限：${perm === "full" ? "完全权限" : perm === "plan" ? "计划模式：只分析、给出计划，不改任何文件" : perm === "auto" ? "自动" : "白名单（不能随意运行命令，被拒绝时说明需要什么并结束本轮）"}。${grantsPrompt(grants) ? "\n" + grantsPrompt(grants) : ""}\n` +
       MAC_RULES + hardRulesPrompt(st) +
       (isOwnSource(meta.workdir) ? SELF_RULES : "") +
-      teamRules(team.deputy ? leadName(team.deputy, agents) : undefined, perm, perm !== "plan" && g.members.some((m) => m.id === "deepseek"))
+      teamRules(team.deputy ? leadName(team.deputy, agents, st.claudeProfile) : undefined, perm, perm !== "plan" && g.members.some((m) => m.id === "deepseek"))
         .replace(/consult_deputy/g, `${tools} 的 consult_deputy`)
         .replace(/review_changes/g, `${tools} 的 review_changes`) +
       (roster || "\n本轮没有可委派的组员，请自行完成。");

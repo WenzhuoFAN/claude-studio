@@ -9,6 +9,8 @@ import { KeyBox, phase, SetupControls, SetupFooter, useAgentSetup, type Phase } 
 import { Avatar, cleanError, DeepseekBalance } from "./display";
 import { Help } from "./Help";
 import { WorkspaceIcon } from "./WorkspaceIcon";
+import { effectiveClaudeProfile } from "../../shared/claudeProfile";
+import { claudeMemberProfile } from "../../shared/groups";
 
 type Props = {
   agents: AgentDef[];
@@ -56,16 +58,17 @@ function DshCommandsSection({ on, onChange }: { on: boolean; onChange: (v: boole
 }
 
 function AgentCard({ agent, info, open, onToggle, onRecheck, settings, saveSettings, quota }: Connection & Pick<Props, "settings" | "saveSettings" | "quota"> & { agent?: AgentDef }) {
-  // Claude is the fixed lead, and is not part of the editable agent registry.
+  // Claude uses the reserved native adapter, with presentation stored in settings.
   const id = agent?.id ?? "claude";
-  const name = agent?.name ?? "Claude Code";
+  const claude = effectiveClaudeProfile(agent ? undefined : settings.claudeProfile);
+  const name = agent?.name ?? claude.name;
   const toolId = !agent ? "claude" : agent.builtin === "deepseek" ? "dsh" : agent.builtin;
   const tool = toolId && info?.tools.find(t => t.id === toolId);
   const custom = agent && !agent.builtin;
   const api = agent?.type === "openai";
   const badge = !agent ? "默认组长" : agent.builtin === "codex" ? "Codex" : agent.builtin === "deepseek" ? "dsh"
     : agent.builtin === "gemini" ? "Antigravity" : api ? "API" : "命令行";
-  const role = agent ? agent.role || "未填写职责" : "任务规划、分工和代码审查";
+  const role = (agent ? agent.role : claude.role) || "未填写职责";
   const { model, modelOk } = modelChoice(id, undefined, settings, agent);
   const brief = !modelOk ? "固定模型" : !model ? "默认" : id === "claude" && /^[a-z]+$/.test(model) ? model[0].toUpperCase() + model.slice(1) : model;
   const panel = useId();
@@ -129,8 +132,16 @@ function AgentCard({ agent, info, open, onToggle, onRecheck, settings, saveSetti
         <WorkspaceIcon name="right" size={17} />
       </button>
       <div className="agent-details" id={panel} hidden={!open}>
-        {(open || seen) && (editing && agent ? (
-          <AgentEditor initial={agent} onClose={() => setEditing(false)} onSaved={() => { setTest(undefined); setEditing(false); }} />
+        {(open || seen) && (editing ? (
+          <AgentEditor initial={agent ?? claudeMemberProfile(claude)}
+            initialAvatar={!agent ? claude.avatar : undefined}
+            onSaveProfile={!agent ? async (def, avatar) => {
+              const next = { ...claude, name: def.name, color: def.color, role: def.role };
+              if (avatar === null) delete next.avatar;
+              else if (avatar !== undefined) next.avatar = avatar;
+              await saveSettings({ claudeProfile: next });
+            } : undefined}
+            onClose={() => setEditing(false)} onSaved={() => { setTest(undefined); setEditing(false); }} />
         ) : (
           <>
             {tool && info && <SetupControls t={tool} jobs={info.jobs} onRecheck={onRecheck} />}
@@ -191,9 +202,9 @@ function AgentCard({ agent, info, open, onToggle, onRecheck, settings, saveSetti
               </div>
             )}
             <div className="agent-actions">
-              {agent && <button className="agent-action" disabled={saving || test === "running"} onClick={() => { setError(""); setEditing(true); }}>
+              <button className="agent-action" disabled={saving || test === "running"} onClick={() => { setError(""); setEditing(true); }}>
                 <WorkspaceIcon name="edit" />{custom ? "编辑资料与接入" : "编辑资料"}
-              </button>}
+              </button>
               {pathId && <button className="agent-action" aria-expanded={pathOpen} onClick={() => setPathOpen(v => !v)}>
                 <WorkspaceIcon name="folder" />程序路径<WorkspaceIcon name="right" size={12} />
               </button>}

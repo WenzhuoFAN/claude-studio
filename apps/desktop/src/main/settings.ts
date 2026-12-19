@@ -5,6 +5,7 @@ import { EventEmitter } from "node:events";
 import { profileFile } from "./profileStorage";
 import type { Settings } from "../shared/types";
 import { validateModelOptions } from "../shared/models";
+import { normalizeClaudeProfile } from "../shared/claudeProfile";
 
 
 export const settingsEvents = new EventEmitter();
@@ -50,6 +51,7 @@ export function saveSettings(s: Partial<Settings>): Settings {
   validateModelOptions(s);
   const cur = readSettings(true);
   const next: Settings = { ...cur, ...s };
+  if (Object.hasOwn(s, "claudeProfile")) next.claudeProfile = normalizeClaudeProfile(s.claudeProfile);
   next.parallelTasks = Math.max(1, Math.min(8, Math.round(Number(next.parallelTasks) || 3)));
   next.delegateTimeoutSec = Math.min(3600, Math.max(60, Math.round(Number(next.delegateTimeoutSec) || 900)));
   next.loginWaitSec = Math.min(3600, Math.max(30, Math.round(Number(next.loginWaitSec) || 600)));

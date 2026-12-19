@@ -57,6 +57,15 @@ test("a resumed Claude conversation receives current synced member ids instead o
   finish(calls[1]);
 });
 
+test("Claude's customized presentation reaches other leads without changing its member id", async () => {
+  const profile = { name:"Claude·审查",role:"复杂项目审查",color:"#8967dd" };
+  const config = { ...settings,claudeProfile:profile,groupPresets:[{id:"team",name:"测试组",lead:"api",members:[{id:"claude"}],deputy:"claude"}] };
+  const app = studio(config,[...agents,...custom]);
+  await app.start("检查代码",project,"p",{...opts,groupId:"team"});
+  assert.match(calls[0].input,/Claude·审查（claude）复杂项目审查/);
+  finish(calls[0],{type:"answer",text:"完成"});
+});
+
 test("a disabled or non-read-only lead cannot start a plan or silently become Gemini", async () => {
   for (const lead of ["tool", "deepseek", "missing"]) {
     const app = studio(ledBy(lead), [...agents, ...custom]);

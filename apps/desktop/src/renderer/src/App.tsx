@@ -1748,7 +1748,7 @@ function OptionsChips({
   }, [open]);
   const listedLevels = (id: string, model: string) => catalogEfforts(id, model, models, lists[id]);
   const choice = (id: string) => modelChoice(id, opts, settings, other(id), listedLevels);
-  const agentName = (id: string) => (id === "claude" ? "Claude" : id === "codex" ? "ChatGPT" : (other(id)?.name ?? id));
+  const agentName = (id: string) => (id === "claude" ? who(id).name : id === "codex" ? "ChatGPT" : (other(id)?.name ?? id));
   const modelName = (id: string, value: string) => {
     if (!value) return "由工具决定";
     if (id === "claude") return CLAUDE_MODEL_TEXT[value] ?? value;
@@ -2204,9 +2204,12 @@ function AppInner() {
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
   });
+  const agentLoadVersion = useRef(0);
   const loadAgents = async (list?: AgentDef[]) => {
-    const l = list ?? (await mao.listAgents());
-    setRegistry(l, await mao.agentAvatars());
+    const version = ++agentLoadVersion.current;
+    const [l, avatars, settings] = await Promise.all([list ?? mao.listAgents(), mao.agentAvatars(), mao.getSettings()]);
+    if (version !== agentLoadVersion.current) return;
+    setRegistry(l, avatars, settings.claudeProfile);
     setAgents(l);
     setRegVer((v) => v + 1);
     mao.status().then(setEnv);
@@ -2516,7 +2519,7 @@ function AppInner() {
 
   const leadNow = project ? (() => {
     const l = resolveGroup(presets, (meta ? meta.options?.groupId : newGroupId(presets)) || undefined, agents).lead;
-    return l === "claude" ? " Claude " : ` ${agents.find((a) => a.id === l)?.name ?? l}（组长）`;
+    return l === "claude" ? ` ${who(l).name} ` : ` ${agents.find((a) => a.id === l)?.name ?? l}（组长）`;
   })() : " Claude ";
   const placeholder = !project
     ? "先在上面选一个项目，或新建一个"
@@ -2561,7 +2564,7 @@ function AppInner() {
         authWait={(id) => !!auth?.[id] && auth[id].state !== "ok" && auth[id].state !== "missing" && auth[id].state !== "signed_out"}
       />
     ),
-    [earlier, dispatch, events, running, meta, project, annots, projects, auth],
+    [earlier, dispatch, events, running, meta, project, annots, projects, auth, regVer],
   );
   const panelScope = meta ? "run:" + meta.id : project ? "draft:" + project.id : undefined;
   const panel = useMemo(
