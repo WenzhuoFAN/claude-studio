@@ -38,6 +38,8 @@ import { AgentStore } from "./agents";
 import { Accounts } from "./accounts";
 import type { SyncChoice } from "../shared/account";
 import { callOpenAi, setStatusProvider, startAppServer } from "./appserver";
+import { ComputerController } from "./computerController";
+import { createDesktopDriver } from "./computerNative";
 import { edgeEvent } from "./history";
 import { geminiBackground, loadSettings, saveSettings, settingsEvents } from "./settings";
 import { Updater } from "./updater";
@@ -873,13 +875,23 @@ app.whenReady().then(async () => {
     return net.fetch(pathToFileURL(file).href);
   });
   agents = new AgentStore();
+  const computer = new ComputerController(createDesktopDriver(macPermissions), caller => runs?.computerScope(caller) ?? null, async scope => {
+    if (scope.permission === "full") return true;
+    const options = {
+      type: "question" as const, title: "Computer Use", message: `${scope.name} 请求本轮桌面访问权限`,
+      detail: `对话「${scope.conversation}」的智能体${scope.turnReadOnly ? "可以观察桌面" : "可以观察和操作桌面"}。相关画面和文本可能会传给你为智能体配置的模型。本轮权限一次确认，结束后自动失效。`,
+      buttons: ["拒绝", "允许本轮"], defaultId: 1, cancelId: 0, noLink: true,
+    };
+    const choice = win ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options);
+    return choice.response === 1;
+  });
   const appSrv = await startAppServer(agents, macPermissions, async ({ name, project, detail }) => {
     const choice = await dialog.showMessageBox({
       type: "question", title: "审查组长的改动", message: name + " 请求将隔离副本中的改动写入项目",
       detail: project + "\n\n" + detail, buttons: ["拒绝", "批准写入"], defaultId: 0, cancelId: 0, noLink: true,
     });
     return choice.response === 1;
-  });
+  }, (caller, action) => computer.run(caller, action));
   agents.on("changed", (list) => win?.webContents.send("agentsChanged", list));
   // live member availability (login / key / quota / usage limits reported by delegations), for the lead and the bridge
   const statusSrc: StatusSources = {

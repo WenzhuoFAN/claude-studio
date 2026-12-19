@@ -72,7 +72,7 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     check(card("codex").innerText.includes("codex works"),"Path test not scoped to Codex");
     await toggle("deepseek");
     check(one(".agent-details",card("codex")).hidden && one(".sc-key",card("deepseek")),"DeepSeek should use dsh and close the previous card");
-    check(one(".agent-special input",card("deepseek")) && button("刷新余额",card("deepseek")),"DeepSeek permissions or balance missing");
+    check(card("deepseek").innerText.includes("随当前对话权限") && button("刷新余额",card("deepseek")),"DeepSeek shared permissions or balance missing");
     await click(one(".agent-enable input",card("deepseek")));
     check(saved.at(-1)[0].enabled===false && !saved.at(-1)[1] && card("deepseek").innerText.includes("已停用"),"Enable switch changed the wrong field");
     push({...setup,jobs:{agy:{running:true,step:"正在下载",percent:46,log:[]}}}); await wait();
@@ -104,9 +104,7 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     check(all(".provider-chip").filter(chip=>!chip.innerText.includes("自定义")).every(chip=>one("img.provider-mark",chip)),"A preset is missing its provider logo");
     await click(button("智谱 GLM"));
     const edit = one(".agent-editor");
-    const access = one('select[aria-label="项目权限"]', edit);
-    check(access.value === "run" && access.options.length === 4, "Default API tool permissions missing");
-    access.value = "read"; access.dispatchEvent(new Event("change",{bubbles:true})); await wait();
+    check(edit.innerText.includes("随当前对话权限") && !one('select[aria-label="项目权限"]',edit), "API permissions must follow the conversation");
     const model = one("input[list]",edit);
     check(model.value==="glm-5.4" && !probes.length,"Preset model or key gating broken");
     const key = one("input[type=password]",edit);
@@ -124,7 +122,7 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     check(edit.innerText.includes("HTTP 404") && one('option[value="deepseek-flash"]',edit),"Manual fallback list missing");
     await input(model,"manual-model");
     await click(button("保存",edit));
-    check(saved.at(-1)[0].openai.projectAccess === "read", "Project access lost when changing provider");
+    check(saved.at(-1)[0].openai.projectAccess === "run", "Legacy API project access metadata changed unexpectedly");
     check(saved.at(-1)[0].openai.model==="manual-model" && saved.at(-1)[1]==="second-fixture","Manual model or key lost on save");
     check(one(".agent-summary",card("created")).getAttribute("aria-expanded")==="true","New agent not selected");
     check(!document.body.innerText.includes("second-fixture"),"A key appeared on the card");

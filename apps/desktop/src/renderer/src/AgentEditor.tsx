@@ -10,10 +10,6 @@ import dafeiyuAvatar from "./assets/avatars/dafeiyu.png";
 
 const mao = window.mao;
 
-export const projectAccessLabels = {
-  run: "读写文件和运行命令", edit: "读写文件", read: "只读文件", text: "仅对话",
-};
-
 /** Bundled image URL → PNG data URL (what setAgentAvatar expects). */
 async function toPngDataUrl(url: string): Promise<string> {
   const blob = await (await fetch(url)).blob();
@@ -369,16 +365,10 @@ export function AgentEditor({ initial, initialAvatar, onSaveProfile, onClose, on
                       : `没检测到模型列表${found.error ? "：" + found.error : ""}。${foundModels.length ? "下拉里是常用模型，" : ""}可以直接填写模型名。`}
                   </span>
                 )}
-                <label className="field">
-                  <span>项目权限</span>
-                  <select aria-label="项目权限" value={d.openai!.projectAccess ?? "run"}
-                    onChange={e => setApi({ projectAccess: e.target.value as NonNullable<AgentDef["openai"]>["projectAccess"] })}>
-                    {Object.entries(projectAccessLabels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-                  </select>
-                </label>
+                <div className="field"><span>项目权限</span><span>随当前对话权限</span></div>
                 <div className="muted small">
-                  {d.openai!.projectAccess === "text" ? "不提供项目工具。担任组长时仍可委派和审查。" :
-                    "在隔离副本中工作，读取的内容和命令输出会发往所选接口。组员的改动由组长审查，组长自己的改动由你批准。计划模式始终只读。"}
+                  在隔离副本中工作，读取的内容和命令输出会发往所选接口。组员的改动由组长审查，组长自己的改动由你批准。计划模式始终只读。
+                  {/Win/i.test(navigator.platform) ? " Windows 离线命令需要支持 MXC 的系统及本机 Codex CLI。" : ""}
                 </div>
               </div>
             ) : (
@@ -431,12 +421,13 @@ export function AgentEditor({ initial, initialAvatar, onSaveProfile, onClose, on
                 </div>
                 <div className="row wrap">
                   <label className="check">
-                    <input type="checkbox" checked={d.canEdit} onChange={(e) => set({ canEdit: e.target.checked })} /> 能改文件
+                    <input type="checkbox" checked={d.canEdit} onChange={(e) => set({ canEdit: e.target.checked })} /> 程序原生支持文件编辑
                   </label>
                   <label className="check">
-                    <input type="checkbox" checked={d.canRun} onChange={(e) => set({ canRun: e.target.checked })} /> 能运行命令
+                    <input type="checkbox" checked={d.canRun} onChange={(e) => set({ canRun: e.target.checked })} /> 程序原生支持命令执行
                   </label>
                 </div>
+                <div className="small muted">未提供原生项目工具时，工作室提供隔离的项目工具。权限随当前对话。</div>
                 <label className="field">
                   <span>健康 / 登录检查命令（可选，退出码 0 = 正常）</span>
                   <input value={d.cli!.healthCmd ?? ""} onChange={(e) => setCli({ healthCmd: e.target.value })} placeholder="例如：C:\path\agent.exe auth status" />

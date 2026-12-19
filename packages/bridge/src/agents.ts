@@ -381,7 +381,7 @@ const DSH_COMMAND_RULES =
   "do not install global tools. A blocked command ends your run immediately - never retry it another way. " +
   "Note: this sandbox does not allow child processes with an IPC channel (fork), so `node --test` fails with `spawn EPERM`: " +
   "run it as `node --test --experimental-test-isolation=none` instead; if another test runner fails with spawn EPERM, say so in your report (the lead will run it).\n\n";
-const DSH_NO_COMMANDS = "[Commands] Do not run any shell commands in this task (the user turned command execution off); only read and edit files.\n\n";
+const DSH_NO_COMMANDS = "[Read-only task] Read and analyze relevant files. Do not write files or run shell commands.\n\n";
 
 // `dsh --profile headless --json` events: session, status{phase, usage}, thinking, text,
 // tool_call, tool_result, final { reason: { kind }, text }.
@@ -424,7 +424,7 @@ class DshParser implements Parser {
         if (/^(pwsh|powershell|bash|shell|sh|cmd|exec|run)$/i.test(String(ev.tool ?? "")) && ev.input?.command) {
           const c: CmdRecord = this.commandsAllowed
             ? classifyCommand(String(ev.input.command), ev.input.workdir ? String(ev.input.workdir) : this.cwd, [this.cwd, ...this.roots])
-            : { command: String(ev.input.command), verdict: "block", reason: "用户已在设置里关闭「允许 DeepSeek 执行命令」" };
+            : { command: String(ev.input.command), verdict: "block", reason: "本次为只读任务" };
           // a workdir outside the workspace is itself unusual
           if (c.verdict === "allow" && ev.input.workdir && !this.inRoots(String(ev.input.workdir))) {
             c.verdict = "review";
@@ -515,9 +515,9 @@ function dshModelPatch(dsh: string, model: string | undefined, effort: string | 
   return f;
 }
 
-export async function delegateToDeepseek(a: { task: string; cwd: string; timeoutSec?: number; model?: string; asLead?: boolean }): Promise<AgentResult> {
+export async function delegateToDeepseek(a: { task: string; cwd: string; timeoutSec?: number; model?: string; asLead?: boolean; readOnly?: boolean }): Promise<AgentResult> {
   const cwd = checkCwd(a.cwd);
-  if (process.env.MAO_PERMISSION === "plan") throw new Error("计划模式下 DeepSeek 不支持只读执行");
+  const readOnly = a.readOnly || process.env.MAO_PERMISSION === "plan";
   const dsh = locateDsh();
   const def = deepseekDefaults();
   const model = a.model || def.model;
@@ -537,12 +537,12 @@ export async function delegateToDeepseek(a: { task: string; cwd: string; timeout
   }
   // The workspace of a headless dsh run is its cwd; `workspace-write` lets it edit only there.
   // (--add-dir is for *additional* dirs, so it is not needed for cwd itself.)
-  const dshArgs = ["--profile", "headless", "--json", "--permission-mode", "workspace-write", "--approval-policy", "never"];
+  const dshArgs = ["--profile", "headless", "--json", "--permission-mode", readOnly ? "read-only" : "workspace-write", "--approval-policy", "never"];
   // Let it read the conversation's attachments (the path is quoted for cmd: the app data folder has spaces).
   const att = attachDir();
-  if (att) dshArgs.push("--add-dir", /\.(cmd|bat)$/i.test(dsh) ? `"${att}"` : att);
+  if (att && !readOnly) dshArgs.push("--add-dir", /\.(cmd|bat)$/i.test(dsh) ? `"${att}"` : att);
   // Writable user paths: extra writable dirs (its sandbox may need the same 「完全控制」 as the project folder).
-  for (const g of pathGrants()) if (g.write) dshArgs.push("--add-dir", /\.(cmd|bat)$/i.test(dsh) ? `"${grantDir(g)}"` : grantDir(g));
+  for (const g of pathGrants()) if (g.write && !readOnly) dshArgs.push("--add-dir", /\.(cmd|bat)$/i.test(dsh) ? `"${grantDir(g)}"` : grantDir(g));
   // The model override is a launcher flag: it goes before the profile's own args.
   if (patchFile) dshArgs.splice(2, 0, "--patch", /\.(cmd|bat)$/i.test(dsh) ? `"${patchFile}"` : patchFile);
   dshArgs.push("-");
@@ -555,9 +555,9 @@ export async function delegateToDeepseek(a: { task: string; cwd: string; timeout
     windowsVerbatimArguments: isCmd,
     cwd,
     env,
-    task: hardRulesNote() + (a.asLead ? "" : WORKER_PREAMBLE + grantsNote() + (process.env.MAO_DSH_COMMANDS !== "0" ? DSH_COMMAND_RULES : DSH_NO_COMMANDS)) + a.task,
+    task: hardRulesNote() + (a.asLead ? "" : WORKER_PREAMBLE + grantsNote()) + (readOnly ? DSH_NO_COMMANDS : DSH_COMMAND_RULES) + a.task,
     timeoutSec: a.timeoutSec ?? DEFAULT_TIMEOUT_SEC,
-    parser: new DshParser(cwd, [...(att ? [att] : []), ...pathGrants().filter((g) => g.write).map(grantDir)], !a.asLead && process.env.MAO_DSH_COMMANDS !== "0"),
+    parser: new DshParser(cwd, [...(att ? [att] : []), ...pathGrants().filter((g) => g.write).map(grantDir)], !readOnly),
     secrets: key ? [key] : [],
   }).then((r) => ({ ...r, model: (model || "默认") + (effort ? ` · ${effort}` : "") }));
 }

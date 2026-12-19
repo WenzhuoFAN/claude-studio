@@ -9,9 +9,11 @@ import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { apiCapabilities } from "./apiAccess.js";
+import { agyWorkspaceArgs } from "./agyPermissions.js";
+import type { ComputerReply } from "./computer.js";
 import { freshUserEnv, locateAgy } from "./locate.js";
 import { isolatedScope, delegationScope, cancellers, preCancelled, reportTask, runAgent, type AgentResult, type Parser, type Usage } from "./runner.js";
-import { claudeMember, grantDir, grantsNote, hardRulesNote, pathGrants } from "./agents.js";
+import { attachDir, claudeMember, grantDir, grantsNote, hardRulesNote, pathGrants } from "./agents.js";
 
 export interface AgentDef {
   id: string;
@@ -257,30 +259,46 @@ export async function runCliAgent(def: AgentDef, task: string, cwd: string, time
   // {dirs}: the folders of the paths the user attached (comma-separated, e.g. Gemini's --include-directories)
   const dirs = [...new Set(pathGrants().map(grantDir))].join(",");
   const agy = isAgyAgent(def);
+  const plan = readOnly || process.env.MAO_PERMISSION === "plan";
+  const started = Date.now();
+  const remaining = () => Math.ceil((started + timeoutSec * 1000 - Date.now()) / 1000);
   const conversationId = agy && resumeId && /^[\w-]{8,80}$/.test(resumeId) ? resumeId : undefined;
   const quote = (a: string) => (/[\s"&|<>^]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a);
-  const run = async (conversation?: string): Promise<AgentResult> => {
+  const run = async (conversation?: string, retryRead = false): Promise<AgentResult> => {
     const prefix = conversation && autoResume ? "[继续同一会话：下面是新的子任务]\n" : "";
-    const readOnlyNote = agy && (readOnly || process.env.MAO_PERMISSION === "plan")
+    const readOnlyNote = agy && plan
       ? "[只读审查] 仅使用读取文件、列目录、搜索内容等专用工具。不要调用终端、执行命令或修改文件；遇到权限限制也要汇报已核查的文件和实际结论。\n"
       : "";
-    const prompt = hardRulesNote() + grantsNote() + prefix + readOnlyNote + task;
+    const retry = retryRead ? "[读取重试] 上一次文件读取被拒绝。请在已授权的工作目录内使用相对路径和专用文件读取工具重新核查，需要其他路径时说明具体缺失项。\n" : "";
+    const prompt = hardRulesNote() + grantsNote() + prefix + readOnlyNote + retry + task;
     const args = fillArgs(c.args ?? "", { cwd, task: c.input === "arg" ? prompt : "", model: useModel, effort: def.defaultEffort || "", dirs });
     const stdin = c.input === "stdin" ? prompt : c.input === "stream-json" ? JSON.stringify({ event: "user", message: { content: prompt } }) + "\n" : "";
     if (c.input === "arg" && !(c.args ?? "").includes("{task}")) args.push(prompt);
     // Antigravity follows the conversation's permission like the lead: 计划 (or a read-only discussion) = plan,
     // otherwise auto (edits and commands, checked by agy's own safety review; headless accept-edits would deny commands)
     if (agy) {
-      if (process.env.MAO_PERMISSION === "full" && !isolatedScope.getStore()) args.unshift("--dangerously-skip-permissions");
+      const full = !plan && process.env.MAO_PERMISSION === "full" && !isolatedScope.getStore();
+      if (full) args.unshift("--dangerously-skip-permissions");
       if (conversation) args.unshift("--conversation", conversation);
-      const mode = process.env.MAO_PERMISSION === "plan" || readOnly ? "plan" : "auto";
+      const mode = plan ? "plan" : "auto";
       const i = args.indexOf("--mode");
       if (i >= 0 && i + 1 < args.length) args[i + 1] = mode;
-      else args.unshift("--mode", mode);
-      if (readOnly) {
-        const k = args.indexOf("--dangerously-skip-permissions");
-        if (k >= 0) args.splice(k, 1);
+      else {
+        const inlineMode = args.findIndex(arg => arg.startsWith("--mode="));
+        if (inlineMode >= 0) args[inlineMode] = "--mode=" + mode;
+        else args.unshift("--mode", mode);
       }
+      if (plan) {
+        for (let k = args.length - 1; k >= 0; k--) {
+          if (/^--dangerously-skip-permissions(?:=|$)/.test(args[k])) args.splice(k, 1);
+        }
+      }
+      // Keep any explicit custom session settings. Native built-in Gemini gets
+      // the actual working directory and authorized extra paths every turn.
+      const customSettings = args.some(arg => /^--settings(?:=|$)/.test(arg));
+      const attachment = attachDir();
+      const extraPaths = [...pathGrants().map(g => g.path), ...(attachment ? [attachment] : [])];
+      args.unshift(...(full || customSettings || isScript ? ["--add-dir", cwd] : agyWorkspaceArgs(cwd, extraPaths, plan)));
     }
     const { env, secrets } = freshUserEnv();
     const r = await runAgent({
@@ -292,15 +310,24 @@ export async function runCliAgent(def: AgentDef, task: string, cwd: string, time
       windowsVerbatimArguments: isScript,
       cwd,
       task: stdin,
-      meta: { mode: readOnly ? "read-only" : "workspace-write" },
-      timeoutSec,
+      meta: { mode: plan ? "read-only" : "workspace-write" },
+      timeoutSec: Math.max(1, remaining()),
       parser: new GenericParser(c.output, c.answerField),
     });
     return { ...r, model: (c.args ?? "").includes("{model}") ? useModel || "默认" : undefined, sessionId: r.sessionId ?? conversation, resumed: !!conversation };
   };
   const r = await run(conversationId);
   const changes = r.filesChanged;
-  if (conversationId && !r.ok && r.status !== "timeout" && r.status !== "cancelled" && !changes.added.length && !changes.modified.length && !changes.deleted.length && /conversation|not found|no such|resume|invalid/i.test([...r.errors, r.stderrTail].join("\n"))) {
+  const scope = delegationScope.getStore();
+  const canRetry = !r.ok && r.status !== "timeout" && r.status !== "cancelled" && remaining() > 0 && (!scope || !preCancelled.has(scope)) && !changes.added.length && !changes.modified.length && !changes.deleted.length;
+  if (agy && plan && canRetry && r.status === "failed" && /被拒绝的操作[^\n]*(?:ReadFile|read_file|view_file|读取文件)|permission[^\n]*read_file/i.test([...r.errors, r.stderrTail].join("\n"))) {
+    const fresh = await run(undefined, true);
+    const usage: Usage = { ...r.usage };
+    for (const key of Object.keys(fresh.usage ?? {}) as (keyof Usage)[]) usage[key] = (usage[key] ?? 0) + (fresh.usage?.[key] ?? 0);
+    return { ...fresh, usage, durationSec: (Date.now() - started) / 1000,
+      errors: fresh.ok ? fresh.errors : ["已在本轮授权目录内自动重试文件读取，仍未完成。", ...fresh.errors] };
+  }
+  if (conversationId && canRetry && /conversation|not found|no such|resume|invalid/i.test([...r.errors, r.stderrTail].join("\n"))) {
     const fresh = await run();
     return { ...fresh, errors: ["（原来的会话无法继续，已重新开始）", ...fresh.errors] };
   }
@@ -317,7 +344,7 @@ export function cliHealthy(def: AgentDef): Promise<boolean> {
 }
 
 /** Ask the desktop app to run an OpenAI-compatible agent (the app holds the key). */
-export async function runOpenAiAgent(def: AgentDef, task: string, cwd: string, timeoutSec: number, model?: string, asLead = false, projectTools = false): Promise<AgentResult> {
+export async function runOpenAiAgent(def: AgentDef, task: string, cwd: string, timeoutSec: number, model?: string, asLead = false, projectTools = false, image?: ComputerReply["image"]): Promise<AgentResult> {
   const url = process.env.MAO_APP_URL;
   const token = process.env.MAO_APP_TOKEN;
   const started = Date.now();
@@ -356,6 +383,7 @@ export async function runOpenAiAgent(def: AgentDef, task: string, cwd: string, t
         model: model || def.openai?.model,
         effort: def.defaultEffort,
         ...(asLead || projectTools ? { asLead, projectTools, endpoint: def.openai?.baseUrl, access: def.openai?.projectAccess ?? "run" } : {}),
+        ...(image ? { image } : {}),
         logDir: asLead || projectTools ? undefined : process.env.MAO_LOG_DIR,
       }),
       signal: AbortSignal.any([abort.signal, AbortSignal.timeout((timeoutSec + 15) * 1000)]),

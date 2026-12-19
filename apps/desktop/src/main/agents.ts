@@ -137,7 +137,8 @@ export class AgentStore extends EventEmitter {
         const b = geminiBuiltin();
         Object.assign(a, { type: "cli", cli: b.cli, canEdit: true, canRun: true });
       }
-    // Legacy API entries always stored false for both flags. Only an explicit projectAccess is a user choice.
+    // Legacy API entries retain their stored connection metadata for older
+    // clients, while the current conversation governs tool authorization.
     for (const a of list) if (a.type === "openai" && a.openai && typeof a.openai === "object") {
       a.openai.projectAccess ??= "run";
       Object.assign(a, apiCapabilities(a.openai.projectAccess));

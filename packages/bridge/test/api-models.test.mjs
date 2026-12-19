@@ -231,6 +231,7 @@ test("an API lead delegates through the real group, reviews staged edits and use
       enabled: true,
       type: "cli",
       canEdit: true,
+      canRun: true,
       cli: { exe: process.execPath, args: JSON.stringify(worker), input: "stdin", output: "text" },
     })),
   ];
@@ -297,6 +298,10 @@ async function apiProject(t, steps, options = {}) {
     for await (const part of req) raw += part;
     const p = JSON.parse(raw);
     prompts.push(p.messages.at(-1).content);
+    if (options.rejectImages && Array.isArray(p.messages.at(-1).content)) {
+      res.writeHead(400, {"content-type":"application/json"});
+      return res.end(JSON.stringify({error:{message:"image input is unsupported by this model"}}));
+    }
     const content = steps.shift() ?? "done";
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ choices: [{ message: { content } }], usage: { total_tokens: 3 } }));
@@ -316,7 +321,7 @@ async function apiProject(t, steps, options = {}) {
   const reg = path.join(dir, "agents.json");
   fs.writeFileSync(reg, JSON.stringify([def]));
   const factory = t.mock.method(http, "createServer");
-  const relay = await startAppServer({ get: () => def, secret: () => null }, undefined, options.review);
+  const relay = await startAppServer({ get: () => def, secret: () => null }, undefined, options.review, options.computer);
   t.after(() => factory.mock.calls[0].result.close());
   const env = {
     MAO_APP_URL: relay.url,
@@ -325,6 +330,7 @@ async function apiProject(t, steps, options = {}) {
     MAO_PROJECT_DIR: project,
     MAO_LOG_DIR: path.join(dir, "logs"),
     MAO_PERMISSION: options.permission || "auto",
+    ...(options.computer ? { MAO_COMPUTER_USE: "1", MAO_COMPUTER_RUN_ID: "fixture-run", MAO_TURN_ID: "fixture-turn" } : {}),
   };
   const entry = fileURLToPath(new URL("../dist/index.js", import.meta.url));
   const runLead = async () => {
@@ -358,6 +364,66 @@ async function apiProject(t, steps, options = {}) {
 
 const runTest = tool("run_command", { program: "node", args: ["--test"], cwd: "./" });
 const fix = tool("edit_file", { path: "math.js", oldText: "= 1", newText: "= 2" });
+const malformedWindows = String.raw`{"studioTool":"write_file","arguments":{"path":"_staging_no7\No9_ベータ検証ケース.md","content":"test"}}`;
+
+for (const role of ["member","lead"])
+  test(`Computer Use is offered to an API ${role} and passes screenshots through the model relay`,async t=>{
+    const operations=[];
+    const a=await apiProject(t,[tool("computer_use",{action:"observe"}),tool("computer_use",{action:"click",snapshotId:"fixture",x:12,y:34}),"操作完成"],{
+      computer:async(caller,operation)=>{
+        assert.equal(caller.agentId,"glm");
+        assert.equal(!!caller.taskId,role==="member");
+        operations.push(operation.action);
+        return operation.action==="observe" ? {ok:true,text:"snapshotId=fixture 按钮 (12,34)",image:{mimeType:"image/jpeg",data:"/9j/2Q=="}} : {ok:true,text:"操作已发送"};
+      },
+    });
+    const result=role==="member"?await a.member():JSON.stringify(await a.runLead());
+    assert.match(result,/操作完成/);
+    assert.match(a.prompts[0],/Computer Use/);
+    assert.equal(a.prompts[1][1].image_url.url,"data:image/jpeg;base64,/9j/2Q==");
+    assert.deepEqual(operations,["observe","click","release"]);
+  });
+
+test("a text-only API continues with accessible desktop element data when the provider rejects images",async t=>{
+  const a=await apiProject(t,[tool("computer_use",{action:"observe"}),"已读到按钮"],{
+    rejectImages:true,
+    computer:async(_caller,operation)=>operation.action==="observe"?{ok:true,text:"按钮 (12,34)",image:{mimeType:"image/jpeg",data:"/9j/2Q=="}}:{ok:true,text:"释放"},
+  });
+  const result=await a.member();
+  assert.match(result,/已读到按钮/);
+  assert.ok(Array.isArray(a.prompts[1]));
+  assert.match(a.prompts[2],/按钮 \(12,34\)[\s\S]+模型只接受文本/);
+});
+
+test("API members retry invalid Windows-path JSON and complete the intended file through approval", async (t) => {
+  const file = "_staging_no7/No9_ベータ検証ケース.md";
+  const content = "# 検証ケース\n\"test\"\n";
+  const a = await apiProject(t, [malformedWindows, "```json\n{\"studioTool\":\"write_file\",\"arguments\":", tool("write_file", {path:file,content}), "已生成検証ケース"]);
+  const result = await a.member();
+  assert.equal(a.prompts.length, 4);
+  assert.match(a.prompts[1], /上一步工具调用未执行[\s\S]+Windows/);
+  assert.match(a.prompts[2], /上一步工具调用未执行/);
+  assert.match(result, /tokens: .*"totalTokens":12/);
+  assert.match(result, /审查编号/);
+  const target = path.join(a.project,file);
+  assert.equal(fs.existsSync(target),false);
+  const reviewId = result.match(/审查编号 (r\w+)/)[1];
+  assert.equal(await a.call("read_change",{id:reviewId,file}),content);
+  assert.match(await a.call("review_changes",{id:reviewId,decision:"approve"}),/已批准/);
+  assert.equal(fs.readFileSync(target,"utf8"),content);
+});
+
+test("an API member with repeated malformed tool calls fails safely and reports consumed tokens", async (t) => {
+  const a = await apiProject(t,[fix,malformedWindows,malformedWindows,malformedWindows]);
+  const result = await a.member();
+  assert.equal(a.prompts.length,4);
+  assert.match(result,/status: failed/);
+  assert.match(result,/tokens: .*"totalTokens":12/);
+  assert.match(result,/工具调用不是完整的 JSON/);
+  assert.doesNotMatch(result,/审查编号/);
+  assert.equal(a.read(),"module.exports = 1;\n");
+  assert.equal(fs.existsSync(path.join(a.project,"_staging_no7")),false);
+});
 test(
   "API member diagnoses a real failing test, fixes and retests only in the isolated copy",
   { skip: process.platform !== "darwin" && !fs.existsSync("/usr/bin/bwrap") },
@@ -439,7 +505,7 @@ for (const mode of ["read-only", "plan", "read"])
 for (const decision of [false, true])
   test("API leader alone requires user approval before applying its own work " + decision, async (t) => {
     let asked = false;
-    const a = await apiProject(t, [fix, "已在副本修复"], {
+    const a = await apiProject(t, [malformedWindows, fix, "已在副本修复"], {
       review: async ({ detail }) => {
         asked = true;
         assert.match(detail, /math.js/);
@@ -449,18 +515,20 @@ for (const decision of [false, true])
     });
     const final = await a.runLead();
     assert.ok(asked);
+    assert.match(a.prompts[1], /上一步工具调用未执行/);
     assert.match(final.text, decision ? /已批准/ : /拒绝/);
     assert.equal(a.read(), decision ? "module.exports = 2;\n" : "module.exports = 1;\n");
   });
 
-test("edit-only API members may create and delete files, but cannot run commands or bypass selective review", async (t) => {
+test("legacy edit-only API members follow the current conversation permission and selective review", async (t) => {
   const a = await apiProject(
     t,
     [tool("write_file", { path: "src/new.js", content: "new" }), tool("delete_file", { path: "math.js" }), runTest, "已提交"],
     { access: "edit" },
   );
   const result = await a.member();
-  assert.match(a.prompts[3], /拒绝/);
+  assert.match(a.prompts[0], /run_command/);
+  assert.doesNotMatch(a.prompts[3], /当前权限不允许 run_command/);
   assert.match(result, /审查编号/);
   assert.equal(fs.existsSync(path.join(a.project, "src/new.js")), false);
   assert.equal(a.read(), "module.exports = 1;\n");
@@ -471,14 +539,18 @@ test("edit-only API members may create and delete files, but cannot run commands
   assert.equal(a.read(), "module.exports = 1;\n");
 });
 
-test("text-only API profiles never interpret replies as project operations", async (t) => {
-  const a = await apiProject(t, [fix], { access: "text" });
+test("legacy text-only API profiles use the conversation's read-only or edit permissions", async (t) => {
+  const a = await apiProject(t, [fix,"只读完成",fix,"编辑完成"], { access: "text" });
   const result = await a.member("read-only");
-  assert.equal(a.prompts.length, 1);
-  assert.doesNotMatch(a.prompts[0], /项目工具/);
+  assert.equal(a.prompts.length, 2);
+  assert.match(a.prompts[0], /项目工具/);
+  assert.match(a.prompts[1], /拒绝/);
   assert.doesNotMatch(result, /审查编号/);
-  assert.match(await a.member(), /不能直接改文件/);
+  const edited=await a.member();
+  assert.match(edited,/审查编号/);
   assert.equal(a.read(), "module.exports = 1;\n");
+  assert.match(await a.call("review_changes",{id:edited.match(/审查编号 (r\w+)/)[1],decision:"approve"}),/已批准/);
+  assert.equal(a.read(),"module.exports = 2;\n");
 });
 
 test("an API lead never self-approves if the desktop approval handler is unavailable", async (t) => {

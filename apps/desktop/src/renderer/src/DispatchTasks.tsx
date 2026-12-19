@@ -211,7 +211,6 @@ function Attempt({ card: c, label, current, context, controls }: { card: Card; l
         </div>
       )}
       {open && <AgentQuota id={c.who} quota={quota} auth={auth} model={c.model} />}
-      {open && who(c.who).textOnly && <span className="quota muted">文本结果由组长落地</span>}
       {open && <AttemptActions card={c} expansion={expansion} cancelling={controls.cancelling.has(c.id)} onCancel={canCancel ? () => controls.onCancel(c.id) : undefined} />}
     </li>
   );

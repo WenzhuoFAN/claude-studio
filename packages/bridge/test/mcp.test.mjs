@@ -104,12 +104,28 @@ test("an empty worker response fails a task, but actual isolated changes remain 
 });
 
 test("Antigravity read-only denial is a failure and completed streamed answers are recovered", {skip:process.platform==="win32"}, async t => {
-  const {call,submit,registry}=await setup(t);
+  const home=fs.mkdtempSync(path.join(os.tmpdir(),"studio-agy-settings-"));
+  t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
+  const settingsDir=path.join(home,".gemini","antigravity-cli");
+  fs.mkdirSync(settingsDir,{recursive:true});
+  const settingsFile=path.join(settingsDir,"settings.json");
+  const savedSettings=JSON.stringify({permissions:{allow:["read_file(/fixture-approved)"],ask:["read_file(/fixture-ask)"],deny:["read_file(/fixture-denied)"]}});
+  fs.writeFileSync(settingsFile,savedSettings);
+  const {call,submit,registry}=await setup(t,{HOME:home});
   const exe=path.join(path.dirname(registry),"agy");
   fs.writeFileSync(exe,`#!/bin/sh
 input=$(cat)
-if [ "$1" != "--mode" ] || [ "$2" != "plan" ]; then exit 3; fi
+while [ "$#" -gt 0 ]; do
+  case "$1" in --mode) mode="$2"; shift;; --add-dir) workspace="$2"; shift;; --settings) settings="$2"; shift;; --dangerously-skip-permissions) exit 3;; esac
+  shift
+done
+if [ "$mode" != "plan" ] || [ "$(cd "$workspace" && pwd -P)" != "$(pwd -P)" ]; then exit 3; fi
+case "$settings" in *"read_file($workspace)"*'read_file(/fixture-ask)'*'read_file(/fixture-denied)'*'write_file(*)'*'command(*)'*) ;; *) exit 4;; esac
 case "$input" in
+  *读取重试*READ_DENIED*)
+    echo '{"event":"result","result":{"status":"SUCCESS","response":"读取重试通过","usage":{"total_tokens":4}}}';;
+  *READ_DENIED*)
+    echo '{"event":"result","result":{"status":"SUCCESS","response":"","denied_actions":[{"display_name":"ReadFile"}],"usage":{"total_tokens":3}}}';;
   *DENIED*)
     echo '{"step_update":{"step_type":"agent_response","step_index":1,"state":"DONE","text_delta":"准备审查"}}'
     echo '{"step_update":{"step_type":"tool","step_index":2,"state":"DONE"}}'
@@ -133,6 +149,36 @@ esac
   const streamed=await call("wait_all",{ids:[await submit("gemini-check","STREAM",{mode:"read-only"})]});
   assert.match(streamed.text,/status: completed/);
   assert.match(streamed.text,/审查通过/);
+  const retried=await call("wait_all",{ids:[await submit("gemini-check","READ_DENIED",{mode:"read-only"})]});
+  assert.match(retried.text,/status: completed/);
+  assert.match(retried.text,/读取重试通过/);
+  assert.match(retried.text,/"totalTokens":7/);
+  assert.equal(fs.readFileSync(settingsFile,"utf8"),savedSettings);
+});
+
+test("a native CLI member shares the desktop tool protocol and releases its lease",async t=>{
+  const http=await import("node:http");
+  const operations=[];
+  const server=http.createServer(async(req,res)=>{
+    if(req.url==="/computer/action"){
+      let raw="";for await(const chunk of req)raw+=chunk;
+      const input=JSON.parse(raw);
+      assert.equal(input.agentId,"alice");assert.match(input.taskId,/^d[a-f0-9]{16}$/);
+      operations.push(input.operation.action);
+      res.end(JSON.stringify({ok:true,text:input.operation.action==="observe"?"fixture desktop result 123":"released"}));
+    }else res.end("{}");
+  });
+  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+  t.after(()=>server.close());
+  const {submit,call,registry}=await setup(t,{MAO_APP_URL:"http://127.0.0.1:"+server.address().port,MAO_APP_TOKEN:"fixture",MAO_COMPUTER_USE:"1",MAO_COMPUTER_RUN_ID:"fixture-run"});
+  const agent=path.join(path.dirname(registry),"computer-member.mjs");
+  fs.writeFileSync(agent,`let input="";for await(const chunk of process.stdin)input+=chunk;console.log(input.includes("fixture desktop result 123")?"桌面核查完成":JSON.stringify({studioTool:"computer_use",arguments:{action:"observe"}}));`);
+  const list=JSON.parse(fs.readFileSync(registry));
+  list[0].cli={exe:process.execPath,args:JSON.stringify(agent),input:"stdin",output:"text"};
+  fs.writeFileSync(registry,JSON.stringify(list));
+  const result=await call("wait_all",{ids:[await submit("alice","查看窗口")]});
+  assert.match(result.text,/桌面核查完成/);
+  assert.deepEqual(operations,["observe","release"]);
 });
 
 test("macOS preflight checks only the requested operation, refreshes and fails closed", async (t) => {
@@ -313,16 +359,14 @@ test("file claims across calls and waiting for a folder nudge the lead before ed
   assert.match(waited.text, /工作室调度/);
 });
 
-test("plan mode refuses unsupported CLI and DeepSeek before spawn, including generic route", async (t) => {
+test("plan mode routes a generic CLI through its read-only project tools and cannot edit the real project", async (t) => {
   const { call, cwd } = await setup(t, { MAO_PERMISSION: "plan", DSH_PATH: path.join(os.tmpdir(), "no-dsh-here") });
-  for (const agentId of ["alice", "deepseek"]) {
-    const r = await call("delegate_to_agent", { agentId, cwd, task: "WRITE" });
-    assert.equal(fs.existsSync(path.join(cwd, "worker.txt")), false);
-    assert.equal(r.error, true);
-    assert.match(r.text, /只读|计划/);
-  }
+  const r=await call("delegate_to_agent",{agentId:"alice",cwd,task:"WRITE"});
+  assert.equal(r.error,false,r.text);
+  assert.match(r.text,/只读/);
+  assert.equal(fs.existsSync(path.join(cwd,"worker.txt")),false);
   const ds = await call("delegate_to_deepseek", { cwd, task: "WRITE" });
-  assert.match(ds.text, /计划|只读/);
+  assert.match(ds.text, /DSH_PATH|missing|dsh not found/);
 });
 
 test("async tasks finish out of order, share selected context and report exactly once", async (t) => {
@@ -762,15 +806,23 @@ test("a candidate list needs only one availability snapshot and one final check 
   assert.ok(statusReads <= 2, "status checks: " + statusReads);
 });
 
-test("an explicitly selected member without editing capability cannot receive an async file task", async (t) => {
+test("a CLI without native file editing uses the common project tools and review", async (t) => {
   const { call, cwd } = await setup(t);
   const registry = path.join(path.dirname(cwd), "agents.json");
   const agents = JSON.parse(fs.readFileSync(registry));
   agents[0].canEdit = false;
+  const script=path.join(path.dirname(cwd),"text-cli.mjs");
+  fs.writeFileSync(script,`let task="";for await(const chunk of process.stdin)task+=chunk;console.log(task.includes("已在隔离副本中写入")?"完成":JSON.stringify({studioTool:"write_file",arguments:{path:"worker.txt",content:"proposal"}}));`);
+  agents[0].cli={exe:process.execPath,args:JSON.stringify(script),input:"stdin",output:"text"};
   fs.writeFileSync(registry, JSON.stringify(agents));
   const r = await call("submit_task", { agentId: "alice", task: "WRITE", mode: "workspace-write", cwd });
-  assert.equal(r.error, true);
-  assert.match(r.text, /改文件|编辑/);
+  assert.equal(r.error,false,r.text);
+  const id=r.text.match(/delegation: (d\w+)/)[1];
+  const result=await call("wait_all",{ids:[id]});
+  assert.match(result.text,/审查编号/);
+  assert.equal(fs.existsSync(path.join(cwd,"worker.txt")),false);
+  await call("review_changes",{id:result.text.match(/审查编号 (r\w+)/)[1],decision:"approve"});
+  assert.equal(fs.readFileSync(path.join(cwd,"worker.txt"),"utf8"),"proposal");
 });
 
 test("CLI templates preserve literal task text, dollar sequences and brace placeholders in paths", async () => {
@@ -842,7 +894,7 @@ test("one batch submits all IDs before scheduling, considers load, and respects 
 test("a malformed, unauthorised or unresolved item in a batch prevents any launch", async (t) => {
   const { call, cwd } = await setup(t, { MAO_GROUP: JSON.stringify({ members: [{ id: "alice" }] }) });
   const base = { agentId: "alice", cwd, mode: "workspace-write", task: "WRITE" };
-  for (const extra of [{ agentId: "eve" }, { dependsOn: ["missing"] }, { retryOf: "missing" }, { mode: "read-only" }, { task: "" }]) {
+  for (const extra of [{ agentId: "eve" }, { dependsOn: ["missing"] }, { retryOf: "missing" }, { mode: "unsupported" }, { task: "" }]) {
     const r = await call("submit_tasks", { tasks: [base, { ...base, ...extra }] });
     assert.equal(r.error, true);
     assert.equal(JSON.parse((await call("list_tasks")).text).length, 0);

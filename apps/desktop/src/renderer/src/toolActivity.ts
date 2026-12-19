@@ -13,6 +13,8 @@ export const TOOL_LABEL: Record<string, string> = {
   get_page_text: "🌐 读取文字",
   find: "🌐 查找元素",
   computer: "🌐 操作页面",
+  computer_use: "操作桌面",
+  tool_call_format: "工具调用格式检查",
   form_input: "🌐 填表",
   javascript_tool: "🌐 运行脚本",
   browser_batch: "🌐 连续操作",

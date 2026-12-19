@@ -31,6 +31,12 @@ jobs:
           npm ci --prefix packages/bridge --no-audit --no-fund
           npm ci --prefix apps/desktop --no-audit --no-fund
 
+      - name: Test desktop control, scoped reads and Windows tool-call recovery
+        run: |
+          npm --prefix packages/bridge run build
+          node --test apps/desktop/test/computer-controller.test.mjs apps/desktop/test/computer-native.test.mjs packages/bridge/test/windows-command.test.mjs packages/bridge/test/agy-permissions.test.mjs
+          node --test --test-name-pattern='Computer Use is offered|a text-only API continues|API members retry invalid Windows-path JSON|an API member with repeated malformed tool calls' packages/bridge/test/api-models.test.mjs
+
       - name: Build (NSIS installer)
         working-directory: apps/desktop
         run: npm run dist

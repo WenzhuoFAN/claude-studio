@@ -23,6 +23,9 @@ export interface Request {
   priority?: number;
   contextKeys?: string[];
   retryOf?: string;
+  /** A coordination turn may use the conversation's permissions, but any
+   * project edits belong to a reviewed copy. */
+  discussion?: boolean;
 }
 export interface Outcome {
   result: AgentResult;
@@ -126,6 +129,7 @@ export class Scheduler {
         blocking,
         task: args.task,
         mode: discuss ? "discuss" : args.mode,
+        accessMode: args.mode,
         queued: true,
         dependsOn: args.dependsOn,
         parentId: args.retryOf,

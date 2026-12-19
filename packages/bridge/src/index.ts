@@ -11,13 +11,16 @@ import { ensureAgentLogin, readAuth } from "./auth.js";
 import { claimFiles, collabEnabled, postNote, projectStatus, readNotes, releaseFiles, takeUnread, waitForFiles } from "./collab.js";
 import { isolatedScope, delegationScope, preCancelled, type AgentResult } from "./runner.js";
 import { markBusy, markIdle, pickSession, saveSession } from "./sessions.js";
-import { realpathSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { quietAgyUpdater, useManagedPath } from "./locate.js";
 import { choose, getContext, setContext, stats } from "./coordination.js";
 import { registerDesktopGuard } from "./desktopGuard.js";
+import { registerComputerUse } from "./computer.js";
+import { runComputerWorker } from "./computerWorker.js";
 import { Scheduler, type Request, type Outcome } from "./tasks.js";
 import { discardStage, review, reviewText, stageAfter, stageBefore } from "./review.js";
 import path from "node:path";
+import os from "node:os";
 
 const server = new McpServer({ name: "mao-bridge", version: "0.3.0" });
 
@@ -89,6 +92,7 @@ const modeSchema = z.enum(["read-only", "workspace-write"]);
 const isPlan = process.env.MAO_PERMISSION === "plan";
 
 const noteFiles = registerDesktopGuard(server, scheduler);
+registerComputerUse(server);
 
 function validate(agentId: string, a: Request, registry = readAgents()) {
   const def = registry.find((x) => x.id === agentId);
@@ -97,14 +101,7 @@ function validate(agentId: string, a: Request, registry = readAgents()) {
   if (!inGroup(agentId))
     throw new Error(`${agentId} 不在这个对话的工作组「${GROUP?.name ?? ""}」里。当前工作组成员：${currentMemberIds(registry)}。请调用 list_agents 后重新选择。`);
   if (def?.enabled === false) throw new Error("成员已停用 " + agentId);
-  if (isPlan || a.mode === "read-only") {
-    if (agentId === "deepseek" || def?.builtin === "deepseek" || (def?.type === "cli" && !isAgyAgent(def)))
-      throw new Error("该成员无法保证只读，计划或只读任务请改派给支持只读的成员");
-    a.mode = "read-only";
-  }
-  if (a.mode === "workspace-write" && def?.canEdit === false) {
-    throw new Error("该成员不能直接改文件，请改派只读分析任务或选择可以编辑的成员");
-  }
+  a.mode = isPlan || a.mode === "read-only" ? "read-only" : "workspace-write";
   a.cwd = checkCwd(a.cwd);
   if (process.env.MAO_PROJECT_DIR) {
     const rel = path.relative(realpathSync(process.env.MAO_PROJECT_DIR), realpathSync(a.cwd));
@@ -307,23 +304,24 @@ server.registerTool(
   {
     title: "Delegate to DeepSeek",
     description:
-      "Run DeepSeek Harness in a private copy. Review its proposal with review_changes. Not available for read-only work. " +
+      "Run DeepSeek Harness in a private copy. Review its proposal with review_changes. Use read-only for analysis or workspace-write for edits. " +
       "Cheaper: use for boilerplate, tests, docs and second-opinion reviews. " +
       "The task text must contain ALL context it needs. Returns final answer, files changed, duration and token usage. Always review the result.",
     inputSchema: {
       task: z.string().min(1).describe("Complete, self-contained instructions for DeepSeek"),
       cwd: z.string().describe("Absolute path of the working directory"),
+      mode: modeSchema.optional(),
       timeoutSec: z.number().int().positive().max(3600).optional().describe("Kill after this many seconds (default 900)"),
       model: z.string().optional().describe("DeepSeek model (deepseek-flash / deepseek-v4-pro). Omit to use the user's default"),
     },
   },
-  (args) => dispatch("deepseek", { ...args, mode: "workspace-write" }),
+  (args) => dispatch("deepseek", { ...args, mode: args.mode ?? "workspace-write" }),
 );
 
 // ---------------------------------------------------------------- registry-driven agents
 const agentSummary = (a: AgentDef) =>
   `- ${a.id}（${a.name}）${a.enabled ? "" : "【已停用】"}：${a.role || "（未填写擅长）"}；` +
-  `${a.openai?.projectAccess === "text" ? "仅文本" : `${a.canEdit ? "能改文件" : "不能改文件"}，${a.canRun ? "能运行命令" : "不能运行命令"}`}`;
+  `${isPlan ? "当前只读" : "项目读写和命令遵循本轮权限"}`;
 
 server.registerTool(
   "list_agents",
@@ -337,7 +335,7 @@ server.registerTool(
     guard(() =>
       text(
         readAgents()
-          .filter((a) => inGroup(a.id) && (!isPlan || (a.builtin !== "deepseek" && (a.type !== "cli" || isAgyAgent(a)))))
+          .filter((a) => inGroup(a.id))
           .map((a) => {
             const role = GROUP?.members.find((m) => m.id === a.id)?.role;
             return agentSummary({ ...a, role: role || a.role, ...(isPlan ? { canEdit: false, canRun: false } : {}) });
@@ -356,7 +354,20 @@ async function runMember(agentId: string, a: Request, asyncTask: boolean, assign
   const cancelled = () => preCancelled.has(delegationScope.getStore()!);
   if (cancelled()) throw new Error("已取消");
   if (def?.type === "openai") return runApiMember(def, a, assignment, cancelled);
-  const isolate = deepseek || (asyncTask && a.mode === "workspace-write");
+  // Generic command-line models without the needed native capabilities can
+  // still use the same reviewed project tools as API models. Their process
+  // starts in a scratch directory, without the original project or its grants.
+  if (def?.type === "cli" && !isAgyAgent(def) && (a.mode === "read-only" || !def.canEdit || !def.canRun)) {
+    const scratch = mkdtempSync(path.join(os.tmpdir(), "studio-text-member-"));
+    try {
+      return await runApiMember(def, a, assignment, cancelled, async (prompt, timeoutSec) => {
+        const result = await isolatedScope.run(true, () => runOther(agentId, def, { ...a, cwd: scratch, task: prompt, timeoutSec, resumeId: undefined }, false));
+        if (typeof result === "string") throw new Error(result);
+        return result;
+      });
+    } finally { rmSync(scratch, { recursive: true, force: true, maxRetries: 3 }); }
+  }
+  const isolate = deepseek || a.discussion || (asyncTask && a.mode === "workspace-write") || (a.mode === "read-only" && def?.type === "cli" && !isAgyAgent(def));
   if (isolate) {
     const stage = await stageBefore(a.cwd, assignment, cancelled);
     const cwd = path.join(stage.cwd, stage.focus);
@@ -370,11 +381,10 @@ async function runMember(agentId: string, a: Request, asyncTask: boolean, assign
       if (path.sep === "\\") body = body.replaceAll(a.cwd.replaceAll("\\", "/"), () => stage.cwd.replaceAll("\\", "/"));
       const task =
         `[隔离任务] ${scope}${relative}${retry}只操作当前副本，使用相对路径。副本可能只含任务相关文件，缺少必需资料时报告缺失路径。没有 .git 和已安装的依赖。不要访问原目录，最终集成测试由组长执行。\n` + body;
-      r = await isolatedScope.run(true, () =>
+      r = await isolatedScope.run(true, () => runComputerWorker(agentId, { ...a, cwd, task }, false, (request, autoResume) =>
         deepseek
-          ? delegateToDeepseek({ task, cwd, timeoutSec: a.timeoutSec, model: a.model })
-          : runOther(agentId, def, { ...a, cwd, task }, false),
-      );
+          ? delegateToDeepseek({ task: request.task, cwd, timeoutSec: request.timeoutSec, model: request.model, readOnly: request.mode === "read-only" })
+          : runOther(agentId, def, request, autoResume)));
       if (typeof r === "string") throw new Error(r);
     } catch (err) {
       await discardStage(stage);
@@ -383,6 +393,10 @@ async function runMember(agentId: string, a: Request, asyncTask: boolean, assign
     if (!r.ok || cancelled()) {
       await discardStage(stage);
       return { result: r };
+    }
+    if (a.mode === "read-only") {
+      await discardStage(stage);
+      return { result: { ...r, filesChanged: { added: [], modified: [], deleted: [] } }, workspace: scope + retry };
     }
     const proposal = await stageAfter(stage);
     if (proposal && cancelled()) {
@@ -405,7 +419,8 @@ async function runMember(agentId: string, a: Request, asyncTask: boolean, assign
   const autoResumeId = key && a.resumeId === undefined && !a.fresh ? pickSession(agentId, key) : undefined;
   if (key) markBusy(agentId);
   try {
-    const r = await runOther(agentId, def, { ...a, resumeId: a.resumeId ?? autoResumeId }, !!autoResumeId);
+    const r = await runComputerWorker(agentId, { ...a, resumeId: a.resumeId ?? autoResumeId }, !!autoResumeId,
+      (request, resume) => runOther(agentId, def, request, resume));
     if (key && typeof r !== "string") saveSession(agentId, key, r);
     if (typeof r === "string") throw new Error(r);
     return { result: r };
@@ -467,7 +482,7 @@ server.registerTool(
       mode: z
         .enum(["read-only", "workspace-write"])
         .optional()
-        .describe("For Codex, Claude, API and Antigravity: read-only for analysis or review, workspace-write to allow edits"),
+        .describe("For all members: read-only for analysis or review, workspace-write to allow edits"),
       model: z.string().optional().describe("Optional model override (if the agent supports {model})"),
       timeoutSec: z.number().int().positive().max(3600).optional(),
       fresh: z
@@ -492,7 +507,7 @@ server.registerTool(
   {
     title: "Review isolated changes",
     description:
-      "Approve or reject an isolated proposal by review id, optionally only selected files. Conflicts remain pending. Only the lead or deputy may review DeepSeek proposals.",
+      "Approve or reject an isolated proposal by review id, optionally only selected files. Conflicts remain pending. The lead coordinates the final decision with the team.",
     inputSchema: {
       id: z.string().describe('Review id, e.g. "r1"'),
       decision: z.enum(["approve", "reject"]),
@@ -517,9 +532,9 @@ if (DEPUTY) {
     {
       title: "Consult deputy",
       description:
-        `Talk the plan over with the group's 副组长 (${DEPUTY}) before splitting a non-trivial task: it reads the project (read-only, changes nothing) and answers briefly. ` +
+        `Talk the plan over with the group's 副组长 (${DEPUTY}) before splitting a non-trivial task. It can inspect or verify work under the conversation's permissions and answers briefly. ` +
         "Give the goal, your plan and the questions you want its view on. Then decide together and say what you decided. Skip for trivial tasks. " +
-        "Also the only other reviewer allowed for DeepSeek's staged changes: put the diff in the topic and ask whether to approve.",
+        "For a review of staged changes, include the diff in the topic and ask whether to approve.",
       inputSchema: {
         topic: z.string().min(1).describe("Goal, your plan, open questions — self-contained"),
         cwd: z.string().describe("Absolute path of the project folder"),
@@ -527,10 +542,10 @@ if (DEPUTY) {
     },
     ({ topic, cwd }) => {
       const task =
-        "[组长·副组长讨论] 你是这个工作组的副组长。组长想听听你的意见（分工前的方案讨论，或审查 DeepSeek 的改动）：请阅读需要的代码，然后用中文简短回答（300 字以内）：" +
-        "方案讨论 → 你同意的部分、风险或遗漏、更好的做法、建议的分工；审查改动 → 能不能批准、要拒绝哪些文件和原因。只读讨论：不要修改任何文件，也不要运行任何命令（命令会被拒绝并中断讨论）；看代码只用读文件、列目录、搜索这类工具。\n\n" +
+        "[组长·副组长讨论] 你是这个工作组的副组长。组长想听听你的意见（分工前的方案讨论，或审查组员的改动）：请阅读需要的代码，然后用中文简短回答（300 字以内）：" +
+        "方案讨论 → 你同意的部分、风险或遗漏、更好的做法、建议的分工；审查改动 → 能不能批准、要拒绝哪些文件和原因。遵循本轮对话权限，可读取资料、执行必要验证及现场检查。讨论以给出意见为目标，项目修改必须经过审查。\n\n" +
         topic;
-      return dispatch(DEPUTY, { task, cwd, mode: "read-only", timeoutSec: 600, fresh: true }, true);
+      return dispatch(DEPUTY, { task, cwd, mode: isPlan ? "read-only" : "workspace-write", timeoutSec: 600, fresh: true, discussion: true }, true);
     },
   );
 }

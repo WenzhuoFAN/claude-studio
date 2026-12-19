@@ -13,7 +13,7 @@ const custom = [
 ];
 const ledBy = (lead) => ({ ...settings, groupPresets: [{ id: "team", name: "测试组", lead, members: [{ id: "codex" }] }] });
 
-test("all enabled adapters can lead, but only read-only adapters can be deputies", () => {
+test("all enabled adapters can be leads or deputies", () => {
   const roster = [...agents, ...custom, { ...custom[0], id: "off", enabled: false }];
   assert.deepEqual(
     leadChoices(roster).map((a) => a.id),
@@ -21,7 +21,7 @@ test("all enabled adapters can lead, but only read-only adapters can be deputies
   );
   assert.deepEqual(
     deputyChoices(roster, "codex").map((a) => a.id),
-    ["claude", "api"],
+    ["claude", "api", "tool", "deepseek"],
   );
 });
 
@@ -66,13 +66,19 @@ test("Claude's customized presentation reaches other leads without changing its 
   finish(calls[0],{type:"answer",text:"完成"});
 });
 
-test("a disabled or non-read-only lead cannot start a plan or silently become Gemini", async () => {
-  for (const lead of ["tool", "deepseek", "missing"]) {
+test("coordinator leads can use shared read-only tools in plan mode; a missing lead still fails", async () => {
+  for (const lead of ["tool", "deepseek"]) {
     const app = studio(ledBy(lead), [...agents, ...custom]);
     const m = await app.start("计划", project, "p", { ...opts, groupId: "team", permission: "plan" });
-    assert.equal(app.meta(m.id).status, "failed");
-    assert.equal(calls.length, 0);
+    assert.equal(app.meta(m.id).turnLead,lead);
+    assert.equal(calls.at(-1).args.at(-1),"--lead");
+    assert.match(calls.at(-1).input,/只读/);
+    finish(calls.at(-1),{type:"answer",text:"计划完成"});
+    assert.equal(app.meta(m.id).status,"done");
   }
+  const app=studio(ledBy("missing"),[...agents,...custom]);
+  const m=await app.start("计划",project,"p",{...opts,groupId:"team",permission:"plan"});
+  assert.equal(app.meta(m.id).status,"failed");
 });
 
 test("failed attachment validation never creates a phantom running conversation or changes an existing one", async () => {
@@ -509,7 +515,7 @@ test("startup skips mismatched run ids and damaged metadata without modifying an
   }
 });
 
-test("existing and new API agents gain isolated tools, explicit access limits persist", async (t) => {
+test("existing and new API agents share conversation permissions, legacy settings remain compatible", async (t) => {
   const { AgentStore, AGENTS_FILE } = await import(new URL("agents.ts", main));
   fs.mkdirSync(path.dirname(AGENTS_FILE), { recursive: true });
   const legacy = { ...custom[0], canEdit: false, canRun: false, role: "通过 API 接入的智谱 GLM模型，适合写代码片段、文档、方案和第二意见评审，无法直接访问项目文件。" };
@@ -522,11 +528,43 @@ test("existing and new API agents gain isolated tools, explicit access limits pe
   assert.equal(store.get("kimi").role, "我的自定义说明");
   const added = store.upsert({ ...custom[0], id: "new" });
   assert.ok(added.canEdit && added.canRun);
-  for (const [projectAccess, edit, run] of [["text", false, false], ["read", false, false], ["edit", true, false], ["run", true, true]]) {
+  for (const projectAccess of ["text", "read", "edit", "run"]) {
     const next = store.upsert({ ...glm, openai: { ...glm.openai, projectAccess } });
-    assert.deepEqual([next.canEdit, next.canRun], [edit, run]);
+    assert.deepEqual([next.canEdit, next.canRun], [true, true]);
     assert.equal(JSON.parse(fs.readFileSync(AGENTS_FILE, "utf8")).find(a => a.id === glm.id).openai.projectAccess, projectAccess);
   }
+});
+
+test("desktop access follows the live conversation and actual delegation scope for every role", async () => {
+  const app = studio();
+  const m = await app.start("检查桌面", project, "p", { ...opts, permission: "full" });
+  const lead = calls[0];
+  const { env } = claudeTurn(lead);
+  assert.equal(env.MAO_COMPUTER_RUN_ID, m.id);
+  const caller = { runId: m.id, turnId: env.MAO_TURN_ID, agentId: "claude" };
+  const taskId = "d0000000000000001";
+  const file = path.join(env.MAO_LOG_DIR, "tasks-" + env.MAO_TURN_ID + ".jsonl");
+  const append = (task, events) => fs.appendFileSync(file, events.map(event => JSON.stringify({ ...task, ...event }) + "\n").join(""));
+  assert.equal(app.computerScope(caller).readOnly, false);
+  assert.equal(app.computerScope(caller).permission, "full");
+  assert.equal(app.computerScope({ ...caller, turnId: "old" }), null);
+  const worker = { ...caller, agentId: "codex", taskId };
+  assert.equal(app.computerScope(worker), null);
+  append({ id: taskId, who: "codex" }, [{ k: "delegate", mode: "discuss", accessMode: "workspace-write" }]);
+  assert.equal(app.computerScope(worker), null);
+  append({ id: taskId, who: "codex" }, [{ k: "task_started" }]);
+  assert.equal(app.computerScope(worker).readOnly, false);
+  assert.equal(app.computerScope({ ...worker, agentId: "claude" }), null);
+  app.cancelTask(m.id, taskId);
+  assert.equal(app.computerScope(worker), null);
+  const readId = "d0000000000000002";
+  append({ id: readId, who: "codex" }, [{ k: "delegate", mode: "read-only", accessMode: "read-only" }, { k: "task_started" }]);
+  assert.equal(app.computerScope({ ...worker, taskId: readId }).readOnly, true);
+  append({ id: readId, who: "codex" }, [{ k: "delegate_result", status: "completed", ok: true }]);
+  assert.equal(app.computerScope({ ...worker, taskId: readId }), null);
+  append({ id: taskId, who: "codex" }, [{ k: "delegate_result", status: "cancelled", ok: false }]);
+  finish(lead);
+  assert.equal(app.computerScope(caller), null);
 });
 
 test("a malformed agent entry is backed up without dropping valid members or breaking startup", async (t) => {

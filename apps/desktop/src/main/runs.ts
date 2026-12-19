@@ -1,6 +1,9 @@
 // Runs `claude -p --output-format stream-json` in a workdir, parses its stream into
 // normalized RunEvents, persists everything under logs/runs/<id>/ and notifies listeners.
 import { killTree, managedBrowserMcp } from "../../../../packages/bridge/src/locate";
+import { agyWorkspaceArgs } from "../../../../packages/bridge/src/agyPermissions";
+import { COMPUTER_PROTOCOL, computerActionLabel, redactLogImages, type ComputerCaller } from "../../../../packages/bridge/src/computerProtocol";
+import type { DesktopScope } from "./computerController";
 import { spawn, execFile, type ChildProcess } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -66,10 +69,10 @@ const COLLAB_RULES = `
 function splitRule(settings: Settings, available: boolean, plan: boolean): string {
   if (settings.smartSplit === false) return "\n[任务分工] 本轮已关闭自动拆分。由你整体完成任务，只有用户明确要求分工或委派时才按其要求分派。";
   if (!available) return "\n[任务分工] 本轮没有可用组员，由你整体完成。用户要求分工时说明具体限制，不要虚报委派。";
-  if (plan) return "\n[按需拆分] 本轮只做计划和只读分析。可让支持只读的成员独立分析问题，不能派发编辑、试操作或实施任务。";
+  if (plan) return "\n[按需拆分] 本轮只做计划和只读分析。可让任意可用成员独立分析问题，不能派发编辑、试操作或实施任务。";
   return `
 [按需拆分] 简单问答、小改动或用户要求独自完成时自行处理。复杂任务先找可独立交付的部分，能分工就应在开始主线前用 submit_task / submit_tasks 实际派发，写清范围和验收条件。不要等全部写完才考虑评审。
-- 现场操作只由一人执行。需要看屏幕、操作窗口或等待授权时，组长负责现场，立即并行委派不依赖现场的逻辑、边界测试、权限与故障处理或只读审查。传必要的接口、脱敏样例或已获准的截图，不让多人同时控制键鼠。
+- 现场操作可由任何合适的智能体执行，同一时间只安排一人控制桌面。需要看屏幕、操作窗口或等待授权时，并行安排不依赖现场的工作；传必要的接口、脱敏样例或已获准的截图。
 - 用户在推进任务时追问分工，立即复查并落实可拆工作。副组长讨论不等于实际派工。已委派须有真实编号，不能用口头承诺代替。确实不能分工时具体说明依赖或成员限制，继续其余工作。
 - 同一文件的紧密改动由一人完成，前置依赖用 dependsOn。逐项审查并集中验证。用户明确限制优先。`;
 }
@@ -119,7 +122,6 @@ export interface RunContext {
  */
 function teamRoster(
   agents: AgentDef[],
-  dshCommands: boolean,
   group?: WorkGroup,
   perm: string = "whitelist",
   state?: (id: string) => { ok: boolean; note: string },
@@ -130,10 +132,7 @@ function teamRoster(
   const pick = (a: AgentDef) => (group && group.id !== "default" ? group.members.some((m) => m.id === a.id) : true);
   const on = [...(group && group.lead !== "claude" ? [claudeMemberProfile(claudeProfile)] : []), ...agents]
     .filter((a) => a.enabled && pick(a) && a.id !== group?.lead)
-    .filter((a) => perm !== "plan" || (a.builtin !== "deepseek" && (a.type !== "cli" || isAgyAgent(a))))
-    .map((a) => (a.builtin === "deepseek" && !dshCommands ? { ...a, canRun: false } : a))
-    // ChatGPT / Gemini have the same abilities as the 组长 under this conversation's permission (none in 计划)
-    .map((a) => (isAgyAgent(a) || a.builtin === "codex" || a.id === "claude" ? { ...a, canRun: perm !== "plan", canEdit: perm !== "plan" } : a));
+    .map((a) => ({ ...a, canRun: perm !== "plan", canEdit: perm !== "plan" }));
   if (!on.length) return { text: "", available: false, ids: "（本轮没有可委派的组员）" };
   const coordinator = leadKind(agents.find(a => a.id === group?.lead)) === "coordinator";
   let available = false;
@@ -141,7 +140,7 @@ function teamRoster(
   const ids: string[] = [];
   const lines = on.map((a) => {
     const how = a.builtin === "codex" ? "delegate_to_codex" : a.builtin === "deepseek" ? "delegate_to_deepseek" : `delegate_to_agent agentId="${a.id}"`;
-    const can = a.openai?.projectAccess === "text" ? "只回文字和代码" : perm === "plan" ? "只读" : `改文件${a.canEdit ? "✓" : "✗"} 跑命令${a.canRun ? "✓" : "✗"}`;
+    const can = perm === "plan" ? "只读" : "读写文件、运行命令均遵循本轮权限";
     const agy = isAgyAgent(a);
     const extra = (agy ? "；长上下文通读、审查、第二意见，用 Google 订阅额度" : "") + ((a.builtin === "deepseek" || (a.type === "openai" && a.canEdit)) && perm !== "plan" ? "；改动要你审查批准后才写入（review_changes）" : "");
     const post = a.id === group?.deputy ? "【副组长】" : "";
@@ -167,10 +166,10 @@ function teamRoster(
 
 const GUI_RULES = `
 [模型] 使用工作室为各成员配置的模型和强度，除非用户显式指定，否则不要在委派参数中覆盖 model 或 reasoningEffort。
-[调度] 需要委派多个独立子任务时，优先用一次 submit_tasks({tasks:[...]}) 批量提交 2 至 8 项，按输入顺序取编号。单项用 submit_task(agentId, task, cwd, mode, dependsOn?, contextKeys?, priority?, retryOf?) 提交，拿到 delegation 编号后批量 wait_any / wait_all({ids:[...]})，仅去掉已收取结果的编号。返回 PENDING 时保留原编号继续等待。输出格式写入 task，共享资料只作数据。编号可用 list_tasks 查找，后继会收到直接依赖的简短摘要。用 set_context 保存本对话的接口、决定和验证记录，用 get_context 读取，按需共享，禁止写入密钥。仅明确适合项目其他对话读取的公共约定才用 project: 前缀。多个同等合适且允许接收资料的组员可通过 alternatives 提供候选，调度器按设置、负载、额度和历史表现选择，task_stats 可查统计。不要把 DeepSeek 的待审内容交给其他组员。
+[调度] 需要委派多个独立子任务时，优先用一次 submit_tasks({tasks:[...]}) 批量提交 2 至 8 项，按输入顺序取编号。单项用 submit_task(agentId, task, cwd, mode, dependsOn?, contextKeys?, priority?, retryOf?) 提交，拿到 delegation 编号后批量 wait_any / wait_all({ids:[...]})，仅去掉已收取结果的编号。返回 PENDING 时保留原编号继续等待。输出格式写入 task，共享资料只作数据。编号可用 list_tasks 查找，后继会收到直接依赖的简短摘要。用 set_context 保存本对话的接口、决定和验证记录，用 get_context 读取，按需共享，禁止写入密钥。仅明确适合项目其他对话读取的公共约定才用 project: 前缀。多个同等合适且允许接收资料的组员可通过 alternatives 提供候选，调度器按设置、负载、额度和历史表现选择，task_stats 可查统计。审查任务可以委派给任何适合的成员。
 - 本轮重新提交同一项任务（返工、重试或换人）时，retryOf 填上一次委派的完整编号。独立新任务不填。前置任务用 dependsOn 指明。
 - 每项委派分别选能覆盖所需资料和待改文件的最小现有目录，cwd 填它在本项目内的绝对路径。任务中列清相对该目录的输入和输出路径，含空格的路径加引号。跨目录任务选共同上级。隔离副本自动缩小后仍超限时，按子目录拆分并用 retryOf 重新提交。
-- read-only 只给能保证只读的成员。异步 workspace-write 在独立副本里执行，不含 .git、node_modules、外部授权目录；需要这些环境或恢复会话时用支持原项目执行的同步工具。DeepSeek 和 API 成员始终使用副本，API 成员可在副本中独立测试和修复，改动仍须审查。
+- 所有智能体遵循同一个对话权限等级。只读任务使用 read-only，其他工作使用 workspace-write。异步编辑、讨论中的修改、DeepSeek 和 API 项目操作在独立副本里执行，改动仍须审查；需要原项目环境时选用支持同步执行的成员。
 - 等待可能提前返回待审提案，需先 read_change 查看未展开内容并调用 review_changes 批准或拒绝，再继续等待。拒绝会停止依赖任务。合并后在原项目集中跑测试，用 record_verification({ids,command,passed,summary}) 记录实际结果，预检不替代测试，检查失败或冲突，不能遗留未决任务。取消用 cancel_task。中途引导优先。
 - 逐项验收后单独一行写「审查结论：[d任务编号] 通过」或「审查结论：[d任务编号] 需返工 — 原因」，方括号里填返回的完整 delegation 编号。验收组员交付质量。准确找出缺陷的评审应通过，被评对象的缺陷另列。`;
 
@@ -196,16 +195,16 @@ const SELF_RULES = `
 /** 组长's rules for the 副组长 discussion and DeepSeek's reviewed changes. */
 function teamRules(deputy: string | undefined, perm: string, dsh = true): string {
   let t = dsh ? `
-[分工与权限] 组员受任务模式与各自工具权限限制。DeepSeek 的改动不会直接写进项目：委派结果里会给出审查编号和 diff，只能由你（组长）或副组长审查——需要第二意见时用 consult_deputy 把 diff 给副组长看，不要交给其他组员审——然后调用 review_changes 批准或拒绝；本轮结束前每个审查编号都要有决定。` : `
-[分工与权限] 组员受任务模式与各自工具权限限制，计划模式只允许只读分析。`;
-  if (deputy && perm !== "plan")
+[分工与权限] 组长、副组长和组员遵循本轮统一的对话权限，职位负责分工和协调。DeepSeek 的改动使用隔离副本，可以请任意适合的组员审阅 diff，由组长协调审查结论并调用 review_changes 批准或拒绝。本轮结束前每个审查编号都要有决定。` : `
+[分工与权限] 组长、副组长和组员遵循本轮统一的对话权限；计划模式只允许只读分析。`;
+  if (deputy)
     t += `
 [组长·副组长讨论] 副组长是 ${deputy}。启用按需拆分或用户明确要求分工时，复杂任务应先调用 consult_deputy 简短讨论可并行部分和风险，再决定分工。topic 控制在 1500 字以内。单独输出一行「组长·副组长决定：…」。简单任务、用户要求独自处理或副组长不可用时跳过。讨论失败时直接安排其他可用成员。`;
   return t;
 }
 
 const MAC_RULES = process.platform !== "darwin" ? "" : `
-[Mac 系统权限] 对话的完全权限不能授予系统权限。操作本机桌面前先调用工作室的 check_mac_permissions（截屏用 operation="screen"，模拟键鼠用 "input"，两者都需要用 "both"）。读附件或使用浏览器自带工具无需这项检查。
+[Mac 系统权限] 对话权限与系统授权分别生效。工作室 Computer Use 会自动核验所需系统权限；直接通过脚本操作桌面时先调用 check_mac_permissions（截屏用 operation="screen"，模拟键鼠用 "input"，两者都需要用 "both"）。读附件或使用浏览器自带工具无需这项检查。
 - 只有所需项目明确通过才可进行相应操作。实际执行脚本也要在自己的进程中检查（模拟输入用 CGPreflightPostEventAccess），异常、未知、缺少接口都要停止相应操作，绝不能默认通过。截图成功不能证明能点击。操作后核实实际效果，未生效就停，不要盲目重试。
 - 只说明缺少的项目，引导用户到工作室「设置 → 系统权限」。用户授权后重新检查。等待期间继续推进不依赖权限的部分。不要代改系统授权。\n`;
 
@@ -300,6 +299,7 @@ function toolDescription(...values: unknown[]): string | undefined {
 function toolSummary(name: string, input: any): string {
   if (!input || typeof input !== "object") return "";
   const short = name.replace(/^mcp__[^_]+__/, "");
+  if (short === "computer_use") return computerActionLabel(input.action);
   if (short === "check_mac_permissions") return input.operation === "input" ? "辅助功能与模拟输入" : input.operation === "screen" ? "屏幕录制" : "屏幕录制与模拟输入";
   if (short === "submit_tasks" && Array.isArray(input.tasks)) return clip(input.tasks.map((t: any) => t?.agentId).join("、"), 160);
   if (short === "submit_task") return clip(String(input.agentId) + " · " + String(input.task ?? ""), 160);
@@ -355,6 +355,9 @@ function readSessionResumed(runDir: string): number {
 
 interface Active {
   tasks: Set<string>;
+  computerTurn?: string;
+  computerTasks?: Map<string, { who: string; readOnly: boolean; started: boolean }>;
+  flushComputerTasks?: () => void;
   proposals: Set<string>;
   /** Small amount of state needed when the current turn alone spans multiple history pages. */
   pendingEvents?: Map<string, RunEvent[]>;
@@ -756,23 +759,48 @@ export class RunManager extends EventEmitter {
   cancelTask(id: string, task: string) {
     const a = this.active.get(id);
     if (!a || !/^d[a-f0-9]{16}$/.test(task) || !a.tasks.has(task)) throw new Error("任务已经结束或不属于此对话");
+    a.computerTasks?.delete(task);
     writeFileSync(path.join(this.dir(id), "cancel-" + task), "cancel");
+  }
+
+  computerScope(caller: ComputerCaller): DesktopScope | null {
+    const act = this.active.get(caller.runId);
+    if (!act || act.stopped || act.computerTurn !== caller.turnId) return null;
+    const meta = this.meta(caller.runId);
+    if (!meta) return null;
+    if (caller.taskId) act.flushComputerTasks?.();
+    const leadId = meta.turnLead ?? "claude";
+    const task = caller.taskId ? act.computerTasks?.get(caller.taskId) : undefined;
+    if (caller.taskId ? !task?.started || task.who !== caller.agentId : caller.agentId !== leadId) return null;
+    const settings = this.ctx.settings();
+    const permission = meta.options?.permission ?? "whitelist";
+    const turnReadOnly = permission === "plan";
+    return { name: leadName(caller.agentId, this.ctx.agents(), settings.claudeProfile), conversation: meta.title,
+      leadId, turnReadOnly, permission, readOnly: turnReadOnly || !!task?.readOnly };
   }
 
   private watchTasks(meta: RunMeta, active: Active, turn: string) {
     const id = meta.id;
+    active.computerTurn = turn;
+    const computerTasks = active.computerTasks = new Map<string, { who: string; readOnly: boolean; started: boolean }>();
     const running = new Set<string>();
     const pending = active.pendingEvents = new Map<string, RunEvent[]>();
     const tail = new WorkerTail(
       this.dir(id),
       (body) => {
-        if (body.k === "delegate") active.tasks.add(body.id);
+        if (body.k === "delegate") {
+          active.tasks.add(body.id);
+          computerTasks.set(body.id, { who: body.who, readOnly: (body.accessMode ?? body.mode) !== "workspace-write", started: false });
+        }
         if (body.k === "task_started") {
+          const task = computerTasks.get(body.id);
+          if (task) task.started = true;
           running.add(body.id);
           this.bump(id, body.who, 1);
           updateBoard(meta, (b) => (b.planStep = "正在执行 · " + leadName(body.who, this.ctx.agents(), this.ctx.settings().claudeProfile) + " · " + body.id));
         }
         if (body.k === "delegate_result") {
+          computerTasks.delete(body.id);
           if (!active.tasks.delete(body.id)) return;
           if (body.reviewId) active.proposals.add(body.id);
           if (running.delete(body.id)) this.bump(id, body.who, -1);
@@ -790,6 +818,7 @@ export class RunManager extends EventEmitter {
       },
       turn,
     );
+    active.flushComputerTasks = () => tail.flush();
     tail.start();
     return tail;
   }
@@ -822,7 +851,7 @@ export class RunManager extends EventEmitter {
     const settings = this.ctx.settings();
     const agents = this.ctx.agents();
     const perm = meta.options?.permission ?? "whitelist";
-    const team = teamRoster(agents, settings.dshCommands !== false, g, perm, this.ctx.memberState, this.ctx.memberQuota, settings.claudeProfile);
+    const team = teamRoster(agents, g, perm, this.ctx.memberState, this.ctx.memberQuota, settings.claudeProfile);
     const env: Record<string, string> = {
       ELECTRON_RUN_AS_NODE: "1",
       // 「程序路径」 overrides and the PATH they need (npm CLIs start with #!/usr/bin/env node)
@@ -832,6 +861,8 @@ export class RunManager extends EventEmitter {
       ...(process.env.MAO_TOOLS_DIR ? { MAO_TOOLS_DIR: process.env.MAO_TOOLS_DIR } : {}),
       MAO_LOG_DIR: runDir,
       MAO_TURN_ID: newId(),
+      MAO_COMPUTER_RUN_ID: meta.id,
+      ...(process.platform === "win32" || process.platform === "darwin" ? { MAO_COMPUTER_USE: "1" } : {}),
       MAO_PARALLEL: String(settings.parallelTasks ?? 3),
       MAO_STRATEGY: settings.strategy ?? "balanced",
       MAO_QUOTAS: JSON.stringify(Object.fromEntries([...agents, CLAUDE_MEMBER].map((x) => [x.id, this.ctx.memberQuota?.(x.id) ?? ""]))),
@@ -849,7 +880,6 @@ export class RunManager extends EventEmitter {
       ...codexEnvironment(meta.options, settings, this.ctx.modelEfforts),
       ...memberEnvironment(meta.options, agents, this.ctx.modelEfforts),
       ...(existsSync(attDir) ? { MAO_ATTACH_DIR: attDir } : {}),
-      MAO_DSH_COMMANDS: settings.dshCommands === false ? "0" : "1",
       MAO_PERMISSION: perm,
       ...(settings.smartSplit !== false && team.available && perm !== "plan" ? { MAO_SMART_SPLIT: "1" } : {}),
       ...(grants.length ? { MAO_PATH_GRANTS: JSON.stringify(grants) } : {}),
@@ -1127,7 +1157,7 @@ export class RunManager extends EventEmitter {
     let sys = inRepo ? "" : leadDoc(perm) + "\n";
     sys += GUI_RULES + (perm === "whitelist" ? CMD_RULES : "") + STEER_RULES;
     sys += teamRules(deputy ? leadName(deputy, agents, st.claudeProfile) : undefined, perm, hasDsh);
-    if (hasDsh && st.dshCommands !== false) sys += "\n" + DSH_RULES;
+    if (hasDsh) sys += "\n" + DSH_RULES;
     if (meta.projectId) sys += "\n" + COLLAB_RULES;
     sys += splitRule(st, team.available, perm === "plan");
     if (browser) sys += "\n" + BROWSER_RULES;
@@ -1136,6 +1166,7 @@ export class RunManager extends EventEmitter {
     if (full) sys += "\n" + FULL_RULES;
     else sys += "\n" + (perm === "auto" ? AUTO_RULES : perm === "plan" ? PLAN_RULES : "") + ASK_RULES;
     sys += MAC_RULES + grantsPrompt(grants);
+    if (bridgeEnv.MAO_COMPUTER_USE) sys += COMPUTER_PROTOCOL;
     if (bridgeEnv.MAO_CODEX_MODEL || bridgeEnv.MAO_CODEX_EFFORT)
       sys += `\n[Codex 设置] 用户已为 Codex 选定模型 ${bridgeEnv.MAO_CODEX_MODEL || "默认"}、推理强度 ${bridgeEnv.MAO_CODEX_EFFORT || "默认"}；调用 delegate_to_codex 时不要传 model / reasoningEffort 参数。`;
     sys += "\n" + ATTACH_RULES;
@@ -1182,7 +1213,7 @@ export class RunManager extends EventEmitter {
     let closeTimer: NodeJS.Timeout | undefined;
     const onLine = (line: string) => {
       if (!line.trim()) return;
-      appendFileSync(rawLog, line + "\n");
+      appendFileSync(rawLog, redactLogImages(line) + "\n");
       let ev: any;
       try {
         ev = JSON.parse(line);
@@ -1349,8 +1380,6 @@ export class RunManager extends EventEmitter {
       if (act.redirect) this.deliverQueued(id, act);
     };
     if (!def || !kind) return fail("组长已停用或无法带队，请在工作组中更换组长。");
-    if (meta.options?.permission === "plan" && !canLeadPlan(def))
-      return fail(`${name} 不支持只读计划，请选择 API 智能体、Claude、Codex 或 Gemini 带队。`);
     let exe = "";
     try {
       if (kind === "coordinator") exe = process.execPath;
@@ -1384,7 +1413,7 @@ export class RunManager extends EventEmitter {
         `- 和用户沟通用中文。不要读取或打印密钥文件。`;
     const liveRules =
       `- 权限：${perm === "full" ? "完全权限" : perm === "plan" ? "计划模式：只分析、给出计划，不改任何文件" : perm === "auto" ? "自动" : "白名单（不能随意运行命令，被拒绝时说明需要什么并结束本轮）"}。${grantsPrompt(grants) ? "\n" + grantsPrompt(grants) : ""}\n` +
-      MAC_RULES + hardRulesPrompt(st) +
+      MAC_RULES + (env.MAO_COMPUTER_USE ? COMPUTER_PROTOCOL : "") + hardRulesPrompt(st) +
       (isOwnSource(meta.workdir) ? SELF_RULES : "") +
       teamRules(team.deputy ? leadName(team.deputy, agents, st.claudeProfile) : undefined, perm, perm !== "plan" && g.members.some((m) => m.id === "deepseek"))
         .replace(/consult_deputy/g, `${tools} 的 consult_deputy`)
@@ -1415,9 +1444,7 @@ export class RunManager extends EventEmitter {
       stdin = [
         `你是工作组「${g.name}」的组长 ${name}。${def.role || ""}${split}`,
         perm === "plan" ? "当前为计划模式，只允许只读分析和只读委派。" :
-          def.type === "openai" && def.openai?.projectAccess !== "text"
-            ? "可以独立使用本轮的项目工具，直接编辑会在回复前请用户审批。若也要委派，请先审完组员的提案再操作自己的副本。"
-            : "需要读写文件或运行测试时，委派给具备相应能力的组员。",
+          "可以独立使用本轮的项目工具，直接编辑会在回复前请用户审批。若也要委派，请先审完组员的提案再操作自己的副本。",
         team.text || "本轮没有可委派的组员。",
         team.deputy ? "需要讨论时用 consult_deputy 咨询副组长。" : "",
         isOwnSource(meta.workdir) ? SELF_RULES : "",
@@ -1457,8 +1484,10 @@ export class RunManager extends EventEmitter {
     } else {
       childEnv = { ...childEnv, ...env };
       delete childEnv.ELECTRON_RUN_AS_NODE;
-      const permArgs =
-        perm === "full" ? ["--dangerously-skip-permissions"] : ["--mode", perm === "plan" ? "plan" : "auto", "--settings", JSON.stringify({ permissions: { allow: ["mcp(*)"] } })];
+      const extras = [...grants.map(g => g.path), ...(existsSync(attDir) ? [attDir] : [])];
+      const permArgs = perm === "full"
+        ? ["--dangerously-skip-permissions", "--add-dir", meta.workdir]
+        : ["--mode", perm === "plan" ? "plan" : "auto", ...agyWorkspaceArgs(meta.workdir, extras, perm === "plan", AGY_MCP)];
       const model = modelArgs(g.lead, meta.options, st, def, this.ctx.modelEfforts);
       args = ["--output-format", "stream-json", "--input-format", "stream-json", ...permArgs, ...model, ...(session ? ["--conversation", session] : []), "-p="];
       stdin = JSON.stringify({ event: "user", message: { content: body } }) + "\n";
@@ -1541,7 +1570,7 @@ export class RunManager extends EventEmitter {
 
     const onLine = (line: string) => {
       if (!line.trim()) return;
-      appendFileSync(rawLog, line + "\n");
+      appendFileSync(rawLog, redactLogImages(line) + "\n");
       let ev: any;
       try {
         ev = JSON.parse(line);
@@ -1592,7 +1621,7 @@ export class RunManager extends EventEmitter {
             tail.flush();
             const tool = `mcp__mao-bridge__${it.tool}`;
             const isError = !!(it.error || it.result?.isError || it.status === "failed");
-            const txt = completed && (isError || it.tool === "check_mac_permissions") ? (it.error ? String(it.error.message ?? it.error) : mcpText(it.result)) : "";
+            const txt = completed && (isError || it.tool === "check_mac_permissions") ? (it.error ? String(it.error.message ?? it.error) : redactLogImages(mcpText(it.result))) : "";
             reportTool(
               { k: "tool", id: it.id, name: tool, summary: toolSummary(tool, it.arguments), ...(description ? { description } : {}) },
               completed ? { isError, preview: clip(txt, 300) } : undefined,
@@ -1631,7 +1660,7 @@ export class RunManager extends EventEmitter {
               const cmd = typeof p.CommandLine === "string" ? p.CommandLine : undefined;
               const completed = su.state !== "ACTIVE";
               const isError = !!(su.state === "ERROR" || info.error || info.result?.isError || info.output?.isError);
-              const txt = completed && (isError || tool === "mcp__mao-bridge__check_mac_permissions") ? (info.error ? String(info.error.message ?? info.error) : mcpText(info.result ?? info.output ?? "")) : "";
+              const txt = completed && (isError || tool === "mcp__mao-bridge__check_mac_permissions") ? (info.error ? String(info.error.message ?? info.error) : redactLogImages(mcpText(info.result ?? info.output ?? ""))) : "";
               const description = toolDescription(p.Description, p.description, p.Explanation, input?.description, info.description);
               reportTool(
                 { k: "tool", id: sid, name: cmd ? "Bash" : tool, summary: cmd ? clip(cmd, 160) : toolSummary(tool, { file_path: p.Path ?? p.TargetFile ?? p.AbsolutePath, ...input }), ...(cmd ? { cmd } : {}), ...(description ? { description } : {}) },

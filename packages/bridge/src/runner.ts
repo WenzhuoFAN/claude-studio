@@ -8,6 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { killTree } from "./locate.js";
 import { diffSnapshots, snapshot, type FileChanges } from "./snapshot.js";
+import { redactLogImages } from "./computerProtocol.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // dist/ -> packages/bridge -> packages -> repo root
@@ -112,7 +113,7 @@ export async function runAgent(spec: RunSpec): Promise<AgentResult> {
   };
   const log = (obj: Record<string, unknown>) => {
     try {
-      appendFileSync(logFile, scrub(JSON.stringify({ t: new Date().toISOString(), ...obj })) + "\n");
+      appendFileSync(logFile, scrub(redactLogImages(JSON.stringify({ t: new Date().toISOString(), ...obj }))) + "\n");
     } catch {
       /* logging must never break a call */
     }

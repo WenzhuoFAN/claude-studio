@@ -4,14 +4,19 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { managedNode, managedNpmCli } from "./locate.js";
+import { killTree, managedNode, managedNpmCli } from "./locate.js";
 import { classifyCommand, type CmdRecord } from "./cmdpolicy.js";
-import { cancellers, delegationScope } from "./runner.js";
+import { cancellers, delegationScope, preCancelled } from "./runner.js";
+import { prepareWindowsCommand } from "./windowsCommand.js";
 
 const basic = ["node", "npm", "ls", "cat", "tail", "head", "grep", "wc"];
 export const programs = process.env.MAO_PERMISSION === "whitelist" ? basic : [...basic, "python3", "pytest", "go", "cargo", "make", "tsc", "rg"];
 const children = new Set<number>();
 function stop(pid: number) {
+  if (process.platform === "win32") {
+    killTree(pid);
+    return;
+  }
   try {
     process.kill(-pid, "SIGKILL");
   } catch {
@@ -133,15 +138,20 @@ export async function runSandboxed(root: string, cwd: string, program: string, a
   if (record.verdict !== "allow") throw new Error("不允许执行命令：" + record.reason);
   const tmp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "studio-test-")));
   const scope = delegationScope.getStore();
+  let cleanup: (() => void) | undefined;
   try {
-    const { cmd, argv, env } = launcher(root, cwd, tmp, program, args);
+    const win = process.platform === "win32" ? await prepareWindowsCommand(root, cwd, tmp, program, args) : undefined;
+    cleanup = win?.cleanup;
+    const { cmd, argv, env } = win ?? launcher(root, cwd, tmp, program, args);
+    if (scope && preCancelled.has(scope)) throw new Error("任务已取消，项目命令未执行。");
     return await new Promise<{ data: string; status: string; failed: boolean }>((resolve, reject) => {
-      const child = spawn(cmd, argv, { cwd, env, shell: false, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+      const child = spawn(cmd, argv, { cwd, env, shell: false, detached: !win, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
       const pid = child.pid;
       if (pid) children.add(pid);
       let output = "",
         truncated = false,
         reason = "";
+      let ready = !win, startupTail = "";
       const collect = (chunk: string) => {
         output += chunk;
         if (output.length > 16000) {
@@ -149,7 +159,14 @@ export async function runSandboxed(root: string, cwd: string, program: string, a
           output = output.slice(-16000);
         }
       };
-      child.stdout.setEncoding("utf8").on("data", collect);
+      child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+        if (win && !ready) {
+          startupTail += chunk;
+          ready = startupTail.includes(win.ready);
+          startupTail = startupTail.slice(-win.ready.length);
+        }
+        collect(chunk);
+      });
       child.stderr.setEncoding("utf8").on("data", collect);
       const kill = (why: string) => {
         reason = why;
@@ -159,11 +176,16 @@ export async function runSandboxed(root: string, cwd: string, program: string, a
       if (scope) cancellers.set(scope, kill);
       child.once("error", reject);
       child.once("exit", () => {
-        if (pid) stop(pid);
+        if (pid && !win) stop(pid);
       });
       child.once("close", (code, signal) => {
         clearTimeout(timer);
         if (pid) children.delete(pid);
+        if (win) output = output.replaceAll(win.ready + "\r\n", "").replaceAll(win.ready + "\n", "");
+        if (!ready) {
+          record.verdict = "block";
+          reason ||= "Windows 命令沙箱未启动或隔离检查未通过，项目命令未执行。需要支持 MXC 的 Windows 和 Codex CLI。";
+        }
         record.reason = reason || (signal ? "信号 " + signal : "退出码 " + code);
         resolve({
           status: record.reason,
@@ -178,6 +200,7 @@ export async function runSandboxed(root: string, cwd: string, program: string, a
     throw error;
   } finally {
     if (scope) cancellers.delete(scope);
+    cleanup?.();
     rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
   }
 }

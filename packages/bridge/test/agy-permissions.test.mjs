@@ -1,0 +1,30 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { agyWorkspaceArgs } from "../dist/agyPermissions.js";
+
+test("Antigravity grants scoped reads for Windows paths while retaining existing permission rules", t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "studio-agy-grants-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  t.mock.method(os, "homedir", () => home);
+  const settingsDir = path.join(home, ".gemini", "antigravity-cli");
+  fs.mkdirSync(settingsDir, { recursive: true });
+  const saved = { permissions: { allow: ["read_file(/fixture-approved)"], ask: ["read_file(/fixture-ask)"], deny: ["read_file(/fixture-denied)"] } };
+  const settingsFile = path.join(settingsDir, "settings.json");
+  fs.writeFileSync(settingsFile, JSON.stringify(saved));
+  const cwd = "D:\\test project\\検証";
+  const attachment = "C:\\Users\\tester\\Documents\\review.txt";
+  const args = agyWorkspaceArgs(cwd, [attachment], true, "claude-studio");
+  assert.deepEqual(args.slice(0, 3), ["--add-dir", cwd, "--settings"]);
+  const rules = JSON.parse(args[3]).permissions;
+  assert.ok(rules.allow.includes("read_file(D:/test project/検証)"));
+  assert.ok(rules.allow.includes("read_file(C:/Users/tester/Documents/review.txt)"));
+  assert.ok(rules.allow.includes("mcp(claude-studio/*)"));
+  assert.ok(!rules.allow.includes("mcp(*)"));
+  assert.ok(rules.allow.includes(saved.permissions.allow[0]));
+  assert.deepEqual(rules.ask, saved.permissions.ask);
+  for (const deny of [...saved.permissions.deny, "write_file(*)", "command(*)"]) assert.ok(rules.deny.includes(deny));
+  assert.equal(fs.readFileSync(settingsFile, "utf8"), JSON.stringify(saved));
+});

@@ -3,7 +3,7 @@ import type { AgentDef, AgentTestResult, Quota, Settings, SetupInfo, SetupTool }
 import { providerFor } from "../../shared/providers";
 import { modelChoice } from "../../shared/models";
 import { AgentDefaults } from "./AgentDefaults";
-import { AgentEditor, projectAccessLabels } from "./AgentEditor";
+import { AgentEditor } from "./AgentEditor";
 import { AgentPath } from "./AgentPaths";
 import { KeyBox, phase, SetupControls, SetupFooter, useAgentSetup, type Phase } from "./AgentSetup";
 import { Avatar, cleanError, DeepseekBalance } from "./display";
@@ -34,27 +34,6 @@ function Status({ value }: { value: Phase }) {
 function toolStatus(info: SetupInfo | null, tool?: SetupTool): Phase {
   if (info && tool) return phase(tool, info.jobs);
   return info ? { cls: "off", label: "未检测" } : { cls: "busy", label: "检测中" };
-}
-
-function DshCommandsSection({ on, onChange }: { on: boolean; onChange: (v: boolean) => void }) {
-  return (
-    <div className="agent-line agent-special">
-      <span className="agent-label">
-        <WorkspaceIcon name="rules" />命令权限
-        <Help wide>
-          <p>DeepSeek 在临时副本里工作。Windows 上由 dsh 沙箱限制命令的写入范围。应用会逐条检查它报告的命令。</p>
-          <ul>
-            <li>✓ 允许：构建、测试、读取文件、git status/diff/log、npm/npx/node 等工作目录里的常规命令。</li>
-            <li>⛔ 拦截（立刻终止，这次委派算失败）：改注册表 / 服务 / 计划任务 / 权限 / 环境变量，关机重启，格式化磁盘，下载后直接执行，读取凭据文件，git push / 发布，递归删除工作目录以外或整个工作目录。</li>
-            <li>❓ 需复查：联网下载、安装全局工具、启动外部程序、涉及工作目录以外的路径、改写 git 历史。命令记录会交给 Claude 审查。</li>
-          </ul>
-        </Help>
-      </span>
-      <label className="agent-switch">
-        <input type="checkbox" role="switch" checked={on} onChange={(e) => onChange(e.target.checked)} /> 允许在 Claude 监管下执行命令
-      </label>
-    </div>
-  );
 }
 
 function AgentCard({ agent, info, open, onToggle, onRecheck, settings, saveSettings, quota }: Connection & Pick<Props, "settings" | "saveSettings" | "quota"> & { agent?: AgentDef }) {
@@ -161,12 +140,14 @@ function AgentCard({ agent, info, open, onToggle, onRecheck, settings, saveSetti
                 {test.ok ? "连接成功" : "连接失败"} · {test.durationSec}s {test.error || test.text}
               </span>
             )}
-            {custom && api && (
-              <div className="agent-line">
-                <span className="agent-label">项目权限</span>
-                <span className="small">{projectAccessLabels[agent.openai?.projectAccess ?? "run"]}</span>
-              </div>
-            )}
+            <div className="agent-line">
+              <span className="agent-label">项目权限</span>
+              <span className="small">随当前对话权限</span>
+            </div>
+            {(/Mac|Win/i.test(navigator.platform)) && <div className="agent-line">
+              <span className="agent-label">Computer Use</span>
+              <span className="small">默认可用 · 随本轮授权</span>
+            </div>}
             {custom && api && (
               <KeyBox name={name} stored={!!agent.openai?.hasKey} keyUrl={providerFor(endpoint)?.keyUrl} onSave={async key => {
                 await window.mao.saveAgent(agent, key || null);
@@ -185,7 +166,6 @@ function AgentCard({ agent, info, open, onToggle, onRecheck, settings, saveSetti
                     <button className="btn small" disabled={saving} onClick={() => act(window.mao.refreshBalance())}>刷新余额</button>
                   </div>
                 </div>
-                <DshCommandsSection on={settings.dshCommands !== false} onChange={v => act(saveSettings({ dshCommands: v }))} />
               </>
             )}
             {agent?.builtin === "gemini" && (

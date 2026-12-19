@@ -19,8 +19,7 @@ export function leadKind(a?: AgentDef) {
 }
 
 export function canLeadPlan(a: AgentDef) {
-  const kind = leadKind(a);
-  return kind === "coordinator" ? a.type === "openai" : !!kind;
+  return !!leadKind(a);
 }
 
 export function leadChoices(agents: AgentDef[]): { id: string; name: string }[] {
@@ -29,7 +28,7 @@ export function leadChoices(agents: AgentDef[]): { id: string; name: string }[] 
     ...agents.filter(leadKind).map((a) => ({ id: a.id, name: a.name })),
   ];
 }
-/** The deputy is called in read-only mode. */
+/** The deputy can be any eligible coordinator, using the conversation's permissions. */
 export const deputyChoices = (agents: AgentDef[], lead: string) => leadChoices(agents.filter(canLeadPlan)).filter((x) => x.id !== lead);
 
 /** Claude as a member of a group someone else leads (it is not in the agent registry: it is always there). */

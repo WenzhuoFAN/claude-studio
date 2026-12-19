@@ -174,10 +174,9 @@ function GroupPresetEditor({ agents, group, builtin, onClose }: { agents: AgentD
               <div className="small muted" role="note">
                 {nameOf(g.lead)} 负责回复、分工和审查。
                 {leader?.type === "openai" ? <>
-                  {leader.openai?.projectAccess === "text" ? "项目操作需委派给组员。" :
-                    "可按「智能体」中的项目权限独立工作，自己的改动由你批准。"}
+                  可按当前对话权限独立工作，自己的改动由你批准。
                   对话、工具输出和委派结果会发往配置的接口。
-                </> : "项目操作需委派给组员。该组长不支持计划模式。"}
+                </> : "可通过工作室项目工具独立执行任务，自己的改动由你批准。"}
               </div>
             ) : <div className="small muted">在「智能体」里添加并启用自定义 API 或命令行智能体后，也能在这里选为组长。</div>}
           <label className="field">

@@ -345,7 +345,6 @@ export interface AgentInfo {
   /** data URL of a user-supplied avatar */
   avatar?: string;
   /** API (text-only) agent */
-  textOnly?: boolean;
   api?: AgentDef["openai"];
   brand?: string;
   logo?: string;
@@ -378,7 +377,6 @@ export function setRegistry(list: AgentDef[], avatars: Record<string, string>, c
       role: a.role,
       color: a.color || "#9aa4b2",
       avatar: avatars[a.id],
-      textOnly: a.type === "openai" && a.openai?.projectAccess === "text",
       api: a.openai,
       brand: a.brand,
       logo: a.logo,

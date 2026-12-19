@@ -44,7 +44,7 @@ export function registerDesktopGuard(server: McpServer, scheduler: Scheduler) {
     reminded = true;
     const consult = process.env.MAO_DEPUTY && scheduler.participation === "solo" ? "先用 consult_deputy 讨论可拆部分，" : "";
     return "\n[工作室调度] 本轮尚未派发实际任务。若任务复杂、有可独立完成的工作且用户未限制分工，" + consult +
-      "现在用 submit_task 或 submit_tasks 安排逻辑、测试或只读审查。仅组长负责现场操作。不要把可做的工作推迟到授权或主流程完成后。";
+      "现在用 submit_task 或 submit_tasks 安排逻辑、测试、现场操作或审查。桌面操作同一时间由一位智能体执行。不要把可做的工作推迟到授权或主流程完成后。";
   };
 
   // The project board often sees the scope before any editor does. Only keep

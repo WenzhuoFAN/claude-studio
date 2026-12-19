@@ -10,6 +10,7 @@ import { storedKeyEnv } from "./apikeys";
 import { hardRulesPrompt } from "../shared/hardrules";
 import { loadSettings } from "./settings";
 import type { MacPermissions } from "../shared/types";
+import { computerActionSchema, type ComputerCaller, type ComputerAction, type ComputerReply } from "../../../../packages/bridge/src/computerProtocol.ts";
 
 export interface OpenAiResult {
   ok: boolean;
@@ -35,7 +36,7 @@ const SYSTEM = (def: AgentDef, asLead: boolean, projectTools: boolean) =>
  * One chat-completions call, streamed (slow local models would otherwise hit fetch's 300 s
  * "no response headers" limit). Never logs the key.
  */
-export async function callOpenAi(def: AgentDef, key: string | null, task: string, timeoutSec: number, model?: string, onDelta?: (chars: number) => void, cancel?: AbortSignal, asLead = false, projectTools = false): Promise<OpenAiResult> {
+export async function callOpenAi(def: AgentDef, key: string | null, task: string, timeoutSec: number, model?: string, onDelta?: (chars: number) => void, cancel?: AbortSignal, asLead = false, projectTools = false, image?: ComputerReply["image"]): Promise<OpenAiResult> {
   const started = Date.now();
   const base = def.openai!.baseUrl.replace(/\/+$/, "");
   const dur = () => Math.round((Date.now() - started) / 100) / 10;
@@ -47,7 +48,7 @@ export async function callOpenAi(def: AgentDef, key: string | null, task: string
         model: model || def.openai!.model,
         messages: [
           { role: "system", content: SYSTEM(def, asLead, projectTools) },
-          { role: "user", content: task },
+          { role: "user", content: image ? [{ type: "text", text: task }, { type: "image_url", image_url: { url: `data:${image.mimeType};base64,${image.data}` } }] : task },
         ],
         stream: true,
         stream_options: { include_usage: true },
@@ -138,7 +139,8 @@ export const setStatusProvider = (f: typeof statusProvider) => {
 };
 
 export function startAppServer(agents: AgentStore, macPermissions?: () => Promise<MacPermissions>,
-  reviewLead?: (request: {name: string; project: string; detail: string}) => Promise<boolean>): Promise<{ url: string; token: string }> {
+  reviewLead?: (request: {name: string; project: string; detail: string}) => Promise<boolean>,
+  computer?: (caller: ComputerCaller, action: ComputerAction) => Promise<ComputerReply>): Promise<{ url: string; token: string }> {
   const token = randomBytes(24).toString("hex");
   const server = http.createServer(async (req, res) => {
     const send = (code: number, obj: unknown) => {
@@ -157,7 +159,7 @@ export function startAppServer(agents: AgentStore, macPermissions?: () => Promis
         return send(503, { ok: false });
       }
     }
-    if (req.method !== "POST" || (req.url !== "/agent/run" && req.url !== "/agent/review")) return send(404, { ok: false, error: "not found" });
+    if (req.method !== "POST" || !["/agent/run", "/agent/review", "/computer/action"].includes(req.url ?? "")) return send(404, { ok: false, error: "not found" });
     // Chunk boundaries are byte offsets, not necessarily UTF-8 character boundaries.
     req.setEncoding("utf8");
     let raw = "";
@@ -176,27 +178,38 @@ export function startAppServer(agents: AgentStore, macPermissions?: () => Promis
     } catch {
       return send(400, { ok: false, error: "bad json" });
     }
+    if (req.url === "/computer/action") {
+      const parsed = computerActionSchema.safeParse(p.operation);
+      if (!computer || !parsed.success || ![p.runId, p.turnId, p.agentId].every(v => typeof v === "string" && /^[\w-]{1,80}$/.test(v)) ||
+          (p.taskId !== undefined && (typeof p.taskId !== "string" || !/^d[a-f0-9]{16}$/.test(p.taskId))))
+        return send(400, { ok: false, text: "无效的桌面操作请求。" });
+      return send(200, await computer({ runId: p.runId, turnId: p.turnId, agentId: p.agentId, taskId: p.taskId }, parsed.data));
+    }
     const def = agents.get(String(p.agentId));
-    if (!def || def.type !== "openai" || !def.openai) return send(400, { ok: false, error: "不是 API 类智能体" });
+    if (!def) return send(400, { ok: false, error: "找不到智能体" });
     if (!def.enabled) return send(400, { ok: false, error: `${def.name} 已停用` });
     // A lead can make multiple requests in one turn. Never continue its transcript at a changed endpoint.
-    if (p.asLead === true || p.projectTools === true || req.url === "/agent/review") {
+    if (def.type === "openai" && def.openai && (p.asLead === true || p.projectTools === true || req.url === "/agent/review")) {
       if (p.endpoint !== def.openai.baseUrl || p.access !== (def.openai.projectAccess ?? "run"))
         return send(409, { ok: false, error: "接口或项目权限已更改，请重新开始本轮。" });
     }
     if (req.url === "/agent/review") {
-      if (!reviewLead || !["edit", "run"].includes(p.access) || typeof p.detail !== "string" || !p.detail || typeof p.project !== "string")
+      if (!reviewLead || typeof p.detail !== "string" || !p.detail || typeof p.project !== "string")
         return send(403, { ok: false, error: "无法请求用户审批，未写入项目。" });
       try {
         const approved = await reviewLead({ name: def.name, project: p.project, detail: p.detail });
         const current = agents.get(def.id);
-        if (!current?.enabled || current.openai?.baseUrl !== p.endpoint || (current.openai?.projectAccess ?? "run") !== p.access)
+        if (!current?.enabled || current.type !== def.type || (current.type === "openai" && (current.openai?.baseUrl !== p.endpoint || (current.openai?.projectAccess ?? "run") !== p.access)))
           return send(409, { ok: false, error: "审批期间配置已更改，未写入项目。" });
         return send(200, { ok: true, approved });
       } catch {
         return send(500, { ok: false, error: "用户审批未完成，未写入项目。" });
       }
     }
+    if (def.type !== "openai" || !def.openai) return send(400, { ok: false, error: "不是 API 类智能体" });
+    const image: ComputerReply["image"] = p.image?.mimeType === "image/jpeg" && typeof p.image.data === "string" && p.image.data.length <= 1_200_000 && /^[A-Za-z0-9+/=]+$/.test(p.image.data)
+      ? { mimeType: "image/jpeg", data: p.image.data } : undefined;
+    if (p.image && !image) return send(400, { ok: false, error: "截图格式无效或过大" });
     const model = (typeof p.model === "string" && p.model.trim()) || def.openai.model;
     // The bridge sends an empty string when the selected model cannot inherit this setting.
     const effort = typeof p.effort === "string" ? p.effort.trim() : def.defaultEffort;
@@ -232,7 +245,7 @@ export function startAppServer(agents: AgentStore, macPermissions?: () => Promis
       if (!res.writableEnded) cancel.abort();
     });
     let lastProgress = 0;
-    const r = await callOpenAi({ ...def, defaultEffort: effort }, agents.secret(def.id), String(p.task ?? ""), Number(p.timeoutSec ?? 900), model, (n) => {
+    const progress = (n: number) => {
       // live progress for the UI (tailed like the other workers' logs)
       if (logFile && Date.now() - lastProgress > 3000) {
         lastProgress = Date.now();
@@ -242,7 +255,15 @@ export function startAppServer(agents: AgentStore, macPermissions?: () => Promis
           /* ignore */
         }
       }
-    }, cancel.signal, p.asLead === true, p.projectTools === true);
+    };
+    const started = Date.now();
+    let r = await callOpenAi({ ...def, defaultEffort: effort }, agents.secret(def.id), String(p.task ?? ""), Number(p.timeoutSec ?? 900), model, progress, cancel.signal, p.asLead === true, p.projectTools === true, image);
+    // A text-only API model can continue using the accessible element names
+    // and coordinates returned with the screenshot. No image is resent.
+    if (image && !r.ok && /^HTTP (?:400|415|422):.*(?:image|vision|multimodal|content)/i.test(r.error ?? "") && !cancel.signal.aborted) {
+      const remaining = Math.ceil(Number(p.timeoutSec ?? 900) - (Date.now() - started) / 1000);
+      if (remaining > 0) r = await callOpenAi({ ...def, defaultEffort: effort }, agents.secret(def.id), String(p.task ?? "") + "\n[模型只接受文本] 请使用已提供的桌面元素及坐标继续，无法识别时说明。", remaining, model, progress, cancel.signal, p.asLead === true, p.projectTools === true);
+    }
     clearInterval(keepAlive);
     // Per-call log next to the other workers' logs (task + answer, never the key).
     if (logFile) {
