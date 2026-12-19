@@ -190,7 +190,6 @@ button:disabled { cursor: default; }
 .tool-log { min-width: 0; }
 .tool-log > summary {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: 4px 7px;
   width: fit-content;
@@ -205,7 +204,24 @@ button:disabled { cursor: default; }
 }
 .tool-log > summary::-webkit-details-marker { display: none; }
 .tool-log > summary:hover { color: var(--text); background: var(--hover); }
-.tool-log[open] > summary .workspace-icon { transform: rotate(90deg); }
+.tool-log[open] > summary > .workspace-icon:first-child { transform: rotate(90deg); }
+.tool-log-count, .tool-fail-count { flex: none; white-space: nowrap; }
+.tool-log[data-live="true"] .tool-log-count { color: var(--dim); font-size: 11.5px; }
+.tool-live-status {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  background: linear-gradient(105deg, var(--muted) 36%, var(--text) 50%, var(--muted) 64%);
+  background-size: 240% 100%;
+  background-clip: text;
+  color: transparent;
+  animation: tool-status-flow 2.8s linear infinite;
+}
+@keyframes tool-status-flow { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .tool-live-status { animation: none; background: none; color: var(--muted); }
+}
 .tool-fail-count { color: var(--warn); }
 .tool-log-rows { margin: 3px 0 5px 10px; padding-left: 10px; border-left: 1px solid var(--line2); }
 .toolline { display: flex; gap: 8px; align-items: baseline; font-size: 12.5px; color: var(--muted); padding: 2px 0; min-width: 0; }
