@@ -234,15 +234,17 @@ test("Codex reports a tool as soon as it begins and records its completion witho
   const tools = () => app.events(m.id).filter(e => e.k === "tool" || e.k === "tool_result");
   assert.deepEqual(tools().map(e => [e.k,e.id,e.started,e.summary]), [["tool","cmd",true,"npm test"]]);
   calls[0].line({type:"item.started",item:command});
-  calls[0].line({type:"item.completed",item:{...command,status:"completed",exit_code:0}});
+  calls[0].line({type:"item.completed",item:{...command,description:"运行测试验证改动",status:"completed",exit_code:0}});
   assert.deepEqual(tools().map(e => [e.k,e.id,e.isError]), [["tool","cmd",undefined],["tool_result","cmd",false]]);
+  assert.equal(tools()[1].tool.description, "运行测试验证改动");
   calls[0].line({type:"item.completed",item:{id:"late",type:"command_execution",command:"git status",status:"failed",exit_code:1}});
   assert.deepEqual(tools().slice(2).map(e=>[e.k,e.id,e.started,e.isError]), [
     ["tool","late",undefined,undefined], ["tool_result","late",undefined,true],
   ]);
-  calls[0].line({type:"item.started",item:{id:"edit",type:"file_change",changes:[],status:"in_progress"}});
+  calls[0].line({type:"item.started",item:{id:"edit",type:"file_change",changes:[],description:"修复应用入口",status:"in_progress"}});
   calls[0].line({type:"item.completed",item:{id:"edit",type:"file_change",changes:[{path:"src/app.ts"}],status:"completed"}});
   assert.equal(tools().at(-1).tool.summary,"src/app.ts");
+  assert.equal(tools().at(-1).tool.description,"修复应用入口");
   finish(calls[0], {type:"turn.completed"});
 });
 
@@ -256,9 +258,10 @@ test("Gemini reports ACTIVE tool steps before DONE, preserves results and ignore
     calls[0].line({step_update:{step_type:"tool",state,step_index,tool_name,tool_info:{parameters}}});
   step("ACTIVE",1,"read_file",{Path:"/home/example/antigravity-cli/mcp/schema"});
   step("DONE",1,"read_file",{Path:"/home/example/antigravity-cli/mcp/schema"});
-  step("ACTIVE",2,"run_command",{CommandLine:"npm test"});
+  step("ACTIVE",2,"run_command",{CommandLine:"npm test",Description:"检查回归测试"});
   const tools = () => app.events(m.id).filter(e => e.k === "tool" || e.k === "tool_result");
   assert.deepEqual(tools().map(e=>[e.k,e.id,e.started,e.summary]), [["tool","agy-2",true,"npm test"]]);
+  assert.equal(tools()[0].description, "检查回归测试");
   step("DONE",2,"run_command",{CommandLine:"npm test"});
   assert.deepEqual(tools().map(e=>[e.k,e.id,e.isError]), [["tool","agy-2",undefined],["tool_result","agy-2",false]]);
   step("ACTIVE",3,"edit_file",{Path:"app.ts"});
@@ -275,6 +278,10 @@ test("Claude records even an empty successful tool result so live activity can s
   assert.equal(tools()[0].started,true);
   calls[0].line({type:"user",message:{content:[{type:"tool_result",tool_use_id:"read",content:""}]}});
   assert.deepEqual(tools().map(e=>[e.k,e.id,e.isError]), [["tool","read",undefined],["tool_result","read",false]]);
+  calls[0].line({type:"assistant",message:{content:[{type:"tool_use",id:"cmd",name:"Bash",input:{command:"du -sh logs",description:"  检查日志目录\n占用空间  "}}]}});
+  const command = tools().at(-1);
+  assert.equal(command.description, "检查日志目录 占用空间");
+  assert.equal(command.summary, "du -sh logs");
   finish(calls[0]);
 });
 

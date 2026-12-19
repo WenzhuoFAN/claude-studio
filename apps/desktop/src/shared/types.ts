@@ -99,8 +99,8 @@ export type RunEventBody =
   | { k: "init"; model: string; mcp: string; sessionId: string }
   /** who: the lead that wrote it, omitted for Claude */
   | { k: "text"; text: string; who?: string }
-  | { k: "tool"; id: string; name: string; summary: string; /** full command (Bash / PowerShell) */ cmd?: string; /** This record was received at the start of the call. Older records may describe completed calls. */ started?: boolean }
-  | { k: "tool_result"; id: string; isError: boolean; preview: string; /** Display fields if they changed after the start event. */ tool?: { name: string; summary: string; cmd?: string } }
+  | { k: "tool"; id: string; name: string; summary: string; /** short purpose supplied by the agent */ description?: string; /** full command (Bash / PowerShell) */ cmd?: string; /** This record was received at the start of the call. Older records may describe completed calls. */ started?: boolean }
+  | { k: "tool_result"; id: string; isError: boolean; preview: string; /** Display fields if they changed after the start event. */ tool?: { name: string; summary: string; cmd?: string; description?: string } }
   | { k: "delegate"; id: string; who: Worker; task: string; mode?: string; queued?:boolean;blocking?:boolean; dependsOn?:string[]; parentId?:string }
   | {k:"task_started";id:string;who:Worker}
   | {k:"verification";id:string;command:string;passed:boolean;summary:string}
