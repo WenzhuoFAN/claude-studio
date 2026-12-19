@@ -28,10 +28,17 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     {id:"browser",path:null,chrome:{mode:"own",host:true,extension:true}}
   ]};
   const saved = [], probes = [], tested = [];
+  const saveSettings = api.saveSettings;
+  const initialSettings = await api.getSettings();
   let finishProbe;
   let push;
   const mocks = {
     setupInfo:async()=>setup, onSetup:fn=>{push=fn;return ()=>{};},
+    saveSettings:async patch=>{
+      const next=await saveSettings(patch);
+      if(Object.hasOwn(patch,"claudeProfile")) window.agentsChanged(roster);
+      return next;
+    },
     saveAgent:async (a,k)=>{
       const next={...a,id:a.id||"created"};
       if (next.type==="openai" && k!==undefined) next.openai={...a.openai,hasKey:!!k};
@@ -142,9 +149,38 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     await click(button("保存",profile));
     check(card("codex").innerText.includes("新名字") && button("重新登录",card("codex")),"Renaming broke setup mapping");
     await toggle("claude");
-    check(!one(".agent-enable",card("claude")) && !button("编辑资料",card("claude")),"Reserved Claude identity must be fixed");
+    check(!one(".agent-enable",card("claude")) && button("编辑资料",card("claude")),"Claude must have an editable profile");
+    await click(button("编辑资料",card("claude")));
+    const claude=one(".agent-editor",card("claude"));
+    check(!one(".api-fields",claude) && !one(".seg",claude) && one(".ae-circle .default-provider-avatar",claude),"Claude profile lost its native connection or default logo");
+    const registrySaves=saved.length;
+    await input(one(".ae-name input",claude),"Claude·审查");
+    await input(one('input[type="color"]',claude),"#ab12cd");
+    const role=one("textarea",claude);
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(role,"复杂项目审查");
+    role.dispatchEvent(new Event("input",{bubbles:true})); await wait();
+    await click(button("选择头像",claude));
+    const crop=one(".crop-bg",claude);
+    const confirmCrop=button("确定",crop);
+    for(let i=0;i<20&&confirmCrop.disabled;i++) await wait();
+    check(!confirmCrop.disabled,"Claude avatar crop did not load");
+    await click(confirmCrop);
+    const cropped=one(".ae-circle img",claude)?.getAttribute("src");
+    check(cropped?.startsWith("data:image/png;base64,"),"Claude avatar crop was not applied");
+    await click(button("保存",claude));
+    const savedClaude=(await api.getSettings()).claudeProfile;
+    check(saved.length===registrySaves && savedClaude.name==="Claude·审查" && savedClaude.role==="复杂项目审查" && savedClaude.color==="#ab12cd" && savedClaude.avatar===cropped,"Claude profile saved incorrectly or modified the agent registry");
+    check(card("claude").innerText.includes("Claude·审查") && one(".agent-summary img",card("claude"))?.getAttribute("src")===cropped && button("重新登录",card("claude")),"Claude's card did not refresh after saving its profile");
+    await click(button("编辑资料",card("claude")));
+    const reopened=one(".agent-editor",card("claude"));
+    check(one(".ae-circle img",reopened)?.getAttribute("src")===cropped,"Claude avatar missing when reopening editor");
+    await click(button("恢复默认头像",reopened));
+    check(one(".ae-circle .default-provider-avatar",reopened),"Claude default avatar not restored in preview");
+    await click(button("保存",reopened));
+    check(!(await api.getSettings()).claudeProfile.avatar && one(".agent-summary img.provider-avatar",card("claude")),"Reset Claude avatar did not persist");
   } finally {
     one(".settings-head .back")?.click();
+    await saveSettings({claudeProfile:initialSettings.claudeProfile});
     Object.assign(api,original); window.agentsChanged(initial); await wait();
   }
 })()`);

@@ -475,6 +475,7 @@ function registerIpc() {
     if (s && typeof s === "object") for (const k of ["groupPresets", "defaultGroupId", "defaultMemberOrder"] as const) delete (s as any)[k];
     const before = JSON.stringify(loadSettings().agentPaths ?? {});
     const next = saveSettings(s);
+    if (Object.hasOwn(s, "claudeProfile")) win?.webContents.send("agentsChanged", agents.all());
     if ("keepAwake" in s) keepAwake(Object.values(runs.activity()).some((count) => count > 0));
     if (s && "geminiBackground" in s) (geminiBackground() ? quota.refreshGemini() : quota.forgetGemini());
     if (JSON.stringify(next.agentPaths ?? {}) !== before) {

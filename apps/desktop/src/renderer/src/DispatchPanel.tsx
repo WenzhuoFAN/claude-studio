@@ -69,7 +69,7 @@ const WorkGroupCard = memo(function WorkGroupCard({
       setErr(cleanError(e));
     }
   };
-  const nameOf = (id: string) => (id === "claude" ? "Claude" : (agents.find((a) => a.id === id)?.name ?? id));
+  const nameOf = (id: string) => (id === "claude" ? who(id).name : (agents.find((a) => a.id === id)?.name ?? id));
   return (
     <div className="card wgcard">
       <button className="wg-toggle" aria-expanded={open} aria-controls={open ? "group-settings" : undefined} onClick={() => setExpanded("group", !open)}>

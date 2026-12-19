@@ -1,5 +1,6 @@
 // Turn the flat event list into what the chat and the 分工面板 need.
 import type { AgentDef, RunEvent, RunMeta, Worker } from "../../shared/types";
+import { DEFAULT_CLAUDE_PROFILE, effectiveClaudeProfile, type ClaudeProfile } from "../../shared/claudeProfile.ts";
 
 export interface Card {
   id: string;
@@ -354,7 +355,7 @@ export interface AgentInfo {
 
 /** Display info per agent id; filled from the registry by setRegistry(). */
 export const WHO: Record<string, AgentInfo> = {
-  claude: { name: "Claude", role: "组长 · 规划 / 审查 / 测试", color: "#d97757" },
+  claude: { ...DEFAULT_CLAUDE_PROFILE },
   codex: { name: "ChatGPT", role: "实现 / 重构", color: "#19c37d" },
   deepseek: { name: "DeepSeek", role: "测试 / 文档 / 评审", color: "#5b7cff" },
 };
@@ -368,8 +369,9 @@ export const isAgyWho = (id: string) => !!WHO[id]?.agy;
 /** Registry order (enabled agents), used for presence avatars. */
 export let AGENT_ORDER: string[] = ["codex", "deepseek"];
 
-export function setRegistry(list: AgentDef[], avatars: Record<string, string>) {
+export function setRegistry(list: AgentDef[], avatars: Record<string, string>, claudeProfile?: ClaudeProfile | null) {
   for (const id of Object.keys(WHO)) if (id !== "claude" && !list.some((a) => a.id === id)) delete WHO[id];
+  WHO.claude = effectiveClaudeProfile(claudeProfile);
   for (const a of list) {
     WHO[a.id] = {
       name: a.name,

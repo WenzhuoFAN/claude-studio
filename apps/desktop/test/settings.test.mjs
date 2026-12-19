@@ -17,6 +17,7 @@ test("old defaults migrate to adaptive splitting, an explicit opt-out persists a
       if ((c.parentURL === url.href || c.parentURL === new URL("../src/main/profileStorage.ts", import.meta.url).href) && id === "./paths")
         return { url: "data:text/javascript," + encodeURIComponent("export const DATA=" + JSON.stringify(folder)), shortCircuit: true };
       if (c.parentURL === url.href && id === "../shared/models") return { url: new URL("../src/shared/models.ts", import.meta.url).href, shortCircuit: true };
+      if (c.parentURL === url.href && id === "../shared/claudeProfile") return { url: new URL("../src/shared/claudeProfile.ts", import.meta.url).href, shortCircuit: true };
       return next(id, c);
     },
   });

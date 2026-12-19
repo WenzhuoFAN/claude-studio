@@ -98,6 +98,11 @@ function validateProfile(profile) {
   if (!isRecord(profile) || profile.schema !== 1 || !Array.isArray(profile.agents) || profile.agents.length > 80 ||
       !isRecord(profile.settings) || !isRecord(profile.avatars) || !isRecord(profile.keys) ||
       !isRecord(profile.builtinKeys)) throw new HttpError(400, "同步配置格式无效");
+  const claude = profile.settings.claudeProfile;
+  if (claude != null && (!isRecord(claude) || typeof claude.name !== "string" || !claude.name.trim() || claude.name.length > 200 ||
+      /[\u0000-\u001f\u007f]/.test(claude.name) || typeof claude.role !== "string" || claude.role.length > 10_000 ||
+      typeof claude.color !== "string" || !/^#[0-9a-f]{6}$/i.test(claude.color) ||
+      (claude.avatar != null && !validIdentityAvatar(claude.avatar)))) throw new HttpError(400, "Claude 资料格式无效");
   const ids = new Set();
   for (const a of profile.agents) {
     if (!isRecord(a) || typeof a.id !== "string" || !/^[a-z0-9][a-z0-9-]{0,40}$/.test(a.id) ||
@@ -396,15 +401,26 @@ export function createAccountServer(config, test = {}) {
           return respond(res, 200, { user: publicUser(user), revision, unchanged: true });
         return respond(res, 200, { user: publicUser(user), ...readProfile(user) });
       }
-      const { baseRevision, profile } = await jsonBody(req, MAX_PROFILE + 4096);
+      const { baseRevision, profile, supportsClaudeProfile } = await jsonBody(req, MAX_PROFILE + 4096);
       if (!Number.isSafeInteger(baseRevision) || baseRevision < 0) throw new HttpError(400, "版本号无效");
       validateProfile(profile);
       db.exec("BEGIN IMMEDIATE");
       try {
-        const current = db.prepare("SELECT revision FROM profiles WHERE user_id=?").get(user.id)?.revision ?? 0;
+        const row = db.prepare("SELECT revision,cipher FROM profiles WHERE user_id=?").get(user.id);
+        const current = row?.revision ?? 0;
         if (current !== baseRevision) {
           db.exec("ROLLBACK");
           return respond(res, 409, { conflict: true, revision: current });
+        }
+        // Older desktop versions ignore the new optional setting. Preserve it
+        // when those clients save unrelated settings, while allowing newer
+        // clients to explicitly restore defaults or choose their local copy.
+        if (row && supportsClaudeProfile !== true && !Object.hasOwn(profile.settings, "claudeProfile")) {
+          const saved = decrypt(key, user.id, current, row.cipher);
+          if (Object.hasOwn(saved.settings, "claudeProfile")) {
+            profile.settings.claudeProfile = saved.settings.claudeProfile;
+            validateProfile(profile);
+          }
         }
         const revision = current + 1;
         db.prepare("INSERT INTO profiles VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET revision=excluded.revision,cipher=excluded.cipher")

@@ -41,8 +41,10 @@ const blankAgent = (): AgentDef => ({
 });
 
 // ------------------------------------------------------------------ add / edit agent
-export function AgentEditor({ initial, onClose, onSaved }: {
+export function AgentEditor({ initial, initialAvatar, onSaveProfile, onClose, onSaved }: {
   initial: AgentDef | null;
+  initialAvatar?: string;
+  onSaveProfile?: (def: AgentDef, avatar?: string | null) => Promise<void>;
   onClose: () => void;
   onSaved: (id: string) => void;
 }) {
@@ -61,6 +63,7 @@ export function AgentEditor({ initial, onClose, onSaved }: {
     return { ...base, ...initial, cli: { ...base.cli!, ...(initial.cli ?? {}) }, openai: { ...base.openai!, ...(initial.openai ?? {}) } };
   });
   const [avatar, setAvatar] = useState<string | null>(null);
+  const [clearAvatar, setClearAvatar] = useState(false);
   const [apiKey, setApiKey] = useState("");
   const [clearKey, setClearKey] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -76,7 +79,7 @@ export function AgentEditor({ initial, onClose, onSaved }: {
   useEffect(() => {
     if (!initial) mao.agentPresets().then(setTemplates).catch(() => {});
   }, [initial]);
-  const builtin = !!initial?.builtin;
+  const builtin = !!initial?.builtin || !!onSaveProfile;
   const set = (p: Partial<AgentDef>) => setD((x) => ({ ...x, ...p }));
   const setCli = (p: Partial<NonNullable<AgentDef["cli"]>>) => setD((x) => ({ ...x, cli: { ...x.cli!, ...p } }));
   const setApi = (p: Partial<NonNullable<AgentDef["openai"]>>) => setD((x) => ({ ...x, openai: { ...x.openai!, ...p } }));
@@ -154,16 +157,18 @@ export function AgentEditor({ initial, onClose, onSaved }: {
   const detected = found && found !== "loading" ? found.models : [];
   // 接口没有 /models 时退回服务商目录里的备选
   const foundModels = detected.length ? detected : found && found !== "loading" ? (prov?.models ?? []) : [];
-  const preview = avatar ?? (initial ? who(initial.id).avatar : undefined);
+  const preview = clearAvatar ? undefined : avatar ?? (onSaveProfile ? initialAvatar : initial ? who(initial.id).avatar : undefined);
 
   // the picked image (full size) goes into the crop step; re-cropping starts from it again when there is one
   const [orig, setOrig] = useState<string | null>(null);
   const [cropSrc, setCropSrc] = useState<string | null>(null);
   const pickAvatar = async () => {
-    const src = await mao.pickImage();
-    if (!src) return;
-    setOrig(src);
-    setCropSrc(src);
+    try {
+      const src = await mao.pickImage();
+      if (!src) return;
+      setOrig(src);
+      setCropSrc(src);
+    } catch (e) { setErr(cleanError(e)); }
   };
   const chooseLogo = async () => {
     try {
@@ -206,9 +211,14 @@ export function AgentEditor({ initial, onClose, onSaved }: {
     if (removeOnCli && !confirm("改用命令行程序将删除此智能体已保存的 API Key。确认保存？")) return;
     setSaving(true);
     try {
-      const saved = await mao.saveAgent(d, removeOnCli ? null : !builtin && d.type === "openai" ? keyArg() : undefined);
-      if (avatar) await mao.setAgentAvatar(saved.id, avatar);
-      onSaved(saved.id);
+      if (onSaveProfile) {
+        await onSaveProfile(d, clearAvatar ? null : avatar ?? undefined);
+        onSaved(d.id);
+      } else {
+        const saved = await mao.saveAgent(d, removeOnCli ? null : !builtin && d.type === "openai" ? keyArg() : undefined);
+        if (avatar) await mao.setAgentAvatar(saved.id, avatar);
+        onSaved(saved.id);
+      }
     } catch (e) {
       setErr(cleanError(e));
     } finally {
@@ -267,6 +277,7 @@ export function AgentEditor({ initial, onClose, onSaved }: {
               {preview ? <img src={preview} alt="" /> : currentLogo ? <img className="default-provider-avatar" src={currentLogo} alt="" /> : <span style={{ background: d.color }}>{(d.name || "?").slice(0, 1).toUpperCase()}</span>}
             </button>
             <button className="agent-action" onClick={pickAvatar}>选择头像</button>
+            {onSaveProfile && preview && <button className="agent-action" onClick={() => { setAvatar(null); setClearAvatar(true); setOrig(null); }}>恢复默认头像</button>}
           </div>
           <div className="ae-main">
             <div className="ae-name">
@@ -474,9 +485,11 @@ export function AgentEditor({ initial, onClose, onSaved }: {
         <AvatarCrop
           src={cropSrc}
           color={d.color}
+          outputSize={onSaveProfile ? 256 : undefined}
           onCancel={() => setCropSrc(null)}
           onDone={(png) => {
             setAvatar(png);
+            setClearAvatar(false);
             setCropSrc(null);
           }}
         />

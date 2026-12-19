@@ -2,6 +2,7 @@ import { useEffect, useId, useState } from "react";
 import { isAgyAgent } from "../../shared/groups";
 import { catalogEfforts } from "../../shared/models";
 import type { AgentDef, AgentModelList, CodexModel } from "../../shared/types";
+import { who } from "./derive";
 
 const COMMON = ["low", "medium", "high"];
 const EXTENDED = [...COMMON, "xhigh"];
@@ -82,7 +83,7 @@ function parameterName(id: string, agent?: AgentDef) {
 export function EffortPicker({ id, agent, value, options, inherited, onChange, disabled }: Props) {
   const group = useId();
   const label = (v: string) => effortName(id, v, agent);
-  const name = id === "codex" ? "ChatGPT" : id === "claude" ? "Claude" : agent?.name ?? id;
+  const name = id === "codex" ? "ChatGPT" : id === "claude" ? who(id).name : agent?.name ?? id;
   const aria = name + (id === "codex" ? " 推理强度" : " 思考强度");
   const fixed = !options.length;
   const outside = !!value && !options.includes(value);

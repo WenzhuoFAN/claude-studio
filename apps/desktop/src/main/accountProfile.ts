@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { AgentDef, Settings, WorkGroup } from "../shared/types";
 import { validateModelOptions } from "../shared/models";
+import { normalizeClaudeProfile } from "../shared/claudeProfile";
 import { PROVIDERS, sameEndpoint, validProviderLogo } from "../shared/providers";
 import { decryptSecret, encryptSecret } from "./secretstore";
 import { writePrivateJson } from "./profileStorage";
@@ -38,6 +39,7 @@ function read(dir: string, name: string, fallback: unknown) {
 function portableSettings(v: unknown): Partial<Settings> {
   const s = obj(v);
   const out: Partial<Settings> = {};
+  if (Object.hasOwn(s, "claudeProfile")) out.claudeProfile = normalizeClaudeProfile(s.claudeProfile);
   for (const key of ["claudeModel", "claudeEffort", "codexModel", "codexEffort"] as const) {
     if (s[key] != null) out[key] = str(s[key], 160);
   }
