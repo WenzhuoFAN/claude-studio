@@ -87,3 +87,12 @@ test("slow login polling never starts overlapping status commands", async (t) =>
   await next;
   assert.equal(a.info.claude.state, "ok");
 });
+
+test("signed-out workroom does not start provider authentication", async t => {
+  const a = new AuthManager(() => false);
+  t.after(() => a.stopAll());
+  await a.checkAll();
+  a.startLogin("claude", "unavailable until workroom login");
+  assert.equal(registrations.length, 0);
+  assert.equal(calls.length, 0);
+});
