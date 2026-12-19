@@ -4,6 +4,7 @@ import { PROVIDERS, PROVIDER_GROUPS, pickModel, providerFor, sameEndpoint, type 
 import { Help } from "./Help";
 import { who } from "./derive";
 import { cleanError } from "./display";
+import { providerLogo } from "./AgentLogo";
 import { AvatarCrop } from "./AvatarCrop";
 import dafeiyuAvatar from "./assets/avatars/dafeiyu.png";
 
@@ -101,7 +102,7 @@ export function AgentEditor({ initial, onClose, onSaved }: {
     setD((x) => {
       const name = !x.name.trim() || x.name === previousName ? (p?.label ?? "") : x.name;
       const role = x.role.trim() && x.role !== previous ? x.role : nextRole;
-      return { ...x, type: "openai", name, role, color: p?.color ?? x.color, openai: { ...x.openai!, baseUrl: p?.baseUrl ?? "", model: p?.model ?? "" } };
+      return { ...x, brand: p?.key, logo: undefined, type: "openai", name, role, color: p?.color ?? x.color, openai: { ...x.openai!, baseUrl: p?.baseUrl ?? "", model: p?.model ?? "" } };
     });
     setProv(p);
     setFound(null);
@@ -164,6 +165,23 @@ export function AgentEditor({ initial, onClose, onSaved }: {
     setOrig(src);
     setCropSrc(src);
   };
+  const chooseLogo = async () => {
+    try {
+      const src = await mao.pickImage("logo");
+      if (!src) return;
+      const image = new Image();
+      image.src = src;
+      await image.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 96;
+      const ctx = canvas.getContext("2d")!;
+      const scale = 96 / Math.max(image.naturalWidth, image.naturalHeight);
+      const w = image.naturalWidth * scale, h = image.naturalHeight * scale;
+      ctx.drawImage(image, (96 - w) / 2, (96 - h) / 2, w, h);
+      set({ logo: canvas.toDataURL("image/png") });
+    } catch (e) { setErr(cleanError(e)); }
+  };
+  const currentLogo = d.logo || providerLogo(d.openai?.baseUrl, d.brand);
   const recrop = async () => {
     if (orig) return setCropSrc(orig);
     if (!preview) return pickAvatar();
@@ -230,7 +248,7 @@ export function AgentEditor({ initial, onClose, onSaved }: {
                   {PROVIDERS.filter(p => p.group === g.group).map(p => (
                     <button key={p.key} aria-pressed={prov?.key === p.key} className={"provider-chip" + (prov?.key === p.key ? " on" : "")}
                       title={p.note ?? p.baseUrl} onClick={() => choosePreset(p)}>
-                      <i style={{ background: p.color }} />{p.label}
+                      <img className="provider-mark" src={providerLogo(p.baseUrl, p.key)} alt="" />{p.label}
                     </button>
                   ))}
                   {g.group === "local" && (
@@ -246,7 +264,7 @@ export function AgentEditor({ initial, onClose, onSaved }: {
         <div className="ae-grid">
           <div className="ae-avatar">
             <button className="ae-circle" style={{ borderColor: d.color }} onClick={recrop} title={preview ? "点击重新裁剪" : "选择头像"}>
-              {preview ? <img src={preview} alt="" /> : <span style={{ background: d.color }}>{(d.name || "?").slice(0, 1).toUpperCase()}</span>}
+              {preview ? <img src={preview} alt="" /> : currentLogo ? <img className="default-provider-avatar" src={currentLogo} alt="" /> : <span style={{ background: d.color }}>{(d.name || "?").slice(0, 1).toUpperCase()}</span>}
             </button>
             <button className="agent-action" onClick={pickAvatar}>选择头像</button>
           </div>
@@ -261,6 +279,21 @@ export function AgentEditor({ initial, onClose, onSaved }: {
                 <input type="color" value={d.color} onChange={e => set({ color: e.target.value })} />
               </label>
             </div>
+            {!builtin && <label className="field">
+              <span>工具栏服务商 Logo</span>
+              <div className="brand-choice">
+                {currentLogo && <img className="provider-mark" src={currentLogo} alt="" />}
+                <select aria-label="工具栏服务商 Logo" value={d.logo ? "upload" : d.brand ?? ""} onChange={e => {
+                  if (e.target.value === "upload") void chooseLogo();
+                  else set({ brand: e.target.value || undefined, logo: undefined });
+                }}>
+                  <option value="">根据接口自动选择</option>
+                  {PROVIDERS.map(p => <option key={p.key} value={p.key}>{p.label}</option>)}
+                  <option value="upload">自定义 Logo</option>
+                </select>
+                <button type="button" className="agent-action" onClick={chooseLogo}>上传 Logo</button>
+              </div>
+            </label>}
             <label className="field">
               <span>角色说明</span>
               <textarea rows={2} value={d.role} onChange={e => set({ role: e.target.value })} placeholder="擅长哪些任务？组长会根据这段说明分工。" />

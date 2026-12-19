@@ -1,8 +1,10 @@
-import { useEffect, useState, type CSSProperties } from "react";
-import { balanceProvider, providerFor } from "../../shared/providers";
+import { useContext, useEffect, useState, type CSSProperties } from "react";
+import { balanceProvider, providerFor, validProviderLogo } from "../../shared/providers";
 import type { ApiBalance, AuthInfo, GlmPack, Quota, RunMeta, SubQuota } from "../../shared/types";
 import { fmtSec, who } from "./derive";
 import { WorkspaceIcon } from "./WorkspaceIcon";
+import { PresenceContext, presence, type Presence } from "./presence";
+import { providerLogo } from "./AgentLogo";
 import claudeAvatar from "./assets/avatars/claude.png";
 import codexAvatar from "./assets/avatars/codex.png";
 import deepseekAvatar from "./assets/avatars/deepseek.png";
@@ -22,7 +24,9 @@ export const STATUS_TEXT: Record<RunMeta["status"], string> = {
 
 export function Avatar({ who: id, size = 26 }: { who: string; size?: number }) {
   const info = who(id);
-  const src = id === "claude" ? claudeAvatar : (info.avatar ?? BUILTIN_AVATARS[id]);
+  const custom = id === "claude" ? claudeAvatar : (info.avatar ?? BUILTIN_AVATARS[id]);
+  const brand = custom ? undefined : validProviderLogo(info.logo) ? info.logo : providerLogo(info.api?.baseUrl, info.brand);
+  const src = custom ?? brand;
   const style = { width: size, height: size, ...acc(id) };
   if (!src)
     return (
@@ -30,7 +34,22 @@ export function Avatar({ who: id, size = 26 }: { who: string; size?: number }) {
         {info.name.slice(0, 1).toUpperCase()}
       </span>
     );
-  return <img className={"avatar img " + id} src={src} alt={info.name} title={info.name} style={style} draggable={false} />;
+  return <img className={"avatar img " + id + (brand ? " provider-avatar" : "")} src={src} alt={info.name} title={info.name} style={style} draggable={false} />;
+}
+
+/** Status rings keep their outside size, including in compact dispatch rows. */
+export function PresenceAvatar({ who: id, size = 26, presence: explicit }: { who: string; size?: number; presence?: Presence }) {
+  const context = useContext(PresenceContext);
+  const enabled = !context || id === "claude" || context.agents.some(a => a.id === id && a.enabled);
+  const status = explicit ?? (context && enabled
+    ? presence(id, context.env, context.activity, context.quota, context.auth ?? undefined)
+    : { state: "off", tip: who(id).name + "：不可用" });
+  return (
+    <span className={"pres " + status.state} data-agent={id} role="img" title={status.tip} aria-label={status.tip}
+      style={{ width: size, height: size }}>
+      <Avatar who={id} size={size - 4} />
+    </span>
+  );
 }
 
 export function cleanError(e: any) {

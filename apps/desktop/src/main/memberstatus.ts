@@ -84,6 +84,7 @@ export function earliestBack(ids: string[], quota?: { codex?: { short?: { usedPe
 
 /** Another account signed in / a fresh reading shows room: forget the limit noted for this member. */
 export const clearLimit = (who: string) => limited.delete(who);
+export const clearAccountLimits = () => limited.clear();
 
 /** A delegation succeeded: whatever limit was noted is over. */
 export const noteDelegationOk = (who: string) => limited.delete(who);

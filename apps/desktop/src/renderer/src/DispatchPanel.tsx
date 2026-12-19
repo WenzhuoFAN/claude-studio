@@ -3,7 +3,7 @@ import { DEFAULT_GROUP_ID, allGroups, newGroupId, resolveGroup, type GroupPreset
 import { DEFAULT_OPTS } from "../../shared/models";
 import type { AgentDef, AuthInfo, Board, Project, Quota, RunEvent, RunMeta, RunOptions } from "../../shared/types";
 import { type deriveTasks, dispatchUsage, fmtSec, fmtTokens, leadWaiting, who } from "./derive";
-import { AgentQuota, Avatar, STATUS_TEXT, Ticking, cleanError } from "./display";
+import { AgentQuota, PresenceAvatar, STATUS_TEXT, Ticking, cleanError } from "./display";
 import { DispatchTasks } from "./DispatchTasks";
 import { useDispatchExpansion, type DispatchExpansion } from "./dispatchExpansion";
 import { WorkspaceIcon } from "./WorkspaceIcon";
@@ -75,7 +75,7 @@ const WorkGroupCard = memo(function WorkGroupCard({
       <button className="wg-toggle" aria-expanded={open} aria-controls={open ? "group-settings" : undefined} onClick={() => setExpanded("group", !open)}>
         <span className="wg-avatars" aria-hidden="true">
           {[cur.lead, ...members.slice(0, 3).map((m) => m.id)].map((id) => (
-            <Avatar key={id} who={id} size={26} />
+            <PresenceAvatar key={id} who={id} size={26} />
           ))}
         </span>
         <span className="dispatch-label">
@@ -113,7 +113,7 @@ const WorkGroupCard = memo(function WorkGroupCard({
           </div>
           <div className="wg-members" id="workgroup-members">
             <span className="wg-m lead" title="组长：规划、委派、审查">
-              <Avatar who={cur.lead} size={22} />
+              <PresenceAvatar who={cur.lead} size={22} />
               <span className="wg-name" title={nameOf(cur.lead)}>
                 {nameOf(cur.lead)}
               </span>
@@ -121,7 +121,7 @@ const WorkGroupCard = memo(function WorkGroupCard({
             </span>
             {members.map((m) => (
               <span key={m.id} className="wg-m" title={m.id === cur.deputy ? "副组长：组长分工前和它讨论" : "组员：按各自擅长接组长派的活"}>
-                <Avatar who={m.id} size={22} />
+                <PresenceAvatar who={m.id} size={22} />
                 <span className="wg-name" title={nameOf(m.id)}>
                   {nameOf(m.id)}
                 </span>
@@ -203,7 +203,7 @@ const GroupQuota = memo(function GroupQuota({ agents, agentModels, presets, meta
         <div className="quota-list">
           {(expanded.allQuotas ? ids : ids.slice(0, QUOTA_PREVIEW)).map(id => (
             <div key={id} className="quota-row" data-member={id}>
-              <Avatar who={id} size={19} />
+              <PresenceAvatar who={id} size={19} />
               <span className="quota-name" title={who(id).name}>{who(id).name}</span>
               <AgentQuota id={id} quota={quota} auth={auth} model={agentModels?.[id]?.model} compact />
             </div>
@@ -303,7 +303,7 @@ function Overview({ meta, running, visible, model, usage: compact, partial, even
                         : "完成";
             return (
               <div key={id} className="part">
-                <Avatar who={id} size={28} />
+                <PresenceAvatar who={id} size={28} />
                 <div className="part-main">
                   <div className="part-top">
                     <b title={who(id).name}>{who(id).name}</b>

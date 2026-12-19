@@ -3,20 +3,22 @@
 // so Claude, the bridge and every agent it starts inherit them. A stored key wins; without one the
 // environment's own variable (system / ~/.zshrc) still works. Values are never logged or sent to the renderer.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import path from "node:path";
-import { DATA } from "./paths";
+import { EventEmitter } from "node:events";
+import { profileFile, writePrivateJson } from "./profileStorage";
+
 import { decryptSecret, encryptSecret } from "./secretstore";
 
 export type KeyId = "deepseek";
 export const KEY_ENV: Record<KeyId, string> = { deepseek: "DEEPSEEK_API_KEY" };
-const FILE = path.join(DATA, "apikeys.json");
+export const keyEvents = new EventEmitter();
+const file = () => profileFile("apikeys.json");
 
 /** The environment's own values, taken before the first stored key is applied. */
 let original: Record<string, string | undefined> | null = null;
 
 function read(): Record<string, string> {
   try {
-    return existsSync(FILE) ? JSON.parse(readFileSync(FILE, "utf8")) : {};
+    return existsSync(file()) ? JSON.parse(readFileSync(file(), "utf8")) : {};
   } catch {
     return {};
   }
@@ -35,7 +37,7 @@ function dropRetiredKeys(): void {
   const all = read();
   if (!("gemini" in all)) return;
   delete all.gemini;
-  writeFileSync(FILE, JSON.stringify(all, null, 2));
+  writePrivateJson(file(), all);
 }
 
 /** Put the stored keys (or the environment's own) into process.env. */
@@ -58,8 +60,9 @@ export function setKey(id: KeyId, key: string): void {
   const all = read();
   if (!clean) delete all[id];
   else all[id] = encryptSecret(clean);
-  writeFileSync(FILE, JSON.stringify(all, null, 2));
+  writePrivateJson(file(), all);
   applyKeys();
+  keyEvents.emit("changed");
 }
 
 /** Only yes/no facts ever leave this module. */

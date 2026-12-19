@@ -1,5 +1,6 @@
 // One stroke weight for navigation at both normal and compact window sizes.
 const paths = {
+  account: "M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0z",
   folder: "M3 7.5V6a2 2 0 0 1 2-2h5l2 2.5h7a2 2 0 0 1 2 2v9.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7.5zM3 10h18",
   file: "M6 3h8l5 5v13H5V4a1 1 0 0 1 1-1ZM14 3v6h5M8 13h8m-8 4h5",
   log: "M4 10a8.5 8.5 0 1 1 1 7M4 5v5h5M12 7.5V12l3 2",

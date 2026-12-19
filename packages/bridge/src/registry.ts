@@ -25,6 +25,10 @@ export interface AgentDef {
   canRun: boolean;
   enabled: boolean;
   avatar?: string;
+  /** Provider logo override from the bundled brand catalog; inferred from the API endpoint by default. */
+  brand?: string;
+  /** Optional user-supplied PNG mark for a provider outside the bundled catalog. */
+  logo?: string;
   cli?: {
     exe: string;
     args: string;
