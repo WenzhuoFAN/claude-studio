@@ -8,6 +8,7 @@ import type { DesktopScope } from "./computerController";
 import { spawn, execFile, type ChildProcess } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { APP_NAME } from "../shared/brand";
 import { EventEmitter } from "node:events";
 import type { Activity, Attachment, RunEvent, RunEventBody, RunMeta, RunOptions, WorkGroup, Worker } from "../shared/types";
 import { locateAgy, locateCodex } from "../../../../packages/bridge/src/locate";
@@ -203,7 +204,7 @@ function isOwnSource(dir: string): boolean {
 export { isOwnSource };
 
 const SELF_RULES = `
-[自我迭代] 这个项目就是你正在运行的「Claude 的工作室」自己的源码。可以改代码、构建、跑测试、用 MAO_USER_DATA 指向临时文件夹启动开发版来验证；但不要运行 scripts/release.sh、npm run dist / electron-builder 发布、git push、git tag，不要退出、重启或安装更新到正在运行的应用，也不要改应用数据目录里的文件——这些都会打断这个对话本身。需要发布时，做完后告诉用户，由用户自己运行。`;
+[自我迭代] 这个项目就是你正在运行的「${APP_NAME}」自己的源码。可以改代码、构建、跑测试、用 MAO_USER_DATA 指向临时文件夹启动开发版来验证；但不要运行 scripts/release.sh、npm run dist / electron-builder 发布、git push、git tag，不要退出、重启或安装更新到正在运行的应用，也不要改应用数据目录里的文件——这些都会打断这个对话本身。需要发布时，做完后告诉用户，由用户自己运行。`;
 
 /** 组长's rules for the 副组长 discussion and DeepSeek's reviewed changes. */
 function teamRules(deputy: string | undefined, perm: string, dsh = true): string {
@@ -1514,7 +1515,7 @@ export class RunManager extends EventEmitter {
     const session = meta.leadSessions?.[g.lead];
     const brief = session
       ? `[本轮工作组「${g.name}」] 以下成员、权限和铁律取代此前配置。\n`
-      : `[组长说明] 你是用户在「Claude 的工作室」里指定的工作组「${g.name}」的组长（不是执行者）。工作目录：${meta.workdir}\n` +
+      : `[组长说明] 你是用户在「${APP_NAME}」里指定的工作组「${g.name}」的组长（不是执行者）。工作目录：${meta.workdir}\n` +
         `- 你可以自己读代码、改文件、运行命令，也可以通过 ${tools} 的 delegate_to_agent 把边界清晰的子任务交给组员（task 必须自包含），用 list_agents 查看组员。只能委派给下面的组员。\n` +
         `- 每个委派结果回来后要检查改动的文件、运行测试，有问题就返工或自己修；最后给出简短总结：谁做了什么、测试结果、改了哪些文件。\n` +
         `- 需要委派多个独立子任务时先批量提交，再按下方调度说明等待和审查，不要轮询或重复执行。\n` +

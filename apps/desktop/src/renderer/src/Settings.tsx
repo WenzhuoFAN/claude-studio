@@ -4,6 +4,7 @@ import { useUpdateStatus } from "./useUpdateStatus";
 import type { AgentDef, AppInfo, MaoApi, Quota, Settings, UpdateStatus, WorkGroup } from "../../shared/types";
 import { IS_MAC } from "./App";
 import { Avatar, STUDIO_ICON, cleanError } from "./display";
+import { APP_NAME } from "../../shared/brand";
 import type { AccountStatus } from "../../shared/account";
 import { AccountPage } from "./AccountPage";
 import { AgentSettings } from "./AgentSettings";
@@ -655,7 +656,7 @@ export function SettingsPage({
                 <div className="about-brand">
                   <img src={STUDIO_ICON} alt="" width={54} height={54} />
                   <div>
-                    <h3>Claude 的工作室</h3>
+                    <h3>{APP_NAME}</h3>
                     {info && (
                       <span className="muted">
                         当前版本 v{info.version} · {info.packaged ? "安装版" : "开发版"} · Electron {info.electron}

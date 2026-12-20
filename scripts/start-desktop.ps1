@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-  启动「Claude 的工作室」桌面版。首次运行会自动安装依赖并编译（只装在本项目目录里）。
+  启动「Starweave Studio」桌面版。首次运行会自动安装依赖并编译（只装在本项目目录里）。
 #>
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
@@ -27,4 +27,4 @@ $newest = Get-ChildItem (Join-Path $Desktop 'src') -Recurse -File | Sort-Object 
 if (-not (Test-Path $out) -or $newest.LastWriteTime -gt (Get-Item $out).LastWriteTime) { Write-Host '编译桌面版…' -ForegroundColor Yellow; Invoke-Npm $Desktop @('run', 'build') }
 
 Start-Process -FilePath $electron -ArgumentList '.' -WorkingDirectory $Desktop
-Write-Host '已启动「Claude 的工作室」' -ForegroundColor Cyan
+Write-Host '已启动「Starweave Studio」' -ForegroundColor Cyan

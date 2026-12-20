@@ -25,6 +25,15 @@ test("verified accounts, per-account encrypted profiles, optimistic updates, and
   await once(server, "listening");
   t.after(async () => { server.close(); await once(server, "close"); rmSync(dir, { recursive: true, force: true }); });
   const host = "http://127.0.0.1:" + server.address().port;
+  for (const route of ["/", "/privacy"]) {
+    const html = await (await fetch(host + route)).text();
+    assert.match(html, /Starweave Studio<\/title>/);
+    assert.match(html, /<img src="\/icon.png"/);
+    assert.doesNotMatch(html, /Claude 的工作室/);
+  }
+  const icon = await fetch(host + "/icon.png");
+  assert.equal(icon.headers.get("content-type"), "image/png");
+  assert.deepEqual(Buffer.from(await icon.arrayBuffer()), readFileSync(new URL("../icon.png", import.meta.url)));
   async function req(method, route, body, token) {
     const r = await fetch(host + route, { method, headers: { ...(body ? { "Content-Type": "application/json" } : {}), ...(token ? { Authorization: "Bearer " + token } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
     return { status: r.status, body: await r.json() };
@@ -115,4 +124,30 @@ test("Google browser challenge requires cookie, random state and independent pol
   assert.equal((await fetch(base + "/auth/google/callback?state=" + loc.searchParams.get("state"))).status,400);
   assert.equal((await post("/v1/auth/google/poll",{challenge:challenge.challenge,pollSecret:"wrong"})).status,401);
   assert.equal((await post("/v1/auth/google/poll",{challenge:challenge.challenge,pollSecret:challenge.pollSecret})).status,202);
+});
+
+test("login mail uses the studio name and keeps the configured sender address", async t => {
+  const dir = mkdtempSync(path.join(tmpdir(), "studio-login-mail-"));
+  const server = createAccountServer({
+    origin: "http://127.0.0.1", database: path.join(dir, "accounts.sqlite"),
+    encryptionKey: randomBytes(32).toString("hex"), resendKey: "fixture",
+    mailFrom: "Claude Studio <login@example.test>",
+  }, { allowHttp: true });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => { server.close(); await once(server, "close"); rmSync(dir, { recursive: true, force: true }); });
+  const localFetch = globalThis.fetch;
+  let mail;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(url, "https://api.resend.com/emails");
+    mail = JSON.parse(init.body);
+    return Response.json({ id: "fake" });
+  });
+  const response = await localFetch("http://127.0.0.1:" + server.address().port + "/v1/auth/email/start", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: "test@example.test" }),
+  });
+  assert.equal(response.status, 200);
+  assert.equal(mail.from, "Starweave Studio <login@example.test>");
+  assert.equal(mail.subject, "Starweave Studio · 邮箱登录验证码");
+  assert.match(mail.text, /Starweave Studio$/);
 });

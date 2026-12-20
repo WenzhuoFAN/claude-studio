@@ -6,6 +6,8 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { OAuth2Client } from "google-auth-library";
 
+const APP_NAME = "Starweave Studio";
+const icon = readFileSync(new URL("./icon.png", import.meta.url));
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
 const MAX_PROFILE = 12 * 1024 * 1024;
@@ -139,7 +141,12 @@ const validIdentityAvatar = value => {
 const escapeHtml = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
 function html(title, content) {
-  return `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)} · Claude 的工作室</title><style>body{font:16px/1.7 system-ui,sans-serif;background:#14161b;color:#e7e8ee;max-width:680px;padding:48px 24px;margin:auto}h1{font-size:26px;color:#f7a884}a{color:#a9c3ff}small{color:#a0a8b5}main{padding:26px;background:#20232a;border:1px solid #383c46;border-radius:12px}p{overflow-wrap:anywhere}</style><main><small>Claude 的工作室</small><h1>${escapeHtml(title)}</h1>${content}</main></html>`;
+  return `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${escapeHtml(title)} · ${APP_NAME}</title><link rel="icon" href="/icon.png">
+<style>body{font:16px/1.7 system-ui,sans-serif;background:#111318;color:#e7e8ee;max-width:680px;padding:48px 24px;margin:auto}
+header{display:flex;gap:8px;align-items:center;font-weight:600}h1{font-size:26px}a{color:#a9c3ff}
+main{padding:26px;background:#20232a;border:1px solid #383c46;border-radius:16px}p{overflow-wrap:anywhere}</style>
+<main><header><img src="/icon.png" width="32" height="32" alt="">${APP_NAME}</header><h1>${escapeHtml(title)}</h1>${content}</main></html>`;
 }
 
 async function resendCode(config, email, code) {
@@ -148,8 +155,9 @@ async function resendCode(config, email, code) {
     method: "POST", redirect: "error", signal: AbortSignal.timeout(15_000),
     headers: { Authorization: "Bearer " + config.resendKey, "Content-Type": "application/json" },
     body: JSON.stringify({
-      from: config.mailFrom, to: [email], subject: "Claude 的工作室 · 邮箱登录验证码",
-      text: `你的登录验证码为 ${code}，10 分钟内有效。请在工作室应用内输入。若非本人操作，请忽略此邮件。\nClaude 的工作室`,
+      from: config.mailFrom.replace(/^"?(?:Claude Studio|Claude 的工作室)"?(?=\s*<)/, APP_NAME),
+      to: [email], subject: `${APP_NAME} · 邮箱登录验证码`,
+      text: `你的登录验证码为 ${code}，10 分钟内有效。请在工作室应用内输入。若非本人操作，请忽略此邮件。\n${APP_NAME}`,
     }),
   });
   if (!response.ok) throw new HttpError(503, "验证码发送失败，请稍后重试");
@@ -281,10 +289,14 @@ export function createAccountServer(config, test = {}) {
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "no-referrer");
-    res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'");
+    res.setHeader("Content-Security-Policy", "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'");
     try {
       const url = new URL(req.url, origin.origin);
       const route = req.method + " " + url.pathname;
+      if (route === "GET /icon.png") {
+        res.writeHead(200, { "Content-Type": "image/png" });
+        return res.end(icon);
+      }
       const ip = String(req.headers["cf-connecting-ip"] || req.socket.remoteAddress || "").slice(0, 100);
       // The service is bound to loopback and exposed only through its dedicated tunnel.
       if (route === "GET /health" || route === "GET /v1/status")

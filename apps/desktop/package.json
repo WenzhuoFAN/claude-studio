@@ -1,10 +1,10 @@
 {
   "name": "claude-studio",
-  "productName": "Claude 的工作室",
+  "productName": "Starweave Studio",
   "version": "2.0.6",
   "private": true,
-  "description": "Claude 的工作室：Claude 当组长，调度 Codex、DeepSeek 和你添加的智能体一起写代码",
-  "author": "claude-studio",
+  "description": "Starweave Studio 是一款多智能体协作工作室，支持自选组长、并行分工、代码审查和结果验证。",
+  "author": "Starweave Studio",
   "main": "out/main/index.js",
   "scripts": {
     "dev": "electron-vite dev",
@@ -38,8 +38,7 @@
   },
   "build": {
     "appId": "io.github.claude-studio",
-    "productName": "Claude 的工作室",
-    "executableName": "ClaudeStudio",
+    "productName": "Starweave Studio",
     "directories": {
       "output": "../../dist",
       "buildResources": "build"
@@ -88,6 +87,7 @@
       }
     ],
     "win": {
+      "executableName": "ClaudeStudio",
       "target": "nsis",
       "icon": "build/icon.ico",
       "verifyUpdateCodeSignature": false
@@ -99,9 +99,9 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Claude 的工作室",
+      "shortcutName": "Starweave Studio",
       "deleteAppDataOnUninstall": false,
-      "artifactName": "ClaudeStudio-Setup-${version}.${ext}"
+      "artifactName": "StarweaveStudio-Setup-${version}.${ext}"
     },
     "mac": {
       "target": [
@@ -124,14 +124,14 @@
       "sign": "./build/sign-mac.cjs",
       "hardenedRuntime": false,
       "gatekeeperAssess": false,
-      "artifactName": "ClaudeStudio-${version}-mac-${arch}.${ext}",
+      "artifactName": "StarweaveStudio-${version}-mac-${arch}.${ext}",
       "extendInfo": {
         "NSAppleEventsUsageDescription": "用于在终端或访达中打开项目文件夹。",
-        "CFBundleDisplayName": "Claude 的工作室"
+        "CFBundleDisplayName": "Starweave Studio"
       }
     },
     "dmg": {
-      "artifactName": "ClaudeStudio-${version}-mac-${arch}.${ext}",
+      "artifactName": "StarweaveStudio-${version}-mac-${arch}.${ext}",
       "contents": [
         {
           "x": 140,

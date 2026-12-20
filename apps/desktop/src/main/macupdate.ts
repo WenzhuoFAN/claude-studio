@@ -19,7 +19,7 @@ export const RELEASES = "https://github.com/WenzhuoFAN/claude-studio/releases";
 const UPDATE_DIR = () => path.join(app.getPath("userData"), "update");
 export const UPDATE_LOG = () => path.join(UPDATE_DIR(), "update.log");
 
-/** The running .app bundle (…/Claude 的工作室.app). */
+/** The running .app bundle (…/Starweave Studio.app). */
 export function currentBundle(): string {
   return path.resolve(app.getPath("exe"), "..", "..", "..");
 }
@@ -129,7 +129,7 @@ async function unpack(dir: string, version: string, file: MacFile | undefined, o
 }
 
 const HELPER = `#!/bin/bash
-# Claude 的工作室: replace the app after it quits. Args: pid old-app new-app relaunch(1/0)
+# Starweave Studio: replace the app after it quits. Args: pid old-app new-app relaunch(1/0)
 PID="$1"; OLD="$2"; NEW="$3"; RELAUNCH="$4"
 echo "$(date '+%F %T') waiting for pid $PID"
 for i in $(seq 1 240); do kill -0 "$PID" 2>/dev/null || break; sleep 0.5; done

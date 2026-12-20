@@ -41,7 +41,7 @@ jobs:
         run: node --test packages/bridge/test/ranking.test.mjs packages/bridge/test/usage.test.mjs packages/bridge/test/coordination.test.mjs apps/desktop/test/dispatch.test.mjs apps/desktop/test/usage-history.test.mjs
 
       - name: Test quota refresh and GLM pack selection
-        run: node --test apps/desktop/test/glm.test.mjs apps/desktop/test/quota.test.mjs
+        run: node --test apps/desktop/test/branding.test.mjs apps/desktop/test/glm.test.mjs apps/desktop/test/quota.test.mjs
 
       - name: Build (NSIS installer)
         working-directory: apps/desktop
@@ -51,11 +51,11 @@ jobs:
         run: |
           v=$(node -p "require('./apps/desktop/package.json').version")
           ls -la dist
-          for f in "ClaudeStudio-Setup-$v.exe" "ClaudeStudio-Setup-$v.exe.blockmap" latest.yml; do test -f "dist/$f" || { echo "missing dist/$f"; exit 1; }; done
+          for f in "StarweaveStudio-Setup-$v.exe" "StarweaveStudio-Setup-$v.exe.blockmap" latest.yml; do test -f "dist/$f" || { echo "missing dist/$f"; exit 1; }; done
           grep -q "^version: $v$" dist/latest.yml || { echo "latest.yml is not $v"; cat dist/latest.yml; exit 1; }
           # latest.yml's sha512 must match the installer (the app checks it before installing)
           want=$(awk '/^sha512: /{print $2; exit}' dist/latest.yml)
-          got=$(node -e "process.stdout.write(require('crypto').createHash('sha512').update(require('fs').readFileSync(process.argv[1])).digest('base64'))" "dist/ClaudeStudio-Setup-$v.exe")
+          got=$(node -e "process.stdout.write(require('crypto').createHash('sha512').update(require('fs').readFileSync(process.argv[1])).digest('base64'))" "dist/StarweaveStudio-Setup-$v.exe")
           test -n "$want" && test "$want" = "$got"
 
       - name: Smoke test (the app starts and loads its window)

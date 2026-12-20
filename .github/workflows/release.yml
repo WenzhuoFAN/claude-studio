@@ -75,12 +75,12 @@ jobs:
           ls -la files
           grep -q "^version: $V$" files/latest.yml
           grep -q "^version: $V$" files/latest-mac.yml
-          ls files/ClaudeStudio-Setup-$V.exe files/ClaudeStudio-Setup-$V.exe.blockmap files/ClaudeStudio-$V-mac-universal.zip files/ClaudeStudio-$V-mac-universal.dmg
+          ls files/StarweaveStudio-Setup-$V.exe files/StarweaveStudio-Setup-$V.exe.blockmap files/StarweaveStudio-$V-mac-universal.zip files/StarweaveStudio-$V-mac-universal.dmg
       - name: Publish
         run: |
-          [ -n "$NOTES" ] || NOTES="Claude 的工作室 v$V
+          [ -n "$NOTES" ] || NOTES="Starweave Studio v$V
 
           已安装 1.1.0 及以上版本的电脑会自动更新；更早的版本请手动下载安装包安装一次。"
           printf '%s\n' "$NOTES" > notes.md
-          gh release create "v$V" files/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Claude 的工作室 v$V" --notes-file notes.md
+          gh release create "v$V" files/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Starweave Studio v$V" --notes-file notes.md
           echo "https://github.com/$GITHUB_REPOSITORY/releases/tag/v$V"

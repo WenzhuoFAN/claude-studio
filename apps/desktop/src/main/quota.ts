@@ -19,6 +19,7 @@ import type { AgentStore } from "./agents";
 import { fetchFunds, fetchPacks } from "./balances";
 import { fetchApiModels } from "./modelCatalog";
 import { glmCatalog, glmPackPriority } from "../shared/glm";
+import { APP_NAME } from "../shared/brand";
 
 export { parseAgyUsage } from "./antigravity";
 
@@ -38,6 +39,8 @@ const codexAuthFile = () => path.join(process.env.CODEX_HOME || path.join(os.hom
 export const CODEX_FRESH_MS = 15 * 60 * 1000;
 
 const API_REFRESH_MS = 60_000;
+// BigModel can still report the pre-call balance for several seconds.
+const GLM_SETTLEMENT_MS = 15_000;
 interface AccountCheck {
   config: AgentDef["openai"];
   request: AbortController;
@@ -47,6 +50,12 @@ interface AccountCheck {
   catalogDue?: number;
   consumption?: number;
   prepareUntil?: number;
+  settlement?: ReturnType<typeof setTimeout>;
+}
+
+function cancelCheck(account: AccountCheck) {
+  clearTimeout(account.settlement);
+  account.request.abort();
 }
 
 export class QuotaTracker extends EventEmitter {
@@ -97,7 +106,7 @@ export class QuotaTracker extends EventEmitter {
     this.balanceRequest?.controller.abort();
     this.pending.clear();
     this.balanceRequest = undefined;
-    for (const account of this.accounts.values()) account.request.abort();
+    for (const account of this.accounts.values()) cancelCheck(account);
     this.accounts.clear();
     this.q = {};
     this.changed("apiBalances");
@@ -282,7 +291,7 @@ export class QuotaTracker extends EventEmitter {
           }
         }
       });
-      send({ id: 1, method: "initialize", params: { clientInfo: { name: "claude-studio", title: "Claude 的工作室", version: "0.2.0" } } });
+      send({ id: 1, method: "initialize", params: { clientInfo: { name: "claude-studio", title: APP_NAME, version: "0.2.0" } } });
     });
   }
 
@@ -349,14 +358,12 @@ export class QuotaTracker extends EventEmitter {
   /** A task finishing during an earlier read needs one trailing check. Several
    * completions coalesce, and the cash endpoint never stalls pack updates. */
   afterApiUse(id: string) {
-    const account = this.accounts.get(id);
-    if (account) account.consumption = (account.consumption ?? 0) + 1;
-    return this.refreshApiBalances([id]);
+    return this.refreshApiBalances([id], "finished");
   }
 
   /** Only background reads are age-limited. An explicit refresh joins matching
    * work already in flight. A change of connection always starts from scratch. */
-  async refreshApiBalances(scope?: "changed" | "stale" | string[]): Promise<void> {
+  async refreshApiBalances(scope?: "changed" | "stale" | string[], reason?: "finished" | "settlement"): Promise<void> {
     if (!this.agents) return;
     if (demoMode()) {
       if (this.accounts.size || this.q.apiBalances) this.resetForProfile();
@@ -367,7 +374,7 @@ export class QuotaTracker extends EventEmitter {
     let cleared = false;
     for (const [id, account] of this.accounts) {
       if (enabled.some(a => a.id === id && a.openai === account.config)) continue;
-      account.request.abort();
+      cancelCheck(account);
       this.accounts.delete(id);
       if (this.q.apiBalances?.[id]) {
         delete this.q.apiBalances[id];
@@ -379,6 +386,7 @@ export class QuotaTracker extends EventEmitter {
       const provider = balanceProvider(openai?.baseUrl);
       if (!provider || !openai || (Array.isArray(scope) && !scope.includes(id))) return;
       const previous = this.accounts.get(id);
+      if (reason && previous) previous.consumption = (previous.consumption ?? 0) + 1;
       if (scope === "changed" && previous) return;
       const q = this.q.apiBalances?.[id];
       const due = (at?: number) => scope !== "stale" || !at || Date.now() - at >= API_REFRESH_MS;
@@ -391,7 +399,7 @@ export class QuotaTracker extends EventEmitter {
         const { signal } = account.request;
         const key = agents.keyForEndpoint(id, openai.baseUrl);
         if (!key) {
-          account.request.abort();
+          cancelCheck(account);
           // Retain ownership of this error so removing or replacing the connection clears it.
           this.accounts.set(id, { config: openai, request: new AbortController() });
           (this.q.apiBalances ??= {})[id] = { balances: [], at: Date.now(), error: "无法读取保存的 Key" };
@@ -433,6 +441,18 @@ export class QuotaTracker extends EventEmitter {
           account.catalogDue = Date.now() + (packCatalog ? 60 : 5) * 60_000;
           return packCatalog ? { packCatalog } : {};
         });
+      }
+      if (provider === "zhipu" && reason === "finished") {
+        // One trailing read per active configuration. Never make a task wait
+        // for settlement or let an old timer refresh a new key with the same id.
+        clearTimeout(account.settlement);
+        account.settlement = setTimeout(() => {
+          account.settlement = undefined;
+          if (account.request.signal.aborted || this.accounts.get(id) !== account || demoMode()) return;
+          if (!agents.all().some(a => a.id === id && a.enabled && a.openai === account.config && a.openai?.hasKey)) return;
+          void this.refreshApiBalances([id], "settlement");
+        }, GLM_SETTLEMENT_MS);
+        account.settlement.unref?.();
       }
       await Promise.all([account.funds, account.packs, account.catalog]);
     }));

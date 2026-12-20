@@ -1,10 +1,10 @@
-# Claude 的工作室账号服务器
+# Starweave Studio 账号服务器
 
 独立 Node.js 服务，负责邮箱验证码、Google OpenID Connect 登录和账号配置同步。SQLite 资料用 AES-256-GCM 加密，会话数据库仅保存随机会话 Token 的 SHA-256 摘要。邮箱验证码有有效期、尝试次数和发送频率限制。每次更新配置需要当前版本号，防止多端无声覆盖。
 
 ## 部署
 
-需要 Node.js 22.13 或更新的版本，生产环境配置文件与数据库必须位于应用源码目录之外。
+需要 Node.js 22.13 或更新的版本，生产环境配置文件与数据库必须位于应用源码目录之外。部署时将 `icon.png` 与 `server.mjs` 放在同一目录。
 
 ```bash
 npm ci --prefix apps/accounts --omit=dev
@@ -22,7 +22,7 @@ node apps/accounts/server.mjs /absolute/private/config.json
   "googleClientId": "REPLACE_WITH_GOOGLE_WEB_CLIENT_ID",
   "googleClientSecret": "REPLACE_WITH_GOOGLE_WEB_CLIENT_SECRET",
   "resendKey": "REPLACE_WITH_DOMAIN_SCOPED_SENDING_KEY",
-  "mailFrom": "Claude Studio <login@mail.example.com>",
+  "mailFrom": "Starweave Studio <login@mail.example.com>",
   "supportEmail": "support@example.com"
 }
 ```

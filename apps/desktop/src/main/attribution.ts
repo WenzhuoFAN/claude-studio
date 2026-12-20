@@ -17,7 +17,7 @@ const HOOKS = [
   "push-to-checkout", "sendemail-validate", "post-index-change",
 ];
 
-const LIB = `# claude-studio (Claude 的工作室): chains to the repository's own hooks; see attribution.ts
+const LIB = `# claude-studio (Starweave Studio): chains to the repository's own hooks; see attribution.ts
 mao_orig_dir() {
   common=$(git rev-parse --git-common-dir 2>/dev/null) || return 1
   p=$(git config --file "$common/config" --type=path --get core.hooksPath 2>/dev/null)

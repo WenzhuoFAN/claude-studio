@@ -1,38 +1,35 @@
-# Claude 的工作室
+# Starweave Studio
 
-让 **Claude Code 当组长**，把一个开发任务拆开，分派给 **OpenAI Codex**、**DeepSeek Harness (dsh)** 以及你自己添加的其他智能体去做，然后由 Claude 审查代码、跑测试、返工，最后给出“谁做了什么”的总结。
+<img src="apps/desktop/build/icon.png" width="88" alt="Starweave Studio">
 
-支持**桌面版**（推荐）和**命令行**。近期改动见[项目变更日志](logs/CHANGELOG.md)和[2026-12-15 项目评审](docs/PROJECT_REVIEW_2026-12-15.md)。
+在一个工作室里安排多个智能体协作。你可以选择组长和副组长，让成员并行实现功能、互相审查并运行测试，随时查看每项任务的进度、改动和用量。
+
+桌面版支持 Windows 和 macOS，也提供命令行工具。近期改动见 [Releases](https://github.com/WenzhuoFAN/claude-studio/releases)。
 
 ![工作台演示，左侧定位对话，中间编辑消息，右侧跟踪任务](docs/screenshots/main.png)
 
 ## 安装（桌面版）
 
-1. 下载或自己构建安装包 `ClaudeStudio-Setup-<版本>.exe`（构建方法见文末「从源码构建」）。
-2. 双击安装。安装包是**按用户安装**的，不需要管理员权限；默认装到 `%LOCALAPPDATA%\Programs\ClaudeStudio`，会在开始菜单和桌面创建「Claude 的工作室」快捷方式。
-3. 需要这台电脑上已经有（都用各自官方的方式安装并登录）：
-   - **Claude Code**（`claude` 命令，已登录）——组长；
-   - **Codex 桌面版**（已用 ChatGPT 登录）——应用会自动找到里面的 `codex.exe`；
-   - **DeepSeek Harness**（可选）+ 用户环境变量 `DEEPSEEK_API_KEY`。
-   找不到时左上角对应的头像会变灰，鼠标悬停能看到原因；也可以用环境变量 `CLAUDE_PATH` / `CODEX_PATH` / `DSH_PATH` 指定位置。
-4. 数据（项目、对话记录、看板、智能体配置、设置）保存在 `%APPDATA%\Claude 的工作室\`，卸载时不会删除。开发版和安装版共用这份数据。
+**老用户请直接在「设置 → 关于与更新」里更新。** 从 2.1.0 起，应用名称改为 Starweave Studio。自动更新继续使用原来的安装位置、账号、数据目录和更新通道，无需重新导入设置。Mac 上原有的 `ClaudeStudio.app` 会就地更新，请避免重复安装。
+
+新用户可通过邮箱或 Google 账号登录，在「设置 → 智能体」中按需配置 Claude、ChatGPT、Gemini、DeepSeek、GLM、Kimi 等智能体。可使用本机命令行工具，也可接入 API 模型。
+
+### Windows
+
+1. 从 [Releases](https://github.com/WenzhuoFAN/claude-studio/releases/latest) 下载 `StarweaveStudio-Setup-<版本>.exe`。
+2. 双击安装。安装包按用户安装，无需管理员权限。开始菜单和桌面会出现「Starweave Studio」快捷方式。
+3. 应用数据保存在 `%APPDATA%\Claude 的工作室\`，卸载时会保留。开发版和安装版默认共用这份数据。
 
 ### macOS
 
-1. 从 [Releases](https://github.com/WenzhuoFAN/claude-studio/releases) 下载 `ClaudeStudio-<版本>-mac-universal.dmg`（Apple 芯片和 Intel 芯片的 Mac 都能用），打开后把应用（ClaudeStudio）拖进「应用程序」。
-2. **第一次打开**：安装包没有 Apple 开发者签名，macOS 会弹出「未打开 "ClaudeStudio"：Apple 无法验证…」。点「完成」（不要点「移到废纸篓」），然后任选一种方式放行（只需要一次）：
-   - 打开「系统设置 → 隐私与安全性」，滚到最下面，在「已阻止 "ClaudeStudio"…」旁边点「仍要打开」，输入开机密码，再打开应用并点「打开」；
-   - 或者在「终端」运行下面这行，然后正常双击打开：
-     ```
-     xattr -dr com.apple.quarantine /Applications/ClaudeStudio.app
-     ```
-   （macOS 15 起，「右键 → 打开」已经不能绕过这个提示。应用在「应用程序」里的文件名是 ClaudeStudio。）
-3. 需要的命令行工具和 Windows 一样：**Claude Code**（`claude`，已登录）、**Codex**（`npm i -g @openai/codex` 或 Codex 桌面版，已登录）、可选的 **DeepSeek Harness**（`dsh`）和 **Antigravity CLI**（Gemini，可在应用里一键安装）。应用启动时会读取你的登录 shell（`~/.zshrc` 等）里的环境变量和 PATH，所以 `DEEPSEEK_API_KEY` 写在 `~/.zshrc` 里就行。找不到时可以用 `CLAUDE_PATH` / `CODEX_PATH` / `DSH_PATH` 指定位置。
+1. 从 [Releases](https://github.com/WenzhuoFAN/claude-studio/releases/latest) 下载 `StarweaveStudio-<版本>-mac-universal.dmg`。Apple 芯片和 Intel 芯片的 Mac 均可使用。首次安装时把 Starweave Studio 拖进「应用程序」。
+2. 应用沿用项目自己的签名证书，未使用 Apple Developer ID 签名和公证。首次打开时若系统提示无法验证，请先确认安装包来源，再前往「系统设置 → 隐私与安全性」查看打开选项。
+3. 需要使用命令行智能体时，可在设置里检查安装和登录状态。也可以用 `CLAUDE_PATH`、`CODEX_PATH` 或 `DSH_PATH` 指定程序位置。
 4. 数据保存在 `~/Library/Application Support/Claude 的工作室/`。
 5. 和 Windows 版的区别：
    - 在「设置 → 系统权限」查看屏幕录制、辅助功能和模拟输入状态。详见[检查 Mac 系统权限](#检查-mac-系统权限)。
    - 点窗口左上角的红色关闭按钮只是隐藏窗口，应用留在**菜单栏**（右上角的小图标）和 Dock 里，任务继续跑；点菜单栏图标或 Dock 图标打开窗口，**⌘Q** 退出。快捷键里的 Ctrl 换成 ⌘。
-   - 正式版在每次更新时复用同一张自建证书，macOS 可以沿用为该签名身份保存的权限。如果系统设置显示 ClaudeStudio 已允许录屏，实际仍被拒绝，并且此前用过临时签名的旧版，请先按 **⌘Q** 完全退出，再在「系统设置 → 隐私与安全性 → 录屏与系统录音」移除旧条目，重新添加「应用程序」里的 ClaudeStudio，开启后再启动。旧条目绑定的签名身份需要重新登记一次。
+   - 正式版在每次更新时复用同一张自建证书，macOS 可以沿用为该签名身份保存的权限。如果系统设置显示已允许工作室录屏，实际仍被拒绝，并且此前用过临时签名的旧版，请先按 **⌘Q** 完全退出，再在「系统设置 → 隐私与安全性 → 录屏与系统录音」移除旧条目，重新添加「应用程序」里当前使用的工作室应用，开启后再启动。旧条目绑定的签名身份需要重新登记一次。
    - 从 1.3.48 或更早版本更新后，第一次启动可能会询问钥匙串密码，用于迁移已保存的 API Key。1.3.49 起改用系统 `security` 工具保管加密密钥。以你的账号运行的其他程序也能通过该工具访问这项密钥。
    - **更新**。放在「应用程序」并拥有替换权限时，可自动下载并在重启或退出时安装。在安装盘、系统临时位置等无法自动替换的情况下，按提示从 [Releases](https://github.com/WenzhuoFAN/claude-studio/releases/latest) 下载最新的 dmg。详见[自动更新](#自动更新多台电脑)。
 
@@ -54,7 +51,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\start-desktop.ps1
   - 对话标题下方显示时间、状态和用量。按 ⌘B 或 Ctrl+B 可以收起或展开左栏。
 - **中栏**显示与组长的对话。顶部显示对话标题和项目路径，右上角可以打开目录和查看运行记录。
   - 长对话先显示最近的记录。点「加载更早的消息」向前翻，加载时保留当前阅读位置。看完可点「回到最新」。跟随最新消息时，调整窗口或展开输入框仍能看见最新回复。界面自动收起较早的内容时，磁盘上的记录仍完整保留。
-  - Claude 的计划和总结按 Markdown 显示；读文件、跑命令显示成灰色小行。
+  - 组长的计划和总结按 Markdown 显示。连续的工具调用默认折叠，点击可查看命令和文件操作。
   - 每次委派是一个带头像的块，运行中实时显示对方在做什么（执行哪条命令、改哪个文件）；展开能看完整的子任务和对方的回复。
   - 任务结束后，可以在输入框里继续对 Claude 说话，会接着原来的上下文。
   - 运行中可以点「■ 停止」，会结束整棵进程树（claude、bridge、codex/dsh）。
@@ -136,6 +133,8 @@ powershell -ExecutionPolicy Bypass -File .\scripts\start-desktop.ps1
 「分工面板 → 剩余额度」列出当前工作组的组长和成员。订阅按周期显示剩余百分比，鼠标悬停可看重置时间和更新时间。按量计费的 API 显示账户余额和币种。未开始对话也能查看，超过六人可展开其余成员。展开任务和对话概览也能查看参与者的当前额度。对话的 token 统计单独保留。
 
 点击「刷新」可手动查询工作组的额度和余额，包括关闭了后台读取的 Gemini。面板按成员显示进度，各项结果到达后即可查看，重复查询会合并。Claude 当组长或组员时都能在运行中上报额度。已过重置时间的读数会隐藏，缺少数据或查询失败时不会显示成零。调度会参考短期和每周窗口中更紧张的一个，同时耗尽时需等两个窗口都恢复。GLM 会检查本模型适用的有效资源包。单独的零现金余额或查询失败不会被当成无可用资源。短期限流优先采用服务商给出的重试时间，未给出时默认等 1 分钟。
+
+GLM 任务结束后会立即刷新余额与资源包，并在 15 秒后复查一次，减少智谱延迟记账导致的旧读数。同一智能体连续完成多项任务，只在最后一次结束后补查。复查只读取额度，不发起模型推理。
 
 智谱国内站默认开启「优先使用旧版模型专属包」。每次任务开始前，工作室会选出有剩余专属 tokens、未过期且支持所选推理强度的对话模型，先看模型版本，再看同代资源包的到期时间。一次任务内的连续工具调用沿用同一个模型。分工面板和输入框下的模型菜单可查看预计使用的模型。按次资源和通用包不触发切换。
 
@@ -340,7 +339,7 @@ claude-studio/
 │           tasks.ts（调度与依赖）coordination.ts（共享资料与统计）review.ts（隔离编辑与审查）
 │           runner.ts（进程/超时/日志）collab.ts + board.ts（同项目协作）auth.ts（登录恢复）
 │           locate.ts（定位可执行文件和 key）snapshot.ts（统计改动文件）selftest.ts
-├─ apps/desktop/          桌面版「Claude 的工作室」（Electron + React，electron-vite）
+├─ apps/desktop/          桌面版「Starweave Studio」（Electron + React，electron-vite）
 │  ├─ src/  main/（运行 claude、解析流、跟踪各智能体进度、存记录、智能体注册表、设置）
 │  │        preload/（给页面的安全接口）renderer/（界面、设置页）shared/（类型）
 │  └─ build/icon.ico      应用图标
@@ -478,7 +477,7 @@ Claude 当组长时可以操作网页（默认开启，「计划」权限下不�
 
 ### 用本软件开发本软件（自我迭代）
 
-把这个仓库的本地副本（例如 `~/Documents/Claude/claude-studio`）作为项目打开，就可以让组长和组员修改「Claude 的工作室」自己。应用会认出这是它自己的源码：智能体可以改代码、构建、测试、用临时数据目录启动开发版验证，但**不能**在对话里运行 `scripts/release.sh`、`git push`、`git tag`、`gh release`（工具层面拒绝），也不会重启或更新正在运行的应用。改好后由你自己发布。
+把这个仓库的本地副本（例如 `~/Documents/Claude/claude-studio`）作为项目打开，就可以让组长和组员修改「Starweave Studio」自己。应用会认出这是它自己的源码：智能体可以改代码、构建、测试、用临时数据目录启动开发版验证，但**不能**在对话里运行 `scripts/release.sh`、`git push`、`git tag`、`gh release`（工具层面拒绝），也不会重启或更新正在运行的应用。改好后由你自己发布。
 
 ### 规则
 
@@ -523,7 +522,7 @@ git clone <本仓库地址> claude-studio
 cd claude-studio
 cd packages\bridge; npm install; npm run build; cd ..\..
 cd apps\desktop; npm install
-npm run dist        # 生成 dist\ClaudeStudio-Setup-<版本>.exe
+npm run dist        # 生成 dist\StarweaveStudio-Setup-<版本>.exe
 ```
 
 - `npm run dev`（在 `apps\desktop` 里）：开发模式，带热更新。

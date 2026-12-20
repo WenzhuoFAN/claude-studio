@@ -8,6 +8,7 @@ import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { APP_NAME } from "../shared/brand";
 import {
   CODEX_APP_PATHS,
   DSH_APP_PATHS,
@@ -127,7 +128,7 @@ export async function diagnostics(settings: Settings): Promise<string> {
   const short = (p: string) => (p.startsWith(home) ? "~" + p.slice(home.length) : p);
   const yes = (b: boolean) => (b ? "✓" : "✗");
   const L: string[] = [];
-  L.push(`Claude 的工作室 ${app.getVersion()} 诊断信息（${new Date().toISOString()}）`);
+  L.push(`${APP_NAME} ${app.getVersion()} 诊断信息（${new Date().toISOString()}）`);
   L.push(`系统：${process.platform} ${process.arch} ${os.release()} · Electron ${process.versions.electron} · ${PACKAGED ? "安装版" : "开发版"}`);
   if (!WIN) {
     L.push(`SHELL：${process.env.SHELL ?? "(未设置)"}`);

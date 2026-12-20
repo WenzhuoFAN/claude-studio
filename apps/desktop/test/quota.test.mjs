@@ -610,3 +610,90 @@ test("preflight still waits for an in-flight model list after packs have arrived
     await started;
   }
 });
+
+test("GLM revisits delayed usage once after the last completion without polling other accounts or models", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const a = apiAgent("mine", glmUrl);
+  a.openai.model = "glm-5.4";
+  const tracker = withApiAgents([a, apiAgent("other", glmUrl), apiAgent("kimi", "https://api.moonshot.cn/v1")]);
+  let money = 0, packs = 0, models = 0, posted = false;
+  t.mock.method(globalThis, "fetch", async (url, opts) => {
+    assert.equal(new Headers(opts.headers).get("authorization"), "Bearer fixture-mine");
+    if (url.endsWith("/models")) {
+      models++;
+      return Response.json({data:[{id:"glm-5.3-flash"}]});
+    }
+    if (url === packList) {
+      packs++;
+      return glmRows([{ ...activePack, tokenBalance: posted ? 4999777 : 5000000 }]);
+    }
+    money++;
+    return funds(posted ? 8 : 9);
+  });
+  await tracker.afterApiUse("mine");
+  assert.equal(tracker.q.apiBalances.mine.packs[0].remaining, 5000000);
+  t.mock.timers.tick(5000);
+  await tracker.afterApiUse("mine");
+  t.mock.timers.tick(14999);
+  await nextTick();
+  assert.deepEqual([money, packs, models], [2, 2, 1]);
+  assert.ok(!tracker.q.refreshing);
+  posted = true;
+  t.mock.timers.tick(1);
+  await nextTick();
+  assert.equal(tracker.q.apiBalances.mine.packs[0].remaining, 4999777);
+  assert.equal(tracker.q.apiBalances.mine.balances[0].total, "8");
+  assert.ok(!tracker.q.refreshing);
+  t.mock.timers.tick(120000);
+  await nextTick();
+  assert.deepEqual([money, packs, models], [3, 3, 1]);
+});
+
+test("only the GLM account that finished the task can receive its delayed check", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const checks = t.mock.method(globalThis, "fetch", async url => url === packList ? glmRows() : funds());
+  for (const mode of ["signout", "removed", "disabled", "replaced", "demo", "non-glm"]) {
+    const agents = [apiAgent("job", mode === "non-glm" ? "https://api.moonshot.cn/v1" : glmUrl)];
+    const tracker = withApiAgents(agents);
+    await tracker.afterApiUse("job");
+    if (mode === "signout") tracker.resetForProfile();
+    if (mode === "removed") agents.length = 0;
+    if (mode === "disabled") agents[0].enabled = false;
+    if (mode === "replaced") agents[0] = apiAgent("job", glmUrl);
+    if (mode === "demo") process.env.MAO_DEMO_MODE = "1";
+    try {
+      await tracker.refreshApiBalances("changed");
+      const n = checks.mock.callCount();
+      t.mock.timers.tick(60000);
+      await nextTick();
+      assert.equal(checks.mock.callCount(), n, mode);
+    } finally {
+      delete process.env.MAO_DEMO_MODE;
+    }
+  }
+});
+
+test("GLM delayed settlement supersedes an in-flight pre-settlement read, even with automatic selection off", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const a = apiAgent("glm", glmUrl);
+  a.openai.autoGlmPacks = false;
+  const tracker = withApiAgents([a]);
+  const gate = Promise.withResolvers();
+  let packs = 0;
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url !== packList) return funds();
+    if (++packs === 2) return gate.promise;
+    return glmRows(packs === 1 ? [activePack] : []);
+  });
+  await tracker.afterApiUse("glm");
+  t.mock.timers.tick(14000);
+  const early = tracker.refreshApiBalances(["glm"]);
+  t.mock.timers.tick(1000);
+  await nextTick();
+  assert.equal(packs, 2);
+  gate.resolve(glmRows());
+  await early;
+  assert.equal(packs, 3);
+  assert.deepEqual(tracker.q.apiBalances.glm.packs, []);
+  assert.ok(!tracker.q.refreshing);
+});

@@ -69,12 +69,9 @@ button:disabled { cursor: default; }
 .side-toggle.busy::after { content: ""; position: absolute; top: 3px; right: 3px; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 2px var(--bg); }
 /* ---------- sidebar */
 .sidebar { background: var(--bg2); border-right: 1px solid var(--line); display: flex; flex-direction: column; padding: 0 13px 10px; min-height: 0; }
-.brand { display: flex; align-items: center; gap: 10px; padding: 0 6px; flex: none; height: var(--bar); }
-.brand-mark { display: flex; gap: 3px; align-items: center; color: var(--claude); transform: skew(-12deg); }
-.brand-mark i { width: 4px; height: 13px; border-radius: 3px; background: currentColor; }
-.brand-mark i:nth-child(2) { height: 21px; }
-.brand-mark i:last-child { height: 16px; opacity: .75; }
-.brand-title { font-size: 15px; font-weight: 650; white-space: nowrap; }
+.brand { display: flex; align-items: center; gap: 8px; padding: 0 4px; flex: none; height: var(--bar); }
+.brand-mark { display: block; flex: none; }
+.brand-title { font-size: 15px; font-weight: 650; letter-spacing: -.2px; line-height: 1.17; }
 .project-search {
   display: flex;
   align-items: center;
@@ -510,7 +507,6 @@ button:disabled { cursor: default; }
 .permission-help { background: var(--bg3); border-radius: 10px; padding: 14px 16px; display: grid; gap: 7px; }
 .permission-help code { overflow-wrap: anywhere; user-select: text; }
 .settings .s-about h3 { font-size: 20px; font-weight: 600; margin: 0 0 3px; }
-.about-brand img { border-radius: 15px; }
 .about-brand { display: flex; gap: 16px; align-items: center; }
 .s-about p { margin: 0; line-height: 1.8; }
 .appearance-options { display: grid; width: 100%; grid-template-columns: 1fr 1fr; gap: 12px; }
@@ -570,7 +566,7 @@ button:disabled { cursor: default; }
 
 /* Minimal empty state (like a new Claude Code session) */
 .welcome-min { display: flex; flex: none; flex-direction: column; align-items: center; gap: 8px; width: min(520px, 92%); padding-block: 16px; }
-.welcome-min .mascot { width: 58px; height: 58px; border-radius: 20px; margin-bottom: 8px; box-shadow: 0 6px 22px rgba(0,0,0,.22); }
+.welcome-min .studio-mark { width: 68px; height: 68px; margin-bottom: 8px; filter: drop-shadow(0 6px 16px rgba(0,0,0,.22)); }
 .welcome-min h1 { margin: 0; color: var(--text); font-size: 24px; line-height: 1.4; font-weight: 610; }
 .whint { color: var(--muted); font-size: 13.5px; margin: 0 0 14px; text-align: center; }
 .wcard { width: 100%; background: var(--bg2); border: 1px solid var(--line2); border-radius: 15px; padding: 6px; display: flex; flex-direction: column; overflow-y: auto; max-height: min(40vh, 368px); }
@@ -814,10 +810,10 @@ html.glass .composer { background: rgba(167, 180, 214, .075); border-color: rgba
 
 /* macOS: traffic lights live inside the window; the top strip drags the window */
 html.glass.mac .brand, html.glass.mac .topbar, html.glass.mac .panel-head { -webkit-app-region: drag; }
-html.glass.mac .brand { padding-left: 76px; }
+html.glass.mac .brand { padding: 0 0 0 74px; gap: 6px; }
+html.glass.mac .brand-title { font-size: 14px; }
 html.glass.mac .app.left-closed .topbar { padding-left: 87px; }
 html.glass.mac .topbar button, html.glass.mac .panel-head button, html.glass.mac .topbar .top-sub { -webkit-app-region: no-drag; }
-@media (max-width: 1280px) { html.glass.mac .brand-mark { display: none; } }
 /* cards and boxes: soft glass with a specular top edge */
 html.glass .card, html.glass .delegate, html.glass .settings section, html.glass .banner, html.glass .denycard, html.glass .resumebar, html.glass .annot-chip {
   background: var(--g-card);
@@ -1028,7 +1024,7 @@ h3 .help, .sec-head .help { opacity: 0.5; }
 .account-landing { position: relative; min-height: 100vh; display: grid; place-items: center; padding: 55px 24px 24px; }
 .account-settings-link { position: absolute; top: 16px; right: 20px; }
 .account-landing-card { width: min(100%, 430px); padding: 28px; border: 1px solid var(--line); border-radius: 20px; background: var(--bg3); box-shadow: 0 12px 36px #0003; }
-.account-app-icon { width: 48px; height: 48px; border-radius: 14px; margin-bottom: 14px; }
+.account-app-icon { width: 60px; height: 60px; margin-bottom: 14px; }
 .account-page { max-width: 590px; display: flex; flex-direction: column; gap: 15px; }
 .account-page h3, .account-page p { margin: 0; }
 .account-page h3 { font-size: 18px; }

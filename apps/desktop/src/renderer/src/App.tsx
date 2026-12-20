@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { marked } from "marked";
 import DOMPurify from "dompurify";
 import { PERMISSIONS } from "../../shared/types";
+import { APP_NAME } from "../../shared/brand";
 import { DEFAULT_OPTS, catalogEfforts, modelChoice, savedModelOptions, setModelChoice } from "../../shared/models";
 import { glmEfforts, glmModelLabel, glmPackModel, glmPackPriority, nextGlmChange } from "../../shared/glm";
 import { providerFor } from "../../shared/providers";
@@ -66,8 +67,6 @@ declare global {
   }
 }
 const mao = window.mao;
-
-export const APP_NAME = "Claude 的工作室";
 
 type Who = string;
 const DELEGATE_STATUS: Record<string, string> = { timeout: "超时", spawn_error: "启动失败", error: "出错", failed: "失败", cancelled: "已取消" };
@@ -217,7 +216,7 @@ function DenyCard({ tool, cmd, meta, project, running }: { tool: string; cmd: st
   return (
     <div className="denycard">
       <span className="small">这条命令需要你允许：</span>
-      <button className="btn small primary" disabled={state === "busy"} onClick={() => go("once")} title={running ? "会打断 Claude 当前这一步，带着这个权限重新开始" : undefined}>
+      <button className="btn small primary" disabled={state === "busy"} onClick={() => go("once")} title={running ? "会打断组长当前这一步，带着这个权限重新开始" : undefined}>
         允许一次
       </button>
       {project && (
@@ -415,7 +414,7 @@ function AuthBanner({ auth }: { auth: AuthInfo | null }) {
                 ? s.state === "simulated"
                   ? `${name} 需要登录（模拟测试，未打开浏览器）。排队的 ${name} 任务会在登录后自动继续。`
                   : `${name} 需要登录，已为你打开浏览器。登录完成后，排队的 ${name} 任务会自动继续。`
-                : `${name} ${s.state === "timeout" ? "等待登录超时" : "登录已取消"}。排队的任务没有执行，Claude 会决定改派给其他成员还是稍后重试。`}
+                : `${name} ${s.state === "timeout" ? "等待登录超时" : "登录已取消"}。排队的任务没有执行，组长会决定改派给其他成员还是稍后重试。`}
             </span>
             {waiting ? (
               <>
@@ -640,11 +639,7 @@ function Sidebar(props: {
   return (
     <aside className="sidebar" aria-label="项目与对话">
       <div className="brand">
-        <span className="brand-mark" aria-hidden="true">
-          <i />
-          <i />
-          <i />
-        </span>
+        <img className="brand-mark" src={STUDIO_ICON} alt="" width={30} height={30} draggable={false} />
         <span className="brand-title">{APP_NAME}</span>
       </div>
       <div className="project-search">
@@ -1182,8 +1177,8 @@ function Welcome({ projects, project, onPick, onNewProject }: WelcomeProps) {
   return (
     <div className="chat empty">
       <div className="welcome-min">
-        <img className="mascot" src={STUDIO_ICON} alt="" draggable={false} />
-        <h1>{project ? "开始新对话" : projects.length ? "选择一个项目" : "欢迎来到 Claude 的工作室"}</h1>
+        <img className="studio-mark" src={STUDIO_ICON} alt="" draggable={false} />
+        <h1>{project ? "开始新对话" : projects.length ? "选择一个项目" : `欢迎来到 ${APP_NAME}`}</h1>
         <p className="whint">
           {project
             ? "在下方输入任务，或选择其他工作目录"
@@ -1262,10 +1257,10 @@ function Lightbox({ src, onClose }: { src: string; onClose: () => void }) {
 }
 
 /** Attachments of a message; removable chips in the composer when onRemove is given. */
-/** Label on a message sent while Claude was working. */
+/** Label on a message sent while the lead was working. */
 function SteerTag({ mode, acked, live }: { mode: "live" | "queued" | "redirect"; acked: boolean; live: boolean }) {
   const kind = mode === "redirect" ? "打断并改向" : "任务中引导";
-  const state = acked ? "已送达" : !live ? "未送达" : mode === "live" ? "等 Claude 做完当前这一步" : mode === "redirect" ? "正在停止当前这一轮" : "排队中，本轮结束后送达";
+  const state = acked ? "已送达" : !live ? "未送达" : mode === "live" ? "等组长做完当前这一步" : mode === "redirect" ? "正在停止当前这一轮" : "排队中，本轮结束后送达";
   return (
     <div className={"steer-tag" + (acked ? " ok" : "")}>
       <span className="steer-kind">{kind}</span>
@@ -1530,7 +1525,7 @@ function ChatView(props: { onMacPermissions: (trigger: HTMLButtonElement) => voi
                 {card.status === "running" && (
                   <div className="live">
                     {!card.queued && <span className="spinner" />}
-                    {it.detached ? <span className="act detached">⏸ 转到后台继续，Claude 正在看你的引导，决定继续等还是取消</span> : null}
+                    {it.detached ? <span className="act detached">⏸ 转到后台继续，组长正在看你的引导，决定继续等还是取消</span> : null}
                     {it.ev.queued ? <span className="act">等待依赖任务或空闲成员</span> : props.authWait?.(it.ev.who) && !it.last ? (
                       <span className="act error">⏸ 等待 {who(it.ev.who).name} 登录，登录后自动继续</span>
 
@@ -1654,7 +1649,7 @@ function ResumeBar({ meta }: { meta: RunMeta }) {
       <button
         className="btn small primary"
         disabled={busy || !meta.sessionId}
-        title={meta.sessionId ? "让 Claude 先检查中断时做到哪了（被打断的委派、改了一半的文件），再从断点继续" : "这个对话还没有可继续的会话，请直接重新描述任务"}
+        title={meta.sessionId ? "让组长先检查中断时做到哪了（被打断的委派、改了一半的文件），再从断点继续" : "这个对话还没有可继续的会话，请直接重新描述任务"}
         onClick={async () => {
           setBusy(true);
           setErr("");
@@ -1963,11 +1958,11 @@ const PERM_INFO: Record<Permission, { name: string; tip: string }> = {
   whitelist: { name: "白名单", tip: "只自动运行少数安全命令（npm、node、git status…）；别的命令会在对话里问你「允许一次 / 本项目总是允许」" },
   auto: { name: "自动", tip: "Claude Code 的自动模式：普通命令经安全检查后直接运行，明显有风险的仍会被拒绝并问你" },
   plan: { name: "计划", tip: "只读取和分析、给出计划，不改任何文件（ChatGPT 只读）；确认后再切到别的模式执行" },
-  full: { name: "完全权限", tip: "和 Claude 桌面版的最高权限一样：任何命令都直接运行（docker、ssh、launchctl…），ChatGPT 不再有沙箱" + (IS_MAC ? "。屏幕录制和辅助功能仍需在系统中单独授权。" : "") },
+  full: { name: "完全权限", tip: "允许直接运行命令（docker、ssh、launchctl…），ChatGPT 不再有沙箱" + (IS_MAC ? "。屏幕录制和辅助功能仍需在系统中单独授权。" : "") },
 };
 const FULL_CONFIRM =
   "切换到「完全权限」？\n\n" +
-  "Claude 将可以不经询问运行任何命令（和 Claude 桌面版的最高权限一样），用的是你这台电脑上的账号：可以删除或改动任何文件、使用 SSH 密钥、运行 docker / launchctl、推送代码等。ChatGPT 的委派也不再有沙箱，Gemini（Antigravity）也能运行命令。\n\n" +
+  "智能体将可以用你这台电脑上的账号直接运行命令，无需逐次确认。它们可以删除或改动任何文件、使用 SSH 密钥、运行 docker / launchctl、推送代码等。ChatGPT 的委派也不再有沙箱，Gemini（Antigravity）也能运行命令。\n\n" +
   "只在你信任这个任务时使用。它只对你选择的对话生效（中途切换从下一条消息开始），随时可以点「⚠ 完全权限」改回白名单。";
 /** Line icons for the composer toolbar (currentColor). */
 function Icon({ name }: { name: "shield" | "bolt" | "plan" | "warn" }) {
@@ -2017,7 +2012,7 @@ function AddMenu(props: { disabled: boolean; onFiles: () => void; onPaths: (kind
           <button onClick={() => pick(props.onFiles)} title={`复制一份到应用的附件文件夹（也可以直接 ${MOD}+V 粘贴或拖进输入框）`}>
             <span className="mi">📎</span>
             <span>
-              添加文件<small>复制一份交给 Claude，图片 ≤20 MB，文件 ≤50 MB</small>
+              添加文件<small>复制一份交给组长，图片 ≤20 MB，文件 ≤50 MB</small>
             </span>
           </button>
           <button onClick={() => pick(() => props.onPaths("dir"))}>
@@ -2548,7 +2543,7 @@ function AppInner() {
   const leadNow = project ? (() => {
     const l = resolveGroup(presets, (meta ? meta.options?.groupId : newGroupId(presets)) || undefined, agents).lead;
     return l === "claude" ? ` ${who(l).name} ` : ` ${agents.find((a) => a.id === l)?.name ?? l}（组长）`;
-  })() : " Claude ";
+  })() : "组长";
   const placeholder = !project
     ? "先在上面选一个项目，或新建一个"
     : isNew
@@ -2558,7 +2553,7 @@ function AppInner() {
           ? `本轮结束后交给${leadNow}处理`
           : delivery === "redirect"
             ? "发送后立即停止本轮，按新要求继续"
-            : "补充需求，Claude 做完当前这一步后接收"
+            : "补充需求，组长做完当前这一步后接收"
         : `继续对${leadNow}说（会接着这个对话的上下文）`;
 
   // Draft text, selection and height change on every keystroke. Reuse the
@@ -2735,7 +2730,7 @@ function AppInner() {
             {othersRunning.length > 0 && !running && (
               <div className="composer-warn">
                 ⚠ 这个项目里还有 {othersRunning.length} 个对话正在运行（{othersRunning.map((r) => `「${r.title}」`).join("、")}），它们和这里共用同一个文件夹。
-                Claude 会先查看项目看板、占用要改的文件；如果和别的对话冲突，由 Claude 判断优先级（排队、先做别的或协商），决定会显示在右侧「项目动态」里。
+                组长会先查看项目看板，登记要改的文件。遇到冲突时，组长会决定排队、先做其他任务或协商，处理结果显示在右侧「项目动态」里。
               </div>
             )}
             <GrantChips list={grants} onChange={setGrants} />

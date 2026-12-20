@@ -65,7 +65,7 @@ jobs:
 
       - name: Test quota refresh, GLM pack selection and cancellation receipts
         run: |
-          node --test apps/desktop/test/glm.test.mjs apps/desktop/test/quota.test.mjs
+          node --test apps/desktop/test/branding.test.mjs apps/desktop/test/glm.test.mjs apps/desktop/test/quota.test.mjs
           node --test --test-name-pattern='GLM pack choice|a tool response on the final call|cancelling and immediately reassigning|a late cancel cannot consume' packages/bridge/test/api-models.test.mjs packages/bridge/test/mcp.test.mjs
 
       # Preserve the designated requirement of existing releases.
@@ -108,6 +108,8 @@ jobs:
       - name: Smoke test (the app starts and loads its window)
         run: |
           app=$(ls -d dist/mac-universal/*.app | head -1)
+          test "$(basename "$app")" = "Starweave Studio.app"
+          test "$(defaults read "$PWD/$app/Contents/Info" CFBundleDisplayName)" = "Starweave Studio"
           exe="$app/Contents/MacOS/$(defaults read "$PWD/$app/Contents/Info" CFBundleExecutable)"
           node apps/desktop/build/verify-mac-signature.cjs "$app" --computer-helper
           MAO_SMOKE=1 MAO_USER_DATA="$RUNNER_TEMP/smoke" "$exe" 2>&1 | tee smoke.log &
@@ -177,6 +179,6 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "Claude 的工作室 $TAG" --notes "Claude 的工作室 $TAG"
+            gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "Starweave Studio $TAG" --notes "Starweave Studio $TAG"
           fi
           gh release upload "$TAG" dist/*.dmg dist/*.zip dist/*.blockmap dist/latest-mac.yml --clobber

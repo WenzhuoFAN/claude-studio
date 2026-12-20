@@ -4,12 +4,15 @@ import { findUnix, managedClaude } from "../../../../packages/bridge/src/locate"
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync } from "node:fs";
 import path from "node:path";
+import { APP_NAME } from "../shared/brand";
 
-export const APP_NAME = "Claude 的工作室";
-// Must happen before any app.getPath("userData") call so dev and installed builds share one data folder.
+export { APP_NAME };
+// Electron derives these paths from the product name. Keep the original data
+// and Chromium session together, including when running an isolated copy.
+const userData = process.env.MAO_USER_DATA || path.join(app.getPath("appData"), "Claude 的工作室");
 app.setName(APP_NAME);
-// MAO_USER_DATA: use a separate data folder (demos / screenshots), leaving the real data untouched.
-if (process.env.MAO_USER_DATA) app.setPath("userData", process.env.MAO_USER_DATA);
+app.setPath("userData", userData);
+app.setPath("sessionData", userData);
 
 /** Running from the installer build? */
 export const PACKAGED = app.isPackaged;

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ACCOUNT_NAME_MAX, validAccountAvatar, type AccountIdentityPatch, type AccountStatus, type AccountUser, type SyncChoice } from "../../shared/account";
 import { cleanError } from "./display";
+import { APP_NAME } from "../../shared/brand";
 import googleMark from "./brand/google.svg";
 import { WorkspaceIcon } from "./WorkspaceIcon";
 import { AvatarCrop } from "./AvatarCrop";
@@ -118,7 +119,7 @@ export function AccountPage({ status, onStatus }: { status: AccountStatus; onSta
         </>
       ) : (
         <>
-          <h3>{status.sync === "expired" ? "重新登录工作室" : "登录 Claude 的工作室"}</h3>
+          <h3>{status.sync === "expired" ? "重新登录" : "登录"} {APP_NAME}</h3>
           <p>注册或登录后，在不同设备使用同一套智能体和设置。</p>
           {status.legacyAvailable && (
             <label className="account-migrate">

@@ -6,9 +6,7 @@ import { fmtSec, who } from "./derive";
 import { WorkspaceIcon } from "./WorkspaceIcon";
 import { PresenceContext, presence, type Presence } from "./presence";
 import { defaultAgentLogo, providerLogo } from "./AgentLogo";
-import claudeAvatar from "./assets/avatars/claude.png";
-
-export const STUDIO_ICON = claudeAvatar;
+export { default as STUDIO_ICON } from "../../../build/icon.png";
 /** CSS variable carrying the agent's colour (borders, rings, accents). */
 export const acc = (id: string) => ({ ["--ac" as any]: who(id).color }) as React.CSSProperties;
 
