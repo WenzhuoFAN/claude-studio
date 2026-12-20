@@ -13,6 +13,7 @@ export interface MemberState {
   note: string;
   /** Only a specifically assigned Codex delegation may wait for an active sign-in. */
   waitingForLogin?: boolean;
+  quotaRetryAt?: number;
 }
 
 interface Limit {
@@ -132,7 +133,7 @@ function subState(raw: SubQuota | undefined): MemberState {
   if (blocked.length) {
     const until = Math.max(...blocked.map(w => w!.resetsAt));
     const label = q?.weekly?.resetsAt === until ? "每周" : q?.shortLabel ?? "短期";
-    return { ok: false, note: `${label}额度用尽，${approxRecovery(until)}` };
+    return { ok: false, note: `${label}额度用尽，${approxRecovery(until)}`, quotaRetryAt: until };
   }
   const hot = [q?.short, q?.weekly].some((w) => w && w.usedPercent >= 85 && w.resetsAt > now);
   if (hot) return { ok: true, note: "额度紧张（剩不到15%），只派必要的活" };
@@ -170,7 +171,7 @@ export function clearRecoveredBalance(id: string, src: StatusSources) {
 /** Status of one member (ids as in the agent registry). */
 export function memberState(id: string, src: StatusSources): MemberState {
   const lim = limited.get(id);
-  if (lim && lim.until > Date.now()) return { ok: false, note: lim.reason };
+  if (lim && lim.until > Date.now()) return { ok: false, note: lim.reason, quotaRetryAt: lim.reason === "余额不足" ? undefined : lim.until };
   if (lim) limited.delete(id);
   if (!src.installed(id)) return { ok: false, note: "未安装" };
   if (id === "claude") {
@@ -208,14 +209,16 @@ export function memberState(id: string, src: StatusSources): MemberState {
 export function delegationStatus(ids: string[], src: StatusSources) {
   const unavailable: Record<string, string> = {};
   const waitingForLogin: Record<string, boolean> = {};
+  const quotaRetryAt: Record<string, number> = {};
   const quotas: Record<string, string> = {};
   for (const id of ids) {
     const s = memberState(id, src);
     quotas[id] = quotaLeft(id, src);
     if (!s.ok) unavailable[id] = s.note;
     if (s.waitingForLogin) waitingForLogin[id] = true;
+    if (s.quotaRetryAt) quotaRetryAt[id] = s.quotaRetryAt;
   }
-  return { unavailable, waitingForLogin, quotas };
+  return { unavailable, waitingForLogin, quotas, ...(Object.keys(quotaRetryAt).length ? { quotaRetryAt } : {}) };
 }
 
 /** Coarse, non-monetary hints only. A short window can be more restrictive than the week. */

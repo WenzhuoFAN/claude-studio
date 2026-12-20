@@ -22,7 +22,7 @@ async function setup(t, env = {}) {
     const send = (value) => {
       res.end(JSON.stringify(value));
     };
-    if (req.url === "/status") return send({ ok: true, unavailable: state.unavailable, quotas: state.quotas });
+    if (req.url === "/status") return send({ ok: true, unavailable: state.unavailable, quotas: state.quotas, quotaRetryAt: state.quotaRetryAt });
     if (req.url !== "/agent/run") return send({ ok: true, env: {} });
     let body = "";
     for await (const s of req) body += s;
@@ -101,6 +101,47 @@ test("Q2 提交时已不可用，授权候选会正常接手，点名时不改�
 
   assert.deepEqual(f.calls, ["b"]);
 });
+test("P0-3 有明确短期恢复时间的额度等待不占用执行名额，恢复前重新查询状态", async (t) => {
+  const f = await setup(t);
+  const retryAt = Date.now() + 800;
+  f.state.unavailable = { a: "本周期额度耗尽" };
+  f.state.quotaRetryAt = { a: retryAt };
+  const id = await f.submit("a");
+  const other = await f.submit("b");
+  await f.call("wait_all", { ids: [other] });
+  const task = JSON.parse((await f.call("list_tasks")).text).find((row) => row.id === id);
+  assert.equal(task.state, "queued");
+  assert.deepEqual(task.waitReason, { kind: "quota", agentId: "a", retryAt });
+  assert.deepEqual(f.calls, ["b"]);
+  f.state.unavailable = {};
+  assert.equal((await f.call("wait_all", { ids: [id] })).failed, false);
+  assert.deepEqual(f.calls, ["b", "a"]);
+});
+
+test("P0-1 MCP 验证快照只接受一次，并核对声明目录中新增的文件", async (t) => {
+  const f = await setup(t);
+  const cwd = f.job("a").cwd;
+  fs.mkdirSync(path.join(cwd, "src"));
+  const id = await f.submit("a", { writePaths: ["src/**"] });
+  const ids = [id];
+  await f.call("wait_all", { ids });
+  const start = await f.call("begin_verification", { ids });
+  assert.equal(start.failed, false, start.text);
+  const token = start.text;
+  fs.writeFileSync(path.join(cwd, "src", "new.ts"), "version two");
+  const report = () => f.call("record_verification", { ids, command: "check", passed: true, summary: "ok", token });
+  assert.match((await report()).text, /重新验证/);
+  assert.equal((await report()).failed, true);
+  assert.equal(JSON.parse((await f.call("list_tasks")).text)[0].verification.status, "stale");
+  const child = await f.submit("b", { dependsOn: ids, requireVerified: true });
+  assert.match((await f.call("wait_all", { ids: [child] })).text, /重新验证/);
+  assert.deepEqual(f.calls, ["a"]);
+  const retry = await f.call("begin_verification", { ids });
+  assert.equal((await f.call("record_verification", { ids, command: "check", passed: true, summary: "ok", token: retry.text })).failed, false);
+  assert.equal((await f.call("wait_all", { ids: [child] })).failed, false);
+  assert.deepEqual(f.calls, ["a", "b"]);
+});
+
 test("Q3 批次中一个灵活任务占用了下一个任务的唯一候选", async (t) => {
   const picks = [];
   for (const flexibleFirst of [true, false]) {

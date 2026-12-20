@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { ComputerAction, ComputerCaller, ComputerReply } from "../../../../packages/bridge/src/computerProtocol";
 
 export interface DesktopScope {
+  runId?: string;
   name: string;
   conversation: string;
   readOnly: boolean;

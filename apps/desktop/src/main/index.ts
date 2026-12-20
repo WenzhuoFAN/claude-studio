@@ -1,6 +1,8 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, net, protocol, powerSaveBlocker, shell, systemPreferences } from "electron";
 import { macPrivacyUrl, readMacPermissions } from "./macPermissions";
 import { pathToFileURL } from "node:url";
+import { randomUUID } from "node:crypto";
+import type { ActionCommand } from "../shared/actions";
 import { resumeMessage } from "./resume";
 import { clearAccountLimits, clearLimit, clearRecoveredBalance, earliestBack, memberState, noteDelegationError, noteDelegationOk, quotaLeft, delegationStatus, type StatusSources } from "./memberstatus";
 import { glmEfforts, glmPackModel, glmRoutes } from "../shared/glm";
@@ -385,6 +387,14 @@ function registerIpc() {
     return r.canceled ? null : r.filePaths[0] ?? null;
   });
   ipcMain.handle("listRuns", () => runs.list());
+  ipcMain.handle("listActions", () => accounts.status().mode === "guest"
+    ? [] : runs.listActions(new Set(projects.list().map(p => p.id))));
+  ipcMain.handle("handleAction", (_e, id: string, key: string, command: ActionCommand, ticket?: string) => {
+    accounts.requireWorkspace();
+    const run = runs.list().find(r => r.id === id);
+    if (!run || (run.projectId && !projects.list().some(p => p.id === run.projectId))) throw new Error("原项目已移除");
+    return runs.handleAction(id, key, command, ticket);
+  });
   ipcMain.handle("getRun", async (_e, id: string, before?: number) => {
     if (!runs.meta(id)) return null;
     const page = await runs.historyPage(id, before);
@@ -535,10 +545,12 @@ function registerIpc() {
     else if (action === "retry") auth.retry(agent);
   });
   ipcMain.handle("createProject", (_e, name: string, folder: string) => projects.create(name, folder));
-  ipcMain.handle("resumeRun", (_e, id: string) => {
+  ipcMain.handle("resumeRun", async (_e, id: string) => {
     accounts.requireWorkspace();
     const m = runs.meta(id);
     if (!m) throw new Error("没有这个对话");
+    if (m.status === "interrupted" || (await runs.listActions()).some(a => a.runId === id && a.recoveryAt))
+      throw new Error("这个对话有中断记录，请在「等我处理」中校验文件后继续");
     if (!m.sessionId) throw new Error("这个对话还没有可继续的会话：请直接重新描述任务");
     const last = edgeEvent(path.join(runs.runDir(id), "events.jsonl"), "lastUser");
     return runs.send(id, resumeMessage(m, last ? [last] : []));
@@ -882,6 +894,15 @@ app.whenReady().then(async () => {
     return net.fetch(pathToFileURL(file).href);
   });
   agents = new AgentStore();
+  async function confirmAction(runId: string | undefined, title: string, show: () => Promise<Electron.MessageBoxReturnValue>) {
+    const id = randomUUID();
+    if (runId) runs.pushExternal(runId, { k: "attention", id, open: true, title });
+    try {
+      return (await show()).response === 1;
+    } finally {
+      if (runId) runs.pushExternal(runId, { k: "attention", id, open: false });
+    }
+  }
   const computer = new ComputerController(createDesktopDriver(macPermissions), caller => runs?.computerScope(caller) ?? null, async scope => {
     if (scope.permission === "full") return true;
     const options = {
@@ -889,15 +910,15 @@ app.whenReady().then(async () => {
       detail: `对话「${scope.conversation}」的智能体${scope.turnReadOnly ? "可以观察桌面" : "可以观察和操作桌面"}。相关画面和文本可能会传给你为智能体配置的模型。本轮权限一次确认，结束后自动失效。`,
       buttons: ["拒绝", "允许本轮"], defaultId: 1, cancelId: 0, noLink: true,
     };
-    const choice = win ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options);
-    return choice.response === 1;
+    return confirmAction(scope.runId, options.message, () => win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options));
   });
-  const appSrv = await startAppServer(agents, macPermissions, async ({ name, project, detail }) => {
-    const choice = await dialog.showMessageBox({
-      type: "question", title: "审查组长的改动", message: name + " 请求将隔离副本中的改动写入项目",
+  const appSrv = await startAppServer(agents, macPermissions, async ({ name, project, detail, runId, turnId }) => {
+    const message = name + " 请求将隔离副本中的改动写入项目";
+    const source = runId && runs?.isCurrentTurn(runId, turnId) && runs.meta(runId)?.workdir === project ? runId : undefined;
+    return confirmAction(source, message, () => dialog.showMessageBox({
+      type: "question", title: "审查组长的改动", message,
       detail: project + "\n\n" + detail, buttons: ["拒绝", "批准写入"], defaultId: 0, cancelId: 0, noLink: true,
-    });
-    return choice.response === 1;
+    }));
   }, (caller, action) => computer.run(caller, action));
   agents.on("changed", (list) => win?.webContents.send("agentsChanged", list));
   // live member availability (login / key / quota / usage limits reported by delegations), for the lead and the bridge
@@ -994,6 +1015,12 @@ app.whenReady().then(async () => {
   presetEvents.on("changed", (ps) => win?.webContents.send("groupPresets", ps));
   migrateLegacyRuns();
   runs.on("event", (id, ev) => win?.webContents.send("runEvent", id, ev));
+  runs.on("actions", () => win?.webContents.send("actionsChanged"));
+  const recoveryPoll = setInterval(() => {
+    try { runs.pollDispatch(); } catch (error) { console.warn("[dispatch] 无法检查调度记录", error); }
+  }, 2000);
+  recoveryPoll.unref();
+  app.once("will-quit", () => clearInterval(recoveryPoll));
   runs.on("runs", (list) => win?.webContents.send("runsChanged", list));
   runs.on("activity", (a: Record<string, number>) => {
     win?.webContents.send("activity", a);

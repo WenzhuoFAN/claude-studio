@@ -16,6 +16,10 @@ import { isRateLimit, isUsageLimit } from "./memberstatus";
 import { modelTitle, plainTitle } from "./titles";
 import { CLAUDE_MEMBER, claudeMemberProfile, canLeadPlan, isAgyAgent, leadKind, leadName } from "../shared/groups";
 import { resumeMessage } from "./resume";
+import { ActionJournal } from "./actionJournal";
+import { existingStore, RecoveryChecks, recoveryMessage, scanDispatch } from "./recovery";
+import type { ActionCommand, ActionItem, ActionResult } from "../shared/actions";
+import type { StoredTask } from "../../../../packages/bridge/src/dispatchStore";
 import { ClaudeLines, writeUserMessage } from "./messageStream";
 import { adopt, runAttachDir } from "./attachments";
 import { claudeRule, cleanGrants, grantsPrompt } from "./grants";
@@ -24,6 +28,7 @@ import { correctEvents, legacyGeminiCorrections } from "./usageHistory";
 import { edgeEvent, readHistoryPage, reverseHistory } from "./history";
 import { WorkerTail } from "./workers";
 import { updateObservation } from "../../../../packages/bridge/src/outcomes";
+import { summarizeReview } from "../../../../packages/bridge/src/delivery";
 import { underLock, updateBoardAsync, type ConvState } from "../../../../packages/bridge/src/board";
 import type { AgentDef } from "../../../../packages/bridge/src/registry";
 import type { Settings } from "../shared/types";
@@ -184,7 +189,7 @@ const GUI_RULES = `
 - 本轮重新提交同一项任务（返工、重试或换人）时，retryOf 填上一次委派的完整编号。独立新任务不填。前置任务用 dependsOn 指明。
 - 每项委派分别选能覆盖所需资料和待改文件的最小现有目录，cwd 填它在本项目内的绝对路径。任务中列清相对该目录的输入和输出路径，含空格的路径加引号。跨目录任务选共同上级。隔离副本自动缩小后仍超限时，按子目录拆分并用 retryOf 重新提交。
 - 所有智能体遵循同一个对话权限等级。只读任务使用 read-only，其他工作使用 workspace-write。异步编辑、讨论中的修改、DeepSeek 和 API 项目操作在独立副本里执行，改动仍须审查；需要原项目环境时选用支持同步执行的成员。
-- 等待可能提前返回待审提案，需先 read_change 查看未展开内容并调用 review_changes 批准或拒绝，再继续等待。拒绝会停止依赖任务。合并后在原项目集中跑测试，用 record_verification({ids,command,passed,summary}) 记录实际结果，预检不替代测试，检查失败或冲突，不能遗留未决任务。取消用 cancel_task。中途引导优先。
+- 等待可能提前返回待审提案，需先 read_change 查看未展开内容并调用 review_changes 批准或拒绝，再继续等待。拒绝会停止依赖任务。合并后用 begin_verification({ids}) 获取 token，再在原项目跑测试，用 record_verification({ids,command,passed,summary,token}) 记录实际结果。若已过期，重新取快照并测试。预检不替代测试，检查失败或冲突，不能遗留未决任务。取消用 cancel_task。中途引导优先。
 - 逐项验收后单独一行写「审查结论：[d任务编号] 通过」或「审查结论：[d任务编号] 需返工 — 原因」，方括号里填返回的完整 delegation 编号。验收组员交付质量。准确找出缺陷的评审应通过，被评对象的缺陷另列。`;
 
 const CMD_RULES = `
@@ -313,6 +318,7 @@ function toolDescription(...values: unknown[]): string | undefined {
 function toolSummary(name: string, input: any): string {
   if (!input || typeof input !== "object") return "";
   const short = name.replace(/^mcp__[^_]+__/, "");
+  if (short === "AskUserQuestion" || short === "request_user_input") return clip(String(input.questions?.[0]?.question ?? input.question ?? "请确认下一步"), 180);
   if (short === "computer_use") return computerActionLabel(input.action);
   if (short === "check_mac_permissions") return input.operation === "input" ? "辅助功能与模拟输入" : input.operation === "screen" ? "屏幕录制" : "屏幕录制与模拟输入";
   if (short === "submit_tasks" && Array.isArray(input.tasks)) return clip(input.tasks.map((t: any) => t?.agentId).join("、"), 160);
@@ -451,6 +457,12 @@ export class RunManager extends EventEmitter {
   private seqs = new Map<string, number>();
   private metas = new Map<string, RunMeta>();
   private notifyPending = false;
+  private actionJournal = new ActionJournal();
+  private checks = new RecoveryChecks();
+  private orphanRuns = new Set<string>();
+  private dispatchStamp = "";
+  private watchingOwners = false;
+  private handoffs = new Map<string, { job: string; turn: string; profile: string }>();
 
   constructor(private ctx: RunContext) {
     super();
@@ -467,17 +479,158 @@ export class RunManager extends EventEmitter {
         }
         this.saveMeta({ ...m, lastAt });
       }
-    // Runs that were "running" when the app last closed are interrupted.
-    for (const m of this.list())
-      if (m.status === "running") {
+    // An older bridge may still be writing. Never clear its claims by age.
+    for (const m of this.list()) if (m.status === "running") this.orphanRuns.add(m.id);
+    try { this.detectInterruptions(); } catch (error) {
+      // A damaged legacy file must neither block startup nor authorize a new
+      // owner. Keep the reservations intact and retry on the next scan.
+      console.warn("[dispatch] 暂时无法恢复调度记录", error);
+    }
+  }
+
+  private detectInterruptions() {
+    const state = scanDispatch(this.dispatchDirectory);
+    this.watchingOwners = state.live.size > 0;
+    for (const id of this.orphanRuns) {
+      if (state.live.has(id)) continue;
+      this.orphanRuns.delete(id);
+      const m = this.meta(id);
+      if (m?.status === "running" && !this.active.has(id)) {
         this.push(m.id, { k: "exit", code: null, stopped: false });
-        this.saveMeta({ ...this.meta(m.id)!, status: "interrupted" });
+        this.saveMeta({ ...this.meta(m.id)!, status: "interrupted", endedAt: Date.now() });
         updateBoard(m, (c) => {
           c.status = "interrupted";
           c.claims = [];
           delete c.waitingFor;
         });
       }
+    }
+    return state;
+  }
+
+  // Check detached bridges even if the renderer is in another conversation.
+  // When idle a stat is sufficient, with no polling of the event archives.
+  pollDispatch() {
+    const file = path.join(this.dispatchDirectory, "dispatch.sqlite");
+    const stamp = file + (statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? "");
+    if (!this.watchingOwners && !this.orphanRuns.size && stamp === this.dispatchStamp) return;
+    const before = this.orphanRuns.size;
+    const state = this.detectInterruptions();
+    if (before !== this.orphanRuns.size || (state.interrupted.size && this.dispatchStamp !== stamp)) this.emit("actions");
+    this.dispatchStamp = stamp;
+  }
+
+  isCurrentTurn(id: string, turn?: string) {
+    const active = this.active.get(id);
+    return !!active && !active.stopped && active.computerTurn === turn;
+  }
+
+  async listActions(registered?: Set<string>, runId?: string): Promise<ActionItem[]> {
+    const profile = this.dispatchDirectory;
+    const runs = this.list().filter(m => (!runId || runId === m.id) && (!registered || !m.projectId || registered.has(m.projectId)));
+    const out: ActionItem[] = [];
+    await this.actionJournal.loadAll(runs, id => path.join(this.dir(id), "events.jsonl"));
+    if (profile !== this.dispatchDirectory) return [];
+    const { interrupted } = this.detectInterruptions();
+    const byRun = new Map<string, StoredTask[]>();
+    for (const job of interrupted.values()) {
+      if (!byRun.has(job.runId)) byRun.set(job.runId, []);
+      byRun.get(job.runId)!.push(job);
+    }
+    for (const run of runs) {
+      const id = run.id;
+      const index = this.actionJournal.get(id);
+      const m = this.meta(id)!;
+      const pending = byRun.get(id) ?? [];
+      if (pending.length) {
+        const current = index.list(m);
+        for (const job of pending) {
+          if (current.some(a => a.taskId === job.id && a.recoveryAt === job.interruptedAt)) continue;
+          const active = this.active.get(id);
+          active?.flushComputerTasks?.();
+          if (active?.computerTasks?.get(job.id)?.started) this.bump(id, job.who, -1);
+          active?.computerTasks?.delete(job.id);
+          active?.tasks.delete(job.id);
+          active?.proposals.delete(job.id);
+          active?.pendingEvents?.delete(job.id);
+          active?.uncollected?.delete(job.id);
+          this.push(id, { k: "task_interrupted", id: job.id, who: job.who, task: job.task, reason: job.reason || "任务已中断",
+            waitReason: job.waitReason, fileReviews: job.fileReviews, at: job.interruptedAt! });
+        }
+      }
+      for (const item of index.list(m)) {
+        if (!item.recoveryAt) out.push(item);
+        else {
+          const job = interrupted.get(item.taskId!);
+          if (job?.runId !== id || this.handoffs.get(id)?.job === job.id) continue;
+          out.push({ ...item, canRedispatch: !!job.canRedispatch && m.options?.permission !== "plan" });
+        }
+      }
+    }
+    return profile === this.dispatchDirectory ? out : [];
+  }
+
+  async handleAction(id: string, key: string, command: ActionCommand, ticket?: string): Promise<ActionResult> {
+    const profile = this.dispatchDirectory;
+    const items = await this.listActions(undefined, id);
+    const item = items.find(a => a.key === key);
+    const m = this.metas.get(id);
+    if (!m || profile !== this.dispatchDirectory || !item) throw new Error("事项已处理或不属于当前对话");
+    if (command === "resolve") {
+      if (item.native || !["failed", "question", "approval", "verification"].includes(item.kind) || item.blocked)
+        throw new Error("该事项需要在原对话处理");
+      this.push(id, { k: "action_resolved", key, decision: command });
+      return {};
+    }
+    if (item.kind !== "interrupted" || (command !== "resume" && command !== "abandon" && !(command === "redispatch" && item.canRedispatch)))
+      throw new Error("无效的恢复操作");
+    if (command !== "abandon" && (this.active.has(id) || this.orphanRuns.has(id))) throw new Error("原对话仍在运行，请等它结束后再继续");
+    if (item.taskId && item.recoveryAt) {
+      const db = existingStore(profile);
+      if (!db) throw new Error("无法读取原调度记录");
+      try {
+        const job = db.claimInterrupted(item.taskId, id, item.recoveryAt);
+        if (!job) throw new Error("任务已处理或正在恢复");
+        try {
+          if (command !== "abandon") {
+            const warning = this.checks.check(m, job, command === "resume" ? ticket : undefined);
+            if (warning) return warning;
+            if (m.options?.allowOnce?.length) this.saveMeta({ ...m, options: { ...m.options, allowOnce: undefined } });
+            if (command === "redispatch") {
+              const turn = newId();
+              db.armRedispatch(job.id, turn);
+              this.handoffs.set(id, { turn, job: job.id, profile });
+              try {
+                await this.send(id, "[重新派发] 用户已请求调度器重新派发 " + job.id + " 给 " + job.who + "。先调用 list_tasks，收取并审查新任务，禁止再次提交同一指令。如未启动，请报告原因并等待用户处理。");
+                if (!this.active.has(id)) throw new Error("组长未能启动，已保留中断记录");
+              } catch (error) {
+                this.handoffs.delete(id);
+                throw error;
+              }
+              return {};
+            }
+            await this.send(id, recoveryMessage(job, !!ticket));
+            if (!this.active.has(id)) throw new Error("组长未能启动，已保留中断记录");
+          }
+          db.takeInterrupted(job.id, id, item.recoveryAt);
+        } finally {
+          if (this.handoffs.get(id)?.job !== job.id) db.releaseClaim(job.id);
+        }
+      } finally {
+        db.close();
+      }
+    } else if (command === "resume") {
+      const warning = this.checks.checkLegacy(m, key, ticket);
+      if (warning) return warning;
+      if (m.options?.allowOnce?.length) this.saveMeta({ ...m, options: { ...m.options, allowOnce: undefined } });
+      const last = edgeEvent(path.join(this.dir(id), "events.jsonl"), "lastUser");
+      await this.send(id, resumeMessage(m, last ? [last] : []));
+      if (!this.active.has(id)) throw new Error("组长未能启动，请检查模型和可用额度");
+    }
+    this.push(id, { k: "action_resolved", key, decision: command });
+    if (command === "abandon" && m.status === "interrupted" && !items.some(a => a.kind === "interrupted" && a.key !== key))
+      this.saveMeta({ ...m, status: "stopped" });
+    return {};
   }
 
   private dir(id: string) {
@@ -518,7 +671,9 @@ export class RunManager extends EventEmitter {
     const file = path.join(this.dir(m.id), "meta.json");
     writeFileSync(file + ".tmp", JSON.stringify(m, null, 2));
     renameSync(file + ".tmp", file);
+    const prior = this.metas.get(m.id);
     this.metas.set(m.id, m);
+    if (prior?.title !== m.title || prior.status !== m.status || prior.projectId !== m.projectId) this.emit("actions");
     // Finishing one lead can immediately start another. Publish only the final
     // snapshot for this tick so the tray never announces a spurious failure.
     if (this.notifyPending || !this.listenerCount("runs")) return;
@@ -582,6 +737,16 @@ export class RunManager extends EventEmitter {
     this.seqs.set(id, seq);
     const ev = { ...body, seq, t: Date.now() } as RunEvent;
     appendFileSync(path.join(this.dir(id), "events.jsonl"), JSON.stringify(ev) + "\n");
+    this.actionJournal.accept(id, ev);
+    const handoff = this.handoffs.get(id);
+    if (handoff && (body.k === "exit" || (body.k === "delegate" && body.recoveryOf === handoff.job))) {
+      this.handoffs.delete(id);
+      if (body.k === "exit") {
+        const db = existingStore(handoff.profile);
+        try { db?.releaseClaim(handoff.job); } finally { db?.close(); }
+      }
+    }
+    if (body.k !== "worker" && body.k !== "worker_tokens" && body.k !== "stderr" && body.k !== "text") this.emit("actions");
     this.emit("event", id, ev);
     if (body.k === "verdict" && body.id) {
       const turn = this.active.get(id);
@@ -595,7 +760,7 @@ export class RunManager extends EventEmitter {
   }
 
   isRunning(id: string) {
-    return this.active.has(id);
+    return this.active.has(id) || this.orphanRuns.has(id);
   }
 
   runDir(id: string) {
@@ -690,6 +855,7 @@ export class RunManager extends EventEmitter {
    * A finishing turn may have already handed off to another lead. */
   async send(id: string, text: string, attachments?: Attachment[], mode?: "steer" | "redirect" | "queue") {
     if (!this.meta(id)) throw new Error("没有这个任务");
+    if (this.orphanRuns.has(id)) throw new Error("仍有运行中的成员，请等原进程退出后再继续");
     if (this.preparing.has(id)) throw new Error("附件正在准备中，请稍后再发送");
     const origin = this.active.get(id);
     if (!mode && origin) throw new Error("任务仍在运行，请等它结束或先停止");
@@ -713,7 +879,7 @@ export class RunManager extends EventEmitter {
   archive(id: string, on: boolean) {
     const m = this.meta(id);
     if (!m) throw new Error("没有这个对话");
-    if (on && this.active.has(id)) throw new Error("任务还在运行，先停止或等它结束再归档");
+    if (on && this.isRunning(id)) throw new Error("任务还在运行，先停止或等它结束再归档");
     this.saveMeta({ ...m, archivedAt: on ? Date.now() : undefined });
   }
 
@@ -805,6 +971,7 @@ export class RunManager extends EventEmitter {
     if (!a || !/^d[a-f0-9]{16}$/.test(task) || !a.tasks.has(task)) throw new Error("任务已经结束或不属于此对话");
     a.computerTasks?.delete(task);
     writeFileSync(path.join(this.dir(id), "cancel-" + task), "cancel");
+    this.markCancellation(id, a, task);
   }
 
   computerScope(caller: ComputerCaller): DesktopScope | null {
@@ -819,7 +986,7 @@ export class RunManager extends EventEmitter {
     const settings = this.ctx.settings();
     const permission = meta.options?.permission ?? "whitelist";
     const turnReadOnly = permission === "plan";
-    return { name: leadName(caller.agentId, this.ctx.agents(), settings.claudeProfile), conversation: meta.title,
+    return { runId: caller.runId, name: leadName(caller.agentId, this.ctx.agents(), settings.claudeProfile), conversation: meta.title,
       leadId, turnReadOnly, permission, readOnly: turnReadOnly || !!task?.readOnly };
   }
 
@@ -868,9 +1035,17 @@ export class RunManager extends EventEmitter {
           this.emit("workerDone", body.who);
           if (body.status !== "cancelled") this.ctx.onDelegateResult?.(body.who, body.ok, body.error ?? "");
         }
-        if (body.k === "task_review" && active.proposals.delete(body.id) && body.approved) active.approvedDelivery = true;
+        if (body.k === "task_review") active.proposals.delete(body.id);
+        if (body.k === "task_review" || body.k === "task_review_progress") {
+          if ((body.k === "task_review" && body.approved) || summarizeReview(body.fileReviews)?.written) active.approvedDelivery = true;
+        }
         const ev = this.push(id, body);
         if (body.k === "delegate") pending.set(body.id, [ev]);
+        else if (body.k === "task_wait" || body.k === "task_review_progress" || body.k === "verification") {
+          // Keep only the latest snapshots when the start of the task is off-page.
+          const events = pending.get(body.id);
+          if (events) pending.set(body.id, [...events.filter((e) => e.k !== body.k), ev]);
+        }
         else if (body.k === "task_started" || body.k === "delegate_detached" || (body.k === "delegate_result" && body.reviewId)) pending.get(body.id)?.push(ev);
         else if (body.k === "delegate_result" || body.k === "task_review") pending.delete(body.id);
       },
@@ -895,10 +1070,25 @@ export class RunManager extends EventEmitter {
     return true;
   }
 
+  private markCancellation(id: string, active: Active, task?: string) {
+    if (!active.computerTurn) return;
+    try {
+      const db = existingStore(this.dispatchDirectory);
+      try {
+        if (task) db?.requestCancel(task);
+        else db?.stopTurn(id, active.computerTurn);
+      } finally { db?.close(); }
+    } catch (error) {
+      // A database I/O failure must never prevent stopping a child process.
+      console.warn("[dispatch] 无法记录取消请求", error);
+    }
+  }
+
   stop(id: string) {
     const a = this.active.get(id);
     if (!a) return;
     a.stopped = true;
+    this.markCancellation(id, a);
     if (a.cancelSetup) a.cancelSetup();
     else killTree(a.child?.pid);
   }
@@ -933,7 +1123,8 @@ export class RunManager extends EventEmitter {
       ...(process.platform !== "win32" && process.env.PATH ? { PATH: process.env.PATH } : {}),
       ...(process.env.MAO_TOOLS_DIR ? { MAO_TOOLS_DIR: process.env.MAO_TOOLS_DIR } : {}),
       MAO_LOG_DIR: runDir,
-      MAO_TURN_ID: newId(),
+      MAO_TURN_ID: this.handoffs.get(meta.id)?.turn ?? newId(),
+      ...(this.handoffs.has(meta.id) ? { MAO_RECOVERY_ID: this.handoffs.get(meta.id)!.job } : {}),
       MAO_COMPUTER_RUN_ID: meta.id,
       ...(process.platform === "win32" || process.platform === "darwin" ? { MAO_COMPUTER_USE: "1" } : {}),
       MAO_PARALLEL: String(settings.parallelTasks ?? 3),

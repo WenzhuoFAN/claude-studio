@@ -84,10 +84,11 @@ export function stats() {
   return read<Stats>(metricsFile, "stats");
 }
 export const observe = (id: string, change: Partial<Observation>) => updateObservation(directory, underLock, id, change);
-export function record(who: string, r?: AgentResult, approval?: boolean, signal?: "blocked" | "cancelled" | "verified" | "verificationFailed") {
+export function record(who: string, r?: AgentResult, approval?: boolean, signal?: "blocked" | "cancelled" | "verified" | "verificationFailed" | "verificationStale") {
   return update<Stats>(metricsFile, "stats", (m) => {
     const s: Stats = m.get(who) ?? { completed: 0, failed: 0, approved: 0, rejected: 0, seconds: 0, uncachedTokens: 0, measured: 0 };
-    if (signal) s[signal] = (s[signal] ?? 0) + 1;
+    if (signal === "verificationStale") s.verified = Math.max(0, (s.verified ?? 0) - 1);
+    else if (signal) s[signal] = (s[signal] ?? 0) + 1;
     else if (approval !== undefined) approval ? s.approved++ : s.rejected++;
     else if (r) {
       if (r.ok) {

@@ -23,7 +23,7 @@ const protocol = `[工作室组长协议]
 - submit_task 如上，cwd 是项目内最小现有相对目录，默认项目根。只读用 read-only，编辑用 workspace-write。返工加 retryOf。并行用 submit_tasks，参数为 {"tasks":[任务对象,任务对象]}。提交后工作室自动等待并返回结果，不要重复提交。
 - list_agents {} 可核对本轮成员，task_stats {} 查看历史。未指定人选时，将同等胜任且获准接收资料的其他人列入 alternatives 数组。用户点名、指定 model 时不填。用 kind 区分 read、edit、test、desktop，writePaths 列出相对 cwd 的目标文件。不得扩大发送范围。低风险的独立任务先批量派发，副组长可并行复核。
 - set_context {"key":"接口","value":"必要摘要"}、get_context {"keys":["接口"]} 用于交接，提交时只传需要的 contextKeys。不要存密钥。依赖已提交的编号填 dependsOn，必须先通过实际测试的加 requireVerified:true。
-- record_verification {"ids":["委派编号"],"command":"实际命令","passed":true,"summary":"实际结果"} 只登记真实验证。截断结果可用 read_task_result {"id":"委派编号","offset":0} 分页。cancel_task {"id":"委派编号","reason":"原因"} 取消未结束任务。
+- 批准合并后，先用 begin_verification {"ids":["委派编号"]} 取得 token，再实际测试，用 record_verification {"ids":["委派编号"],"command":"实际命令","passed":true,"summary":"实际结果","token":"刚取得的编号"} 登记。若提示过期，重新取快照和测试。截断结果可用 read_task_result {"id":"委派编号","offset":0} 分页。cancel_task {"id":"委派编号","reason":"原因"} 取消未结束任务。
 - 隔离编辑先审查，需要时用 read_change {"id":"审查编号","file":"文件路径","offset":0}。可安排任何合适的组员参与审查，每个提案都要明确调用 review_changes {"id":"审查编号","decision":"reject"}，批准时将 decision 设为 approve，只有批准才会写回。
 - list_tasks {} 查询未完成的委派。wait_all {"ids":["委派编号"]} 收取剩余结果。需要第二意见时 consult_deputy {"topic":"问题"}。
 - 改文件前用 claim_files {"paths":["相对路径"],"reason":"原因"}，结束时 release_files {}。冲突时不要覆盖。
@@ -35,6 +35,7 @@ const allowed = new Set([
   "wait_all",
   "wait_any",
   "read_task_result",
+  "begin_verification",
   "record_verification",
   "list_agents",
   "task_stats",
@@ -57,7 +58,8 @@ async function confirmChanges(lead: AgentDef, project: string, id: string, check
   const response = await fetch(process.env.MAO_APP_URL + "/agent/review", {
     method: "POST",
     headers: { "content-type": "application/json", authorization: "Bearer " + process.env.MAO_APP_TOKEN },
-    body: JSON.stringify({ agentId: lead.id, endpoint: lead.openai?.baseUrl, access: lead.openai?.projectAccess ?? "run", project, detail }),
+    body: JSON.stringify({ agentId: lead.id, endpoint: lead.openai?.baseUrl, access: lead.openai?.projectAccess ?? "run", project, detail,
+      runId: process.env.MAO_COMPUTER_RUN_ID, turnId: process.env.MAO_TURN_ID }),
     signal: AbortSignal.timeout(300000),
   });
   const answer = (await response.json()) as { ok: boolean; approved?: boolean; error?: string };
@@ -225,7 +227,7 @@ export async function runLead(server: McpServer, scheduler: Scheduler, prepareAp
   } finally {
     if (desktopUser) await computerUse(desktopUser, { action: "release" });
     await work?.discard();
-    scheduler.close();
+    scheduler.close(true);
     await client.close();
     process.off("exit", cleanup);
     cleanup();

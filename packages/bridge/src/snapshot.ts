@@ -4,24 +4,9 @@ import { constants, createReadStream } from "node:fs";
 import { copyFile, mkdir, readdir, readFile, lstat } from "node:fs/promises";
 import path from "node:path";
 
-const SKIP = new Set([
-  "node_modules",
-  ".git",
-  "dist",
-  "coverage",
-  ".next",
-  ".turbo",
-  ".cache",
-  ".npm-cache",
-  ".venv",
-  "venv",
-  "__pycache__",
-  ".gradle",
-  ".DS_Store",
-]);
+import { digest, skipEntry } from "./verification.js";
+export { digest, skipEntry };
 export type Snapshot = Map<string, string>;
-export const digest = (data: Buffer) => createHash("sha256").update(data).digest("hex");
-export const skipEntry = (name: string) => SKIP.has(name);
 
 export class SnapshotLimitError extends Error {
   constructor(reason: string) {

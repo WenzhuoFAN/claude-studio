@@ -1,12 +1,13 @@
 import { memo, useEffect, useLayoutEffect, useState } from "react";
 import type { AuthInfo, Quota } from "../../shared/types";
-import { ACT_ICON, blockedBy, fmtSec, fmtTokens, usageLabel, taskState, who, type Card, type deriveTasks, type DispatchTask, type TaskCategory } from "./derive";
+import { ACT_ICON, fmtSec, fmtTokens, reviewSummary, usageLabel, taskState, waitText, who, type Card, type deriveTasks, type DispatchTask, type TaskCategory } from "./derive";
 import { AgentQuota, PresenceAvatar, cleanError, Ticking } from "./display";
 import { WorkspaceIcon } from "./WorkspaceIcon";
 import type { DispatchExpansion } from "./dispatchExpansion";
 
 type Model = ReturnType<typeof deriveTasks>;
 type Props = {
+  focusTask?: { id: string };
   model: Model;
   runId: string;
   running: boolean;
@@ -20,7 +21,8 @@ type Props = {
 const filters = [
   ["running", "进行中"],
   ["waiting", "等待"],
-  ["review", "待合并"],
+  ["review", "待审查"],
+  ["partial", "部分合并"],
   ["failed", "未通过"],
   ["cancelled", "已取消"],
 ] as const;
@@ -38,12 +40,7 @@ function jump(id: string) {
 }
 
 function statusText(card: Card, model: Model) {
-  const blockers = blockedBy(card, model.byId);
-  if (blockers.length) {
-    const number = model.byId.get(blockers[0])?.task.number;
-    if (!number) return "等待前置";
-    return "等待 #" + number + (blockers.length > 1 ? " 等" : "");
-  }
+  if (card.queued) return waitText(card, model.byId);
   if (card.status === "running" && !card.queued && !card.detached) return "进行中";
   return taskState(card).label;
 }
@@ -73,7 +70,7 @@ function AttemptActions({ card, onCancel, cancelling, expansion }: { card: Card;
             {logOpen ? "收起过程" : "过程 (" + n + ")"}
           </button>
         )}
-        {!!card.files.length && (
+        {!!card.files.length && !card.fileReviews?.length && (
           <button aria-expanded={files} onClick={() => setExpanded(`files:${card.id}`, !files)}>
             {files ? "收起文件" : "改动文件"}
           </button>
@@ -101,7 +98,7 @@ function AttemptActions({ card, onCancel, cancelling, expansion }: { card: Card;
           ))}
         </ul>
       )}
-      {files && card.files.length > 0 && (
+      {files && !card.fileReviews?.length && card.files.length > 0 && (
         <ul className="files" aria-label="改动文件">
           {card.files.map((file, i) => (
             <li key={i} className={file[0] === "+" ? "add" : file[0] === "-" ? "del" : "mod"}>
@@ -111,6 +108,36 @@ function AttemptActions({ card, onCancel, cancelling, expansion }: { card: Card;
         </ul>
       )}
     </>
+  );
+}
+
+const fileStates = {
+  approved_written: ["✓", "已批准写入"],
+  rejected: ["×", "已拒绝"],
+  pending: ["◷", "待审查"],
+  needs_reverify: ["◷", "已写入，需重新验证"],
+};
+
+function ReviewFiles({ card }: { card: Card }) {
+  const review = reviewSummary(card);
+  if (!review) return null;
+  const recheck = card.verification?.status === "stale" || (review.written > 0 && review.written < review.total && !card.verification);
+  return (
+    <div className="review-files">
+      <ul aria-label="逐文件审查">
+        {card.fileReviews!.map((file) => {
+          const [symbol, label] = fileStates[file.status];
+          const expired = file.status === "pending" && card.expired;
+          return (
+            <li key={file.path} className={file.status}>
+              <span>{symbol}</span> <code>{file.path}</code> <span>{expired ? "未批准，已失效" : label}</span>
+            </li>
+          );
+        })}
+      </ul>
+      {recheck && <div className="reverify">◷ 集成测试 等待重新验证</div>}
+      <div className="review-count">已提交 {review.total} 个文件 · 已写入 {review.written} 个文件</div>
+    </div>
   );
 }
 
@@ -169,7 +196,7 @@ function Attempt({ card: c, label, current, context, controls }: { card: Card; l
           {tokens !== undefined && <span>{usageLabel(tokens, c.missingUsage)}</span>}
           {!!c.cachedTokens && <span>含缓存读取 {fmtTokens(c.cachedTokens)}</span>}
           {!!c.missingUsage && <span>{c.missingUsage} 次用量未知</span>}
-          {c.status !== "running" && <span>{c.files.length} 个文件</span>}
+          {c.status !== "running" && !c.fileReviews?.length && <span>{c.files.length} 个文件</span>}
           {c.resumed && <span className="resumed">续接上次</span>}
         </div>
       )}
@@ -180,7 +207,9 @@ function Attempt({ card: c, label, current, context, controls }: { card: Card; l
           {login ? "等待登录，登录后自动继续" : last ? ACT_ICON[last.kind] + " " + last.text : "启动中…"}
         </div>
       )}
-      {c.queued && !blockedBy(c, model.byId).length && <div>等待空闲成员</div>}
+      {c.queued && c.waitReason?.kind === "quota" && (
+        <div>{who(c.waitReason.agentId).name} · {new Date(c.waitReason.retryAt).toLocaleTimeString()} 重新检查额度</div>
+      )}
       {c.dependsOn?.map((id, i) => {
         const dep = model.byId.get(id);
         if (!dep)
@@ -196,12 +225,22 @@ function Attempt({ card: c, label, current, context, controls }: { card: Card; l
         );
       })}
       {c.error && <div className="card-error">{c.error}</div>}
-      {check && (
-        <div className={"attempt-check " + (check.passed ? "pass" : "fail")}>
-          <b>{check.passed ? "验证通过" : "验证失败"}</b> · {check.command} {check.summary}
+      {c.preflight && !check && (
+        <div className={"attempt-check " + (c.preflight.passed ? "muted" : "fail")}>
+          隔离副本预检{c.preflight.passed ? "通过" : "失败 · " + c.preflight.summary}
         </div>
       )}
-      {summary && <div>{summary}</div>}
+      {check && (
+        <div className={"attempt-check " + (check.status === "stale" ? "reverify" : check.passed ? "pass" : "fail")}>
+          <b>{check.status === "stale" ? "验证已过期" : check.passed ? "验证通过" : "验证失败"}</b>
+          {check.status !== "stale" && check.source === "reported" && "（组长报告）"}
+          {check.status !== "stale" && check.source === "snapshot" && "（已核对测试前后摘要）"}
+          {" · "}{check.command}
+          {check.status === "stale" && c.fileReviews?.length ? " · 修订 " + check.revision : " " + check.summary}
+        </div>
+      )}
+      {open && <ReviewFiles card={c} />}
+      {!c.fileReviews?.length && summary && <div>{summary}</div>}
       {c.verdict && (
         <div className="attempt-review">
           {(!label || (state.label !== "已通过" && state.label !== "需返工")) && (
@@ -314,6 +353,9 @@ export const DispatchTasks = memo(function DispatchTasks(props: Props) {
       }
     },
   };
+  useEffect(() => {
+    if (props.focusTask) controls.onNavigate(props.focusTask.id);
+  }, [props.focusTask]);
   if (!tasks.length)
     return (
       <div className="empty-small pad">

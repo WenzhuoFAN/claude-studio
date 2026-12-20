@@ -101,7 +101,7 @@ export class WorkerTail {
               this.files.set(ev.file, { cursor: new Cursor(), who: ev.who, delegateId: ev.id });
             return;
           }
-          if (!["delegate", "task_started", "delegate_detached", "delegate_result", "task_collected", "task_review", "verification"].includes(ev.k)) return;
+          if (!["delegate", "task_wait", "task_started", "delegate_detached", "delegate_result", "task_collected", "task_review_progress", "task_review", "verification"].includes(ev.k)) return;
           if (ev.k === "delegate_result") this.logs(true, ev.id);
           this.emit(ev);
         },

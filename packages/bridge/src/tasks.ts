@@ -1,6 +1,7 @@
 import { boundedText } from "./toolHistory.js";
 import { usageFields } from "./usage.js";
-import { conflict, reserve, writeTargets } from "./capacity.js";
+import { conflict, intentKey, lockScope, mergeConflicts, reserve, writeTargets } from "./capacity.js";
+import { DispatchStore, type DiskBinding, type Lease, type StoredTask } from "./dispatchStore.js";
 import type { Candidate, Observation, TaskKind } from "./outcomes.js";
 import { taskKind } from "./ranking.js";
 import { getContext, record, observe } from "./coordination.js";
@@ -11,7 +12,9 @@ import path from "node:path";
 import { cancellers, delegationScope, LOG_DIR, preCancelled, reportTask, reportTasks, type AgentResult } from "./runner.js";
 import { formatResult } from "./agents.js";
 import { delegationConflicts, takeUnread } from "./collab.js";
-import { reviewText } from "./review.js";
+import { reviewText, trackReview } from "./review.js";
+import { summarizeReview, type DuplicateConflict, type FileReview, type VerificationRecord, type WaitReason } from "./delivery.js";
+import { captureInputs, changedPaths, matches, type InputSnapshot } from "./verification.js";
 
 export interface Request {
   task: string;
@@ -62,24 +65,54 @@ interface Task {
   reviewId?: string;
   summary?: string;
   verificationFailure?: string;
-  verified?: boolean;
+  revision: number;
+  inputs: string[];
+  fileReviews?: FileReview[];
+  verification?: VerificationRecord;
+  proof?: InputSnapshot;
+  checking?: { token: string; snapshot: InputSnapshot };
+  waitReason?: WaitReason;
   collected?: boolean;
   failure?: string;
   retryRoot?: string;
   queuedAt: number;
   startedAt?: number;
   rerouted?: boolean;
-  blockedUntil?: number;
+  retry?: { at: number; reason: WaitReason };
   desktop: boolean;
   writes: string[];
-  releaseWrites?: () => Promise<void>;
+  lease?: Lease;
+  conflict?: DuplicateConflict;
+  binding?: DiskBinding;
+  restored?: DiskBinding;
+  intent?: string;
+  targets: string[];
 }
 
 // A new passing check can clear a previous test failure, but can never undo
 // rejection, cancellation or an execution failure. A proposal still needs review.
 const awaitingWrite = (prior: Task, next: Task) => !!prior.reviewId && conflict({ desktop: false, writes: prior.writes }, next);
-const needsCheck = (task: Task) => task.state === "done" && !task.verified && !task.verificationFailure;
+const needsCheck = (task: Task) => task.state === "done" && !task.proof && !task.verificationFailure;
 const stateOf = (task: Task) => (task.state === "done" && task.verificationFailure ? "failed" : task.state);
+
+// This is the admission decision. Both list_tasks and the panel get exactly
+// the reason that stopped the job, including blockers outside its dependsOn.
+function blocked(t: Task, jobs: Task[], active: Task[], limit: number): WaitReason | undefined {
+  const approval = t.deps.find((d) => d.reviewId) ?? jobs.find((a) => awaitingWrite(a, t));
+  if (approval) return { kind: "approval", taskId: approval.id };
+  const test = t.args.requireVerified && t.deps.find(needsCheck);
+  if (test) return { kind: "verification", taskId: test.id };
+  const dep = t.deps.find((d) => stateOf(d) !== "done");
+  if (dep) return { kind: "dependency", taskId: dep.id };
+  if (t.retry && t.retry.at > Date.now()) return t.retry.reason;
+  if (active.some((a) => a.who === t.who)) return { kind: "member", agentId: t.who };
+  if (t.desktop && active.some((a) => a.desktop)) return { kind: "desktop" };
+  // Legacy direct writers share cwd even when they declare no output paths.
+  const direct = t.blocking && t.args.mode !== "read-only";
+  const writer = active.find((a) => conflict(a, t) || (direct && a.blocking && a.args.mode !== "read-only"));
+  if (writer) return { kind: "files", taskId: writer.id };
+  if (active.length >= limit) return { kind: "capacity" };
+}
 
 function seq() {
   try {
@@ -95,12 +128,21 @@ export class Scheduler {
   private closed = false;
   private limit = Math.min(8, Math.max(1, Number(process.env.MAO_PARALLEL) || 3));
   private capacityDir = process.env.MAO_CAPACITY_DIR;
+  private store = this.capacityDir ? new DispatchStore(this.capacityDir) : undefined;
+  private readonly runId = process.env.MAO_CONVERSATION_ID || process.env.MAO_COMPUTER_RUN_ID || "";
+  private readonly turn = process.env.MAO_TURN_ID || "";
+  private readonly leader = process.env.MAO_LEAD || "claude";
+  private readonly project = process.env.MAO_PROJECT_DIR;
+  private disconnected = false;
   private retryTimer?: NodeJS.Timeout;
+  private retryAt = Infinity;
   private cancelTimer?: NodeJS.Timeout;
+  private verificationTimer?: NodeJS.Timeout;
   constructor(
     private run: (who: string, args: Request, asyncTask: boolean, assignment: string) => Promise<Outcome>,
-    private prepare?: (who: string, args: Request, busy: string[]) => Promise<string>,
+    private prepare?: (who: string, args: Request, busy: string[], canWait: boolean) => Promise<string | Extract<WaitReason, { kind: "quota" }>>,
   ) {
+    this.store?.reconcile();
     if (process.env.MAO_TURN_ID)
       this.cancelTimer = setInterval(() => {
         for (const t of this.tasks.values()) {
@@ -124,20 +166,72 @@ export class Scheduler {
     return t;
   }
 
+  private bind(t: Task, paths: string[]): DiskBinding {
+    try {
+      const { root, revision, digests } = captureInputs(t.args.cwd, paths, t.revision);
+      return { root, revision, paths, digests };
+    } catch {
+      // An incomplete baseline permits inspection only, never automatic replay.
+      return { root: t.args.cwd, paths, revision: t.revision, digests: [], unavailable: true };
+    }
+  }
+
+  private recordFor(t: Task): StoredTask {
+    const checking = t.checking?.snapshot;
+    const binding = checking
+      ? { root: checking.root, revision: checking.revision, digests: checking.digests, paths: t.inputs }
+      : (t.binding ??= this.bind(t, t.targets.map(lockScope)));
+    return {
+      id: t.id, pid: process.pid, runId: this.runId, turn: this.turn, leader: this.leader,
+      project: this.project || t.args.cwd, cwd: t.args.cwd, task: t.args.task, who: t.who,
+      mode: t.args.mode ?? "workspace-write", dependsOn: t.deps.map((d) => d.id), requireVerified: !!t.args.requireVerified,
+      writePaths: t.targets, revision: t.revision, intent: t.intent, queuedAt: t.queuedAt, startedAt: t.startedAt,
+      state: checking ? "verifying" : t.state === "review" ? "review" : t.state === "running" && t.startedAt ? "running" : "queued",
+      lease: t.lease, waitReason: t.waitReason, fileReviews: t.fileReviews, binding,
+      checking: checking && { ...binding, token: t.checking!.token },
+      // Only isolated, self-contained submissions are safe to replay. Anything
+      // requiring a new decision, context or proof goes back to the lead.
+      canRedispatch: !checking && !t.reviewId && !t.blocking && !t.discuss && !t.desktop && !t.deps.length &&
+        !t.args.requireVerified && !t.args.contextKeys?.length && !t.args.images?.length && !t.args.allowNetwork &&
+        !t.args.model && !t.args.resumeId && !t.args.retryOf && !binding.unavailable && !!binding.paths.length,
+    };
+  }
+
+  private persist(t: Task) {
+    if (!this.store) return;
+    if (this.disconnected) {
+      this.store.transaction(() => {
+        const job = this.store!.get(t.id);
+        if (job && job.state !== "interrupted") this.store!.interrupt(job, "组长连接意外中断，未自动重放任务");
+      });
+    } else if (!t.checking && (t.state === "done" || t.state === "failed")) {
+      this.store.settle(t.id, stateOf(t) === "done");
+    } else {
+      this.store.save(this.recordFor(t));
+    }
+  }
+
   get participation() {
     for (const task of this.tasks.values()) if (!task.discuss) return "delegated";
     return this.tasks.size ? "discussed" : "solo";
   }
 
   list() {
+    this.refreshProofs();
     return [...this.tasks.values()].map((t) => ({
       id: t.id,
       agentId: t.who,
-      state: stateOf(t),
+      state: t.state === "running" && !t.startedAt ? "queued" : stateOf(t),
       dependsOn: t.args.dependsOn,
       reviewId: t.reviewId,
+      review: summarizeReview(t.fileReviews),
+      fileReviews: t.fileReviews?.map((f) => ({ ...f })),
+      revision: t.revision,
+      verification: t.verification && { status: t.verification.status, revision: t.verification.revision, source: t.verification.source },
+      waitReason: t.waitReason,
+      conflict: t.conflict,
       collected: !!t.collected,
-      ...(t.args.requireVerified ? { waitingVerification: t.deps.filter(needsCheck).map((d) => d.id) } : {}),
+      ...(t.args.requireVerified ? { waitingVerification: t.state === "queued" ? t.deps.filter(needsCheck).map((d) => d.id) : [] } : {}),
       task: t.args.task.slice(0, 120),
     }));
   }
@@ -146,7 +240,20 @@ export class Scheduler {
     return this.submitBatch([{ who, args }], blocking, discuss)[0];
   }
 
-  submitBatch(entries: { who: string; args: Request }[], blocking = false, discuss = false) {
+  redispatch(id: string, validate: (who: string, args: Request) => void) {
+    if (!this.store) throw new Error("没有可恢复的调度记录");
+    const job = this.store.authorized(id, this.runId, this.turn);
+    if (job.project !== this.project || (job.previous !== "queued" && job.previous !== "running") ||
+      job.dependsOn.length || job.requireVerified || job.fileReviews?.length || job.checking || job.binding.unavailable)
+      throw new Error("需由组长重新核对依赖、权限或审查记录");
+    const args: Request = { task: job.task, cwd: job.cwd, writePaths: job.writePaths, mode: job.mode, fresh: true, allowNetwork: false };
+    validate(job.who, args);
+    if (args.mode !== job.mode || !matches(job.binding, captureInputs(args.cwd, job.binding.paths, job.revision)))
+      throw new Error("任务权限或 SHA-256 校验结果已变化，请重新核对");
+    return this.submitBatch([{ who: job.who, args }], false, false, job)[0];
+  }
+
+  submitBatch(entries: { who: string; args: Request }[], blocking = false, discuss = false, recovered?: StoredTask) {
     // No side effects until every dependency, retry and context has resolved.
     // Publish the whole queue first so priority applies to the first slot too.
     const reserved = new Set<string>();
@@ -165,6 +272,11 @@ export class Scheduler {
       const context = args.contextKeys?.length ? getContext(args.contextKeys) : "";
       if (context.length > 10000) throw new Error("共享资料超过 10000 字，请减少条目");
       const id = "d" + randomBytes(8).toString("hex");
+      const targets = args.writePaths?.length ? args.writePaths : args.mode !== "read-only" && this.capacityDir ? ["."] : [];
+      const intent = this.store && this.runId && !args.retryOf
+        ? intentKey(this.project || args.cwd, args.cwd, args.task, args.mode ?? "workspace-write", targets,
+          JSON.stringify([context, args.images ?? []]))
+        : undefined;
       return {
         context,
         id,
@@ -175,14 +287,25 @@ export class Scheduler {
         discuss,
         retryRoot,
         state: "queued",
+        revision: 0,
+        inputs: [],
         queuedAt: Date.now(),
         desktop: taskKind(args) === "desktop",
-        writes: args.mode === "read-only" ? [] : writeTargets(args.cwd, args.writePaths),
+        targets, intent, restored: recovered?.binding,
+        writes: args.mode === "read-only" ? [] : writeTargets(args.cwd, targets),
       };
     });
+    if (this.store) {
+      const rows = jobs.map((job) => this.recordFor(job));
+      this.store.transaction(() => {
+        if (recovered) this.store!.consumeRedispatch(recovered.id, this.runId, this.turn);
+        for (const row of rows) this.store!.save(row);
+      });
+    }
     reportTasks(
       jobs.map(({ id, who, args }) => ({
         k: "delegate",
+        recoveryOf: recovered?.id,
         id,
         who,
         blocking,
@@ -193,6 +316,7 @@ export class Scheduler {
         expectsReceipt: true,
         selection: args.selection,
         dependsOn: args.dependsOn,
+        requireVerified: !!args.requireVerified,
         parentId: args.retryOf,
       })),
     );
@@ -201,12 +325,23 @@ export class Scheduler {
     return jobs.map((t) => t.id);
   }
 
-  private scheduleRetry() {
-    if (!this.retryTimer)
-      this.retryTimer = setTimeout(() => {
-        this.retryTimer = undefined;
-        this.pump();
-      }, 275);
+  private scheduleRetry(t: Task, reason: WaitReason, at: number) {
+    t.state = "queued";
+    t.retry = { at, reason };
+    if (this.retryAt <= at) return;
+    clearTimeout(this.retryTimer);
+    this.retryAt = at;
+    this.retryTimer = setTimeout(() => {
+      this.retryAt = Infinity;
+      this.pump();
+    }, Math.max(1, at - Date.now()));
+  }
+
+  private waiting(t: Task, waitReason: WaitReason) {
+    if (JSON.stringify(t.waitReason) === JSON.stringify(waitReason)) return;
+    t.waitReason = waitReason;
+    this.persist(t);
+    reportTask({ k: "task_wait", id: t.id, waitReason });
   }
 
   private pump() {
@@ -218,27 +353,31 @@ export class Scheduler {
     for (const t of jobs)
       if (t.state === "queued" && t.deps.some((d) => stateOf(d) === "failed")) this.finish(t, undefined, "依赖任务失败、取消、验证未通过或被拒绝");
     const active = jobs.filter((t) => t.state === "running");
-    const ready = jobs
-      .filter((t) => t.state === "queued" && t.deps.every((d) => stateOf(d) === "done" && (!t.args.requireVerified || d.verified)))
+    const queue = jobs
+      .filter((t) => t.state === "queued")
       .sort((a, b) => (b.args.priority ?? 0) - (a.args.priority ?? 0));
-    for (const t of ready) {
-      if (active.length >= this.limit) break;
-      if (t.blockedUntil && t.blockedUntil > Date.now()) {
-        this.scheduleRetry();
+    const preflight = !!(this.prepare || this.capacityDir);
+    for (const t of queue) {
+      if (t.state !== "queued") continue;
+      // Find stale dependencies before querying the model or acquiring a lease.
+      if (t.args.requireVerified && preflight) for (const d of t.deps) this.refreshProof(d, false);
+      const reason = blocked(t, jobs, active, this.limit);
+      if (reason) {
+        this.waiting(t, reason);
+        if (t.retry && t.retry.at > Date.now()) this.scheduleRetry(t, t.retry.reason, t.retry.at);
         continue;
       }
-      if (active.some((a) => a.who === t.who || conflict(a, t)) || jobs.some((a) => awaitingWrite(a, t))) continue;
-      // Legacy direct writers share cwd. Keep those serialized within a bridge.
-      if (t.blocking && t.args.mode !== "read-only" && active.some((a) => a.blocking && a.args.mode !== "read-only")) continue;
+      if (!t.retry && preflight) this.waiting(t, { kind: "preparing" });
+      t.retry = undefined;
       active.push(t);
       t.state = "running";
       void delegationScope.run(t.id, async () => {
-        let lease: Awaited<ReturnType<typeof reserve>>;
         try {
           if (this.prepare) {
             const busy = jobs.filter((a) => a !== t && a.state === "running").map((a) => a.who);
-            const who = await this.prepare(t.who, t.args, busy);
+            const who = await this.prepare(t.who, t.args, busy, !t.blocking);
             if (t.cancelled || this.closed) return this.finish(t, undefined, "已取消");
+            if (typeof who !== "string") return this.scheduleRetry(t, who, who.retryAt);
             if (who !== t.who) {
               if (!t.args.candidates?.includes(who) || t.args.model || t.blocking) throw new Error("不能改派指定成员或指定模型");
               t.rerouted = true;
@@ -249,22 +388,34 @@ export class Scheduler {
               }
             }
           }
-          if (this.capacityDir) {
-            lease = await reserve(this.capacityDir, { id: t.id, who: t.who, limit: this.limit, desktop: t.desktop, writes: t.writes });
+          if (this.store && this.capacityDir) {
+            const lease: Lease = { id: t.id, pid: process.pid, who: t.who, limit: this.limit, desktop: t.desktop,
+              writes: t.writes, runId: this.runId, leader: this.leader };
+            const reservation = await reserve(this.store, this.capacityDir, this.recordFor(t), lease);
             if (t.cancelled || this.closed) return this.finish(t, undefined, "已取消");
-            if (!lease) {
-              t.state = "queued";
-              t.blockedUntil = Date.now() + 250;
-              this.scheduleRetry();
-              return;
+            if (reservation.conflict) {
+              t.conflict = reservation.conflict;
+              const { leader, taskId, paths } = t.conflict.holder;
+              t.cancelled = `已拦截重复派工，${leader} 的任务 ${taskId} ${t.conflict.completed ? "刚刚完成" : "正在处理"} ${paths.join("、")}，未调用模型`;
+              return this.finish(t);
             }
+            if (reservation.waitReason) return this.scheduleRetry(t, reservation.waitReason, Date.now() + 275);
+            t.lease = lease;
           }
-          // A failed verification or cancelled dependency may have arrived during the preflight.
-          if (t.deps.some((d) => stateOf(d) !== "done" || (t.args.requireVerified && !d.verified))) {
+          // Check the bytes after every async preflight/lease and before invoking the worker.
+          if (t.args.requireVerified) for (const d of t.deps) this.refreshProof(d, true);
+          if (t.deps.some((d) => stateOf(d) !== "done" || (t.args.requireVerified && !d.proof))) {
+            t.lease = undefined;
             t.state = "queued";
+            this.persist(t);
             return;
           }
+          if (t.restored && !matches(t.restored, captureInputs(t.args.cwd, t.restored.paths, t.restored.revision)))
+            throw new Error("重新派发排队期间 SHA-256 已变化，未启动成员，请核对后重试");
           t.startedAt = Date.now();
+          t.waitReason = undefined;
+          if (this.store) t.binding = this.bind(t, t.targets.map(lockScope));
+          this.persist(t);
           reportTask({ k: "task_started", id: t.id, who: t.who, selection: t.args.selection });
           const facts = t.deps.map((d) => d.summary).filter(Boolean);
           const prefix = [t.context, ...facts].filter(Boolean).join("\n");
@@ -274,27 +425,22 @@ export class Scheduler {
             !t.blocking,
             t.args.task,
           );
-          if (lease && result.reviewId && t.writes.length && !this.closed) {
-            await lease.holdWrites();
-            if (!this.closed) {
-              t.releaseWrites = lease.release;
-              lease = undefined;
-            }
-          }
           this.finish(t, result);
         } catch (e) {
           this.finish(t, undefined, e instanceof Error ? e.message : String(e));
         } finally {
-          if (lease) await lease.release().catch(() => {});
           preCancelled.delete(t.id);
           cancellers.delete(t.id);
           this.pump();
+          if (this.closed) this.closeIdleStore();
         }
       });
     }
   }
 
   private finish(t: Task, out?: Outcome, err?: string) {
+    t.waitReason = undefined;
+    t.retry = undefined;
     let r = out?.result;
     if (r?.ok && !r.finalAnswer.trim()) {
       const count = r.filesChanged.added.length + r.filesChanged.modified.length + r.filesChanged.deleted.length;
@@ -345,11 +491,33 @@ export class Scheduler {
       ...(out?.checks?.length ? { firstFailed: true } : {}),
     }).catch(() => {});
     t.reviewId = out?.reviewId;
+    t.lease = t.lease && t.reviewId && t.writes.length && !this.closed ? { ...t.lease, review: true, desktop: false } : undefined;
     if (out?.checks?.length) t.verificationFailure = "隔离副本预检未通过";
     t.state = !ok ? "failed" : t.reviewId ? "review" : "done";
     const error = t.cancelled ?? err ?? r?.errors.join("\n");
     const f = r?.filesChanged;
     const files = f ? [...f.added.map((x) => "+ " + x), ...f.modified.map((x) => "~ " + x), ...f.deleted.map((x) => "- " + x)] : [];
+    const changed = f ? [...f.added, ...f.modified, ...f.deleted] : [];
+    if (t.reviewId) {
+      t.fileReviews = trackReview(t.reviewId, (written, complete) => {
+        if (written.length) this.written(t, written);
+        if (this.store) {
+          if (written.length) t.binding = this.bind(t, t.inputs);
+          this.persist(t);
+        }
+        if (!complete) reportTask({ k: "task_review_progress", id: t.id, fileReviews: t.fileReviews });
+      }, this.store && this.capacityDir ? paths => mergeConflicts(this.store!, this.capacityDir!, t.id, paths) : undefined);
+      if (t.lease) {
+        const actual = t.fileReviews?.map(f => f.path) ?? changed;
+        t.writes = [...new Set([...t.writes, ...writeTargets(t.args.cwd, actual)])];
+        t.lease.writes = t.writes;
+      }
+    } else if (ok) {
+      this.written(t, changed);
+    }
+    t.inputs = [...new Set([...(t.fileReviews?.map((file) => file.path) ?? changed), ...(t.args.writePaths ?? []).map(lockScope)])];
+    if (this.store && t.reviewId) t.binding = this.bind(t, t.inputs);
+    this.persist(t);
     const answer = boundedText(r?.finalAnswer ?? "", 12000);
     t.failure = ok ? undefined : boundedText(error || status, 240);
     // Only the worker's short answer (never staged diffs) travels down an explicit dependency.
@@ -364,6 +532,7 @@ export class Scheduler {
     if (out?.checks?.length) t.output += "\n⚠ " + out.checks.join("\n");
     reportTask({
       k: "delegate_result",
+      conflict: t.conflict,
       id: t.id,
       who: t.who,
       ok,
@@ -376,10 +545,12 @@ export class Scheduler {
       model: r?.model,
       resumed: r?.resumed,
       reviewId: t.reviewId,
+      fileReviews: t.fileReviews,
     });
     if (out?.checks)
       reportTask({
         k: "verification",
+        source: "preflight",
         id: t.id,
         passed: !out.checks.length,
         command: "隔离副本预检",
@@ -387,36 +558,150 @@ export class Scheduler {
       });
   }
 
-  verify(ids: string[], command: string, passed: boolean, summary: string) {
-    const tasks = ids.map((id) => this.get(id));
-    if (tasks.some((t) => !t.output)) throw new Error("任务尚未结束");
-    for (const t of tasks) {
-      void observe(t.id, { verified: passed }).catch(() => {});
+  private publishVerification(t: Task, check: VerificationRecord, proof?: InputSnapshot, affected?: Set<string>) {
+    const wasVerified = !!t.proof;
+    t.verification = check;
+    t.proof = proof;
+    const passed = check.status === "passed";
+    if (passed) t.verificationFailure = undefined;
+    if (check.status === "failed") t.verificationFailure = check.command + " " + check.summary;
+    for (const file of t.fileReviews ?? []) {
+      if (passed && file.status === "needs_reverify") file.status = "approved_written";
+      if (check.status === "stale" && file.status === "approved_written" && (!affected || affected.has(file.path)))
+        file.status = "needs_reverify";
+    }
+    // Stale is neither a successful sample nor evidence that the test failed.
+    if (wasVerified && !passed) void record(t.who, undefined, undefined, "verificationStale").catch(() => {});
+    if (check.status !== "stale" || wasVerified)
+      void observe(t.id, { verified: check.status === "stale" ? undefined : passed }).catch(() => {});
+    if (check.status === "failed" || (passed && !wasVerified))
       void record(t.who, undefined, undefined, passed ? "verified" : "verificationFailed").catch(() => {});
-      t.verified = passed;
-      t.verificationFailure = passed ? undefined : command + " " + summary;
-      reportTask({ k: "verification", id: t.id, command, passed, summary });
+    reportTask({ k: "verification", id: t.id, ...check, passed, fileReviews: t.fileReviews });
+    if (proof && t.inputs.length && !this.verificationTimer)
+      this.verificationTimer = setInterval(() => this.refreshProofs(), 1500).unref();
+  }
+
+  private invalidate(t: Task, affected?: Set<string>) {
+    if (!t.proof || !t.verification) return;
+    t.revision++;
+    this.publishVerification(t, { ...t.verification, status: "stale", summary: "文件已变化或无法核对，请重新验证" }, undefined, affected);
+  }
+
+  private written(t: Task, paths: string[]) {
+    t.revision++;
+    if (t.verification?.status === "stale")
+      for (const f of t.fileReviews ?? []) if (f.status === "approved_written") f.status = "needs_reverify";
+    if (!paths.length) return;
+    // A known write also supersedes an older delivery with identical bytes.
+    const writes = writeTargets(t.args.cwd, paths);
+    for (const other of this.tasks.values()) {
+      if (other === t || (!other.proof && !other.checking)) continue;
+      if (!conflict({ desktop: false, writes }, { desktop: false, writes: writeTargets(other.args.cwd, other.inputs) })) continue;
+      if (other.proof) {
+        const affected = other.fileReviews?.filter((f) =>
+          conflict({ desktop: false, writes }, { desktop: false, writes: writeTargets(other.args.cwd, [f.path]) }));
+        this.invalidate(other, affected && new Set(affected.map((f) => f.path)));
+      } else other.revision++;
+    }
+  }
+
+  private snapshot(t: Task, fresh = true) {
+    const now = captureInputs(t.args.cwd, t.inputs, t.revision, fresh ? undefined : t.proof);
+    if (t.proof && !matches(t.proof, now)) {
+      this.invalidate(t, changedPaths(t.proof, now));
+      now.revision = t.revision;
+    }
+    return now;
+  }
+
+  private refreshProof(t: Task, fresh: boolean) {
+    if (!t.proof || !t.inputs.length) return;
+    try {
+      const now = this.snapshot(t, fresh);
+      if (t.proof) t.proof = now;
+    } catch {
+      // A moved, unreadable or unsafe path can never authorize a dependent.
+      this.invalidate(t);
+    }
+    return !t.proof;
+  }
+
+  private refreshProofs() {
+    if (this.closed) return;
+    let changed = false;
+    for (const t of this.tasks.values()) if (this.refreshProof(t, false)) changed = true;
+    if (changed) this.pump();
+  }
+
+  beginVerification(ids: string[]) {
+    const token = "v" + randomBytes(12).toString("hex");
+    const captured = [...new Set(ids)].map((id) => {
+      const t = this.get(id);
+      if (t.state !== "done") throw new Error("请先完成任务并批准合并 " + id);
+      return { t, snapshot: this.snapshot(t) };
+    });
+    for (const { t, snapshot } of captured) t.checking = { token, snapshot };
+    if (this.store) this.store.transaction(() => {
+      for (const { t } of captured) this.store!.save(this.recordFor(t));
+    });
+    return token;
+  }
+
+  verify(ids: string[], command: string, passed: boolean, summary: string, token?: string) {
+    const tasks = [...new Set(ids)].map((id) => this.get(id));
+    if (tasks.some((t) => !t.output)) throw new Error("任务尚未结束");
+    if (tasks.some((t) => t.checking?.token !== token)) throw new Error("验证编号不匹配或已使用，请重新验证");
+    const stale: string[] = [];
+    for (const t of tasks) {
+      const start = t.checking?.snapshot;
+      t.checking = undefined;
+      let current: InputSnapshot | undefined;
+      try {
+        current = this.snapshot(t);
+      } catch {
+        // Still record explicit failures, but fail closed on a claimed pass.
+      }
+      const evidence = start ?? current;
+      const check: VerificationRecord = {
+        command, summary, status: passed ? "passed" : "failed", source: start ? "snapshot" : "reported",
+        revision: evidence?.revision ?? t.revision, digests: evidence?.digests ?? [],
+      };
+      if (passed && (t.state !== "done" || !current || (start && !matches(start, current)))) {
+        check.status = "stale";
+        check.summary = t.reviewId ? "验证早于审批，请在批准写入后重新验证" : "未交付、文件已变化或无法核对，请重新验证";
+        if (t.revision === check.revision && !t.reviewId) t.revision++;
+        stale.push(t.id + " " + check.summary);
+      }
+      const affected = start && current && check.status === "stale" ? changedPaths(start, current) : undefined;
+      this.publishVerification(t, check, check.status === "passed" ? current : undefined, affected);
+      this.persist(t);
     }
     this.pump();
-    return "已记录 " + tasks.length + " 个任务的验证结果";
+    return stale.length ? stale.join("\n") : "已记录 " + tasks.length + " 个任务的验证结果";
   }
 
   reviewed(reviewId: string, approved: boolean) {
     const t = [...this.tasks.values()].find((t) => t.reviewId === reviewId);
     if (!t) return;
+    const review = summarizeReview(t.fileReviews);
+    if (review?.pending) return;
+    if (review) approved = review.status === "merged";
+    else if (approved) this.written(t, t.inputs);
     void observe(t.id, { approved }).catch(() => {});
     void record(t.who, undefined, approved).catch(() => {});
     t.state = approved ? "done" : "failed";
     t.reviewId = undefined;
-    void t.releaseWrites?.().catch(() => {});
-    t.releaseWrites = undefined;
-    t.output += approved ? "\n已批准写入" : "\n已拒绝全部或部分改动";
-    reportTask({ k: "task_review", id: t.id, approved });
+    t.lease = undefined;
+    this.persist(t);
+    const written = review?.written ?? 0;
+    t.output += approved ? "\n已批准写入" : written ? "\n部分合并，已写入 " + written + " 个文件" : "\n已拒绝全部改动";
+    reportTask({ k: "task_review", id: t.id, approved, fileReviews: t.fileReviews });
     this.pump();
   }
 
   cancel(id: string, reason: string) {
     const t = this.get(id);
+    if (!this.disconnected && (t.state === "queued" || t.state === "running")) this.store?.requestCancel(id);
     if (t.state === "queued") {
       t.cancelled = reason;
       this.finish(t);
@@ -442,19 +727,32 @@ export class Scheduler {
     return result.text;
   }
 
-  close() {
+  private closeIdleStore() {
+    if ([...this.tasks.values()].some((t) => t.state === "running")) return;
+    this.store?.close();
+    this.store = undefined;
+  }
+
+  close(disconnected = false) {
+    if (this.closed) return;
+    this.disconnected = disconnected;
     this.closed = true;
     clearInterval(this.cancelTimer);
+    clearInterval(this.verificationTimer);
     clearTimeout(this.retryTimer);
     for (const t of this.tasks.values()) {
       if (t.state === "running" || t.state === "queued") this.cancel(t.id, "对话已结束");
-      void t.releaseWrites?.().catch(() => {});
-      t.releaseWrites = undefined;
+      else if (t.reviewId || t.checking) {
+        if (disconnected) this.persist(t);
+        else this.store?.settle(t.id, false);
+      }
     }
+    this.closeIdleStore();
   }
 
   private details(t: Task) {
-    return t.output + (t.verificationFailure ? "\n验证失败：" + t.verificationFailure : "") + (t.reviewId ? "\n" + reviewText(t.reviewId) : "");
+    const stale = t.verification?.status === "stale" ? "\n" + t.verification.summary : "";
+    return t.output + stale + (t.verificationFailure ? "\n验证失败：" + t.verificationFailure : "") + (t.reviewId ? "\n" + reviewText(t.reviewId) : "");
   }
 
   page(id: string, offset = 0) {
@@ -492,7 +790,7 @@ export class Scheduler {
         const header = [
           ...ready.map((t) => [t.id, t.who, stateOf(t), t.reviewId ? "审查编号 " + t.reviewId : "", t.failure ?? ""].filter(Boolean).join(" ")),
           outstanding.length ? "未完成编号 " + outstanding.join(", ") : "",
-          prerequisite && !review ? "请在实际验证后调用 record_verification，前置编号 " + prerequisite.id : "",
+          prerequisite && !review ? "请先用 begin_verification 取得验证编号，实际测试后调用 record_verification，前置编号 " + prerequisite.id : "",
         ]
           .filter(Boolean)
           .join("\n");

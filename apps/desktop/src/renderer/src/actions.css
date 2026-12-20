@@ -1,0 +1,134 @@
+.action-entry {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 9px;
+  margin: 1px 0 12px;
+  padding: 0 10px;
+  min-height: 36px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text);
+  font-weight: 550;
+}
+.action-entry:hover, .action-back:hover { background: var(--hover); }
+.action-entry[aria-pressed=true] { color: var(--claude); background: var(--accent-bg); }
+.action-badge {
+  min-width: 21px;
+  padding: 1px 6px;
+  border-radius: 12px;
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 650;
+  background: var(--claude);
+  color: var(--accent-ink);
+  font-variant-numeric: tabular-nums;
+}
+.app > .center.action-hidden { display: none; }
+.action-center { background: var(--bg); overflow: auto; min-width: 0; container-type: inline-size; }
+.action-content {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 36px clamp(20px, 4cqi, 54px) 44px;
+}
+.action-heading, .action-toolbar, .action-source, .action-time, .action-time time, .action-buttons, .action-jump, .action-back,
+.action-toolbar label, .action-glyph, .action-empty { display: flex; align-items: center; }
+.action-heading { justify-content: space-between; gap: 14px; }
+.action-heading h1 { font-size: 26px; line-height: 1.35; margin: 0; letter-spacing: -.5px; font-weight: 650; }
+.action-heading p { margin: 6px 0 0; font-size: 13px; color: var(--muted); }
+.action-heading strong { color: var(--warn); font-weight: 500; }
+.action-back, .action-minor { background: transparent; border: none; color: var(--muted); font-size: 13px; white-space: nowrap; }
+.action-back { gap: 8px; padding: 6px 8px; border-radius: 7px; }
+.action-back kbd { padding: 0 5px; color: var(--dim); font: 11px/18px system-ui; border-radius: 5px; border: 1px solid var(--line2); }
+.action-toolbar { gap: 10px; margin: 25px 0 18px; flex-wrap: wrap; }
+.action-toolbar label {
+  flex: none;
+  position: relative;
+  color: var(--muted);
+  background: var(--bg2);
+  border: 1px solid var(--line2);
+  border-radius: 8px;
+}
+.action-toolbar label:hover { border-color: var(--dim); }
+.action-toolbar label svg { pointer-events: none; position: absolute; left: 11px; }
+.action-toolbar label::after {
+  content: "";
+  position: absolute;
+  right: 13px;
+  width: 6px;
+  height: 6px;
+  border: solid var(--dim);
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-2px) rotate(45deg);
+  pointer-events: none;
+}
+.action-toolbar .action-sort { margin-left: auto; }
+html .action-toolbar select, html.glass .action-toolbar select {
+  appearance: none;
+  max-width: min(260px, 65cqi);
+  min-width: 134px;
+  height: 34px;
+  text-overflow: ellipsis;
+  padding: 0 31px 0 35px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  border: none;
+  border-radius: inherit;
+  cursor: pointer;
+}
+.action-toolbar select option { background: var(--bg2); }
+.action-list { display: grid; gap: 10px; }
+.action-card {
+  --tone: var(--claude);
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr) auto;
+  gap: 14px;
+  align-items: start;
+  padding: 15px 20px;
+  background: var(--bg2);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+.action-card:hover { border-color: var(--line2); }
+.action-card[data-kind=review] { --tone: var(--codex); }
+.action-card[data-kind=question] { --tone: #a7a0ff; }
+.action-card[data-kind=verification], .action-card[data-kind=conflict] { --tone: var(--warn); }
+.action-card[data-kind=interrupted], .action-card[data-kind=failed] { --tone: var(--bad); }
+.action-glyph { width: 38px; height: 38px; color: var(--tone); justify-content: center; background: color-mix(in srgb, var(--tone) 11%, transparent); border-radius: 11px; }
+.action-source { font-size: 12px; line-height: 20px; color: var(--dim); gap: 10px; }
+.action-source b { display: flex; color: var(--tone); font-weight: 570; flex: none; }
+.action-source b::after { content: ""; height: 12px; width: 1px; background-color: var(--line2); margin: 4px 0 0 10px; }
+.action-project { color: var(--muted); font-weight: 550; flex: none; max-width: 42%; }
+.action-project, .action-thread { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.action-thread::before { content: "/"; margin-right: 10px; color: var(--dim); }
+.action-copy h2 { font-weight: 600; font-size: 16px; margin: 4px 0; line-height: 1.55; overflow-wrap: anywhere; }
+.action-detail, .action-reason { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.action-reason { margin-top: 2px; color: var(--dim); }
+.action-side { align-self: stretch; display: flex; flex-direction: column; justify-content: space-between; gap: 16px; }
+.action-time { gap: 12px; font-size: 12px; color: var(--dim); justify-content: flex-end; }
+.action-time time { gap: 5px; font-variant-numeric: tabular-nums; }
+.action-blocked { color: var(--warn); background: color-mix(in srgb, var(--warn) 10%, transparent); padding: 1px 8px; border-radius: 6px; font-weight: 550; }
+.action-buttons { flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.action-jump { gap: 6px; padding: 5px 10px; border-radius: 8px; border: 1px solid var(--line2); color: var(--text); background: var(--bg3); font-size: 13px; }
+.action-jump:hover { color: var(--claude); border-color: var(--claude); }
+.action-minor { padding: 4px; font-size: 12px; }
+.action-minor:hover { color: var(--text); }
+.action-warning { grid-column: 2 / -1; font-size: 13px; color: var(--warn); overflow-wrap: anywhere; }
+.action-warning button { margin-left: 8px; }
+.action-empty { padding: 20vh 0; flex-direction: column; color: var(--dim); }
+.action-empty h2 { color: var(--muted); font-weight: 500; font-size: 16px; }
+@container (max-width: 790px) {
+  .action-content { padding: 24px 16px; }
+  .action-card { grid-template-columns: 34px minmax(0, 1fr); gap: 12px; padding: 14px; }
+  .action-side { grid-column: 2; flex-direction: row; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+  .action-toolbar { margin-top: 18px; gap: 6px; }
+}
+@container (max-width: 530px) {
+  .action-side, .action-warning { grid-column: 1 / -1; }
+  .action-toolbar .action-sort { margin-left: 0; }
+  .action-thread, .action-back kbd { display: none; }
+  .action-project { max-width: 56%; }
+}

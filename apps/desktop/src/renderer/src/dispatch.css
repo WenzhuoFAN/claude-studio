@@ -115,6 +115,8 @@
 .panel :is(.task-summary, .task-row) .running, .task-attempt[data-state="running"] { --status: var(--claude); }
 .panel :is(.task-summary, .task-row) .waiting, .task-attempt[data-state="waiting"] { --status: var(--warn); }
 .panel :is(.task-summary, .task-row) .review { --status: #b0c2ff; }
+.panel :is(.task-summary, .task-row) .partial, .task-attempt[data-state="partial"] { --status: var(--warn); }
+.pill.partial { color: var(--warn); background: color-mix(in srgb, currentColor 11%, transparent); }
 .panel :is(.task-summary, .task-row) .failed, .task-attempt[data-state="failed"] { --status: var(--bad); }
 .task-state.done, .task-attempt[data-state="done"] { --status: var(--ok); }
 .task-row, .dispatch-extras > section + section { border-top: 1px solid var(--line); }
@@ -124,6 +126,9 @@
 .task-number { font-size: 12px; color: var(--muted); margin-right: 2px; }
 .task-state {
   flex: none;
+  max-width: 48%;
+  white-space: normal;
+  overflow-wrap: anywhere;
   color: var(--status, var(--muted));
   border-radius: 7px;
   font-size: 12px;
@@ -186,6 +191,13 @@
 .attempt-review { color: var(--text); }
 .attempt-check.fail, .attempt-live.error { color: var(--bad); }
 .attempt-check.pass b, .attempt-meta .resumed { color: var(--ok); }
+.review-files ul { list-style: none; margin: 0; padding: 0; max-height: 190px; overflow: auto; }
+.review-files li { display: grid; grid-template-columns: 1em minmax(0, 1fr) auto; gap: 5px; padding: 3px 0; }
+.review-files code { color: var(--text); font-size: 12px; white-space: pre-wrap; }
+.review-files .approved_written { color: var(--ok); }
+.review-files .rejected { color: var(--bad); }
+.review-files :is(.pending, .needs_reverify), .task-detail .reverify { color: var(--warn); }
+.review-count { margin-top: 5px; color: var(--muted); font-size: 12px; }
 .task-detail button { text-align: left; padding: 2px 0; min-height: 25px; border: none; background: none; color: var(--claude); font-size: 12.5px; }
 .task-detail button:not(.attempt-title):hover, .task-actions button[aria-expanded="true"] { text-decoration: underline; text-underline-offset: 4px; }
 .task-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 13px; padding-top: 5px; border-top: 1px solid var(--line); margin-top: 1px; }

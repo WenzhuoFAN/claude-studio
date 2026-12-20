@@ -7,6 +7,52 @@ const result = (id, extra) => ({ k: "delegate_result", id, ok: true, files: [], 
 const verdict = (id, pass) => ({ k: "verdict", id, pass, text: "review " + id });
 const derive = (...events) => deriveTasks(deriveCards(events.map((e, i) => ({ ...e, t: 1000 * i }))));
 
+test("P0-3 scheduler reasons stay authoritative even without the predecessor page", async () => {
+  const { waitText } = await import("../src/renderer/src/derive.ts");
+  for (const [waitReason, expected] of [
+    [{ kind: "verification", taskId: "missing" }, "等待 #missing 完成测试"],
+    [{ kind: "approval", taskId: "missing" }, "等待 #missing 批准合并"],
+    [{ kind: "member", agentId: "codex" }, "等待 ChatGPT 空闲"],
+    [{ kind: "external_files" }, "等待其他对话释放文件"],
+    [{ kind: "quota", agentId: "codex", retryAt: 1000 }, "等待模型额度恢复"],
+    [{ kind: "capacity" }, "等待并发名额"],
+  ]) {
+    const { byId } = derive(request("d", { dependsOn: ["missing"], requireVerified: true }), { k: "task_wait", id: "d", waitReason });
+    const c = byId.get("d").card;
+    assert.deepEqual(c.waitReason, waitReason);
+    assert.equal(waitText(c, byId), expected);
+    assert.deepEqual(blockedBy(c, byId), waitReason.taskId ? ["missing"] : []);
+  }
+});
+
+test("P0-2 exiting with pending files preserves approved writes and never invents a rejection", () => {
+  const fileReviews = [{ path: "A.ts", status: "approved_written" }, { path: "B.ts", status: "pending" }];
+  const { tasks } = derive(request("a"), result("a", { reviewId: "r" }), { k: "task_review_progress", id: "a", fileReviews }, { k: "exit", code: 0 });
+  assert.equal(tasks[0].state.label, "部分合并");
+  assert.equal(tasks[0].current.expired, true);
+  assert.deepEqual(tasks[0].current.fileReviews, fileReviews);
+});
+
+test("P0-2 partial merges, all rejected and stale tests stay distinct across filters and member totals", () => {
+  const written = { path: "A.ts", status: "approved_written" };
+  const rejected = { path: "B.ts", status: "rejected" };
+  const model = derive(
+    request("partial"), result("partial", { reviewId: "r" }),
+    { k: "task_review", id: "partial", approved: false, fileReviews: [written, rejected] },
+    request("rejected"), result("rejected", { reviewId: "r2" }),
+    { k: "task_review", id: "rejected", approved: false, fileReviews: [rejected] },
+    request("stale"), result("stale"), { k: "verification", id: "stale", passed: false, status: "stale" },
+  );
+  assert.deepEqual(model.tasks.map((t) => t.state.label), ["部分合并", "已拒绝", "需重新验证"]);
+  assert.equal(model.counts.partial, 1);
+  assert.equal(model.counts.failed, 1);
+  assert.equal(model.counts.done, 0);
+  const member = dispatchUsage(model, [], {}, false).members.get("codex");
+  assert.equal(member.partial, 1);
+  assert.equal(member.failed, 1);
+  assert.equal(member.reverify, 1);
+});
+
 test("three rounds of rework are still one task, with a history for every agent and attempt", () => {
   const { tasks, byId, counts, passed, reworks } = derive(
     request("a"),

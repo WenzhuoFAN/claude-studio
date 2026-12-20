@@ -8,6 +8,7 @@ import path from "node:path";
 import { digest, diffSnapshots, snapshot, SnapshotLimitError, type Snapshot } from "./snapshot.js";
 import { planWorkspace } from "./workspace.js";
 import { underLock } from "./board.js";
+import type { FileReview } from "./delivery.js";
 
 interface Stage {
   root: string;
@@ -27,10 +28,21 @@ interface Pending {
   id: string;
   root: string;
   changes: Change[];
-  rejected: boolean;
+  files: FileReview[];
+  progress?: (written: string[], complete: boolean) => void;
+  collisions?: (paths: string[]) => Set<string>;
 }
 const pending = new Map<string, Pending>();
 export const openReviews = () => [...pending.values()];
+// The scheduler retains only this ledger, never the proposal buffers. Notify it
+// inside the merge lock, including decisions that leave other files pending.
+export function trackReview(id: string, progress: NonNullable<Pending["progress"]>, collisions?: Pending["collisions"]) {
+  const p = pending.get(id);
+  if (!p) return;
+  p.progress = progress;
+  p.collisions = collisions;
+  return p.files;
+}
 const copies = new Set<string>();
 export async function discardStage(s: { cwd: string }) {
   await rm(s.cwd, { recursive: true, force: true, maxRetries: 3 });
@@ -93,7 +105,7 @@ export async function stageAfter(s: Stage) {
     }
     if (!changes.length) return;
     const id = "r" + randomBytes(6).toString("hex");
-    pending.set(id, { id, root: s.root, changes, rejected: false });
+    pending.set(id, { id, root: s.root, changes, files: changes.map(({ path }) => ({ path, status: "pending" })) });
     return { id, files, checks: checkChanges(changes) };
   } finally {
     await discardStage(s);
@@ -175,11 +187,12 @@ export async function review(id: string, decision: "approve" | "reject", files?:
     if (files && (!pick.size || [...pick].some((f) => !p.changes.some((c) => c.path === f)))) throw new Error("未选择文件或路径不在待审列表中");
     const conflicts: string[] = [];
     const done: string[] = [];
+    const reserved = decision === "approve" ? p.collisions?.(p.changes.map(c => c.path)) : undefined;
     p.changes = p.changes.filter((c) => {
       if (files && !pick.has(c.path)) return true;
       if (decision === "approve") {
         try {
-          if (!apply(p.root, c)) {
+          if (reserved?.has(c.path) || !apply(p.root, c)) {
             conflicts.push(c.path);
             return true;
           }
@@ -187,14 +200,21 @@ export async function review(id: string, decision: "approve" | "reject", files?:
           conflicts.push(c.path);
           return true;
         }
-      } else p.rejected = true;
+      }
       done.push(c.path);
       return false;
     });
-    if (!p.changes.length) pending.delete(id);
+    const complete = !p.changes.length;
+    const decided = new Set(done);
+    for (const file of p.files) {
+      if (decided.has(file.path)) file.status = decision === "approve" ? "approved_written" : "rejected";
+    }
+    if (complete) pending.delete(id);
+    if (done.length) p.progress?.(decision === "approve" ? done : [], complete);
     return {
-      complete: !p.changes.length,
-      approved: !p.rejected,
+      complete,
+      approved: !p.files.some((f) => f.status === "rejected"),
+      fileReviews: p.files.map((f) => ({ ...f })),
       conflicts,
       text:
         id +

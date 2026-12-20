@@ -153,7 +153,7 @@ export const setStatusProvider = (f: typeof statusProvider) => {
 };
 
 export function startAppServer(agents: AgentStore, macPermissions?: () => Promise<MacPermissions>,
-  reviewLead?: (request: {name: string; project: string; detail: string}) => Promise<boolean>,
+  reviewLead?: (request: {name: string; project: string; detail: string; runId?: string; turnId?: string}) => Promise<boolean>,
   computer?: (caller: ComputerCaller, action: ComputerAction) => Promise<ComputerReply>): Promise<{ url: string; token: string }> {
   const token = randomBytes(24).toString("hex");
   const server = http.createServer(async (req, res) => {
@@ -234,7 +234,8 @@ export function startAppServer(agents: AgentStore, macPermissions?: () => Promis
       if (!reviewLead || typeof p.detail !== "string" || !p.detail || typeof p.project !== "string")
         return send(403, { ok: false, error: "无法请求用户审批，未写入项目。" });
       try {
-        const approved = await reviewLead({ name: def.name, project: p.project, detail: p.detail });
+        const approved = await reviewLead({ name: def.name, project: p.project, detail: p.detail,
+          ...(typeof p.runId === "string" && typeof p.turnId === "string" ? { runId: p.runId, turnId: p.turnId } : {}) });
         const current = agents.get(def.id);
         if (!current?.enabled || current.type !== def.type || (current.type === "openai" && (current.openai?.baseUrl !== p.endpoint || (current.openai?.projectAccess ?? "run") !== p.access)))
           return send(409, { ok: false, error: "审批期间配置已更改，未写入项目。" });

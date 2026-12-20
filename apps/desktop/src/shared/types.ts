@@ -2,6 +2,9 @@
 import type { AccountIdentityPatch, AccountStatus, SyncChoice } from "./account";
 import type { ClaudeProfile } from "./claudeProfile";
 import type { Board } from "../../../../packages/bridge/src/board";
+import type { DuplicateConflict, FileReview, VerificationRecord, WaitReason } from "../../../../packages/bridge/src/delivery";
+import type { ActionItem, ActionCommand, ActionResult } from "./actions";
+export type { FileReview, WaitReason } from "../../../../packages/bridge/src/delivery";
 export type { Board, ConvState, Note, Claim } from "../../../../packages/bridge/src/board";
 
 /** Agent id: "codex", "deepseek" or any id from the agent registry. */
@@ -104,13 +107,21 @@ export type RunEventBody =
   | { k: "text"; text: string; who?: string }
   | { k: "tool"; id: string; name: string; summary: string; /** short purpose supplied by the agent */ description?: string; /** full command (Bash / PowerShell) */ cmd?: string; /** This record was received at the start of the call. Older records may describe completed calls. */ started?: boolean }
   | { k: "tool_result"; id: string; isError: boolean; preview: string; /** Display fields if they changed after the start event. */ tool?: { name: string; summary: string; cmd?: string; description?: string } }
-  | { k: "delegate"; id: string; who: Worker; task: string; mode?: string; accessMode?: "read-only" | "workspace-write"; queued?:boolean;expectsReceipt?:boolean;selection?:string;blocking?:boolean; dependsOn?:string[]; parentId?:string }
+  | { k: "delegate"; id: string; who: Worker; task: string; mode?: string; accessMode?: "read-only" | "workspace-write"; queued?:boolean;expectsReceipt?:boolean;selection?:string;blocking?:boolean; dependsOn?:string[]; requireVerified?:boolean; parentId?:string; recoveryOf?: string }
+  | { k: "task_wait"; id: string; waitReason: WaitReason }
+  | { k: "task_interrupted"; id: string; who: Worker; task: string; reason: string; at: number; waitReason?: WaitReason; fileReviews?: FileReview[] }
+  | { k: "attention"; id: string; title?: string; open: boolean }
+  | { k: "action_resolved"; key: string; decision?: ActionCommand }
   | {k:"task_started";id:string;who:Worker;selection?:string}
-  | {k:"verification";id:string;command:string;passed:boolean;summary:string}
-  | {k:"task_review";id:string;approved:boolean}
+  | ({ k: "verification"; id: string; command: string; passed: boolean; summary: string; fileReviews?: FileReview[];
+        source?: "preflight" | VerificationRecord["source"] } & Partial<Pick<VerificationRecord, "status" | "digests" | "revision">>)
+  | { k: "task_review_progress"; id: string; fileReviews: FileReview[] }
+  | { k: "task_review"; id: string; approved: boolean; fileReviews?: FileReview[] }
   | {
       k: "delegate_result";
+      conflict?: DuplicateConflict;
       reviewId?:string;
+      fileReviews?: FileReview[];
       id: string;
       who: Worker;
       status: string; // completed | failed | timeout | spawn_error | error | cancelled
@@ -463,6 +474,9 @@ export interface MaoApi {
   defaultWorkdir(): Promise<string>;
   pickDir(current?: string): Promise<string | null>;
   listRuns(): Promise<RunMeta[]>;
+  listActions(): Promise<ActionItem[]>;
+  handleAction(runId: string, key: string, command: ActionCommand, ticket?: string): Promise<ActionResult>;
+  onActionsChanged(cb: () => void): () => void;
   getRun(id: string, before?: number): Promise<{ meta: RunMeta; events: RunEvent[]; olderCursor?: number } | null>;
   listProjects(): Promise<Project[]>;
   createProject(name: string, folder: string): Promise<Project>;

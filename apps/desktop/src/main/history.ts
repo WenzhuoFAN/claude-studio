@@ -15,6 +15,11 @@ export function parseRecord(line: string): RunEvent | undefined {
 }
 export async function readHistory(file: string): Promise<RunEvent[]> {
   const events: RunEvent[] = [];
+  await scanHistory(file, (event) => events.push(event));
+  return events;
+}
+
+export async function scanHistory(file: string, accept: (event: RunEvent) => void) {
   let partial = "";
   try {
     for await (const chunk of createReadStream(file, { encoding: "utf8" })) {
@@ -22,15 +27,14 @@ export async function readHistory(file: string): Promise<RunEvent[]> {
       partial = lines.pop() ?? "";
       for (const line of lines) {
         const ev = parseRecord(line);
-        if (ev) events.push(ev);
+        if (ev) accept(ev);
       }
     }
     const last = parseRecord(partial);
-    if (last) events.push(last);
+    if (last) accept(last);
   } catch (err: any) {
     if (err.code !== "ENOENT") throw err;
   }
-  return events;
 }
 
 const BLOCK = 64 * 1024;

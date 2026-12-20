@@ -3,6 +3,7 @@
 import path from "node:path";
 import { findConflicts, normPath, overlaps, readBoard, unreadNotes, updateBoardAsync, type Board, type Note } from "./board.js";
 import type { FileChanges } from "./snapshot.js";
+import { leaseConflicts } from "./capacity.js";
 
 export const COLLAB = {
   board: process.env.MAO_BOARD_PATH ?? "",
@@ -54,11 +55,15 @@ export function projectStatus(): string {
   return lines.join("\n");
 }
 
+function writers(board: Board, paths: string[]) {
+  return [...findConflicts(board, COLLAB.me, paths), ...leaseConflicts(COLLAB.projectDir, COLLAB.me, paths)];
+}
+
 export function claimFiles(paths: string[], reason: string): Promise<string> {
   const norm = [...new Set(paths.map((p) => normPath(p, COLLAB.projectDir)).filter(Boolean))];
   return updateBoardAsync(COLLAB.board, (b) => {
     const me = ensureMe(b);
-    const conflicts = findConflicts(b, COLLAB.me, norm);
+    const conflicts = writers(b, norm);
     const blocked = new Set(conflicts.map((c) => c.path));
     const granted = norm.filter((p) => !blocked.has(p));
     addClaims(me, granted, reason);
@@ -132,7 +137,7 @@ export async function waitForFiles(paths: string[], timeoutSec: number, reason: 
     for (;;) {
       const conflicts = await updateBoardAsync(COLLAB.board, (b) => {
         const me = ensureMe(b);
-        const blocked = findConflicts(b, COLLAB.me, norm);
+        const blocked = writers(b, norm);
         if (!blocked.length) {
           if (waiting) clear(me);
           addClaims(me, norm, reason);
@@ -152,7 +157,7 @@ export async function waitForFiles(paths: string[], timeoutSec: number, reason: 
       waiting = true;
       while (Date.now() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, Math.min(500, deadline - Date.now())));
-        if (!findConflicts(readBoard(COLLAB.board), COLLAB.me, norm).length) break;
+        if (!writers(readBoard(COLLAB.board), norm).length) break;
       }
       if (Date.now() >= deadline) throw new Error("等待超时，未取得占用：" + conflicts.map((c) => c.path + " ← " + c.title).join("；"));
     }

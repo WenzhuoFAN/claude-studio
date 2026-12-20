@@ -9,6 +9,7 @@ import { useDispatchExpansion, type DispatchExpansion } from "./dispatchExpansio
 import { WorkspaceIcon } from "./WorkspaceIcon";
 
 interface PanelProps {
+  focusTask?: { id: string };
   scope?: string;
   visible: boolean;
   earlier?: "loading" | "ready" | "failed";
@@ -283,7 +284,7 @@ function Overview({ meta, running, visible, model, usage: compact, partial, even
                     : "failed"
               : p?.running
                 ? "running"
-                : p?.review || p?.queued
+                : p?.review || p?.queued || p?.partial || p?.reverify
                   ? "waiting"
                   : p?.failed
                     ? "failed"
@@ -299,14 +300,18 @@ function Overview({ meta, running, visible, model, usage: compact, partial, even
               : p?.running
                 ? "进行中"
                 : p?.review
-                  ? "待合并"
+                  ? "待审查"
                   : p?.queued
                     ? "排队中"
-                    : p?.failed
-                      ? p.failed + " 项未通过"
-                      : p?.cancelled
-                        ? p.cancelled + " 项取消"
-                        : "完成";
+                    : p?.reverify
+                      ? p.reverify + " 项需重新验证"
+                      : p?.partial
+                        ? p.partial + " 项部分合并"
+                        : p?.failed
+                          ? p.failed + " 项未通过"
+                          : p?.cancelled
+                            ? p.cancelled + " 项取消"
+                            : "完成";
             return (
               <div key={id} className="part">
                 <PresenceAvatar who={id} size={28} />
@@ -457,7 +462,7 @@ export function DispatchPanel(props: PanelProps) {
                 </button>
               </div>
             )}
-            <DispatchTasks model={model} runId={meta.id} running={running} visible={visible} partial={partial} quota={props.quota} auth={props.auth} expansion={expansion} />
+            <DispatchTasks model={model} focusTask={props.focusTask} runId={meta.id} running={running} visible={visible} partial={partial} quota={props.quota} auth={props.auth} expansion={expansion} />
             <div className="card dispatch-extras">
               <Overview
                 usage={props.usage}

@@ -51,7 +51,7 @@ async function availability(
   assigned?: string,
   model?: string,
   prepare: string[] = [],
-): Promise<{ unavailable: Record<string, string>; quotas?: Record<string, string>; routes?: Record<string, string> }> {
+): Promise<{ unavailable: Record<string, string>; quotas?: Record<string, string>; routes?: Record<string, string>; quotaRetryAt?: Record<string, number> }> {
   const url = process.env.MAO_APP_URL;
   if (!url || !process.env.MAO_APP_TOKEN) return { unavailable: {} };
   try {
@@ -87,7 +87,7 @@ async function availability(
         a.openai.model = route;
       }
     }
-    return { unavailable, quotas: j?.quotas, routes };
+    return { unavailable, quotas: j?.quotas, routes, quotaRetryAt: j?.quotaRetryAt };
   } catch {
     return { unavailable: {} }; // app not reachable: let the delegation try
   }
@@ -187,6 +187,22 @@ const taskFields = {
   fresh: z.boolean().optional(),
 };
 const submission = z.object(taskFields);
+let recoveryError = "";
+if (process.env.MAO_RECOVERY_ID) {
+  const recoveryId = process.env.MAO_RECOVERY_ID;
+  // Initialization can be retried by a lead. Only the Bridge that atomically
+  // consumes this turn's user-approved handoff may start a new worker.
+  server.server.oninitialized = () => {
+    try {
+      scheduler.redispatch(recoveryId, (who, args) => {
+        submission.parse({ agentId: who, ...args });
+        validate(who, args);
+      });
+    } catch (e) {
+      recoveryError = "重新派发未启动，请勿重复派工。" + (e instanceof Error ? e.message : String(e));
+    }
+  };
+}
 
 function candidate(who: string, a: Request, registry: AgentDef[]) {
   const def = registry.find((d) => d.id === who);
@@ -215,12 +231,25 @@ function explain(choice: ReturnType<typeof assign>[number], strategy: string, co
 
 // Recheck only before the first execution. An unavailable or disabled candidate
 // can be replaced solely by another member of the original, validated set.
-async function prepareMember(who: string, args: Request, busy: string[]) {
+async function prepareMember(who: string, args: Request, busy: string[], canWait: boolean) {
   const registry = readAgents();
   const pinned = !args.candidates?.length;
   const live = await availability(registry, pinned ? who : undefined, args.model, pinned ? [who] : args.candidates);
+  // Only wait for a known reset within one ordinary wait window. Never turn a
+  // sign-out, a balance error or a legacy blocking call into a long-running job.
+  const retry = (ids: string[]) => {
+    const now = Date.now();
+    const windowMs = Math.max(1, Number(process.env.MAO_WAIT_SEC) || 45) * 1000;
+    return canWait && ids.flatMap((agentId) => {
+      const retryAt = live.quotaRetryAt?.[agentId];
+      return live.unavailable[agentId] && retryAt && Number.isSafeInteger(retryAt) && retryAt > now && retryAt <= now + windowMs
+        ? [{ kind: "quota" as const, agentId, retryAt }] : [];
+    }).sort((a, b) => a.retryAt - b.retryAt)[0];
+  };
   if (pinned) {
     validate(who, args, registry);
+    const wait = retry([who]);
+    if (wait) return wait;
     const blocked = unavailableReason(who, live.unavailable);
     if (blocked) throw new Error(blocked.content[0].text);
   } else {
@@ -233,7 +262,11 @@ async function prepareMember(who: string, args: Request, busy: string[]) {
         return false;
       }
     });
-    if (!eligible.length) throw new Error("候选成员均已不可用，任务未执行。请刷新额度或确认工作组。");
+    if (!eligible.length) {
+      const wait = retry(args.candidates!);
+      if (wait) return wait;
+      throw new Error("候选成员均已不可用，任务未执行。请刷新额度或确认工作组。");
+    }
     const active = activeWorkers();
     if (!eligible.includes(who) || (active.includes(who) && eligible.some((id) => !active.includes(id) && !busy.includes(id)))) {
       const env = rankingContext([...new Set([...busy, ...active])], live.quotas);
@@ -319,13 +352,21 @@ server.registerTool(
   ({ tasks }) => guard(() => enqueue(tasks)),
 );
 server.registerTool(
+  "begin_verification",
+  {
+    description: "After merging, snapshot the delivered and declared paths just before running tests. Pass this one-time token to record_verification. Does not run commands.",
+    inputSchema: idsSchema,
+  },
+  ({ ids }) => guard(() => text(scheduler.beginVerification(ids))),
+);
+server.registerTool(
   "record_verification",
   {
     description:
-      "Record actual test results for completed task ids. A failed check blocks unstarted dependents. Verify again and resubmit blocked jobs after fixing. This tool does not execute commands.",
-    inputSchema: { ...idsSchema, command: z.string().min(1).max(500), passed: z.boolean(), summary: z.string().max(1500) },
+      "Report actual results after approval. Pass the token from begin_verification to check that the input files stayed unchanged. Without a snapshot this is a lead report. Stale results require retesting. This tool does not execute commands.",
+    inputSchema: { ...idsSchema, command: z.string().min(1).max(500), passed: z.boolean(), summary: z.string().max(1500), token: z.string().min(1).optional() },
   },
-  ({ ids, command, passed, summary }) => guard(() => text(scheduler.verify(ids, command, passed, summary))),
+  ({ ids, command, passed, summary, token }) => guard(() => text(scheduler.verify(ids, command, passed, summary, token))),
 );
 server.registerTool(
   "task_stats",
@@ -356,7 +397,7 @@ server.registerTool(
   ({ id, offset }) => guard(() => text(scheduler.page(id, offset))),
 );
 server.registerTool("list_tasks", { description: "Current turn tasks, ids, dependencies and outstanding approvals.", inputSchema: {} }, () =>
-  text(JSON.stringify(scheduler.list())),
+  recoveryError && !scheduler.list().length ? text(recoveryError, true) : text(JSON.stringify(scheduler.list())),
 );
 server.registerTool("wait_delegation", { description: "Continue waiting for a detached delegation.", inputSchema: { id: z.string() } }, ({ id }) =>
   guard(() => wait([id], false, true)),
@@ -786,7 +827,7 @@ if (process.argv[2] === "--lead") {
   });
 } else {
   process.stdin.on("close", () => {
-    scheduler.close();
+    scheduler.close(true);
     setTimeout(() => process.exit(0), 3000).unref();
   });
   await server.connect(new StdioServerTransport());

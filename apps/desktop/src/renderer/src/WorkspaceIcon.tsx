@@ -1,5 +1,15 @@
 // One stroke weight for navigation at both normal and compact window sizes.
 const paths = {
+  inbox: "M3 13 6 5h12l3 8v6H3zM3 13h5l1.5 3h5l1.5-3h5",
+  verify: "M4 11a8 8 0 1 1 2 6m-2-6V5m0 6h6M9 12l2 2 4-4",
+  review: "M6 3h9l4 4v14H5V3zM14 3v5h5M8 14l2.5 2.5L16 11",
+  interrupted: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM10 9v6m4-6v6",
+  question: "M4 17V5h16v13H9l-5 3v-4Zm6-7a2 2 0 1 1 3 1.7c-.7.4-1 .5-1 1.3m0 2v.1",
+  conflict: "M6 4v16M18 4v5a3 3 0 0 1-3 3H9M3 7l3-3 3 3M15 7l3-3 3 3",
+  failed: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 8v5m0 3v.1",
+  elapsed: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v5l3 2",
+  forward: "M5 12h14m-5-5 5 5-5 5",
+  sorter: "M8 4v16M4 8l4-4 4 4m4-4v16m-4-4 4 4 4-4",
   account: "M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0z",
   folder: "M3 7.5V6a2 2 0 0 1 2-2h5l2 2.5h7a2 2 0 0 1 2 2v9.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7.5zM3 10h18",
   file: "M6 3h8l5 5v13H5V4a1 1 0 0 1 1-1ZM14 3v6h5M8 13h8m-8 4h5",

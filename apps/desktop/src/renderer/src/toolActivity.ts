@@ -57,7 +57,7 @@ const TOOL_ACTION: Record<string, string> = {
   grep: "搜索内容", grep_search: "搜索内容", search_files: "搜索内容",
   list_directory: "查看目录", list_dir: "查看目录",
   update_steps: "更新任务计划", todowrite: "更新任务计划", manage_task: "管理任务",
-  record_verification: "记录验证结果", consult_deputy: "与副组长讨论",
+  begin_verification: "记录验证前的文件摘要", record_verification: "记录验证结果", consult_deputy: "与副组长讨论",
   search_web: "搜索网页", websearch: "搜索网页", webfetch: "读取网页",
 };
 

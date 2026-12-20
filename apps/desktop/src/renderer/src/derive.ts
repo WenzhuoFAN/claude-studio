@@ -1,6 +1,7 @@
 // Turn the flat event list into what the chat and the 分工面板 need.
-import type { AgentDef, RunEvent, RunMeta, Worker } from "../../shared/types";
+import type { AgentDef, FileReview, RunEvent, RunMeta, WaitReason, Worker } from "../../shared/types";
 import { DEFAULT_CLAUDE_PROFILE, effectiveClaudeProfile, type ClaudeProfile } from "../../shared/claudeProfile.ts";
+import { summarizeReview } from "../../../../../packages/bridge/src/delivery.ts";
 
 export interface Card {
   id: string;
@@ -13,10 +14,15 @@ export interface Card {
   detached?: boolean;
   queued?: boolean;
   dependsOn?: string[];
+  requireVerified?: boolean;
+  waitReason?: WaitReason;
   reviewId?: string;
+  fileReviews?: FileReview[];
+  preflight?: Extract<RunEvent, { k: "verification" }>;
   verification?: Extract<RunEvent, { k: "verification" }>;
   approved?: boolean;
   expired?: boolean;
+  interrupted?: boolean;
   startedAt: number;
   endedAt?: number;
   durationSec?: number;
@@ -41,21 +47,31 @@ export interface Card {
   attemptKind?: "rework" | "retry";
 }
 
+export function reviewSummary(c: Card) {
+  return summarizeReview(c.fileReviews);
+}
+
 /** All task views and completion counts use the same precedence. */
-export function taskState(c: Card): { tone: Card["status"] | "waiting"; label: string } {
+export function taskState(c: Card): { tone: Card["status"] | "waiting" | "partial"; label: string } {
+  const review = reviewSummary(c);
+  if (review?.status === "partial") return { tone: "partial", label: "部分合并" };
+  if (c.interrupted) return { tone: "failed", label: "已中断" };
   if (c.expired) return { tone: "failed", label: "未合并" };
-  if (c.approved === false) return { tone: "failed", label: "已拒绝" };
+  if (review?.status === "pending") return { tone: "waiting", label: "待审查" };
+  if (review?.status === "rejected" || c.approved === false) return { tone: "failed", label: "已拒绝" };
   if (c.reviewId) return { tone: "waiting", label: "待合并" };
   if (c.queued) return { tone: "waiting", label: "排队中" };
   if (c.status === "running") return { tone: "running", label: c.detached ? "后台进行中" : "运行中" };
   if (c.status === "cancelled") return { tone: "cancelled", label: "已取消" };
   if (c.status === "failed") return { tone: "failed", label: "失败" };
-  if (c.verification?.passed === false) return { tone: "failed", label: "验证失败" };
+  if (c.verification?.status === "stale") return { tone: "waiting", label: "需重新验证" };
+  if (c.verification?.passed === false || (!c.verification && c.preflight?.passed === false)) return { tone: "failed", label: "验证失败" };
   if (c.verdict?.pass === false) return { tone: "failed", label: "需返工" };
+  if (review?.status === "merged") return { tone: "done", label: "全部合并" };
   return { tone: "done", label: c.verdict ? "已通过" : "已完成" };
 }
 
-export type TaskCategory = Card["status"] | "waiting" | "review";
+export type TaskCategory = ReturnType<typeof taskState>["tone"] | "review";
 
 export interface DispatchTask {
   id: string;
@@ -75,10 +91,45 @@ type TaskIndex = Map<string, { task: DispatchTask; card: Card }>;
 // A missing dependency can be outside the loaded history window.
 export function blockedBy(c: Card, byId: TaskIndex): string[] {
   if (!c.queued) return [];
+  if (c.waitReason) return "taskId" in c.waitReason ? [c.waitReason.taskId] : [];
+  // Only pre-waitReason history needs the old dependency links. A new
+  // scheduler always sends requireVerified, even when it is false.
+  if (c.requireVerified !== undefined) return [];
   return (c.dependsOn ?? []).filter((id) => {
     const dep = byId.get(id)?.card;
     return !dep || dep.status !== "done" || dep.reviewId || dep.approved === false || dep.expired || dep.verification?.passed === false;
   });
+}
+
+export function waitText(c: Card, byId: TaskIndex): string {
+  const reason = c.waitReason;
+  if (!reason) {
+    const ids = blockedBy(c, byId);
+    const number = byId.get(ids[0])?.task.number;
+    return number ? "等待 #" + number + (ids.length > 1 ? " 等" : "") : "排队中";
+  }
+  return waitReasonText(reason, byId);
+}
+
+export function waitReasonText(reason: WaitReason, byId?: TaskIndex | number): string {
+  if ("taskId" in reason) {
+    const task = typeof byId === "number" ? byId : byId?.get(reason.taskId)?.task.number ?? reason.taskId;
+    const action = { verification: "完成测试", approval: "批准合并", files: "释放文件", dependency: "完成任务" };
+    return "等待 #" + task + " " + action[reason.kind];
+  }
+  switch (reason.kind) {
+    case "member": return "等待 " + who(reason.agentId).name + " 空闲";
+    case "external_files": {
+      const holder = reason.holder;
+      if (!holder) return "等待其他对话释放文件";
+      if (holder.source === "claim") return "等待对话「" + holder.leader + "」释放 " + holder.paths.join("、") + " 的写锁";
+      return "等待另一组长 " + who(holder.leader).name + " 释放 " + (holder.paths.join("、") || "工作区") + " 的写锁（#" + holder.taskId + "）";
+    }
+    case "quota": return "等待模型额度恢复";
+    case "capacity": return "等待并发名额";
+    case "desktop": return "等待桌面空闲";
+    case "preparing": return "正在检查启动条件";
+  }
 }
 
 // Normally retries are sequential. Parallel resubmissions must not hide work
@@ -90,7 +141,7 @@ const seconds = (c: Card) => c.durationSec ?? (c.endedAt === undefined ? 0 : Mat
 export function deriveTasks(cards: Card[]) {
   const byId: TaskIndex = new Map();
   const groups = new Map<string, DispatchTask>();
-  const counts = { running: 0, waiting: 0, review: 0, failed: 0, cancelled: 0, done: 0 };
+  const counts = { running: 0, waiting: 0, review: 0, partial: 0, failed: 0, cancelled: 0, done: 0 };
   let passed = 0,
     reworks = 0,
     retries = 0,
@@ -170,6 +221,7 @@ export function deriveCards(events: RunEvent[]): Card[] {
         id: ev.id,
         who: ev.who,
         queued: ev.queued,
+        requireVerified: ev.requireVerified,
         selection: ev.selection,
         dependsOn: ev.dependsOn,
         task: ev.task,
@@ -185,10 +237,24 @@ export function deriveCards(events: RunEvent[]): Card[] {
       if (c.mode !== "discuss") previous.set(c.who, c);
       cards.push(c);
       byId.set(ev.id, c);
+    } else if (ev.k === "task_interrupted") {
+      let c = byId.get(ev.id);
+      if (!c) {
+        c = { id: ev.id, task: ev.task, who: ev.who, status: "failed", label: who(ev.who).name,
+          files: [], activity: [], startedAt: ev.at };
+        byId.set(ev.id, c);
+        cards.push(c);
+      }
+      Object.assign(c, { interrupted: true, status: "failed", queued: false, reviewId: undefined, waitReason: ev.waitReason,
+        fileReviews: ev.fileReviews ?? c.fileReviews, endedAt: ev.at, error: ev.reason });
+    } else if (ev.k === "task_wait") {
+      const c = byId.get(ev.id);
+      if (c?.queued) c.waitReason = ev.waitReason;
     } else if (ev.k === "task_started") {
       const c = byId.get(ev.id);
       if (c) {
         c.queued = false;
+        c.waitReason = undefined;
         c.selection = ev.selection ?? c.selection;
         if (ev.who && c.who !== ev.who) {
           if (previous.get(c.who) === c) previous.delete(c.who);
@@ -200,12 +266,20 @@ export function deriveCards(events: RunEvent[]): Card[] {
       }
     } else if (ev.k === "verification") {
       const c = byId.get(ev.id);
-      if (c) c.verification = ev;
+      if (c) {
+        if (ev.source === "preflight" || (!ev.source && ev.command === "隔离副本预检")) c.preflight = ev;
+        else c.verification = ev;
+        if (ev.fileReviews) c.fileReviews = ev.fileReviews;
+      }
+    } else if (ev.k === "task_review_progress") {
+      const c = byId.get(ev.id);
+      if (c) c.fileReviews = ev.fileReviews;
     } else if (ev.k === "task_review") {
       const c = byId.get(ev.id);
       if (c) {
         c.reviewId = undefined;
         c.approved = ev.approved;
+        if (ev.fileReviews) c.fileReviews = ev.fileReviews;
       }
     } else if (ev.k === "delegate_detached") {
       const c = byId.get(ev.id);
@@ -223,7 +297,9 @@ export function deriveCards(events: RunEvent[]): Card[] {
         status: ev.ok ? "done" : ev.status === "cancelled" ? "cancelled" : "failed",
         detached: false,
         queued: false,
+        waitReason: undefined,
         reviewId: ev.reviewId,
+        fileReviews: ev.fileReviews,
         endedAt: ev.t,
         durationSec: ev.durationSec,
         tokens: ev.tokens,
@@ -252,6 +328,7 @@ export function deriveCards(events: RunEvent[]): Card[] {
           Object.assign(c, {
             status: ev.stopped ? "cancelled" : "failed",
             queued: false,
+            waitReason: undefined,
             endedAt: ev.t,
             error: ev.redirect ? "已打断（打断并改向）" : ev.stopped ? "已手动停止" : "主进程已退出，委派被中断",
           });
@@ -301,6 +378,8 @@ export function dispatchUsage(model: ReturnType<typeof deriveTasks>, events: Run
     running: 0,
     queued: 0,
     review: 0,
+    partial: 0,
+    reverify: 0,
     failed: 0,
     cancelled: 0,
     led: false,
@@ -361,6 +440,8 @@ export function dispatchUsage(model: ReturnType<typeof deriveTasks>, events: Run
     }
     // A resolved earlier failure remains in the timeline, not the current status.
     const p = member(task.current.who);
+    if (task.category === "partial") p.partial++;
+    if (task.category === "waiting" && task.current.verification?.status === "stale") p.reverify++;
     if (task.category === "failed") p.failed++;
     if (task.category === "cancelled") p.cancelled++;
     if (task.category === "done" && task.current.verdict?.pass) p.passed++;

@@ -177,6 +177,9 @@ test("only an active Codex login is waitable, never sign-out, cancellation, miss
   state = "logging_in";
   quota = { codex: { short: { usedPercent: 100, resetsAt: Date.now() + 100000 }, at: Date.now() } };
   assert.ok(!status().waitingForLogin?.codex);
+  assert.equal(status().quotaRetryAt?.codex, quota.codex.short.resetsAt);
+  state = "signed_out";
+  assert.equal(status().quotaRetryAt?.codex, undefined);
 });
 
 test("corrupt quota cache entries cannot break startup or hide a valid member", () => {

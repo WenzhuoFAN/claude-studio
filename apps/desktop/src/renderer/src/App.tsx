@@ -35,6 +35,8 @@ import type {
 } from "../../shared/types";
 import { Avatar, PresenceAvatar, STUDIO_ICON, STATUS_TEXT, Ticking, acc, cleanError, useQuotaExpiry } from "./display";
 import { DispatchPanel } from "./DispatchPanel";
+import { ActionCenter, useActions } from "./ActionCenter";
+import { deniedCommand as isDenied, type ActionItem } from "../../shared/actions";
 import { PresenceContext, presence } from "./presence";
 import { AgentLogo } from "./AgentLogo";
 import { SettingsPage } from "./Settings";
@@ -51,7 +53,9 @@ import {
   deriveCards,
   deriveTasks,
   dispatchUsage,
+  reviewSummary,
   taskState,
+  waitText,
   leadWaiting,
   fmtSec,
   usageLabel,
@@ -174,9 +178,6 @@ function savedUsageLabel(r: RunMeta) {
   return usageLabel(counts.length ? counts.reduce((a, b) => a + b, 0) : undefined, missing);
 }
 
-/** A command refused by the permission rules (not a command that ran and failed). */
-const isDenied = (preview: string) => /denied|not allowed|permission|don't ask mode|requires approval/i.test(preview) && !/exit code/i.test(preview);
-
 /** Rules that allow a command: one per program in it (cd x && docker build … → Bash(cd:*), Bash(docker:*)). */
 function commandRules(tool: string, cmd: string): { rules: string[]; names: string[] } {
   const names: string[] = [];
@@ -189,21 +190,27 @@ function commandRules(tool: string, cmd: string): { rules: string[]; names: stri
 }
 
 /** Under a refused command: 允许一次 / 本项目总是允许 / 拒绝 (the conversation then continues by itself). */
-function DenyCard({ tool, cmd, meta, project, running }: { tool: string; cmd: string; meta: RunMeta; project: Project | null; running: boolean }) {
+function DenyCard({ toolId, tool, cmd, meta, project, running, resolved }: { toolId: string; tool: string; cmd: string; meta: RunMeta; project: Project | null; running: boolean; resolved: boolean }) {
   const { rules, names } = commandRules(tool, cmd);
   const [state, setState] = useState<"" | "once" | "project" | "no" | "busy">("");
   const [err, setErr] = useState("");
   const always = !!project && rules.length > 0 && rules.every((r) => project.allowRules?.includes(r));
   if (!rules.length || meta.options?.permission === "full") return null;
-  const go = async (scope: "once" | "project") => {
+  const go = async (scope: "once" | "project" | "no") => {
     setState("busy");
     setErr("");
     try {
+      if (scope === "no") {
+        await mao.handleAction?.(meta.id, "approval:" + toolId, "resolve");
+        setState(scope);
+        return;
+      }
       if (scope === "project" && project) await mao.setProjectRules(project.id, rules, true);
       else await mao.setRunOptions(meta.id, { ...DEFAULT_OPTS, ...meta.options, allowOnce: rules });
       const what = scope === "project" ? "以后在这个项目里都允许" : "只允许这一次";
       // a running claude keeps the permissions it started with: restart it (redirect) so the rule applies
       await mao.steerRun(meta.id, `[权限] 已允许运行这条命令（${what}）：\n${cmd}\n请重新运行它，然后继续之前的工作。`, undefined, "redirect");
+      await mao.handleAction?.(meta.id, "approval:" + toolId, "resolve").catch(() => {});
       setState(scope);
     } catch (e) {
       setErr(cleanError(e));
@@ -213,8 +220,9 @@ function DenyCard({ tool, cmd, meta, project, running }: { tool: string; cmd: st
   if (state === "no") return <div className="denycard done small muted">已拒绝。</div>;
   if (state === "once" || state === "project" || always)
     return <div className="denycard done small ok-text">✓ 已允许{state === "once" ? "这一次" : "（本项目总是允许 " + names.join("、") + "）"}</div>;
+  if (resolved) return <div className="denycard done small muted">已处理。</div>;
   return (
-    <div className="denycard">
+    <div className="denycard" id={"approval-" + toolId} tabIndex={-1}>
       <span className="small">这条命令需要你允许：</span>
       <button className="btn small primary" disabled={state === "busy"} onClick={() => go("once")} title={running ? "会打断组长当前这一步，带着这个权限重新开始" : undefined}>
         允许一次
@@ -224,7 +232,7 @@ function DenyCard({ tool, cmd, meta, project, running }: { tool: string; cmd: st
           本项目总是允许 {names.join("、")}
         </button>
       )}
-      <button className="btn small" disabled={state === "busy"} onClick={() => setState("no")}>
+      <button className="btn small" disabled={state === "busy"} onClick={() => go("no")}>
         拒绝
       </button>
       {err && <span className="small bad-text">{err}</span>}
@@ -441,6 +449,9 @@ function AuthBanner({ auth }: { auth: AuthInfo | null }) {
 type Selection = { kind: "run"; id: string } | { kind: "new"; projectId: string } | null;
 
 function Sidebar(props: {
+  items: ActionItem[];
+  actionsOpen: boolean;
+  onActions: (runId?: string) => void;
   projects: Project[];
   runs: RunMeta[];
   boards: Record<string, Board>;
@@ -577,15 +588,14 @@ function Sidebar(props: {
                 <>
                   {timeLabel(r.lastAt ?? r.startedAt)} · {r.status === "interrupted" ? "⏸ 已中断" : STATUS_TEXT[r.status]}
                   {usage && ` · ${usage}`}
-                  {r.status === "interrupted" && r.sessionId && (
+                  {r.status === "interrupted" && (
                     <span
                       className="hist-resume"
                       role="button"
                       title="继续上次的任务：从中断的地方接着做"
                       onClick={(e) => {
                         e.stopPropagation();
-                        props.onSelectRun(r.id);
-                        mao.resumeRun(r.id).catch(() => {});
+                        props.onActions(r.id);
                       }}
                     >
                       继续
@@ -642,6 +652,10 @@ function Sidebar(props: {
         <img className="brand-mark" src={STUDIO_ICON} alt="" width={30} height={30} draggable={false} />
         <span className="brand-title">{APP_NAME}</span>
       </div>
+      <button className="action-entry" aria-pressed={props.actionsOpen} onClick={() => props.onActions()}>
+        <WorkspaceIcon name="inbox" size={18} />等我处理
+        {props.items.length > 0 && <span className="action-badge" aria-live="polite">{props.items.length}</span>}
+      </button>
       <div className="project-search">
         <WorkspaceIcon name="search" size={17} />
         <input
@@ -1296,8 +1310,9 @@ function Attachments({ list, onRemove }: { list: Attachment[]; onRemove?: (a: At
 
 type EarlierPage = { cursor: number; state: "ready" | "loading" | "failed" };
 
-function ChatView(props: { onMacPermissions: (trigger: HTMLButtonElement) => void; refreshTail: (stillFollowing: () => boolean) => void; earlier: EarlierPage | null; loadEarlier: () => void; historyAnchor: React.Ref<() => void>; assignments: ReturnType<typeof deriveTasks>["byId"]; events: RunEvent[]; running: boolean; meta: RunMeta | null; project: Project | null; welcome: Omit<WelcomeProps, "project">; authWait?: (id: string) => boolean; annots?: Annot[]; onAnnotate?: (a: { seq: number; quote: string; note: string }) => void }) {
+function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (trigger: HTMLButtonElement) => void; refreshTail: (stillFollowing: () => boolean) => void; earlier: EarlierPage | null; loadEarlier: () => void; historyAnchor: React.Ref<() => void>; assignments: ReturnType<typeof deriveTasks>["byId"]; events: RunEvent[]; running: boolean; meta: RunMeta | null; project: Project | null; welcome: Omit<WelcomeProps, "project">; authWait?: (id: string) => boolean; annots?: Annot[]; onAnnotate?: (a: { seq: number; quote: string; note: string }) => void }) {
   const items = useMemo(() => buildChat(props.events), [props.events]);
+  const resolved = useMemo(() => new Set(props.events.flatMap(e => e.k === "action_resolved" ? [e.key] : [])), [props.events]);
   const hasPendingTools = useMemo(() => props.running && items.some(group => group.type === "tools" && group.items.some(item => item.pending)), [items, props.running]);
   const ref = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -1492,7 +1507,8 @@ function ChatView(props: { onMacPermissions: (trigger: HTMLButtonElement) => voi
                     <Fragment key={ev.seq}>
                       <ToolLine item={section.item} />
                       {props.meta && (
-                        <DenyCard tool={ev.name} cmd={ev.cmd ?? ev.summary} meta={props.meta} project={props.project} running={props.running} />
+                        <DenyCard toolId={ev.id} tool={ev.name} cmd={ev.cmd ?? ev.summary} meta={props.meta} project={props.project}
+                          running={props.running} resolved={resolved.has("approval:" + ev.id)} />
                       )}
                     </Fragment>
                   );
@@ -1504,6 +1520,7 @@ function ChatView(props: { onMacPermissions: (trigger: HTMLButtonElement) => voi
             const card = props.assignments.get(it.ev.id)?.card;
             if (!card) return null;
             const state = taskState(card);
+            const review = reviewSummary(card);
             const label = it.ended ?? (r && !r.ok ? DELEGATE_STATUS[r.status] : undefined) ?? state.label;
             const elapsed = r?.durationSec ?? (it.endedT ? (it.endedT - it.ev.t) / 1000 : undefined);
             return (
@@ -1517,7 +1534,7 @@ function ChatView(props: { onMacPermissions: (trigger: HTMLButtonElement) => voi
                   <span className={"pill " + state.tone}>{label}</span>
                   <span className="dmeta">
                     {elapsed !== undefined ? fmtSec(elapsed) : <Ticking since={it.ev.t} />}
-                    {r ? ` · ${usageLabel(r.tokens, r.missingUsage)} · ${r.files.length} 个文件${r.model ? ` · ${r.model}` : ""}`
+                    {r ? ` · ${usageLabel(r.tokens, r.missingUsage)} · ${review ? "已写入 " + review.written + "/" + review.total : r.files.length} 个文件${r.model ? ` · ${r.model}` : ""}`
                       : card.status === "running" && card.liveTokens !== undefined ? ` · ${usageLabel(card.liveTokens)}` : ""}
                   </span>
                   {r?.resumed && <span className="mtag resumed" title="续接了本对话中该成员的上一次会话">续接上次</span>}
@@ -1526,7 +1543,7 @@ function ChatView(props: { onMacPermissions: (trigger: HTMLButtonElement) => voi
                   <div className="live">
                     {!card.queued && <span className="spinner" />}
                     {it.detached ? <span className="act detached">⏸ 转到后台继续，组长正在看你的引导，决定继续等还是取消</span> : null}
-                    {it.ev.queued ? <span className="act">等待依赖任务或空闲成员</span> : props.authWait?.(it.ev.who) && !it.last ? (
+                    {card.queued ? <span className="act">{waitText(card, props.assignments)}</span> : props.authWait?.(it.ev.who) && !it.last ? (
                       <span className="act error">⏸ 等待 {who(it.ev.who).name} 登录，登录后自动继续</span>
 
                     ) : it.last ? (
@@ -1616,7 +1633,12 @@ function ChatView(props: { onMacPermissions: (trigger: HTMLButtonElement) => voi
             <span />
           </div>
         ))}
-      {!props.running && props.meta.status === "interrupted" && <ResumeBar meta={props.meta} />}
+      {!props.running && props.meta.status === "interrupted" && (
+        <div className="resumebar">
+          <span>这个对话上次意外中断。继续前请先核对文件和待恢复任务。</span>
+          <button className="btn small primary" onClick={() => props.onRecovery(props.meta!.id)}>查看恢复选项</button>
+        </div>
+      )}
     </div>
   );
   return (
@@ -1636,35 +1658,6 @@ function ChatView(props: { onMacPermissions: (trigger: HTMLButtonElement) => voi
         </button>
       )}
     </>
-  );
-}
-
-/** An interrupted conversation (app quit / crash / restart): continue from where it stopped. */
-function ResumeBar({ meta }: { meta: RunMeta }) {
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState("");
-  return (
-    <div className="resumebar">
-      <span>⏸ 这个对话上次在中途被中断了（应用被关闭、崩溃或电脑重启）。</span>
-      <button
-        className="btn small primary"
-        disabled={busy || !meta.sessionId}
-        title={meta.sessionId ? "让组长先检查中断时做到哪了（被打断的委派、改了一半的文件），再从断点继续" : "这个对话还没有可继续的会话，请直接重新描述任务"}
-        onClick={async () => {
-          setBusy(true);
-          setErr("");
-          try {
-            await mao.resumeRun(meta.id);
-          } catch (e) {
-            setErr(cleanError(e));
-          }
-          setBusy(false);
-        }}
-      >
-        {busy ? "正在继续…" : "继续上次的任务"}
-      </button>
-      {err && <span className="small bad-text">{err}</span>}
-    </div>
   );
 }
 
@@ -2167,6 +2160,9 @@ function AppInner() {
   const [showSettings, setShowSettings] = useState<boolean | "groups" | "permissions" | "account" | "claude" | "codex" | "deepseek">(false);
   const [account, setAccount] = useState<AccountStatus>({ mode: "legacy", sync: "idle", legacyAvailable: false, profileEpoch: 0 });
   const [accountLoaded, setAccountLoaded] = useState(false);
+  const [actionsOpen, setActionsOpen] = useState<boolean | string>(false);
+  const [actionFocus, setActionFocus] = useState<ActionItem>();
+  const actions = useActions(projects, account.mode + ":" + account.user?.id + ":" + account.profileEpoch);
   const permissionTrigger = useRef<HTMLButtonElement | null>(null);
   const [presets, setPresets] = useState<GroupPresets | null>(null);
   // Keep separate preferences for compact and wide windows.
@@ -2351,7 +2347,9 @@ function AppInner() {
       if (refreshing.current === token) refreshing.current = null;
     }
   };
-  const selectRun = async (id: string) => {
+  const selectRun = async (id: string, target?: ActionItem) => {
+    setActionsOpen(false);
+    setActionFocus(undefined);
     refreshing.current = null;
     const request = ++navigation.current;
     if (selRef.current !== id) setEvents([]);
@@ -2363,11 +2361,39 @@ function AppInner() {
       const r = await mao.getRun(id);
       if (request !== navigation.current) return;
       if (!r) throw new Error("对话已不存在");
+      if (target?.seq) {
+        const all = new Map(r.events.map(e => [e.seq, e]));
+        while (r.olderCursor !== undefined && !all.has(target.seq)) {
+          const page = await mao.getRun(id, r.olderCursor);
+          if (request !== navigation.current) return;
+          if (!page || page.olderCursor === r.olderCursor) break;
+          for (const e of page.events) if (!all.has(e.seq)) all.set(e.seq, e);
+          r.olderCursor = page.olderCursor;
+        }
+        r.events = [...all.values()].sort((a, b) => a.seq - b.seq);
+        if (target.taskId) {
+          if (window.innerWidth < NARROW_PX) setNarrowRightOpen(true);
+          else setRightOpen(true);
+        }
+        setActionFocus(target);
+      }
       showTail(r);
     } catch (e) {
       if (request === navigation.current) setError("读取对话记录失败，重新选择该对话可重试。" + cleanError(e));
     }
   };
+  const focusTask = useMemo(() => actionFocus?.taskId ? { id: actionFocus.taskId } : undefined, [actionFocus]);
+  useEffect(() => {
+    if (!actionFocus || actionFocus.runId !== selected) return;
+    const frame = requestAnimationFrame(() => {
+      if (actionFocus.kind === "approval" && actionFocus.toolId) {
+        const node = document.getElementById("approval-" + actionFocus.toolId);
+        node?.focus({ preventScroll: true });
+        node?.scrollIntoView({ block: "center" });
+      } else if (actionFocus.kind === "question") document.querySelector("textarea")?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [actionFocus, selected]);
   const loadEarlier = async () => {
     if (!selected || !earlier || earlier.state === "loading") return;
     const request = navigation.current;
@@ -2390,6 +2416,8 @@ function AppInner() {
     }
   };
   const newConversation = (projectId: string) => {
+    setActionsOpen(false);
+    setActionFocus(undefined);
     navigation.current++;
     setEarlier(null);
     setSel({ kind: "new", projectId });
@@ -2413,7 +2441,7 @@ function AppInner() {
   const projectId = meta?.projectId ?? (sel?.kind === "new" ? sel.projectId : null);
   trayProject.current = projectId ?? projects.find((p) => !p.removed)?.id ?? null;
   const project = projects.find((p) => p.id === projectId) ?? null;
-  const showRight = !!(project || meta) && (narrow ? narrowRightOpen : rightOpen);
+  const showRight = !actionsOpen && !!(project || meta) && (narrow ? narrowRightOpen : rightOpen);
   const board = projectId ? boards[projectId] : undefined;
   const running = meta?.status === "running";
   const isNew = !meta;
@@ -2568,6 +2596,7 @@ function AppInner() {
     () => (
       <ChatView
         key={navigation.current}
+        onRecovery={setActionsOpen}
         onMacPermissions={trigger => {
           permissionTrigger.current = trigger;
           setShowSettings("permissions");
@@ -2594,6 +2623,7 @@ function AppInner() {
     () => (
       <PresenceContext.Provider value={{ env, activity, quota, auth, agents }}>
       <DispatchPanel
+        focusTask={focusTask}
         key={panelScope}
         scope={panelScope}
         visible={showRight && !showSettings}
@@ -2617,11 +2647,14 @@ function AppInner() {
       />
       </PresenceContext.Provider>
     ),
-    [env, activity, panelScope, showRight, showSettings, earlier, dispatch, shownOpts.agentModels, usage, meta, project, events, running, board, runs, quota, auth, agents, presets],
+    [env, activity, panelScope, showRight, showSettings, earlier, dispatch, shownOpts.agentModels, usage, meta, project, events, running, board, runs, quota, auth, agents, presets, focusTask],
   );
   const sidebar = useMemo(
     () => (
       <Sidebar
+        items={actions.items}
+        actionsOpen={!!actionsOpen}
+        onActions={id => setActionsOpen(id ?? true)}
         projects={projects}
         runs={runs}
         boards={boards}
@@ -2629,7 +2662,7 @@ function AppInner() {
         activity={activity}
         quota={quota}
         auth={auth}
-        sel={sel}
+        sel={actionsOpen ? null : sel}
         onSelectRun={selectRun}
         onNewConversation={newConversation}
         onNewProject={openNewProject}
@@ -2641,13 +2674,15 @@ function AppInner() {
         env={env}
       />
     ),
-    [projects, runs, boards, usage.total, usage.reported, usage.missing, activity, quota, auth, sel, env, projectId, regVer, account],
+    [projects, runs, boards, usage.total, usage.reported, usage.missing, activity, quota, auth, sel, env, projectId, regVer, account, actions.items, actionsOpen],
   );
 
   const workspace = (
     <div inert={!!showSettings} className={"app" + (leftOpen ? "" : " left-closed") + (showRight ? "" : " right-closed")}>
       {sidebar}
-      <main className="center">
+      {actionsOpen && <ActionCenter key={String(actionsOpen)} focusRun={typeof actionsOpen === "string" ? actionsOpen : undefined} items={actions.items} error={actions.error} projects={projects}
+        jump={item => void selectRun(item.runId, item)} close={() => setActionsOpen(false)} />}
+      <main className={"center" + (actionsOpen ? " action-hidden" : "")} inert={!!actionsOpen}>
         <header className="topbar">
           <button
             className="side-toggle"

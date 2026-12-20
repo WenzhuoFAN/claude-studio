@@ -64,6 +64,13 @@ export async function underLock<T>(lock: string, fn: () => T): Promise<T> {
 }
 
 const queue = new Map<string, Promise<unknown>>();
+/** Hold the same lock as claim_files while admitting a writer, without
+ * rewriting the board on every poll. Fail closed on a malformed board. */
+export function withBoardView<T>(boardPath: string, fn: (board: Board) => T) {
+  mkdirSync(path.dirname(boardPath), { recursive: true });
+  return underLock(boardPath + ".lock", () => fn(readStored(boardPath)));
+}
+
 export function updateBoardAsync<T>(boardPath: string, fn: (b: Board) => T): Promise<T> {
   const prev = queue.get(boardPath) ?? Promise.resolve();
   const next = prev
