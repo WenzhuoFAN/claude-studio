@@ -8,6 +8,8 @@ import { clearAccountLimits, clearLimit, clearRecoveredBalance, earliestBack, me
 import { glmEfforts, glmPackModel, glmRoutes } from "../shared/glm";
 import { catalogEfforts, validateModelOptions } from "../shared/models";
 import { agyCatalog, fetchApiModels, listedEfforts } from "./modelCatalog";
+import { ApiChecks } from "./apiChecks";
+import { needsApiKey } from "../shared/apiBuiltins";
 import { allGroups, resolveGroup } from "../shared/groups";
 import { getPresets, migrateProjectGroups, orderPresets, presetEvents, savePreset, setDefaultOrder, setDefaultPreset } from "./grouppresets";
 import { checkPath, cleanGrants } from "./grants";
@@ -133,6 +135,7 @@ function envStatus(): EnvStatus {
 
 /** "" when a registry agent looks usable, otherwise a short reason. */
 function agentUnavailable(a: AgentDef): string {
+  if (needsApiKey(a)) return "缺少 API Key";
   if (!a.enabled) return "已停用";
   if (a.type === "cli") {
     const exe = a.cli?.exe ?? "";
@@ -144,12 +147,22 @@ function agentUnavailable(a: AgentDef): string {
   return "";
 }
 
+// Device-local checks survive settings sync and are scoped to the active account.
+let checks: ApiChecks | undefined;
+function apiChecks() {
+  const file = path.join(accounts.localDirectory, "api-checks.json");
+  if (checks?.file !== file) checks = new ApiChecks(file);
+  return checks;
+}
+
 /** "测试连接": run a tiny prompt through the agent. */
 async function testAgent(def: AgentDef, apiKey?: string | null): Promise<AgentTestResult> {
   const prompt = "This is a connection test. Reply with exactly: OK";
   if (def.type === "openai") {
     const key = apiKey === undefined ? agents.keyForEndpoint(def.id, def.openai?.baseUrl) : apiKey;
+    const history = apiChecks();
     const r = await callOpenAi({ ...def, openai: { baseUrl: def.openai?.baseUrl ?? "", model: def.openai?.model ?? "" } }, key, prompt, 120);
+    if (history === checks && !profileIsGuest()) history.record(def, key, r.ok);
     return { ok: r.ok, text: r.text, error: r.error, durationSec: r.durationSec };
   }
   if (def.type === "cli") {
@@ -196,13 +209,13 @@ async function testAgent(def: AgentDef, apiKey?: string | null): Promise<AgentTe
   return { ok: true, text: "内置智能体：请用环境检查和一次真实委派来验证。", durationSec: 0 };
 }
 
-// Reuse only catalogs the user has already opened. Starting a turn must not
+// Reuse catalogs from settings and the model picker. Starting a turn must not
 // launch another CLI or call a remote API to decide whether to inherit effort.
 // Editing an endpoint or executable replaces its configuration object.
 const memberCatalogs = new WeakMap<object, AgentModelList>();
 
 /** Model choices for 设置 → 智能体 → 默认模型. API agents are asked (GET /models, with the stored key). */
-async function agentModels(id: string): Promise<AgentModelList> {
+async function agentModels(id: string, fresh = false): Promise<AgentModelList> {
   const a = agents.get(id);
   if (!a) return { models: [] };
   if (a.builtin === "deepseek") return { models: ["deepseek-flash", "deepseek-v4-pro"] };
@@ -210,7 +223,9 @@ async function agentModels(id: string): Promise<AgentModelList> {
     const s = await agyModels();
     return s?.ok ? agyCatalog(s.models) : { models: [], error: "Antigravity 还没登录" };
   }
-  if (a.type === "openai" && a.openai?.baseUrl) return fetchApiModels(a.openai.baseUrl, agents.secret(a.id));
+  if (a.type === "openai" && a.openai?.baseUrl && a.enabled && !needsApiKey(a) && !profileIsGuest() && process.env.MAO_DEMO_MODE !== "1") {
+    return apiChecks().check(a, agents.keyForEndpoint(id, a.openai.baseUrl), fresh);
+  }
   return { models: [] };
 }
 
@@ -408,16 +423,21 @@ function registerIpc() {
   ipcMain.handle("getUpdate", () => updater.status);
   ipcMain.handle("checkUpdate", () => updater.check());
   ipcMain.handle("installUpdate", (_event, state, version) => requestUpdate(state, version));
-  ipcMain.handle("saveAgent", (_e, def: AgentDef, apiKey?: string | null) => { accounts.requireWorkspace(); return agents.upsert(def, apiKey); });
+  ipcMain.handle("saveAgent", (_e, def: AgentDef, apiKey?: string | null) => {
+    accounts.requireWorkspace();
+    const saved = agents.upsert(def, apiKey);
+    if (!def.id && saved.type === "openai") checks?.saved(saved, apiKey ?? null);
+    return saved;
+  });
   ipcMain.handle("removeAgent", (_e, id: string) => { accounts.requireWorkspace(); return agents.remove(id); });
   ipcMain.handle("setAgentDefaults", (_e, id: string, model?: string | null, effort?: string | null, autoGlmPacks?: boolean) => {
     accounts.requireWorkspace();
     return agents.setDefaults(id, model == null ? null : String(model), effort == null ? null : String(effort), autoGlmPacks);
   });
-  ipcMain.handle("agentModels", async (_e, id: string) => {
+  ipcMain.handle("agentModels", async (_e, id: string, fresh?: boolean) => {
     const agent = agents.get(id);
     const source = agent?.openai ?? agent?.cli;
-    const catalog = await agentModels(id);
+    const catalog = await agentModels(id, !!fresh);
     if (source && catalog.efforts) memberCatalogs.set(source, catalog);
     return catalog;
   });
@@ -972,12 +992,14 @@ app.whenReady().then(async () => {
   setStatusProvider(async (pins, efforts, prepare) => {
     refreshStale();
     await Promise.all(prepare.filter(id => !pins[id]).map(id => quota.prepareApi(id)));
-    const enabled = agents.all().filter(a => a.enabled);
+    const roster = agents.all();
+    const enabled = roster.filter(a => a.enabled);
     const routes = glmRoutes(enabled, quota.q, pins, efforts);
     const status = delegationStatus(["claude", ...enabled.map(a => a.id)], {
       ...statusSrc,
       model: id => pins[id] || routes[id] || agents.get(id)?.openai?.model,
     });
+    for (const a of roster) if (needsApiKey(a)) status.unavailable[a.id] = "缺少 API Key";
     return { ...status, routes };
   });
   runs = new RunManager({
@@ -1051,6 +1073,7 @@ app.whenReady().then(async () => {
       const owner = accounts.status().user?.id ?? accounts.status().mode;
       const ownerChanged = owner !== quotaOwner;
       if (ownerChanged) {
+        checks = undefined;
         clearAccountLimits();
         forgetAgyStatus();
         checkedAt = 0;

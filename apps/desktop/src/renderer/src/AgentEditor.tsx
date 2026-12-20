@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { AgentDef, AgentTestResult, MaoApi } from "../../shared/types";
 import { PROVIDERS, PROVIDER_GROUPS, pickModel, providerFor, sameEndpoint, type ProviderPreset } from "../../shared/providers";
+import { API_BUILTINS } from "../../shared/apiBuiltins";
 import { Help } from "./Help";
 import { who } from "./derive";
 import { cleanError } from "./display";
@@ -76,6 +77,8 @@ export function AgentEditor({ initial, initialAvatar, onSaveProfile, onClose, on
     if (!initial) mao.agentPresets().then(setTemplates).catch(() => {});
   }, [initial]);
   const builtin = !!initial?.builtin || !!onSaveProfile;
+  // Built-in API agents keep their transport but can edit its endpoint and credentials.
+  const profileOnly = builtin && initial?.type !== "openai";
   const set = (p: Partial<AgentDef>) => setD((x) => ({ ...x, ...p }));
   const setCli = (p: Partial<NonNullable<AgentDef["cli"]>>) => setD((x) => ({ ...x, cli: { ...x.cli!, ...p } }));
   const setApi = (p: Partial<NonNullable<AgentDef["openai"]>>) => setD((x) => ({ ...x, openai: { ...x.openai!, ...p } }));
@@ -83,12 +86,15 @@ export function AgentEditor({ initial, initialAvatar, onSaveProfile, onClose, on
   const endpointChanged = initial?.openai?.hasKey && !sameEndpoint(initial.openai.baseUrl, d.openai?.baseUrl);
   const removeOnCli = d.type === "cli" && !!initial?.openai?.hasKey;
   const needsKeyDecision = d.type === "openai" && endpointChanged && keyArg() === undefined;
+  const hasKey = !!apiKey.trim() || (initial?.openai?.hasKey && !endpointChanged && !clearKey);
+  const blockProbe = needsKeyDecision || (builtin && d.type === "openai" && !hasKey);
   const autoRole = useRef("");
   const autoName = useRef("");
   const templateAvatar = useRef<string | null>(null);
 
   // 服务商目录：选一个就填好地址、名称、颜色和推荐模型，只需再粘贴 API Key
   const [prov, setProv] = useState<ProviderPreset | undefined>(() => providerFor(initial?.openai?.baseUrl));
+  const extraAccount = !initial && prov && API_BUILTINS.find(b => b.providers.includes(prov.key));
   const choosePreset = (p: ProviderPreset | undefined) => {
     const previous = autoRole.current;
     const previousName = autoName.current;
@@ -124,7 +130,7 @@ export function AgentEditor({ initial, initialAvatar, onSaveProfile, onClose, on
   const probeSeq = useRef(0);
   const probe = async () => {
     const base = d.openai?.baseUrl.trim() ?? "";
-    if (d.type !== "openai" || builtin || needsKeyDecision || !/^https?:\/\/\S+/i.test(base)) return setFound(null);
+    if (d.type !== "openai" || blockProbe || !/^https?:\/\/\S+/i.test(base)) return setFound(null);
     const seq = ++probeSeq.current;
     setFound("loading");
     try {
@@ -142,9 +148,9 @@ export function AgentEditor({ initial, initialAvatar, onSaveProfile, onClose, on
     // interval or when a new service has no key yet.
     ++probeSeq.current;
     setFound(null);
-    if (builtin || d.type !== "openai" || needsKeyDecision) return;
+    if (d.type !== "openai" || blockProbe) return;
     // 选了需要 Key 的服务商但还没填 Key：先不检测，免得一上来就报 401
-    if (prov && !prov.noKey && !apiKey.trim() && !(initial?.openai?.hasKey && !clearKey)) return;
+    if (prov && !prov.noKey && !hasKey) return;
     const seq = probeSeq.current;
     const t = setTimeout(() => { if (seq === probeSeq.current) probe(); }, 800);
     return () => { clearTimeout(t); ++probeSeq.current; };
@@ -211,7 +217,7 @@ export function AgentEditor({ initial, initialAvatar, onSaveProfile, onClose, on
         await onSaveProfile(d, clearAvatar ? null : avatar ?? undefined);
         onSaved(d.id);
       } else {
-        const saved = await mao.saveAgent(d, removeOnCli ? null : !builtin && d.type === "openai" ? keyArg() : undefined);
+        const saved = await mao.saveAgent(d, removeOnCli ? null : d.type === "openai" ? keyArg() : undefined);
         if (avatar) await mao.setAgentAvatar(saved.id, avatar);
         onSaved(saved.id);
       }
@@ -228,7 +234,7 @@ export function AgentEditor({ initial, initialAvatar, onSaveProfile, onClose, on
     }}>
       <div className="ae-content" role="group" aria-label="智能体资料">
         <div className="sec-head">
-          <h3>{initial ? (builtin ? "编辑资料" : "编辑资料与接入") : "添加智能体"}</h3>
+          <h3>{initial ? (profileOnly ? "编辑资料" : "编辑资料与接入") : "添加智能体"}</h3>
           {!builtin && (
             <div className="seg" role="group" aria-label="接入方式">
               <button aria-pressed={d.type === "openai"} className={d.type === "openai" ? "on" : ""} onClick={() => set({ type: "openai" })}>
@@ -286,7 +292,7 @@ export function AgentEditor({ initial, initialAvatar, onSaveProfile, onClose, on
                 <input type="color" value={d.color} onChange={e => set({ color: e.target.value })} />
               </label>
             </div>
-            {!builtin && <label className="field">
+            {!profileOnly && <label className="field">
               <span>工具栏服务商 Logo</span>
               <div className="brand-choice">
                 {currentLogo && <img className="provider-mark" src={currentLogo} alt="" />}
@@ -308,12 +314,14 @@ export function AgentEditor({ initial, initialAvatar, onSaveProfile, onClose, on
           </div>
         </div>
 
-        {!builtin && (
+        {!profileOnly && (
           <>
             {d.type === "openai" ? (
               <div className="ae-fields api-fields">
                 <div className="provider-tip muted small">
-                  {prov ? (prov.note || (prov.noKey ? "本机服务通常不需要 API Key。" : "已填好接口地址和推荐模型，粘贴 API Key 后会自动检测可用模型。")) : "选择服务商可自动填写接口地址和推荐模型，也可以手动填写。"}
+                  {builtin ? "首次保存 API Key 后自动启用，清除 Key 后停用。" :
+                    extraAccount ? `${extraAccount.name} 已有内置卡片。这里会添加一个独立的额外账号，可单独停用或删除。` :
+                    prov ? (prov.note || (prov.noKey ? "本机服务通常不需要 API Key。" : "已填好接口地址和推荐模型，粘贴 API Key 后会自动检测可用模型。")) : "选择服务商可自动填写接口地址和推荐模型，也可以手动填写。"}
                   {prov?.keyUrl && <button className="linkbtn" onClick={() => mao.openExternal(prov.keyUrl!)}>获取 API Key ↗</button>}
                 </div>
                 <label className="field">
@@ -327,17 +335,17 @@ export function AgentEditor({ initial, initialAvatar, onSaveProfile, onClose, on
                     placeholder="http://127.0.0.1:18141/v1" />
                 </label>
                 <label className="field">
-                  <span>API Key <Help>使用系统加密保存。留空可接入无需密钥的本地服务。</Help></span>
+                  <span>API Key <Help>使用系统加密保存。{!builtin && "留空可接入无需密钥的本地服务。"}</Help></span>
                   <input type="password" aria-label="API Key" autoComplete="off" spellCheck={false} value={apiKey}
                     onChange={e => { setApiKey(e.target.value); setClearKey(false); }}
-                    placeholder={initial?.openai?.hasKey && !endpointChanged && !clearKey ? "已保存，留空则不变" : prov?.noKey ? "本地服务不需要" : prov ? `粘贴 ${prov.label} 的 API Key` : "无需密钥时可留空"} />
+                    placeholder={initial?.openai?.hasKey && !endpointChanged && !clearKey ? "已保存，留空则不变" : builtin ? "粘贴 API Key" : prov?.noKey ? "本地服务不需要" : prov ? `粘贴 ${prov.label} 的 API Key` : "无需密钥时可留空"} />
                 </label>
                 {initial?.openai?.hasKey && (
                   <label className="check">
                     <input type="checkbox" checked={clearKey} onChange={e => { setClearKey(e.target.checked); setApiKey(""); }} /> 删除已保存的 Key
                   </label>
                 )}
-                {needsKeyDecision && <span role="alert" className="small">接口地址已变更。请填写新 Key，或勾选删除原 Key 后无密钥接入。</span>}
+                {needsKeyDecision && <span role="alert" className="small">接口地址已变更。请填写新 Key，或勾选删除原 Key{builtin ? "并停用此智能体。" : "后无密钥接入。"}</span>}
                 <div className="field">
                   <label htmlFor={modelId}>默认模型</label>
                   <div className="row">
@@ -350,7 +358,7 @@ export function AgentEditor({ initial, initialAvatar, onSaveProfile, onClose, on
                         {foundModels.map(m => <option key={m} value={m}>{m}</option>)}
                       </select>
                     )}
-                    <button className="btn small" onClick={probe} disabled={found === "loading" || !d.openai!.baseUrl.trim() || needsKeyDecision}>
+                    <button className="btn small" onClick={probe} disabled={found === "loading" || !d.openai!.baseUrl.trim() || blockProbe}>
                       {found === "loading" ? "检测中…" : "检测模型"}
                     </button>
                   </div>
@@ -459,8 +467,8 @@ export function AgentEditor({ initial, initialAvatar, onSaveProfile, onClose, on
           {!initial && <label className="agent-switch">
             <input type="checkbox" role="switch" checked={d.enabled} onChange={e => set({ enabled: e.target.checked })} /> 保存后启用
           </label>}
-          {!builtin && (
-            <button className="btn" onClick={runTest} disabled={test === "running" || needsKeyDecision || saving} style={{ marginRight: "auto" }}>
+          {!profileOnly && (
+            <button className="btn" onClick={runTest} disabled={test === "running" || blockProbe || saving} style={{ marginRight: "auto" }}>
               测试连接
             </button>
           )}

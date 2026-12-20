@@ -1,8 +1,10 @@
 import { useEffect, useId, useRef, useState } from "react";
-import type { AgentDef, AgentTestResult, Quota, Settings, SetupInfo, SetupTool } from "../../shared/types";
+import type { AgentDef, AgentModelList, AgentTestResult, Quota, Settings, SetupInfo, SetupTool } from "../../shared/types";
+import { isApiBuiltin, needsApiKey } from "../../shared/apiBuiltins";
 import { providerFor } from "../../shared/providers";
 import { modelChoice } from "../../shared/models";
 import { AgentDefaults } from "./AgentDefaults";
+import { ApiAgentBalance } from "./ApiAgentBalance";
 import { AgentEditor } from "./AgentEditor";
 import { AgentPath } from "./AgentPaths";
 import { KeyBox, phase, SetupControls, SetupFooter, useAgentSetup, type Phase } from "./AgentSetup";
@@ -36,17 +38,30 @@ function toolStatus(info: SetupInfo | null, tool?: SetupTool): Phase {
   return info ? { cls: "off", label: "未检测" } : { cls: "busy", label: "检测中" };
 }
 
-function AgentCard({ agent, info, open, onToggle, onRecheck, settings, saveSettings, quota }: Connection & Pick<Props, "settings" | "saveSettings" | "quota"> & { agent?: AgentDef }) {
+function apiStatus(list?: AgentModelList): Phase {
+  if (!list) return { label: "检测中", cls: "busy" };
+  switch (list.check?.state) {
+    case "listed":
+    case "tested": return { label: "就绪", cls: "ok" };
+    case "auth": return { label: "认证失败", cls: "warn" };
+    case "failed": return { label: "连接失败", cls: "warn" };
+    case "offline": return { label: "检测失败", cls: "warn" };
+    default: return { label: "待验证", cls: "off" };
+  }
+}
+
+function AgentCard({ agent, info, open, onToggle, onRecheck, settings, saveSettings, quota, refresh }: Connection & Pick<Props, "settings" | "saveSettings" | "quota"> & { agent?: AgentDef; refresh: number }) {
   // Claude uses the reserved native adapter, with presentation stored in settings.
   const id = agent?.id ?? "claude";
   const claude = effectiveClaudeProfile(agent ? undefined : settings.claudeProfile);
   const name = agent?.name ?? claude.name;
-  const toolId = !agent ? "claude" : agent.builtin === "deepseek" ? "dsh" : agent.builtin;
+  const toolId = !agent ? "claude" : agent.type === "openai" ? undefined : agent.builtin === "deepseek" ? "dsh" : agent.builtin;
   const tool = toolId && info?.tools.find(t => t.id === toolId);
   const custom = agent && !agent.builtin;
   const api = agent?.type === "openai";
+  const missingKey = needsApiKey(agent);
   const badge = !agent ? "默认组长" : agent.builtin === "codex" ? "Codex" : agent.builtin === "deepseek" ? "dsh"
-    : agent.builtin === "gemini" ? "Antigravity" : api ? "API" : "命令行";
+    : agent.builtin === "gemini" ? "Antigravity" : isApiBuiltin(agent) ? "内置 API" : api ? "API" : "命令行";
   const role = (agent ? agent.role : claude.role) || "未填写职责";
   const { model, modelOk } = modelChoice(id, undefined, settings, agent);
   const brief = !modelOk ? "固定模型" : !model ? "默认" : id === "claude" && /^[a-z]+$/.test(model) ? model[0].toUpperCase() + model.slice(1) : model;
@@ -58,6 +73,9 @@ function AgentCard({ agent, info, open, onToggle, onRecheck, settings, saveSetti
   const [editing, setEditing] = useState(false);
   const [pathOpen, setPathOpen] = useState(false);
   const [catalogVersion, setCatalogVersion] = useState(0);
+  const [apiList, setApiList] = useState<AgentModelList>();
+  const revision = api ? refresh + catalogVersion : 0;
+  const lastRevision = useRef(revision);
   const [test, setTest] = useState<AgentTestResult | "running">();
   const testVersion = useRef(0);
   const [saving, setSaving] = useState(false);
@@ -73,12 +91,28 @@ function AgentCard({ agent, info, open, onToggle, onRecheck, settings, saveSetti
   useEffect(() => {
     ++testVersion.current;
     setTest(undefined);
-  }, [model, agent?.defaultEffort, agent?.openai?.baseUrl, agent?.cli?.exe, catalogVersion]);
+  }, [model, agent?.defaultEffort, agent?.openai, agent?.cli?.exe, catalogVersion, revision]);
 
-  const status: Phase = agent?.enabled === false ? { label: "已停用", cls: "off" }
-    : !custom ? toolStatus(info, tool)
+  // A refreshed roster can carry a different saved key without changing hasKey.
+  // Ignore results from a prior configuration, even if its request finishes last.
+  useEffect(() => {
+    setApiList(undefined);
+    if (!api || !agent.enabled || missingKey) return;
+    let active = true;
+    const fresh = lastRevision.current !== revision;
+    lastRevision.current = revision;
+    window.mao.agentModels(id, fresh).then(
+      list => { if (active) setApiList(list); },
+      e => { if (active) setApiList({ models: [], check: { state: "offline" }, error: cleanError(e) }); },
+    );
+    return () => { active = false; };
+  }, [agent, api, id, missingKey, revision]);
+
+  const status: Phase = missingKey ? { label: "缺少 Key", cls: "warn" }
+    : agent?.enabled === false ? { label: "已停用", cls: "off" }
+    : !custom && !api ? toolStatus(info, tool)
     : test === "running" ? { label: "测试中", cls: "busy" }
-    : !test ? { label: "已配置", cls: "off" }
+    : !test ? api ? apiStatus(apiList) : { label: "已配置", cls: "off" }
     : test.ok ? { label: "就绪", cls: "ok" } : { label: "连接失败", cls: "warn" };
   const act = async (request: Promise<unknown>) => {
     setSaving(true);
@@ -124,16 +158,24 @@ function AgentCard({ agent, info, open, onToggle, onRecheck, settings, saveSetti
         ) : (
           <>
             {tool && info && <SetupControls t={tool} jobs={info.jobs} onRecheck={onRecheck} />}
-            {custom && (
+            {(custom || api) && (
               <div className="agent-line">
                 <span className="agent-label"><WorkspaceIcon name="terminal" />{api ? "接口地址" : "程序路径"}</span>
                 <div className="agent-connection">
                   <span className="sc-path" title={endpoint}>{endpoint}</span>
-                  <button className="btn small" disabled={test === "running"} onClick={() => testConnection(agent)}>
+                  <button className="btn small" disabled={missingKey || test === "running"} title={api ? "发送一条简短的模型请求，可能消耗额度" : undefined} onClick={() => testConnection(agent)}>
                     {test === "running" ? "测试中…" : "测试连接"}
                   </button>
                 </div>
               </div>
+            )}
+            {api && !test && agent.enabled && apiList?.check && (apiList.check.lastSuccessAt || !apiList.error || apiList.issue === "unsupported") && (
+              <span className="small muted">
+                {apiList.check.state === "listed" && "模型列表已确认当前型号。点击「测试连接」可验证实际回复。"}
+                {apiList.check.state === "unknown" && "模型列表未能确认当前型号，请点「测试连接」验证实际回复。"}
+                {apiList.check.state === "failed" && "上次测试连接失败，请检查接入信息后重试。"}
+                {apiList.check.lastSuccessAt && " 上次连接成功 · " + new Date(apiList.check.lastSuccessAt).toLocaleString()}
+              </span>
             )}
             {test && test !== "running" && (
               <span role="status" className={test.ok ? "small ok-text" : "small bad-text"}>
@@ -148,14 +190,15 @@ function AgentCard({ agent, info, open, onToggle, onRecheck, settings, saveSetti
               <span className="agent-label">Computer Use</span>
               <span className="small">默认可用 · 随本轮授权</span>
             </div>}
-            {custom && api && (
+            {api && (
               <KeyBox name={name} stored={!!agent.openai?.hasKey} keyUrl={providerFor(endpoint)?.keyUrl} onSave={async key => {
                 await window.mao.saveAgent(agent, key || null);
                 setTest(undefined);
                 setCatalogVersion(v => v + 1);
               }} />
             )}
-            <AgentDefaults key={catalogVersion} agent={agent} settings={settings} saveSettings={saveSettings}
+            {api && <ApiAgentBalance agent={agent} quota={quota} />}
+            <AgentDefaults key={catalogVersion} agent={agent} apiCatalog={apiList} settings={settings} saveSettings={saveSettings}
               retry={() => setCatalogVersion(v => v + 1)} />
             {agent?.builtin === "deepseek" && (
               <>
@@ -183,7 +226,7 @@ function AgentCard({ agent, info, open, onToggle, onRecheck, settings, saveSetti
             )}
             <div className="agent-actions">
               <button className="agent-action" disabled={saving || test === "running"} onClick={() => { setError(""); setEditing(true); }}>
-                <WorkspaceIcon name="edit" />{custom ? "编辑资料与接入" : "编辑资料"}
+                <WorkspaceIcon name="edit" />{custom || api ? "编辑资料与接入" : "编辑资料"}
               </button>
               {pathId && <button className="agent-action" aria-expanded={pathOpen} onClick={() => setPathOpen(v => !v)}>
                 <WorkspaceIcon name="folder" />程序路径<WorkspaceIcon name="right" size={12} />
@@ -192,8 +235,8 @@ function AgentCard({ agent, info, open, onToggle, onRecheck, settings, saveSetti
                 if (confirm(`删除智能体「${name}」？只删除这条配置和它保存的 Key，不影响任何项目文件。`)) act(window.mao.removeAgent(id));
               }}><WorkspaceIcon name="trash" />删除</button>}
               {agent && <label className="agent-switch agent-enable">
-                {agent.enabled ? "已启用" : "已停用"}
-                <input type="checkbox" role="switch" aria-label={"启用" + name} checked={agent.enabled} disabled={saving}
+                {missingKey ? "保存 Key 后启用" : agent.enabled ? "已启用" : "已停用"}
+                <input type="checkbox" role="switch" aria-label={"启用" + name} checked={agent.enabled} disabled={saving || missingKey}
                   onChange={e => act(window.mao.saveAgent({ ...agent, enabled: e.target.checked }))} />
               </label>}
             </div>
@@ -227,6 +270,13 @@ function BrowserSettings({ info, open, onToggle, onRecheck }: Connection) {
 
 export function AgentSettings({ agents, initialAgent, ...props }: Props) {
   const { info, busy, error, recheck } = useAgentSetup();
+  const [refresh, setRefresh] = useState(0);
+  const recheckAll = () => {
+    setRefresh(v => v + 1);
+    void recheck();
+    const ids = agents.filter(a => a.type === "openai" && a.enabled && a.openai?.hasKey).map(a => a.id);
+    if (ids.length) void window.mao.refreshQuota(ids).catch(() => {});
+  };
   const [active, setActive] = useState<string | null>(initialAgent ?? "codex");
   const [adding, setAdding] = useState(false);
   const [browserOpen, setBrowserOpen] = useState(false);
@@ -244,7 +294,7 @@ export function AgentSettings({ agents, initialAgent, ...props }: Props) {
     <div className="agent-settings" ref={root}>
       <div className="agent-heading">
         <h2>智能体 <span>{agents.length + 1}</span></h2>
-        <button className="agent-action" disabled={busy} onClick={recheck}><WorkspaceIcon name="refresh" />{busy ? "检测中…" : "重新检测"}</button>
+        <button className="agent-action" disabled={busy} onClick={recheckAll}><WorkspaceIcon name="refresh" />{busy ? "检测中…" : "重新检测"}</button>
         <button className="btn primary agent-add" aria-expanded={adding} onClick={() => setAdding(v => !v)}>
           <WorkspaceIcon name={adding ? "close" : "plus"} />{adding ? "取消添加" : "添加智能体"}
         </button>
@@ -257,7 +307,7 @@ export function AgentSettings({ agents, initialAgent, ...props }: Props) {
       }} />}
       {[undefined, ...agents].map(agent => {
         const id = agent?.id ?? "claude";
-        return <AgentCard key={id} {...props} agent={agent} info={info} onRecheck={recheck}
+        return <AgentCard key={id} {...props} agent={agent} info={info} onRecheck={recheck} refresh={refresh}
           open={!adding && active === id} onToggle={() => { setAdding(false); setActive(!adding && active === id ? null : id); }} />;
       })}
       <h3>通用工具</h3>

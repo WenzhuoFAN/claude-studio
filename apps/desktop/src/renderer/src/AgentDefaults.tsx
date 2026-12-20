@@ -64,37 +64,41 @@ function ModelPicker(props: { value: string; options: { value: string; label?: s
 
 type Props = {
   agent?: AgentDef;
+  apiCatalog?: AgentModelList;
   settings: Settings;
   retry: () => void;
   saveSettings: (p: Partial<Settings>) => Promise<void>;
 };
 
-/** Only mounted after the card has first been opened. Reading the catalog
- * can start Antigravity or make an authenticated request to an API. */
-export function AgentDefaults({ agent, settings, saveSettings, retry }: Props) {
+/** API cards share the readiness probe. Only start a CLI when the card opens. */
+export function AgentDefaults({ agent, apiCatalog, settings, saveSettings, retry }: Props) {
   const id = agent?.id ?? "claude";
+  const api = agent?.type === "openai";
   const codex = useCodexModels(id === "codex");
-  const [list, setList] = useState<AgentModelList>();
+  const [cliList, setList] = useState<AgentModelList>();
+  const list = api ? apiCatalog : cliList;
   const [message, setMessage] = useState<{ ok: boolean; text: string }>();
   useEffect(() => {
-    if (id === "claude" || id === "codex") return;
+    if (api || id === "claude" || id === "codex") return;
     let current = true;
     setList(undefined);
     window.mao.agentModels(id).catch(error => ({ models: [], error: cleanError(error) })).then(result => {
       if (current) setList(result);
     });
     return () => { current = false; };
-  }, [id, agent?.openai?.baseUrl, agent?.cli?.exe]);
+  }, [id, api, agent?.cli?.exe]);
 
-  const api = agent?.type === "openai";
   const { modelOk, effortOk, model, effort } = modelChoice(id, undefined, settings, agent);
   const bigModel = api && balanceProvider(agent.openai?.baseUrl) === "zhipu";
-  const backup = api && list?.error ? providerFor(agent.openai?.baseUrl)?.models : undefined;
+  const backup = api && !list?.models.length ? providerFor(agent.openai?.baseUrl)?.models : undefined;
+  // The GLM catalog sometimes lowercases an existing saved model. Preserve the user's spelling.
+  const choices = (backup ?? list?.models ?? []).map(value =>
+    bigModel && value.toLowerCase() === model.toLowerCase() ? model : value);
   const options = id === "claude"
     ? CLAUDE_MODEL_LIST.map(m => ({ value: m, label: m[0].toUpperCase() + m.slice(1) }))
     : id === "codex"
       ? codex.map(m => ({ value: m.slug, label: m.name }))
-      : [...new Set([...(backup ?? list?.models ?? []), ...(api && model ? [model] : [])])].map(value => ({ value }));
+      : [...new Set([...choices, ...(api && model ? [model] : [])])].map(value => ({ value }));
   const levels = id === "claude" ? claudeEfforts(model) : id === "codex" ? codexEfforts(model, codex) : agentEfforts(agent, model, list);
   const save = (request: Promise<unknown>) => request.then(
     () => setMessage({ ok: true, text: "已保存，使用默认值的对话从下一轮生效" }),
@@ -145,7 +149,7 @@ export function AgentDefaults({ agent, settings, saveSettings, retry }: Props) {
       )}
       {list?.error && (
         <span className="small muted" title={list.error}>
-          读取模型列表失败，{backup?.length ? "已列出常用模型，也可自定义" : "可自定义模型"}{" "}
+          {list.error} · {backup?.length ? "已列出常用模型，也可自定义" : "可自定义模型"}{" "}
           <button className="linkbtn" onClick={retry}>重试</button>
         </span>
       )}

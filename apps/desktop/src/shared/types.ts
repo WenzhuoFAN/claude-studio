@@ -257,6 +257,12 @@ export interface AgentModelList {
   /** A missing key means unknown. An empty list means the model has a fixed budget. */
   efforts?: Record<string, string[]>;
   error?: string;
+  issue?: "auth" | "unsupported" | "offline";
+  /** Reading the catalog is distinct from a model actually answering a test prompt. */
+  check?: {
+    state: "listed" | "tested" | "unknown" | "auth" | "offline" | "failed";
+    lastSuccessAt?: number;
+  };
 }
 
 export interface Project {
@@ -509,7 +515,7 @@ export interface MaoApi {
   testAgent(def: AgentDef, apiKey?: string | null): Promise<AgentTestResult>;
   /** 设置 → 各智能体默认模型 */
   setAgentDefaults(id: string, model: string | null, effort: string | null, autoGlmPacks?: boolean): Promise<AgentDef>;
-  agentModels(id: string): Promise<AgentModelList>;
+  agentModels(id: string, fresh?: boolean): Promise<AgentModelList>;
   /** GET {baseUrl}/models for the add/edit dialog. apiKey: typed key, null = no key, undefined = the saved key of agent id. */
   probeModels(baseUrl: string, apiKey?: string | null, id?: string): Promise<AgentModelList>;
   onAgentsChanged(cb: (agents: AgentDef[]) => void): () => void;

@@ -27,12 +27,19 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     {id:"gemini",path:"/demo/agy",managed:true,agy:{loggedIn:true},version:"1.5"},
     {id:"browser",path:null,chrome:{mode:"own",host:true,extension:true}}
   ]};
-  const saved = [], probes = [], tested = [];
+  const saved = [], probes = [], tested = [], catalogs = [], balances = [];
+  let kimiStatus = "listed";
   const saveSettings = api.saveSettings;
   const initialSettings = await api.getSettings();
   let finishProbe;
   let push;
   const mocks = {
+    agentModels: async (id, fresh) => {
+      if (!["glm","kimi-old","missing"].includes(id)) return original.agentModels(id);
+      catalogs.push([id, fresh]);
+      return {models: ["glm-5.4","kimi-k3.1-pro"], check: {state: id === "kimi-old" ? kimiStatus : "listed"}};
+    },
+    refreshQuota: async ids => { balances.push(ids); },
     setAgentDefaults:async(id,model,effort,autoGlmPacks)=>{
       const a=roster.find(a=>a.id===id);
       const next={...a,openai:{...a.openai,autoGlmPacks}};
@@ -87,6 +94,44 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     await toggle("gemini");
     check(card("gemini").innerText.includes("正在下载") && button("取消",card("gemini")),"Missing install controls");
     push(setup); await wait();
+    check(one(".agent-status",card("glm")).innerText==="就绪" && !tested.length,"A saved custom API should use automatic model discovery without generating text");
+    const baseRoster = roster;
+    roster = [...roster,
+      {id:"kimi-old",builtin:"kimi",type:"openai",name:"Kimi",enabled:true,role:"开发",openai:{baseUrl:"https://api.moonshot.cn/v1",model:"kimi-k3.1-pro",hasKey:true}},
+      {id:"missing",builtin:"glm",type:"openai",name:"GLM",enabled:false,role:"开发",openai:{baseUrl:"https://open.bigmodel.cn/api/paas/v4",model:"GLM-5.4",hasKey:false}}];
+    window.agentsChanged(roster); await wait();
+    const kimi=card("kimi-old");
+    check(one(".agent-status",kimi).innerText==="就绪" && one(".agent-badge",kimi).innerText.includes("内置"),"Built-in Kimi needs automatic readiness under the original id");
+    check(one(".agent-status",card("missing")).innerText.includes("Key")&&!catalogs.some(([id])=>id==="missing"),"Unconfigured built-ins should request a key without probing");
+    await toggle("missing");
+    check(button("设置 Key",card("missing")) && one(".agent-enable input",card("missing")).disabled,"Missing key should not permit dispatch");
+    check(all(".mpick option",card("missing")).filter(o=>o.value.toLowerCase()==="glm-5.4").length===1,"Legacy GLM casing duplicated the model");
+    await click(button("编辑资料与接入",card("missing")));
+    const unconfigured = one(".agent-editor",card("missing"));
+    check(button("测试连接",unconfigured).disabled && button("检测模型",unconfigured).disabled, "Missing key must not send a built-in probe");
+    await click(button("取消",unconfigured));
+    roster=roster.map(a=>a.id!=="missing"?a:{...a,enabled:true,openai:{...a.openai,hasKey:true}});
+    window.agentsChanged(roster);
+    window.quotaChanged({apiBalances:{
+      missing:{balances:[{currency:"CNY",total:"16.52"}],at:Date.now(),packs:[{unit:"tokens",scope:"通用",remaining:32500}]},
+      "kimi-old":{balances:[{currency:"CNY",total:"23.41"}],at:Date.now()}
+    }});
+    await wait();
+    check(card("missing").innerText.includes("16.52") && card("missing").innerText.includes("32,500") && button("刷新余额",card("missing")),"Missing GLM packages or balance");
+    await toggle("kimi-old");
+    check(kimi.innerText.includes("23.41")&&!kimi.innerText.includes("16.52"),"Kimi should use its own balance");
+    check(!button("删除",kimi) && button("刷新余额",kimi) && button("更换 Key",kimi) && button("测试连接",kimi),"Built-in API connection or balance controls missing");
+    await click(button("刷新余额",kimi));
+    check(balances.at(-1)?.join()==="kimi-old","Balance refresh leaked to another agent");
+    kimiStatus = "auth";
+    await click(button("重新检测",one(".agent-heading")));
+    check(catalogs.some(([id,f])=>id==="kimi-old"&&f) && one(".agent-status",kimi).classList.contains("warn") && !tested.length,"Recheck must refresh the catalog without paying for a generation");
+    await click(button("测试连接",kimi));
+    check(one(".agent-status",kimi).innerText==="就绪" && kimi.innerText.includes("Kimi OK"),"Kimi manual verification did not recover");
+    await click(button("编辑资料与接入",kimi));
+    check(!button("命令行程序",kimi) && one(".api-fields",kimi),"Built-in API must keep its transport and allow changing the endpoint");
+    await click(button("取消",one(".agent-editor",kimi)));
+    roster=baseRoster; window.agentsChanged(roster); await wait();
     await toggle("glm");
     check(button("测试连接",card("glm")) && button("删除",card("glm")) && !button("删除",card("codex")),"Custom agent actions missing");
     check(!one(".glm-pack-toggle",card("glm")),"GLM automation exposed for third-party URL");
@@ -120,6 +165,7 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     check(all(".provider-chip").filter(chip=>!chip.innerText.includes("自定义")).every(chip=>one("img.provider-mark",chip)),"A preset is missing its provider logo");
     await click(button("智谱 GLM"));
     const edit = one(".agent-editor");
+    check(edit.innerText.includes("额外账号"),"Adding a new GLM account must be distinguished from configuring the built-in member");
     check(edit.innerText.includes("随当前对话权限") && !one('select[aria-label="项目权限"]',edit), "API permissions must follow the conversation");
     const model = one("input[list]",edit);
     check(model.value==="glm-5.4" && !probes.length,"Preset model or key gating broken");
@@ -195,6 +241,6 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
   } finally {
     one(".settings-head .back")?.click();
     await saveSettings({claudeProfile:initialSettings.claudeProfile});
-    Object.assign(api,original); window.agentsChanged(initial); await wait();
+    Object.assign(api,original); window.agentsChanged(initial); window.quotaChanged(await api.getQuota()); await wait();
   }
 })()`);

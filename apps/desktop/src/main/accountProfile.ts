@@ -5,6 +5,7 @@ import type { AgentDef, Settings, WorkGroup } from "../shared/types";
 import { validateModelOptions } from "../shared/models";
 import { normalizeClaudeProfile } from "../shared/claudeProfile";
 import { PROVIDERS, balanceProvider, sameEndpoint, validProviderLogo } from "../shared/providers";
+import { isApiBuiltinId } from "../shared/apiBuiltins";
 import { decryptSecret, encryptSecret } from "./secretstore";
 import { writePrivateJson } from "./profileStorage";
 
@@ -93,6 +94,7 @@ function normalizeAgent(value: unknown): AgentDef {
   if (a.defaultModel) agent.defaultModel = str(a.defaultModel, 160);
   if (a.defaultEffort) agent.defaultEffort = str(a.defaultEffort, 30);
   if (type === "openai") {
+    if (a.apiBuiltin === false || isApiBuiltinId(a.apiBuiltin)) agent.apiBuiltin = a.apiBuiltin;
     const api = obj(a.openai);
     const url = str(api.baseUrl, 2048).trim().replace(/\/+$/, "");
     let endpoint: URL;

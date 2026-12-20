@@ -1,5 +1,6 @@
 import { AGY_OLD_ROLE, AGY_ROLE, antigravityAgent, isAntigravity } from "./antigravity";
 import { apiCapabilities } from "../../../../packages/bridge/src/apiAccess";
+import { apiRole } from "../../../../packages/bridge/src/apiRole";
 import { agyInstallPath, locateAgy } from "../../../../packages/bridge/src/locate";
 // Agent registry for the app: <userData>/data/agents.json (read by the bridge too),
 // avatars in <userData>/data/avatars/<id>.png, API keys encrypted (see secretstore.ts)
@@ -12,6 +13,7 @@ import type { AgentDef } from "../../../../packages/bridge/src/registry";
 import { DATA } from "./paths";
 import { profileFile, profileIsGuest, writePrivateJson } from "./profileStorage";
 import { PROVIDERS, balanceProvider, sameEndpoint, validProviderLogo } from "../shared/providers";
+import { API_BUILTINS, isApiBuiltin, isApiBuiltinId, legacyApiBuiltin, needsApiKey } from "../shared/apiBuiltins";
 
 export const AGENTS_FILE = path.join(DATA, "agents.json");
 const secretsFile = () => profileFile("secrets.json");
@@ -53,14 +55,16 @@ export function geminiBuiltin(): AgentDef {
   return { ...antigravityAgent(locateAgy() ?? agyInstallPath()), builtin: "gemini" };
 }
 
+const builtinOrder = [...BUILTINS, ...API_BUILTINS].map(b => b.id);
+const rank = (a: AgentDef) => a.builtin ? builtinOrder.indexOf(a.builtin) : builtinOrder.length;
 
 export class AgentStore extends EventEmitter {
   private list: AgentDef[] = [];
 
   private lastWrite = 0;
-  // Runtime capabilities follow the turn. Keep the original compatibility flags
-  // on disk so merely starting a newer client cannot dirty a synced profile.
-  private readonly storedApiFlags = new WeakMap<AgentDef, Pick<AgentDef, "canEdit" | "canRun">>();
+  // Applying current capabilities, roles and availability must not dirty a synced profile.
+  private readonly storedApiFields = new WeakMap<AgentDef, Partial<Pick<AgentDef, "canEdit" | "canRun" | "role" | "enabled">>>();
+  private readonly pendingApi = new WeakSet<AgentDef>();
 
   private watched?: string;
   get file() { return profileFile("agents.json"); }
@@ -133,7 +137,12 @@ export class AgentStore extends EventEmitter {
       });
     }
     for (const b of profileIsGuest() ? [] : BUILTINS) if (!list.some((a) => a.id === b.id)) list.push({ ...b });
-    for (const a of list) if (a.builtin && a.builtin !== "gemini") a.type = "builtin";
+    for (const a of list) {
+      if (a.type === "openai" && isApiBuiltinId(a.builtin)) {
+        a.apiBuiltin = a.builtin;
+        delete a.builtin;
+      } else if (a.builtin && a.builtin !== "gemini") a.type = "builtin";
+    }
     // built-in Gemini: fixed connection (program found again, args / parser from the app)
     for (const a of list)
       if (a.builtin === "gemini") {
@@ -143,14 +152,17 @@ export class AgentStore extends EventEmitter {
     // Legacy API entries retain their stored connection metadata for older
     // clients, while the current conversation governs tool authorization.
     for (const a of list) if (a.type === "openai" && a.openai && typeof a.openai === "object") {
-      if (a.openai.projectAccess) this.storedApiFlags.set(a, { canEdit: !!a.canEdit, canRun: !!a.canRun });
+      const role = apiRole(a.role);
+      this.storedApiFields.set(a, {
+        ...(a.openai.projectAccess && { canEdit: !!a.canEdit, canRun: !!a.canRun }),
+        ...(role !== a.role && { role: a.role }),
+      });
       a.openai.projectAccess ??= "run";
       Object.assign(a, apiCapabilities(a.openai.projectAccess));
-      if (typeof a.role === "string")
-        a.role = a.role.replace(/^(通过 API 接入的.+模型)，适合写代码片段、文档、方案和第二意见评审，无法直接访问项目文件。$/, "$1，适合编程、测试、故障排查和代码审查。");
-      if (a.role === "本机运行的免费模型（DeepSeek V4.1-Flash 量化版，通过 OpenAI 兼容接口）：适合写文档、注释、简单函数和第二意见评审；速度较慢，不能直接改文件，由 Claude 落地。")
-        a.role = "本机运行的免费模型，适合写文档、注释、简单函数和第二意见评审。";
+      a.role = role;
+      a.openai.hasKey = !!this.secret(a.id);
     }
+    this.registerApiBuiltins(list);
     // 1.1.1: DeepSeek runs commands now (sandboxed, supervised). Update the old default description.
     const ds = list.find((a) => a.builtin === "deepseek");
     if (ds) {
@@ -184,17 +196,50 @@ export class AgentStore extends EventEmitter {
       if (a.type === "cli" && a.cli?.args && /(^|[\\/])agy(\.exe)?$/i.test(a.cli.exe) && !a.cli.args.includes("{effort}"))
         a.cli.args = a.cli.args.replace(/(\s|^)-p=/, " --effort {effort} -p=").trim();
     }
-    // Built-ins first (ChatGPT, DeepSeek, Gemini), then the user's agents in the order they were added.
-    const rank = (a: AgentDef) => (a.builtin ? BUILTINS.findIndex((b) => b.id === a.id) : 100);
-    this.list = list.map((a, i) => ({ a, i })).sort((x, y) => rank(x.a) - rank(y.a) || x.i - y.i).map((x) => x.a);
+    this.list = list;
     return true;
   }
 
+  private registerApiBuiltins(list: AgentDef[]) {
+    const taken = new Set([...list.map(a => a.id), ...Object.keys(this.secrets())]);
+    for (const b of API_BUILTINS) {
+      // Bind one account per service in place. Never merge IDs, credentials or group references.
+      const existing = list.find(a => a.type === "openai" && a.openai && a.apiBuiltin === b.id)
+        ?? list.find(a => a.apiBuiltin === undefined && legacyApiBuiltin(a) === b.id);
+      if (existing) {
+        existing.builtin = b.id;
+        if (existing.enabled && needsApiKey(existing)) {
+          this.storedApiFields.set(existing, { ...this.storedApiFields.get(existing), enabled: existing.enabled });
+          existing.enabled = false;
+        }
+        continue;
+      }
+      const p = PROVIDERS.find(p => p.key === b.providers[0])!;
+      let id: string = b.id;
+      for (let i = 1; taken.has(id); ++i) id = b.id + "-" + i;
+      taken.add(id);
+      const a: AgentDef = {
+        id, builtin: b.id, name: b.name, role: b.role, type: "openai", enabled: false, brand: p.key, color: p.color,
+        ...apiCapabilities(), openai: { baseUrl: p.baseUrl, model: p.model!, projectAccess: "run", hasKey: false },
+      };
+      list.push(a);
+      this.pendingApi.add(a);
+    }
+  }
+
+  private materialize(a: AgentDef) {
+    if (!isApiBuiltin(a)) return;
+    a.apiBuiltin = a.builtin;
+    this.pendingApi.delete(a);
+  }
+
   private save(emit = true) {
-    for (const a of this.list) if (a.type === "openai" && a.openai) a.openai.hasKey = !!this.secret(a.id);
-    writePrivateJson(this.file, this.list.map(a => {
-      const flags = this.storedApiFlags.get(a);
-      return flags && a.type === "openai" ? { ...a, ...flags } : a;
+    writePrivateJson(this.file, this.list.filter(a => !this.pendingApi.has(a)).map(a => {
+      // Prior releases coerce non-Gemini builtin values to the wrong adapter on startup.
+      if (a.type !== "openai") return a;
+      // The bridge reads this file directly. Like hasKey, requiresKey is not synchronized.
+      const openai = a.openai && { ...a.openai, requiresKey: isApiBuiltin(a) || undefined };
+      return { ...a, builtin: undefined, openai, ...this.storedApiFields.get(a) };
     }));
     try {
       this.lastWrite = statSync(this.file).mtimeMs;
@@ -214,7 +259,8 @@ export class AgentStore extends EventEmitter {
   }
 
   all(): AgentDef[] {
-    return this.list.map((a) => ({ ...a }));
+    // Order the cards, not the serialized array: array order is part of the account sync hash.
+    return this.list.map((a) => ({ ...a })).sort((a, b) => rank(a) - rank(b));
   }
 
   get(id: string) {
@@ -231,15 +277,26 @@ export class AgentStore extends EventEmitter {
     if (!/^[a-z0-9][a-z0-9-]{0,40}$/.test(id)) throw new Error("id 只能用小写字母、数字和 -");
     if (id === "claude") throw new Error("claude 是组长的保留 id");
     const old = this.get(id);
-    if (old?.builtin) {
-      // Built-ins: only presentation / description / enable can change.
+    if (old?.builtin && !isApiBuiltin(old)) {
+      // Native built-ins have a fixed connection.
       Object.assign(old, { name, color: def.color, role: def.role, enabled: def.enabled, avatar: def.avatar ?? old.avatar });
     } else {
+      let enabled = def.enabled !== false;
+      if (isApiBuiltin(old)) {
+        if (def.type !== "openai") throw new Error("内置 API 智能体不能更换接入方式");
+        if (apiKey !== undefined) {
+          apiKey = apiKey?.trim() || null;
+          if (!apiKey) enabled = false;
+          else if (needsApiKey(old)) enabled = true;
+        }
+        if (enabled && !apiKey && needsApiKey(old)) throw new Error("请先保存 API Key 再启用");
+      }
       if (def.type !== "cli" && def.type !== "openai") throw new Error("请选择接入方式（命令行 / OpenAI 兼容接口）");
       if (def.type === "cli" && !def.cli?.exe?.trim()) throw new Error("请填写可执行文件路径");
       if (def.type === "openai" && !def.openai?.baseUrl?.trim()) throw new Error("请填写接口地址（Base URL）");
       if (def.type === "openai" && !def.openai?.model?.trim()) throw new Error("请填写模型名");
-      if (old?.openai?.hasKey && apiKey === undefined && (def.type !== "openai" || !sameEndpoint(old.openai.baseUrl, def.openai?.baseUrl))) {
+      if (old?.openai && apiKey === undefined && (def.type !== "openai" || !sameEndpoint(old.openai.baseUrl, def.openai?.baseUrl)) &&
+          (old.openai.hasKey || Object.hasOwn(this.secrets(), id))) {
         throw new Error("接口已变更，请填写新 Key 或确认删除原 Key");
       }
       const projectAccess = def.openai?.projectAccess ?? old?.openai?.projectAccess ?? "run";
@@ -251,7 +308,7 @@ export class AgentStore extends EventEmitter {
         color: def.color || "#9aa4b2",
         role: def.role ?? "",
         ...(def.type === "openai" ? apiCapabilities(projectAccess) : { canEdit: !!def.canEdit, canRun: !!def.canRun }),
-        enabled: def.enabled !== false,
+        enabled,
         avatar: def.avatar ?? old?.avatar,
         brand: PROVIDERS.some(p => p.key === def.brand) ? def.brand : undefined,
         logo: def.logo,
@@ -262,11 +319,22 @@ export class AgentStore extends EventEmitter {
       };
       if (next.openai && balanceProvider(next.openai.baseUrl) === "zhipu" &&
           (def.openai?.autoGlmPacks ?? old?.openai?.autoGlmPacks) === false) next.openai.autoGlmPacks = false;
-      if (old && (old.type !== def.type || old.openai?.projectAccess !== projectAccess)) this.storedApiFlags.delete(old);
-      if (old) Object.assign(old, next);
-      else this.list.push(next);
+      // Save the new key before changing the endpoint in memory. If encryption fails,
+      // the previous endpoint and its credential must remain together.
+      if (apiKey !== undefined) this.setSecret(id, apiKey);
+      if (next.openai) next.openai.hasKey = !!this.secret(id);
+      if (!isApiBuiltin(old) && legacyApiBuiltin(next)) next.apiBuiltin = false;
+      if (old) {
+        const saved = this.storedApiFields.get(old);
+        if (old.type !== def.type || old.openai?.projectAccess !== projectAccess) this.storedApiFields.delete(old);
+        else if (saved) {
+          delete saved.enabled;
+          if (old.role !== next.role) delete saved.role;
+        }
+        Object.assign(old, next);
+        this.materialize(old);
+      } else this.list.push(next);
     }
-    if (apiKey !== undefined) this.setSecret(id, apiKey);
     this.save();
     return { ...this.get(id)! };
   }
@@ -292,6 +360,7 @@ export class AgentStore extends EventEmitter {
       a.defaultModel = m || undefined;
     }
     a.defaultEffort = e || undefined;
+    this.materialize(a);
     this.save();
     return { ...a };
   }
@@ -319,6 +388,7 @@ export class AgentStore extends EventEmitter {
     writeFileSync(path.join(avatarDir(), `${id}.png`), Buffer.from(m[1], "base64"), { mode: 0o600 });
     if (a) {
       a.avatar = `${id}.png`;
+      this.materialize(a);
       this.save();
     }
   }

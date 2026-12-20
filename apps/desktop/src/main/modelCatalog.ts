@@ -42,16 +42,16 @@ export async function fetchApiModels(baseUrl: string, key?: string | null, signa
   if (!/^https?:\/\//i.test(base)) return { models: [], error: "接口地址要以 http:// 或 https:// 开头" };
   try {
     const res = await fetch(`${base}/models`, { headers: key ? { authorization: `Bearer ${key}` } : {}, signal: signal ?? AbortSignal.timeout(10000), redirect: "error" });
-    if (res.status === 401 || res.status === 403) return { models: [], error: `HTTP ${res.status}：API Key 无效或没有权限` };
-    if (res.status === 404 || res.status === 405) return { models: [], error: "这个接口没有提供模型列表（/models），请手动填写模型名" };
-    if (!res.ok) return { models: [], error: `HTTP ${res.status}` };
+    if (res.status === 401 || res.status === 403) return { models: [], issue: "auth", error: `HTTP ${res.status}：API Key 无效或没有权限` };
+    if (res.status === 404 || res.status === 405) return { models: [], issue: "unsupported", error: "这个接口没有提供模型列表（/models），请手动填写模型名" };
+    if (!res.ok) return { models: [], issue: "offline", error: `HTTP ${res.status}` };
     const j: any = await res.json().catch(() => null);
     const list = Array.isArray(j?.data) ? j.data : Array.isArray(j?.models) ? j.models : Array.isArray(j) ? j : null;
-    if (!list) return { models: [], error: "返回的不是模型列表，请手动填写模型名" };
+    if (!list) return { models: [], issue: "unsupported", error: "返回的不是模型列表，请手动填写模型名" };
     const catalog = apiCatalog(list);
     catalog.models.sort((x, y) => x.localeCompare(y));
     return catalog;
   } catch (e: any) {
-    return { models: [], error: String(e?.message ?? e).slice(0, 200) };
+    return { models: [], issue: "offline", error: String(e?.message ?? e).slice(0, 200) };
   }
 }

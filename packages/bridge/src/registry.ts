@@ -11,17 +11,23 @@ import path from "node:path";
 import { addUsage, AgyUsage, normalizeUsage } from "./usage.js";
 import { sessionUsage } from "./sessions.js";
 import { apiCapabilities } from "./apiAccess.js";
+import { apiRole } from "./apiRole.js";
 import { agyWorkspaceArgs } from "./agyPermissions.js";
 import type { ComputerReply } from "./computer.js";
 import { freshUserEnv, locateAgy } from "./locate.js";
 import { isolatedScope, delegationScope, cancellers, preCancelled, reportTask, runAgent, type AgentResult, type Parser, type Usage } from "./runner.js";
 import { attachDir, claudeMember, grantDir, grantsNote, hardRulesNote, pathGrants } from "./agents.js";
 
+export type ApiBuiltin = "glm" | "kimi";
+
 export interface AgentDef {
   id: string;
   name: string;
-  /** built-in member (not deletable). "gemini" keeps type "cli": Antigravity CLI, its program found at run time */
-  builtin?: "codex" | "deepseek" | "gemini";
+  /** Built-in member (not deletable). Gemini uses the CLI adapter, GLM and Kimi use the API adapter. */
+  builtin?: "codex" | "deepseek" | "gemini" | ApiBuiltin;
+  /** Older clients treat any non-Gemini builtin as a CLI tool. Persist API identity separately.
+   * false distinguishes an intentionally added, removable account from a pre-upgrade record. */
+  apiBuiltin?: ApiBuiltin | false;
   type: "builtin" | "cli" | "openai";
   color: string;
   role: string;
@@ -43,7 +49,7 @@ export interface AgentDef {
     healthCmd?: string;
     loginCmd?: string;
   };
-  openai?: { baseUrl: string; model: string; hasKey?: boolean; autoGlmPacks?: boolean; projectAccess?: "text" | "read" | "edit" | "run" };
+  openai?: { baseUrl: string; model: string; hasKey?: boolean; requiresKey?: boolean; autoGlmPacks?: boolean; projectAccess?: "text" | "read" | "edit" | "run" };
   /** Default model when Claude does not pass one (DeepSeek, CLI agents via {model}). API agents use openai.model. */
   defaultModel?: string;
   /** Default reasoning / thinking level (DeepSeek, CLI agents via {effort}, API agents as reasoning_effort). */
@@ -106,7 +112,12 @@ function readRegistry(): AgentDef[] {
     const ov = memberOverrides();
     return list.map((a) => {
       if (typeof a.name !== "string" || !a.name) a.name = a.id;
-      if (a.type === "openai" && a.openai) Object.assign(a, apiCapabilities(a.openai.projectAccess));
+      if (a.type === "openai" && a.openai) {
+        Object.assign(a, apiCapabilities(a.openai.projectAccess));
+        a.role = apiRole(a.role);
+        // Local registry only: keep the synced enable switch intact when the credential is unavailable.
+        if (a.openai.requiresKey && !a.openai.hasKey) a.enabled = false;
+      }
       const choice = ov[a.id];
       if (!choice) return a;
       return {
