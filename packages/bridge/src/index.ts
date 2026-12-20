@@ -13,7 +13,9 @@ import { isolatedScope, delegationScope, preCancelled, type AgentResult } from "
 import { markBusy, markIdle, pickSession, saveSession } from "./sessions.js";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { quietAgyUpdater, useManagedPath } from "./locate.js";
-import { choose, getContext, setContext, stats } from "./coordination.js";
+import { assign, summarize, taskKind } from "./ranking.js";
+import { activeWorkers } from "./capacity.js";
+import { previousChoice, rankingContext, getContext, setContext, stats } from "./coordination.js";
 import { registerDesktopGuard } from "./desktopGuard.js";
 import { registerComputerUse } from "./computer.js";
 import { runComputerWorker } from "./computerWorker.js";
@@ -41,19 +43,28 @@ const GROUP: { name?: string; lead?: string; deputy?: string; members: { id: str
  * Ask the desktop app whether a member can take work now (logged in, key / balance, quota). An unavailable
  * one is refused at once — no process started, no tokens spent — with the members that are available.
  */
-async function unavailableMembers(assigned?: string): Promise<Record<string, string>> {
+async function availability(
+  registry: AgentDef[],
+  assigned?: string,
+  model?: string,
+): Promise<{ unavailable: Record<string, string>; quotas?: Record<string, string> }> {
   const url = process.env.MAO_APP_URL;
-  if (!url || !process.env.MAO_APP_TOKEN) return {};
+  if (!url || !process.env.MAO_APP_TOKEN) return { unavailable: {} };
   try {
-    const r = await fetch(url + "/status", { headers: { authorization: "Bearer " + process.env.MAO_APP_TOKEN }, signal: AbortSignal.timeout(3000) });
+    const models = registry.filter((a) => a.type === "openai").map((a) => [a.id, a.id === assigned && model ? model : a.openai?.model]);
+    const overrides = Buffer.from(JSON.stringify(Object.fromEntries(models))).toString("base64url");
+    const r = await fetch(url + "/status", {
+      headers: { authorization: "Bearer " + process.env.MAO_APP_TOKEN, ...(overrides.length < 8000 ? { "x-studio-models": overrides } : {}) },
+      signal: AbortSignal.timeout(3000),
+    });
     const j: any = await r.json();
     const unavailable = j?.unavailable ?? {};
     // Allow one already assigned job to join an active sign-in. Automatic
     // selection still skips it. A later cancel on disk wins over an old reply.
     if (assigned === "codex" && j?.waitingForLogin?.codex && process.env.MAO_AUTH_DIR && readAuth("codex")?.state === "logging_in") delete unavailable.codex;
-    return unavailable;
+    return { unavailable, quotas: j?.quotas };
   } catch {
-    return {}; // app not reachable: let the delegation try
+    return { unavailable: {} }; // app not reachable: let the delegation try
   }
 }
 function unavailableReason(id: string, un: Record<string, string>) {
@@ -85,7 +96,7 @@ const guard = async (
   }
 };
 
-const scheduler = new Scheduler(runMember);
+const scheduler = new Scheduler(runMember, prepareMember);
 const idsSchema = { ids: z.array(z.string()).min(1).max(40) };
 const keySchema = z.string().trim().min(1).max(80);
 const modeSchema = z.enum(["read-only", "workspace-write"]);
@@ -125,11 +136,25 @@ const taskFields = {
   agentId: z.string(),
   alternatives: z.array(z.string()).max(8).optional().describe("Other equally qualified, authorized members. The scheduler may select any of these."),
   task: z.string().min(1),
-  cwd: z.string().describe("Smallest existing absolute directory containing all inputs and outputs. Give paths relative to it in the task. Isolated copies use the task's paths to narrow the scope."),
+  cwd: z
+    .string()
+    .describe(
+      "Smallest existing absolute directory containing all inputs and outputs. Give paths relative to it in the task. Isolated copies use the task's paths to narrow the scope.",
+    ),
   mode: modeSchema,
   dependsOn: z.array(z.string()).max(20).optional(),
+  requireVerified: z.boolean().optional().describe("Start only after all dependencies were approved and explicitly passed record_verification."),
+  kind: z.enum(["read", "edit", "test", "desktop"]).optional().describe("Task category for scoring only. This cannot grant access."),
+  writePaths: z
+    .array(z.string().min(1).max(500))
+    .max(32)
+    .optional()
+    .describe("Expected output paths relative to cwd. Overlapping writers are serialized. Does not grant access."),
   priority: z.number().int().min(0).max(10).optional(),
-  retryOf: z.string().optional().describe("Previous delegation ID when resubmitting the same task this turn, including a retry by another member. Use dependsOn for prerequisites."),
+  retryOf: z
+    .string()
+    .optional()
+    .describe("Previous delegation ID when resubmitting the same task this turn, including a retry by another member. Use dependsOn for prerequisites."),
   contextKeys: z.array(keySchema).max(6).optional(),
   timeoutSec: z.number().int().positive().max(3600).optional(),
   model: z.string().optional(),
@@ -138,36 +163,108 @@ const taskFields = {
 };
 const submission = z.object(taskFields);
 
+function candidate(who: string, a: Request, registry: AgentDef[]) {
+  const def = registry.find((d) => d.id === who);
+  const model =
+    a.model || (who === "codex" ? process.env.MAO_CODEX_MODEL : who === "claude" ? claudeMember()?.model : def?.openai?.model || def?.defaultModel) || "默认";
+  const effort = a.reasoningEffort || (who === "codex" ? process.env.MAO_CODEX_EFFORT : def?.defaultEffort);
+  return { who, kind: taskKind(a), model: (model + (effort ? " · " + effort : "")).slice(0, 160), adapter: def?.type ?? "builtin" };
+}
+
+function explain(choice: ReturnType<typeof assign>[number], strategy: string, count: number) {
+  if (count === 1) return "唯一可用候选";
+  const mode = strategy === "speed" ? "速度优先" : strategy === "economy" ? "节省额度" : "均衡";
+  const { samples: sample, measured } = choice.estimate;
+  return (
+    mode +
+    " · " +
+    count +
+    " 位候选 · " +
+    (choice.queue ? "预计排队 " + choice.queue + " 项" : "优先空闲时段") +
+    " · " +
+    (sample ? "同类验收样本约 " + sample + " 项" : "同类验收样本不足") +
+    " · " +
+    (measured ? "完整用量约 " + measured + " 项" : "用量样本不足")
+  );
+}
+
+// Recheck only before the first execution. An unavailable or disabled candidate
+// can be replaced solely by another member of the original, validated set.
+async function prepareMember(who: string, args: Request, busy: string[]) {
+  const registry = readAgents();
+  const pinned = !args.candidates?.length;
+  const live = await availability(registry, pinned ? who : undefined, args.model);
+  if (pinned) {
+    validate(who, args, registry);
+    const blocked = unavailableReason(who, live.unavailable);
+    if (blocked) throw new Error(blocked.content[0].text);
+  } else {
+    const eligible = args.candidates!.filter((id) => {
+      if (live.unavailable[id]) return false;
+      try {
+        validate(id, { ...args }, registry);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    if (!eligible.length) throw new Error("候选成员均已不可用，任务未执行。请刷新额度或确认工作组。");
+    const active = activeWorkers();
+    if (!eligible.includes(who) || (active.includes(who) && eligible.some((id) => !active.includes(id) && !busy.includes(id)))) {
+      const env = rankingContext([...new Set([...busy, ...active])], live.quotas);
+      const [choice] = assign([{ choices: eligible.map((id) => candidate(id, args, registry)) }], env);
+      if (choice.who !== who)
+        args.selection = "启动前改派 · " + who + (eligible.includes(who) ? " 已占用" : " 已不可用") + " · " + explain(choice, env.strategy, eligible.length);
+      who = choice.who;
+    }
+    validate(who, args, registry);
+  }
+  args.profile = candidate(who, args, registry);
+  return who;
+}
+
 async function enqueue(items: z.infer<typeof submission>[]) {
   const registry = readAgents();
   const pick = items.some((t) => t.alternatives?.length);
-  const unavailable = pick ? await unavailableMembers() : {};
-  const queue = pick
-    ? scheduler
-        .list()
-        .filter((t) => t.state === "running" || t.state === "queued")
-        .map((t) => t.agentId)
-    : [];
-  const entries = items.map(({ agentId, alternatives, ...args }) => {
-    let who = agentId;
+  const live = pick ? await availability(registry) : { unavailable: {} as Record<string, string> };
+  const pending = scheduler.list().filter((t) => t.state === "queued" || t.state === "running");
+  const local = pending.map((t) => t.agentId);
+  const external = pick ? activeWorkers().filter((id) => !pending.some((t) => t.agentId === id && t.state === "running")) : [];
+  const entries = items.map(({ agentId, alternatives, ...fields }) => {
+    const args: Request = fields;
+    const ids: string[] = [];
     if (alternatives?.length) {
       if (args.model) throw new Error("指定模型的任务不能启用自动改派");
-      const candidates: string[] = [];
+      args.candidates = [];
       for (const id of new Set([agentId, ...alternatives])) {
         try {
           validate(id, { ...args }, registry);
         } catch {
           continue;
         }
-        if (!unavailable[id]) candidates.push(id);
+        args.candidates.push(id);
+        if (!live.unavailable[id]) ids.push(id);
       }
-      if (!candidates.length) throw new Error("候选成员中没有符合权限且可用的成员");
-      who = choose(candidates, queue);
-    }
-    validate(who, args, registry);
-    queue.push(who);
-    return { who, args };
+      if (!ids.length) throw new Error("候选成员中没有符合权限且可用的成员");
+    } else ids.push(agentId);
+    validate(ids[0], args, registry);
+    return { who: ids[0], args, ids, choices: ids.map((id) => candidate(id, args, registry)) };
   });
+  if (pick) {
+    const previous = rankingContext(local);
+    const env = { ...previous, queue: [...local, ...external], quota: { ...previous.quota, ...live.quotas } };
+    const selected = assign(entries, env);
+    entries.forEach((entry, i) => {
+      const { args, ids } = entry;
+      args.legacyChoice = previousChoice(ids, local, previous);
+      local.push(args.legacyChoice);
+      if (args.candidates) {
+        entry.who = selected[i].who;
+        args.selection = explain(selected[i], env.strategy, ids.length);
+        validate(entry.who, args, registry);
+      }
+    });
+  }
   const ids = scheduler.submitBatch(entries);
   return text(
     ids.map((id, i) => "delegation: " + id + " (" + entries[i].who + ")").join("\n") + "\n已提交。请用 wait_any / wait_all 收取结果，隔离改动须 review_changes。",
@@ -200,8 +297,13 @@ server.registerTool(
   },
   ({ ids, command, passed, summary }) => guard(() => text(scheduler.verify(ids, command, passed, summary))),
 );
-server.registerTool("task_stats", { description: "Aggregate execution, review and non-cached token statistics by member.", inputSchema: {} }, () =>
-  guard(() => text(JSON.stringify(Object.fromEntries(stats())))),
+server.registerTool(
+  "task_stats",
+  {
+    description: "Execution, review and token statistics by member. Use scheduling=true for aggregate local timing, coverage and acceptance metrics.",
+    inputSchema: { scheduling: z.boolean().optional() },
+  },
+  ({ scheduling }) => guard(() => text(JSON.stringify(scheduling ? summarize(rankingContext([]).history) : Object.fromEntries(stats())))),
 );
 for (const name of ["wait_any", "wait_all"])
   server.registerTool(
@@ -210,11 +312,19 @@ for (const name of ["wait_any", "wait_all"])
       description:
         "Wait for " +
         (name === "wait_any" ? "one" : "all") +
-        " of the supplied outstanding ids. Handle required approvals (including ancestors). On PENDING (45 s or steering), wait again with the same IDs. Remove IDs only after collecting their results.",
+        " of the supplied outstanding ids. Handle required approvals (including ancestors). On PENDING (timeout or steering), wait again with the same IDs. Remove IDs only after collecting their results.",
       inputSchema: idsSchema,
     },
     ({ ids }) => guard(() => wait(ids, name === "wait_any")),
   );
+server.registerTool(
+  "read_task_result",
+  {
+    description: "Read an 8000-character page of a collected delegation result by ID.",
+    inputSchema: { id: z.string(), offset: z.number().int().nonnegative().optional() },
+  },
+  ({ id, offset }) => guard(() => text(scheduler.page(id, offset))),
+);
 server.registerTool("list_tasks", { description: "Current turn tasks, ids, dependencies and outstanding approvals.", inputSchema: {} }, () =>
   text(JSON.stringify(scheduler.list())),
 );
@@ -347,8 +457,6 @@ server.registerTool(
 
 async function runMember(agentId: string, a: Request, asyncTask: boolean, assignment: string): Promise<Outcome> {
   validate(agentId, a);
-  const unavailable = unavailableReason(agentId, await unavailableMembers(agentId));
-  if (unavailable) throw new Error(unavailable.content[0].text);
   const def = readAgents().find((x) => x.id === agentId);
   const deepseek = agentId === "deepseek" || def?.builtin === "deepseek";
   const cancelled = () => preCancelled.has(delegationScope.getStore()!);

@@ -21,7 +21,7 @@ async function checkDispatch() {
   const events = [];
   const push = (ev) => events.push({ ...ev, t: Date.now() - 90000 + 100 * events.length, seq: events.length + 1 });
   const request = (n, who, task, other = {}) => push({ k: "delegate", id: id(n), task, who, queued: true, ...other });
-  const start = (n) => push({ k: "task_started", id: id(n) });
+  const start = (n) => push({ k: "task_started", id: id(n), ...(n === 2 ? { who: "codex", selection: "启动前改派 · gemini 已不可用" } : {}) });
   const finish = (n, pass) => {
     push({
       k: "delegate_result",
@@ -29,6 +29,8 @@ async function checkDispatch() {
       who: "codex",
       ok: true,
       tokens: 10 * n,
+      cachedTokens: 2 * n,
+      missingUsage: n === 2 ? 1 : undefined,
       durationSec: 15,
       model: "test-model-" + n,
       status: "completed",
@@ -41,7 +43,7 @@ async function checkDispatch() {
   request(1, "codex", "修复账单计算");
   start(1);
   finish(1, false);
-  request(2, "codex", "检查退款重复问题", { parentId: id(1) });
+  request(2, "gemini", "检查退款重复问题", { parentId: id(1) });
   start(2);
   for (let i = 0; i < 65; i++) push({ k: "worker", id: id(2), who: "codex", kind: "cmd", text: "verify step " + i });
   push({ k: "verification", id: id(2), command: "npm test", passed: true, summary: "12 tests passed" });
@@ -66,7 +68,7 @@ async function checkDispatch() {
     check(!el(".viewtoggle") && !el(".task-detail") && !el(".wg-settings") && !el(".overview-body") && !el(".feed-body"), "Default pane isn't collapsed");
     check(all(".task-row").length === 3 && el(".task-meter").getAttribute("aria-valuenow") === "1", "Progress includes retry attempts");
     for (const selector of [".overview-toggle", ".hist.active .hist-meta"]) {
-      check(el(selector)?.innerText.includes("153 tokens"), "Live usage inconsistent " + selector);
+      check(el(selector)?.innerText.includes("≥ 153 tokens"), "Live usage inconsistent " + selector);
     }
     const [short, long] = all(".task-toggle .dispatch-label b");
     check(long.clientHeight > short.clientHeight && long.clientHeight <= short.clientHeight * 2 + 1, "Long title should use two lines");
@@ -81,7 +83,7 @@ async function checkDispatch() {
     check(el("#del-" + id(1)).classList.contains("flash"), "Historical assignment is unreachable");
     await click("#attempt-" + id(1) + " .attempt-title");
     const content = el(".task-detail").innerText;
-    for (const text of ["退款计入两次", "退款已去重", "test-model-2", "12 tests passed", "续接上次", "20 tokens"])
+    for (const text of ["退款计入两次", "退款已去重", "test-model-2", "12 tests passed", "续接上次", "≥ 20 tokens", "含缓存读取 4", "启动前改派 · gemini 已不可用", "1 次用量未知"])
       check(content.includes(text), "Lost " + text);
     const member = "#attempt-" + id(2);
     await click(member + " .task-actions button:first-child");
@@ -111,7 +113,7 @@ async function checkDispatch() {
     await click("#attempt-" + id(4) + " .task-cancel");
     check(window.cancelled === id(4), "Tried to cancel the original instead of the running retry");
     await click(".overview-toggle");
-    for (const text of ["3 项任务", "5 次委派", "1 项审查通过", "1 次返工", "1 次重试"])
+    for (const text of ["3 项任务", "5 次委派", "1 项审查通过", "1 次返工", "1 次重试", "已知缓存读取 6", "有 1 次调用未上报完整用量"])
       check(el(".overview-body").innerText.includes(text), "Overview missing " + text);
     await click(".feed-toggle");
     check(all("button.feed-item").length === 1 && !el(".feed").innerText.includes("不同项目"), "Non-sibling in project feed");

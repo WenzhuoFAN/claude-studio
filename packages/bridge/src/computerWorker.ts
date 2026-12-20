@@ -4,6 +4,7 @@ import { action, MAX_TOOL_FORMAT_RETRIES, TOOL_CALL_RETRY, ToolCallFormatError }
 import { attachDir, DEFAULT_TIMEOUT_SEC } from "./agents.js";
 import { computerAvailable, computerUse, COMPUTER_PROTOCOL, type ComputerReply } from "./computer.js";
 import { isolatedScope, delegationScope, preCancelled, type AgentResult, type Usage } from "./runner.js";
+import { addUsage } from "./usage.js";
 import type { Request } from "./tasks.js";
 
 type NativeCall = (request: Request, resume: boolean) => Promise<AgentResult | string>;
@@ -21,7 +22,7 @@ export async function runComputerWorker(agentId: string, a: Request, autoResume:
   let latest: AgentResult | undefined, used = false, retries = 0;
   const taskId = delegationScope.getStore();
   const merge = (r: AgentResult) => {
-    for (const key of Object.keys(r.usage ?? {}) as (keyof Usage)[]) usage[key] = (usage[key] ?? 0) + (r.usage?.[key] ?? 0);
+    addUsage(usage, r.usage);
     commands.push(...(r.commands ?? []));
     for (const f of r.filesChanged.added) files.set(f, files.get(f) === "deleted" ? "modified" : "added");
     for (const f of r.filesChanged.modified) if (files.get(f) !== "added") files.set(f, "modified");

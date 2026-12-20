@@ -104,8 +104,8 @@ export type RunEventBody =
   | { k: "text"; text: string; who?: string }
   | { k: "tool"; id: string; name: string; summary: string; /** short purpose supplied by the agent */ description?: string; /** full command (Bash / PowerShell) */ cmd?: string; /** This record was received at the start of the call. Older records may describe completed calls. */ started?: boolean }
   | { k: "tool_result"; id: string; isError: boolean; preview: string; /** Display fields if they changed after the start event. */ tool?: { name: string; summary: string; cmd?: string; description?: string } }
-  | { k: "delegate"; id: string; who: Worker; task: string; mode?: string; accessMode?: "read-only" | "workspace-write"; queued?:boolean;blocking?:boolean; dependsOn?:string[]; parentId?:string }
-  | {k:"task_started";id:string;who:Worker}
+  | { k: "delegate"; id: string; who: Worker; task: string; mode?: string; accessMode?: "read-only" | "workspace-write"; queued?:boolean;expectsReceipt?:boolean;selection?:string;blocking?:boolean; dependsOn?:string[]; parentId?:string }
+  | {k:"task_started";id:string;who:Worker;selection?:string}
   | {k:"verification";id:string;command:string;passed:boolean;summary:string}
   | {k:"task_review";id:string;approved:boolean}
   | {
@@ -117,6 +117,8 @@ export type RunEventBody =
       ok: boolean;
       durationSec?: number;
       tokens?: number;
+      cachedTokens?: number;
+      missingUsage?: number;
       files: string[];
       error?: string;
       answer: string;
@@ -135,7 +137,7 @@ export type RunEventBody =
   | { k: "stderr"; text: string }
   /** Something the app did by itself (e.g. switched the work group because the lead ran out of quota). */
   | { k: "notice"; text: string; warn?: boolean }
-  | { k: "result"; who?: string; ok: boolean; costUsd?: number; durationSec?: number; turns?: number; text: string; outputTokens?: number; tokens?: number }
+  | { k: "result"; who?: string; ok: boolean; costUsd?: number; durationSec?: number; turns?: number; text: string; outputTokens?: number; tokens?: number; cachedTokens?: number; missingUsage?: number }
   | { k: "exit"; code: number | null; stopped: boolean; /** stopped for 打断并改向 (the conversation continues) */ redirect?: boolean };
 
 export type RunEvent = RunEventBody & { seq: number; t: number /* epoch ms */ };
@@ -288,6 +290,13 @@ export interface RunMeta {
   costUsd?: number;
   /** tokens used in this conversation, per agent */
   tokens?: Record<string, number>;
+  cachedTokens?: Record<string, number>;
+  /** Calls without reported usage, excluded from the known totals. */
+  missingUsage?: Record<string, number>;
+  usageVersion?: 2;
+  /** Old and reconciled totals for unmodified 2.0.4 history rows, keyed by sequence. */
+  usageCorrections?: Record<string, [number, number]>;
+  leadUsage?: Record<string, { id: string; total: number } | undefined>;
   /** delegations in this conversation that continued a member's earlier session (from sessions.json) */
   sessionResumed?: number;
   sessionId?: string;

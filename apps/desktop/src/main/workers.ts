@@ -5,7 +5,7 @@ import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { RunEventBody, Worker } from "../shared/types";
 
-type Emit = (body: RunEventBody) => void;
+type Emit = (body: RunEventBody | { k: "task_collected"; id: string }) => void;
 const clip = (s: string, n = 220) => {
   const one = String(s ?? "")
     .replace(/\s+/g, " ")
@@ -89,11 +89,12 @@ export class WorkerTail {
           }
           if (typeof ev.id !== "string") return;
           if (ev.k === "log") {
-            if (typeof ev.file === "string" && path.basename(ev.file) === ev.file && ev.file.endsWith(".jsonl"))
+            // An API member announces the same append-only log on every model call.
+            if (typeof ev.file === "string" && !this.files.has(ev.file) && path.basename(ev.file) === ev.file && ev.file.endsWith(".jsonl"))
               this.files.set(ev.file, { cursor: new Cursor(), who: ev.who, delegateId: ev.id });
             return;
           }
-          if (!["delegate", "task_started", "delegate_detached", "delegate_result", "task_review", "verification"].includes(ev.k)) return;
+          if (!["delegate", "task_started", "delegate_detached", "delegate_result", "task_collected", "task_review", "verification"].includes(ev.k)) return;
           if (ev.k === "delegate_result") this.logs(true, ev.id);
           this.emit(ev);
         },

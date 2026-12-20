@@ -159,3 +159,46 @@ test("overview counts actual per-agent usage once across a lead change, retries 
   assert.equal(compact.members.size, 0);
   assert.equal(dispatchUsage(deriveTasks(deriveCards(events)), events, {}, false, false).total, 195);
 });
+
+test("改派后按实际成员统计，缺失与缓存分开，历史分页不重复累计", () => {
+  const events = [
+    request("route", { who: "codex", selection: "初选" }),
+    { k: "task_started", who: "glm", id: "route", selection: "启动前改派" },
+    result("route", { who: "glm", tokens: 180, cachedTokens: 60, missingUsage: 1 }),
+    { k: "result", who: "glm", tokens: 50, cachedTokens: 30 },
+  ];
+  const data = deriveTasks(deriveCards(events));
+  assert.equal(data.tasks[0].current.who, "glm");
+  assert.equal(data.tasks[0].current.selection, "启动前改派");
+  const meta = { tokens: { glm: 230 }, cachedTokens: { glm: 90 }, missingUsage: { glm: 1 } };
+  for (const loaded of [{}, meta]) {
+    const u = dispatchUsage(data, events, loaded, false);
+    assert.equal(u.total, 230);
+    assert.equal(u.cached, 90);
+    assert.equal(u.missing, 1);
+    assert.equal(u.members.get("glm").cached, 90);
+    assert.equal(u.members.get("glm").missing, 1);
+    assert.ok(!u.members.has("codex"));
+  }
+  const partial = dispatchUsage(data, events, { tokens: { glm: 300 }, cachedTokens: { glm: 98 }, missingUsage: { glm: 2 } }, true);
+  assert.equal(partial.cached, 98);
+  assert.equal(partial.members.get("glm").cached, 90);
+  assert.equal(partial.missing, 2);
+});
+
+test("已知的零和未测量在对话与成员概览中可以区分", () => {
+  const events = [
+    { k: "result", who: "gemini", tokens: 0 },
+    { k: "result", who: "codex", missingUsage: 1 },
+  ];
+  const model = deriveTasks(deriveCards(events));
+  const data = dispatchUsage(model, events, {}, false);
+  assert.equal(data.reported, true);
+  assert.equal(data.members.get("gemini").reported, true);
+  assert.equal(data.members.get("codex").reported, false);
+  const none = dispatchUsage(model, [events[1]], {}, false);
+  assert.equal(none.reported, false);
+  assert.equal(none.missing, 1);
+  const saved = dispatchUsage(model, [], { tokens: { gemini: 0 } }, true, false);
+  assert.equal(saved.reported, true);
+});

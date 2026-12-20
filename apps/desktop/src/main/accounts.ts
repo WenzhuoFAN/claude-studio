@@ -184,6 +184,13 @@ export class Accounts extends EventEmitter {
     this.poll.unref?.();
   }
 
+  /** Device-local data survives a synchronized profile replacement, but never
+   * enters the profile payload and is not shared with a different user. */
+  get dispatchDirectory() {
+    const root = this.mode === "account" && this.saved ? path.dirname(directory(this.saved)) : profileDirectory();
+    return path.join(root, "dispatch");
+  }
+
   status(): AccountStatus {
     return { mode: this.mode, user: this.saved?.user, sync: this.syncState, legacyAvailable: hasLegacyProfile(DATA), profileEpoch: this.epoch, lastSynced: this.saved?.lastSynced, error: this.error };
   }

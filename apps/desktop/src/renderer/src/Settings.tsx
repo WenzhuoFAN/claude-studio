@@ -50,7 +50,7 @@ function GroupPresetsSection({ agents, presets }: { agents: AgentDef[]; presets:
           <Help>
             预设在所有项目里通用。对话右侧的「工作组」只用来选择预设，新对话默认用你上次选的那个。
             <br />
-            组长负责规划、委派、审查；副组长在组长分工前和它讨论；其他成员是组员，按各自擅长和在线状态分工。
+            组长负责规划、委派与审查。副组长参与风险讨论和复核。所有成员遵循当前对话权限。
             <br />
             任务做到一半组长的额度用完时，会自动换到列表里的下一个工作组接着做（组长也没额度的会跳过）。用 ↑↓ 调整先后。
           </Help>
@@ -504,6 +504,7 @@ export function SettingsPage({
                   <div className="form-grid">
                     <label className="field">
                       <span>协作策略（组长提供多位候选时）</span>
+                      <Help>按首次验收风险、预计完成时间、用量成本、额度压力的顺序加权。均衡为 40 / 25 / 20 / 15，速度优先为 35 / 45 / 10 / 10，节省额度为 35 / 15 / 35 / 15。点名和指定模型的任务保留原人选。</Help>
                       <select value={s.strategy ?? "balanced"} onChange={(e) => upd({ strategy: e.target.value as Settings["strategy"] })}>
                         <option value="balanced">均衡</option>
                         <option value="speed">速度优先</option>
@@ -511,7 +512,7 @@ export function SettingsPage({
                       </select>
                     </label>
                     <label className="field">
-                      <span>每轮并行成员上限（1–8）</span>
+                      <span>本机同一账号并行委派上限（1–8）</span>
                       <input type="number" min={1} max={8} value={s.parallelTasks ?? 3} onChange={(e) => upd({ parallelTasks: Number(e.target.value) })} />
                     </label>
                     <label className="field">
@@ -530,7 +531,7 @@ export function SettingsPage({
                     </label>
                     <label className="check">
                       <input type="checkbox" checked={s.smartSplit !== false} onChange={(e) => upd({ smartSplit: e.target.checked })} /> 按需拆分复杂任务
-                      <Help>遇到复杂任务，组长会先安排可并行的工作。需要操作屏幕时，组长负责现场，组员可同时处理逻辑、测试或审查。小任务直接完成。保存后从所有对话的下一轮生效。</Help>
+                      <Help>复杂任务优先并行分工，简单任务直接完成。任何角色都能在授权范围内操作桌面，同时只允许一人控制。保存后从下一轮生效。</Help>
                     </label>
                   </div>
                 )}

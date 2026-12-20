@@ -3,6 +3,7 @@
     "mcp__mao-bridge__submit_tasks",
     "mcp__mao-bridge__wait_any",
     "mcp__mao-bridge__wait_all",
+    "mcp__mao-bridge__read_task_result",
     "mcp__mao-bridge__list_tasks",
     "mcp__mao-bridge__task_stats",
     "mcp__mao-bridge__computer_use",

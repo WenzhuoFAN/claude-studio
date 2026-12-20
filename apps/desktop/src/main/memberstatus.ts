@@ -3,7 +3,7 @@
 // CLI is started for it — plus what delegations report (a usage limit marks a member out until its reset).
 // The lead gets it in the roster every message; the bridge asks it before each delegation (/status) and
 // refuses one to an unavailable member at once, so no tokens or time go into a call that cannot work.
-import type { AuthInfo, Quota, SubQuota } from "../shared/types";
+import type { ApiBalance, AuthInfo, Quota, SubQuota } from "../shared/types";
 import { CODEX_FRESH_MS } from "./quota";
 
 export interface MemberState {
@@ -18,6 +18,7 @@ export interface MemberState {
 interface Limit {
   until: number;
   reason: string;
+  throttled: boolean;
 }
 /** members that just reported a usage limit / no balance (until their reset) */
 const limited = new Map<string, Limit>();
@@ -27,9 +28,16 @@ const approxRecovery = (t: number) => `约 ${new Date(t + 30 * 60_000).getHours(
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 
 /** "try again at 11:37 PM", "resets 5:40am", "resets Dec 14 at 5am", "in 2 hours 10 minutes", "retry after 3600" → epoch ms; else in an hour. */
-export function resetFrom(text: string, now = Date.now()): number {
+export function resetFrom(text: string, now = Date.now(), fallbackMs = 3600_000): number {
+  const retry = text.match(/\bretry[- ]after[:\s]*(\d+(?:\.\d+)?)(?:\s*(ms|milli(?:second)?s?))?\b/i);
+  if (retry) {
+    const delay = Math.ceil(Number(retry[1]) * (retry[2] ? 1 : 1000));
+    if (Number.isSafeInteger(now + delay)) return now + delay;
+  }
   const clock = (h: number, ap?: string) => (ap?.toLowerCase() === "pm" && h < 12 ? h + 12 : ap?.toLowerCase() === "am" && h === 12 ? 0 : h);
-  const dm = text.match(/(?:at|until|on|resets?)\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+\d{4})?(?:,|\s+at)?\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i);
+  const dm = text.match(
+    /(?:at|until|on|resets?)\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+\d{4})?(?:,|\s+at)?\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i,
+  );
   if (dm) {
     const d = new Date(now);
     d.setMonth(MONTHS.indexOf(dm[1].toLowerCase()), Number(dm[2]));
@@ -44,15 +52,19 @@ export function resetFrom(text: string, now = Date.now()): number {
     if (d.getTime() < now) d.setDate(d.getDate() + 1);
     return d.getTime();
   }
-  const r = text.match(/\bin\s+((?:\d+\s*(?:d|h|m|s)[a-z]*[\s,]*(?:and\s+)?)+)/i);
-  if (r) {
-    let ms = 0;
-    for (const x of r[1].matchAll(/(\d+)\s*(d|h|m|s)/gi)) ms += Number(x[1]) * { d: 86400_000, h: 3600_000, m: 60_000, s: 1000 }[x[2].toLowerCase() as "d" | "h" | "m" | "s"];
-    if (ms) return now + ms;
+  const duration = /\bin\s+(?=\d)/i.exec(text);
+  if (duration) {
+    const part = /(\d+(?:\.\d+)?)\s*(milliseconds?|ms|days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)(?![a-z])[\s,]*(?:and\s+)?/iy;
+    part.lastIndex = duration.index + duration[0].length;
+    let ms = 0,
+      x: RegExpExecArray | null;
+    while ((x = part.exec(text))) {
+      const unit = x[2].toLowerCase();
+      ms += Number(x[1]) * (unit === "ms" || unit.startsWith("milli") ? 1 : unit[0] === "d" ? 86400000 : unit[0] === "h" ? 3600000 : unit[0] === "m" ? 60000 : 1000);
+    }
+    if (ms && Number.isSafeInteger(now + Math.ceil(ms))) return now + Math.ceil(ms);
   }
-  const s = text.match(/retry[- ]after[:\s]*(\d+)/i);
-  if (s) return now + Number(s[1]) * 1000;
-  return now + 60 * 60 * 1000;
+  return now + fallbackMs;
 }
 
 // "You've hit your 5-hour limit · resets 5:40am", "You've reached your weekly limit", "usage limit reached", "quota exceeded", 余额不足 …
@@ -60,30 +72,38 @@ export function resetFrom(text: string, now = Date.now()): number {
 const LIMIT_RE = /(?:hit|reached|exceeded) your [^.\n]{0,40}\blimit|(?:usage|rate)[ _-]?limit(?:s?[ _-](?:exceeded|reached|error|hit|exhausted)|ed\b)|\b(?:usage|rate) limit\b(?!\.)|quota[ _-](?:exceeded|exhausted|depleted|reached|limit)|(?:exceeded|exhausted) (?:your |the )?(?:current |available )?quota|resource[ _-]?exhausted|credit balance (?:is )?too low|out of (?:extra )?(?:usage|credits|quota)|insufficient[ _-](?:balance|quota|credits)|(?:余额|额度|配额)(?:已|已经)?(?:不足|耗尽|用尽|用完|超限|达到上限)|(?:超出|超过)(?:了)?(?:可用)?(?:额度|配额)/i;
 /** The text of a failure says: out of quota / balance. */
 export const isUsageLimit = (text: string) => LIMIT_RE.test(text);
+export const isRateLimit = (text: string) =>
+  /rate[ _-]?limit(?:ed|[ _-](?:error|exceeded|reached|hit))\b|\brate limit\b(?!\.)|HTTP 429\b|请求过于频繁/i.test(text) &&
+  !/quota|credit|balance|用尽|余额|额度|配额|usage[ _-]?limit/i.test(text);
 
 /** A run or delegation came back: a usage-limit / balance error marks the agent out until its reset. */
 export function noteDelegationError(who: string, text: string) {
-  if (!text || !isUsageLimit(text)) return;
-  const until = resetFrom(text);
-  limited.set(who, { until, reason: /balance|余额/i.test(text) ? "余额不足" : `额度用尽，${approxRecovery(until)}` });
+  const throttled = isRateLimit(text);
+  if (!text || !(isUsageLimit(text) || throttled)) return;
+  const until = resetFrom(text, Date.now(), throttled ? 60_000 : 3600_000);
+  const reason = throttled ? "请求过于频繁，请稍后重试" : /balance|余额/i.test(text) ? "余额不足" : `额度用尽，${approxRecovery(until)}`;
+  limited.set(who, { until, reason, throttled });
 }
-/** Earliest time one of these members is expected back from a usage limit (noted ones, Codex quota). */
-export function earliestBack(ids: string[], quota?: { codex?: { short?: { usedPercent: number; resetsAt: number }; weekly?: { usedPercent: number; resetsAt: number } } }): number | undefined {
-  const t: number[] = [];
+
+/** A member needs every blocking window to reopen. Different members are alternatives. */
+export function earliestBack(ids: string[], quota?: Quota): number | undefined {
+  const now = Date.now();
+  let earliest = Infinity;
   for (const id of ids) {
-    const l = limited.get(id);
-    if (l && l.until > Date.now()) t.push(l.until);
+    const sub = id === "codex" || id === "claude" || id === "gemini" ? quota?.[id] : undefined;
+    let back = limited.get(id)?.until ?? 0;
+    if (sub && now - sub.at < CODEX_FRESH_MS) {
+      for (const w of [sub.short, sub.weekly]) if (w && w.usedPercent >= 100 && w.resetsAt > now) back = Math.max(back, w.resetsAt);
+    }
+    if (back > now) earliest = Math.min(earliest, back);
   }
-  for (const [id, sub] of [["claude", (quota as any)?.claude], ["codex", quota?.codex], ["gemini", (quota as any)?.gemini]] as const) {
-    if (!ids.includes(id)) continue;
-    const fresh = sub && Date.now() - ((sub as any).at ?? 0) < CODEX_FRESH_MS ? sub : undefined;
-    for (const w of [fresh?.short, fresh?.weekly]) if (w && w.usedPercent >= 100 && w.resetsAt > Date.now()) t.push(w.resetsAt);
-  }
-  return t.length ? Math.min(...t) : undefined;
+  return Number.isFinite(earliest) ? earliest : undefined;
 }
 
 /** Another account signed in / a fresh reading shows room: forget the limit noted for this member. */
-export const clearLimit = (who: string) => limited.delete(who);
+export const clearLimit = (who: string, freshBalanceOnly = false) => {
+  if (!freshBalanceOnly || !limited.get(who)?.throttled) limited.delete(who);
+};
 export const clearAccountLimits = () => limited.clear();
 
 /** A delegation succeeded: whatever limit was noted is over. */
@@ -99,22 +119,34 @@ export interface StatusSources {
   agyLogin: () => boolean | undefined;
   /** the member runs Antigravity CLI */
   isAgy: (id: string) => boolean;
+  model?: (id: string) => string | undefined;
 }
 
 /** Subscription windows → used up / tight. Only a fresh reading counts (an old one may belong to another account or a window that has reset). */
 function subState(raw: SubQuota | undefined): MemberState {
   const now = Date.now();
   const q = raw && now - raw.at < CODEX_FRESH_MS ? raw : undefined;
-  for (const [w, label] of [
-    [q?.short, q?.shortLabel ?? "短期"],
-    [q?.weekly, "每周"],
-  ] as const) {
-    if (!w || typeof w !== "object") continue;
-    if (w.usedPercent >= 100 && w.resetsAt > now) return { ok: false, note: `${label}额度用尽，${approxRecovery(w.resetsAt)}` };
+  const blocked = [q?.short, q?.weekly].filter(w => w && w.usedPercent >= 100 && w.resetsAt > now);
+  if (blocked.length) {
+    const until = Math.max(...blocked.map(w => w!.resetsAt));
+    const label = q?.weekly?.resetsAt === until ? "每周" : q?.shortLabel ?? "短期";
+    return { ok: false, note: `${label}额度用尽，${approxRecovery(until)}` };
   }
   const hot = [q?.short, q?.weekly].some((w) => w && w.usedPercent >= 85 && w.resetsAt > now);
   if (hot) return { ok: true, note: "额度紧张（剩不到15%），只派必要的活" };
   return { ok: true, note: "" };
+}
+
+function usableTokens(balance: ApiBalance, model?: string) {
+  const now = Date.now();
+  return (balance.packs ?? []).reduce((sum, p) => p.unit === "tokens" && (p.expiresAt ?? Infinity) > now &&
+    (p.scope === "通用" || p.scope === model?.trim().toLowerCase()) ? sum + p.remaining : sum, 0);
+}
+
+/** A missing balance, an expired reading and zero cash are not proof of unavailability. */
+function freshBalance(id: string, q: Quota) {
+  const balance = id === "deepseek" ? q.deepseek : q.apiBalances?.[id];
+  return balance && Date.now() - balance.at < CODEX_FRESH_MS ? balance : undefined;
 }
 
 /** Status of one member (ids as in the agent registry). */
@@ -148,6 +180,9 @@ export function memberState(id: string, src: StatusSources): MemberState {
     if (l === false) return { ok: false, note: "未登录 Google 账号" };
     return subState(src.quota().gemini);
   }
+  const balance = freshBalance(id, src.quota());
+  if (balance && !balance.error && balance.available === false && !usableTokens(balance, src.model?.(id)))
+    return { ok: false, note: "余额不足" };
   return { ok: true, note: "" };
 }
 
@@ -155,26 +190,34 @@ export function memberState(id: string, src: StatusSources): MemberState {
 export function delegationStatus(ids: string[], src: StatusSources) {
   const unavailable: Record<string, string> = {};
   const waitingForLogin: Record<string, boolean> = {};
+  const quotas: Record<string, string> = {};
   for (const id of ids) {
     const s = memberState(id, src);
+    quotas[id] = quotaLeft(id, src);
     if (!s.ok) unavailable[id] = s.note;
     if (s.waitingForLogin) waitingForLogin[id] = true;
   }
-  return { unavailable, waitingForLogin };
+  return { unavailable, waitingForLogin, quotas };
 }
 
-/**
- * How much of its weekly subscription quota a member has left, in coarse steps (so the lead's prompt stays the same
- * between small changes): 多 (≥ 60 %), 中 (30–60 %), 少 (< 30 %); "" = not known. DeepSeek pays per use.
- * The lead uses it to spread work so that no one agent's weekly quota runs out early.
- */
-export function quotaLeft(id: string, src: StatusSources): string {
-  if (id === "deepseek") return "按量付费";
+/** Coarse, non-monetary hints only. A short window can be more restrictive than the week. */
+export function quotaLeft(id: string, src: StatusSources, model?: string): string {
   const q = src.quota();
-  const sub = id === "claude" ? q.claude : id === "codex" ? q.codex : src.isAgy(id) ? q.gemini : undefined;
-  const w = sub?.weekly;
-  // a weekly figure moves slowly: a reading from the last 6 hours still counts (unless that week has reset)
-  if (!sub || !w || Date.now() - sub.at > 6 * 3600_000 || (w.resetsAt && w.resetsAt < Date.now())) return "";
-  const left = 100 - w.usedPercent;
-  return left >= 60 ? "多" : left >= 30 ? "中" : "少";
+  const now = Date.now();
+  const sub = id === "claude" ? q.claude : id === "codex" ? q.codex : src.isAgy?.(id) ? q.gemini : undefined;
+  if (sub) {
+    const windows = [now - sub.at < CODEX_FRESH_MS ? sub.short : undefined, now - sub.at <= 6 * 3600_000 ? sub.weekly : undefined];
+    const active = windows.filter(w => w && (!w.resetsAt || w.resetsAt > now) && Number.isFinite(w.usedPercent));
+    if (active.length) {
+      const left = 100 - Math.max(...active.map(w => w!.usedPercent));
+      return left >= 60 ? "多" : left >= 30 ? "中" : "少";
+    }
+  }
+  const b = freshBalance(id, q);
+  if (b) {
+    const packs = usableTokens(b, model ?? src.model?.(id));
+    if (packs > 0) return packs >= 100_000 ? "多" : packs >= 20_000 ? "中" : "少";
+    if (!b.error && b.balances.length) return b.balances.some(x => Number(x.total) > 0) ? "按量付费" : "少";
+  }
+  return id === "deepseek" ? "按量付费" : "";
 }

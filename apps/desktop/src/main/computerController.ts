@@ -72,11 +72,11 @@ export class ComputerController {
       }
       if (!grant.allowed) return rejected("用户未授权本轮 Computer Use。可继续其他任务。");
       if (!this.authorize(caller)) return rejected("授权等待期间任务已经结束。");
-      this.owner = { caller, at: Date.now() };
       if (action.action === "observe") {
         this.last = undefined;
         const observation = await this.driver.observe(action.displayId);
         if (!this.authorize(caller)) { this.release(); return rejected("任务已结束，未返回桌面画面。"); }
+        this.owner = { caller, at: Date.now() };
         const id = randomUUID();
         this.last = { id, observation, at: Date.now() };
         return { ok: true, text: `snapshotId=${id} · 屏幕 ${observation.displayId} · ${observation.width}×${observation.height}\n${observation.text}`, image: observation.image };
@@ -94,9 +94,10 @@ export class ComputerController {
       const current = this.authorize(caller);
       if (!current || current.readOnly) return rejected("本轮权限已变化，操作未执行。");
       await this.driver.input(action, last.observation);
+      this.owner = { caller, at: Date.now() };
       return { ok: true, text: "已发送桌面操作，请重新 observe 确认结果。" };
     } catch (error) {
-      this.last = undefined;
+      this.release();
       return rejected(error instanceof Error ? error.message.slice(0, 500) : "桌面操作失败。");
     } finally {
       this.busy = false;

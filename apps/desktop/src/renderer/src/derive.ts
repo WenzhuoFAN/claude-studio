@@ -6,6 +6,7 @@ export interface Card {
   id: string;
   who: Worker;
   task: string;
+  selection?: string;
   mode?: string;
   status: "running" | "done" | "failed" | "cancelled";
   /** moved to the background so Claude could read a steering message */
@@ -20,6 +21,8 @@ export interface Card {
   endedAt?: number;
   durationSec?: number;
   tokens?: number;
+  cachedTokens?:number;
+  missingUsage?:number;
   files: string[];
   error?: string;
   answer?: string;
@@ -167,6 +170,7 @@ export function deriveCards(events: RunEvent[]): Card[] {
         id: ev.id,
         who: ev.who,
         queued: ev.queued,
+        selection: ev.selection,
         dependsOn: ev.dependsOn,
         task: ev.task,
         mode: ev.mode,
@@ -185,6 +189,13 @@ export function deriveCards(events: RunEvent[]): Card[] {
       const c = byId.get(ev.id);
       if (c) {
         c.queued = false;
+        c.selection = ev.selection ?? c.selection;
+        if (ev.who && c.who !== ev.who) {
+          if (previous.get(c.who) === c) previous.delete(c.who);
+          c.who = ev.who;
+          c.label = who(ev.who).name + " · 改派";
+          if (c.mode !== "discuss") previous.set(c.who, c);
+        }
         c.startedAt = ev.t;
       }
     } else if (ev.k === "verification") {
@@ -216,6 +227,8 @@ export function deriveCards(events: RunEvent[]): Card[] {
         endedAt: ev.t,
         durationSec: ev.durationSec,
         tokens: ev.tokens,
+        cachedTokens: ev.cachedTokens,
+        missingUsage: ev.missingUsage,
         files: ev.files,
         error: ev.error,
         answer: ev.answer,
@@ -275,10 +288,13 @@ export function leadWaiting(events: RunEvent[]): boolean {
 // Whole-conversation metadata already includes finished work in both roles.
 // Loaded messages supply the breakdown on a partial page and the fallback for
 // old runs. In-progress token reports are not part of the saved totals yet.
-export function dispatchUsage(model: ReturnType<typeof deriveTasks>, events: RunEvent[], meta: Pick<RunMeta, "tokens">, partial: boolean, details = true) {
+export function dispatchUsage(model: ReturnType<typeof deriveTasks>, events: RunEvent[], meta: Pick<RunMeta, "tokens"|"cachedTokens"|"missingUsage">, partial: boolean, details = true) {
   const blank = () => ({
     count: 0,
     tokens: 0,
+    reported: false,
+    cached: 0,
+    missing: 0,
     seconds: 0,
     passed: 0,
     rework: 0,
@@ -292,8 +308,13 @@ export function dispatchUsage(model: ReturnType<typeof deriveTasks>, events: Run
   });
   const members = new Map<string, ReturnType<typeof blank>>();
   const savedTotal = meta.tokens ? Object.values(meta.tokens).reduce((sum, n) => sum + n, model.liveTokens) : undefined;
+  const savedReported = !!Object.keys(meta.tokens ?? {}).length || model.liveTokens > 0;
+  const sum = (v?: Record<string, number>) => v && Object.values(v).reduce((total, n) => total + n, 0);
+  const savedCache = sum(meta.cachedTokens),
+    savedMissing = sum(meta.missingUsage);
   // The collapsed overview normally needs neither the event scan nor the breakdown.
-  if (!details && savedTotal !== undefined) return { members, tools: 0, total: savedTotal };
+  if (!details && savedTotal !== undefined)
+    return { members, tools: 0, total: savedTotal, reported: savedReported, cached: savedCache ?? 0, missing: savedMissing ?? 0 };
   function member(id: string) {
     const current = members.get(id);
     if (current) return current;
@@ -307,15 +328,25 @@ export function dispatchUsage(model: ReturnType<typeof deriveTasks>, events: Run
     if (e.k === "result") {
       const p = member(e.who ?? "claude");
       p.tokens += e.tokens ?? 0;
+      p.reported ||= e.tokens !== undefined;
+      p.cached += e.cachedTokens ?? 0;
+      p.missing += e.missingUsage ?? 0;
       p.led = true;
     }
   }
   const totals = partial ? undefined : meta.tokens;
-  if (totals) for (const [id, value] of Object.entries(totals)) member(id).tokens = value;
+  if (totals) for (const [id, value] of Object.entries(totals)) {
+    const p = member(id);
+    p.tokens = value;
+    p.reported = true;
+  }
   for (const task of model.tasks) {
     for (const c of task.attempts) {
       const p = member(c.who);
       p.count++;
+      p.reported ||= c.tokens !== undefined || c.liveTokens !== undefined;
+      p.cached += c.cachedTokens ?? 0;
+      p.missing += c.missingUsage ?? 0;
       if (c.status === "running" || totals?.[c.who] === undefined) p.tokens += c.tokens ?? c.liveTokens ?? 0;
       p.seconds += seconds(c);
       if (c.status === "running") {
@@ -335,7 +366,14 @@ export function dispatchUsage(model: ReturnType<typeof deriveTasks>, events: Run
     if (task.category === "done" && task.current.verdict?.pass) p.passed++;
   }
   const total = savedTotal ?? [...members.values()].reduce((sum, p) => sum + p.tokens, 0);
-  return { members, tools, total };
+  if (!partial) {
+    for (const [id, n] of Object.entries(meta.cachedTokens ?? {})) member(id).cached = n;
+    for (const [id, n] of Object.entries(meta.missingUsage ?? {})) member(id).missing = n;
+  }
+  const cached = savedCache ?? [...members.values()].reduce((n, p) => n + p.cached, 0);
+  const missing = savedMissing ?? [...members.values()].reduce((n, p) => n + p.missing, 0);
+  const reported = savedReported || [...members.values()].some((p) => p.reported);
+  return { members, tools, total, reported, cached, missing };
 }
 
 export interface AgentInfo {
@@ -395,6 +433,11 @@ export function fmtSec(sec: number): string {
   const m = Math.floor(s / 60);
   if (m < 60) return `${m}m ${String(s % 60).padStart(2, "0")}s`;
   return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
+}
+
+export function usageLabel(tokens: number | undefined, missing = 0): string {
+  if (tokens === undefined) return missing ? "用量未知" : "— tokens";
+  return (missing ? "≥ " : "") + fmtTokens(tokens) + " tokens";
 }
 
 export function fmtTokens(n?: number): string {

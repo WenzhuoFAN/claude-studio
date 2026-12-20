@@ -384,8 +384,10 @@ function registerIpc() {
   });
   ipcMain.handle("listRuns", () => runs.list());
   ipcMain.handle("getRun", async (_e, id: string, before?: number) => {
+    if (!runs.meta(id)) return null;
+    const page = await runs.historyPage(id, before);
     const meta = runs.meta(id);
-    return meta ? { meta, ...(await runs.historyPage(id, before)) } : null;
+    return meta ? { meta, ...page } : null;
   });
   ipcMain.handle("listProjects", () => projects.list());
   ipcMain.handle("listAgents", () => agents.all());
@@ -921,12 +923,13 @@ app.whenReady().then(async () => {
       if (geminiBackground()) queueMicrotask(() => agyStatus().catch(() => {}));
       return agyCachedLogin();
     },
+    model: id => agents.get(id)?.openai?.model,
     isAgy: (id) => {
       const a = agents.get(id);
       return !!a && isAntigravity(a);
     },
   };
-  setStatusProvider(() =>
+  setStatusProvider((models) =>
     delegationStatus(
       [
         "claude",
@@ -935,7 +938,7 @@ app.whenReady().then(async () => {
           .filter((a) => a.enabled)
           .map((a) => a.id),
       ],
-      statusSrc,
+      { ...statusSrc, model: (id) => models[id] || statusSrc.model?.(id) },
     ),
   );
   runs = new RunManager({
@@ -946,13 +949,18 @@ app.whenReady().then(async () => {
       const source = agent?.openai ?? agent?.cli;
       return catalogEfforts(id, model, modelsCache, source && memberCatalogs.get(source));
     },
-    get agentsFile() { return agents.file; },
+    get agentsFile() {
+      return agents.file;
+    },
+    get dispatchDirectory() {
+      return accounts.dispatchDirectory;
+    },
     appUrl: appSrv.url,
     appToken: appSrv.token,
     projectRules: (pid) => projects.get(pid)?.allowRules ?? [],
     group: (m) => resolveGroup(getPresets(), m.options?.groupId, agents.all()),
-    memberState: (id) => memberState(id, statusSrc),
-    memberQuota: (id) => quotaLeft(id, statusSrc),
+    memberState: (id, model) => memberState(id, model ? { ...statusSrc, model: () => model } : statusSrc),
+    memberQuota: (id, model) => quotaLeft(id, statusSrc, model),
     onDelegateResult: (who, ok, text) => (ok ? noteDelegationOk(who) : noteDelegationError(who, text)),
     groups: () => allGroups(getPresets(), agents.all()),
     earliestBack: (ids) => earliestBack(ids, quota.q),
@@ -999,6 +1007,8 @@ app.whenReady().then(async () => {
       const ownerChanged = owner !== quotaOwner;
       if (ownerChanged) {
         clearAccountLimits();
+        forgetAgyStatus();
+        quota.resetForProfile();
         quotaOwner = owner;
       }
       applyKeys();
@@ -1013,6 +1023,7 @@ app.whenReady().then(async () => {
       win?.webContents.send("envChanged");
       pushSetup();
       if (accounts.status().mode !== "guest") {
+        if (ownerChanged) void quota.refreshCodex();
         void quota.refreshDeepseek();
         if (geminiBackground()) void quota.refreshGemini();
         else quota.forgetGemini();
@@ -1028,11 +1039,11 @@ app.whenReady().then(async () => {
     // a fresh reading with room left ends a usage limit noted from a failed delegation
     const c = q.codex;
     if (source === "codex" && c && Date.now() - c.at < 60_000 && [c.short, c.weekly].every((w) => !w || w.usedPercent < 100 || w.resetsAt <= Date.now()))
-      clearLimit("codex");
-    if (source === "deepseek" && q.deepseek?.available && !q.deepseek.error) clearLimit("deepseek");
+      clearLimit("codex", true);
+    if (source === "deepseek" && q.deepseek?.available && !q.deepseek.error) clearLimit("deepseek", true);
     const g = q.gemini;
     if (source === "gemini" && g && Date.now() - g.at < 60_000 && [g.short, g.weekly].every((w) => !w || w.usedPercent < 100 || w.resetsAt <= Date.now()))
-      for (const a of agents.all()) if (isAntigravity(a)) clearLimit(a.id);
+      for (const a of agents.all()) if (isAntigravity(a)) clearLimit(a.id, true);
   });
   quota.watchCodexAccount(() => clearLimit("codex"));
   runs.on("claudeQuota", (info) => quota.fromClaudeEvent(info));

@@ -5,6 +5,7 @@ import path from "node:path";
 import { deepseekKey, locateCodex, locateDsh } from "./locate.js";
 import { codexLoggedIn, ensureCodexLogin, looksLikeAuthError } from "./auth.js";
 import { isolatedScope, LOG_DIR, runAgent, type AgentResult, type Parser, type Usage } from "./runner.js";
+import { addUsage, claudeUsage, normalizeUsage } from "./usage.js";
 import { readAgents } from "./registry.js";
 import { classifyCommand, formatCommands, type CmdRecord } from "./cmdpolicy.js";
 
@@ -122,15 +123,19 @@ class ClaudeParser implements Parser {
   }
   finalAnswer() { return this.result && !this.result.is_error ? String(this.result.result || this.last) : this.last; }
   usage(): Usage | undefined {
-    const u = this.result?.usage;
-    if (!u) return undefined;
-    const cached = u.cache_read_input_tokens ?? 0;
-    const inputTokens = (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + cached;
-    return { inputTokens, cachedInputTokens: cached, outputTokens: u.output_tokens ?? 0, totalTokens: inputTokens + (u.output_tokens ?? 0) };
+    return claudeUsage(this.result?.usage);
   }
   contextTokens() { return this.context; }
   errors() { return this.errs; }
   completed() { return !!this.result && !this.result.is_error && this.result.subtype === "success"; }
+}
+
+/** A fresh attempt replaces the answer, never the previous call's usage. */
+function afterRetry(first: AgentResult, latest: AgentResult): AgentResult {
+  const usage: Usage = {};
+  addUsage(usage, first.usage);
+  addUsage(usage, latest.usage);
+  return { ...latest, usage, durationSec: first.durationSec + latest.durationSec };
 }
 
 /** A subtask for Claude in a group led by someone else: Claude Code without the bridge (it cannot delegate further). */
@@ -171,7 +176,7 @@ export async function delegateToClaude(a: { task: string; cwd: string; readOnly:
   const ch = r.filesChanged;
   if (a.resumeId && !r.ok && !ch.added.length && !ch.modified.length && !ch.deleted.length && /no conversation found|session id/i.test([...r.errors, r.stderrTail].join("\n"))) {
     const fresh = await once();
-    return { ...fresh, errors: ["（原来的会话无法继续，已重新开始）", ...fresh.errors] };
+    return { ...afterRetry(r, fresh), errors: ["（原来的会话无法继续，已重新开始）", ...fresh.errors] };
   }
   return r;
 }
@@ -197,14 +202,13 @@ class CodexParser implements Parser {
       }
     } else if (ev?.type === "turn.completed") {
       this.done = true;
-      const us = ev.usage ?? {};
       this.hasUsage = true;
-      this.u.inputTokens = (this.u.inputTokens ?? 0) + (us.input_tokens ?? 0);
-      this.u.cachedInputTokens = (this.u.cachedInputTokens ?? 0) + (us.cached_input_tokens ?? 0);
-      this.u.outputTokens = (this.u.outputTokens ?? 0) + (us.output_tokens ?? 0);
-      this.u.reasoningTokens = (this.u.reasoningTokens ?? 0) + (us.reasoning_output_tokens ?? 0);
-      this.u.totalTokens = (this.u.inputTokens ?? 0) + (this.u.outputTokens ?? 0);
+      addUsage(this.u, normalizeUsage(ev.usage));
     } else if (ev?.type === "turn.failed" || ev?.type === "error") {
+      if (ev.type === "turn.failed") {
+        this.hasUsage = true;
+        addUsage(this.u, normalizeUsage(ev.usage));
+      }
       this.failed = true;
       this.errs.push(String(ev.error?.message ?? ev.message ?? JSON.stringify(ev)));
     }
@@ -239,12 +243,12 @@ export async function delegateToCodex(a: Parameters<typeof delegateToCodexOnce>[
   let r = await delegateToCodexOnce(runArgs);
   if (a.resumeThreadId && !r.ok && r.status !== "timeout" && r.status !== "cancelled" && !r.filesChanged.modified.length && !r.filesChanged.added.length && !r.filesChanged.deleted.length && /session|thread|not found|no such|resume/i.test(r.errors.join("\n") + r.stderrTail)) {
     runArgs = { ...a, resumeThreadId: undefined };
-    r = await delegateToCodexOnce(runArgs);
+    r = afterRetry(r, await delegateToCodexOnce(runArgs));
     fallbackNote = `（原来的 Codex 线程 ${a.resumeThreadId} 无法继续，已重新开始）`;
   }
   if (!r.ok && looksLikeAuthError(r.errors.join("\n") + "\n" + r.stderrTail) && !(await codexLoggedIn())) {
     const again = await ensureCodexLogin(LOGIN_WAIT_SEC);
-    r = again ? { ...r, status: "auth_required", errors: [...r.errors, again] } : await delegateToCodexOnce(runArgs);
+    r = again ? { ...r, status: "auth_required", errors: [...r.errors, again] } : afterRetry(r, await delegateToCodexOnce(runArgs));
   }
   return fallbackNote ? { ...r, errors: [fallbackNote, ...r.errors] } : r;
 }
@@ -411,13 +415,13 @@ class DshParser implements Parser {
         if (this.reason && this.reason !== "completed") this.errs.push(`dsh finished with reason: ${JSON.stringify(ev.reason)}`);
         break;
       case "status":
-        if (ev.phase === "step_end" && ev.usage) {
-          const us = ev.usage;
+        if (ev.phase === "step_end") {
+          const us = ev.usage ?? {};
           this.hasUsage = true;
-          this.u.inputTokens = (this.u.inputTokens ?? 0) + (us.inputTokens ?? 0) + (us.cacheReadTokens ?? 0);
-          this.u.cachedInputTokens = (this.u.cachedInputTokens ?? 0) + (us.cacheReadTokens ?? 0);
-          this.u.outputTokens = (this.u.outputTokens ?? 0) + (us.outputTokens ?? 0);
-          this.u.totalTokens = (this.u.totalTokens ?? 0) + (us.totalTokens ?? 0);
+          addUsage(this.u, normalizeUsage({
+            inputTokens: us.inputTokens === undefined ? undefined : us.inputTokens + (us.cacheReadTokens ?? 0),
+            cachedInputTokens: us.cacheReadTokens, outputTokens: us.outputTokens, totalTokens: us.totalTokens,
+          }));
         }
         break;
       case "tool_call":
@@ -565,7 +569,7 @@ export async function delegateToDeepseek(a: { task: string; cwd: string; timeout
 const ANSWER_MAX = 12000;
 
 /** Human/LLM-friendly text block for the MCP tool result. */
-export function formatResult(r: AgentResult): string {
+export function formatResult(r: AgentResult, full = false): string {
   const fc = r.filesChanged;
   const files = [
     ...fc.added.map((f) => `  + ${f}`),
@@ -586,7 +590,7 @@ export function formatResult(r: AgentResult): string {
     "",
     "----- final answer -----",
     // a member that pastes whole files would fill the lead's context: the full text stays in the log
-    r.finalAnswer.length > ANSWER_MAX ? r.finalAnswer.slice(0, ANSWER_MAX) + `\n…(answer truncated at ${ANSWER_MAX} chars; full text in the log above — read the changed files instead)` : r.finalAnswer || "(empty)",
+    !full && r.finalAnswer.length > ANSWER_MAX ? r.finalAnswer.slice(0, ANSWER_MAX) + `\n…(answer truncated at ${ANSWER_MAX} chars; full text in the log above — read the changed files instead)` : r.finalAnswer || "(empty)",
   ];
   return lines.filter((l) => l !== "").join("\n");
 }

@@ -58,6 +58,9 @@ export class AgentStore extends EventEmitter {
   private list: AgentDef[] = [];
 
   private lastWrite = 0;
+  // Runtime capabilities follow the turn. Keep the original compatibility flags
+  // on disk so merely starting a newer client cannot dirty a synced profile.
+  private readonly storedApiFlags = new WeakMap<AgentDef, Pick<AgentDef, "canEdit" | "canRun">>();
 
   private watched?: string;
   get file() { return profileFile("agents.json"); }
@@ -140,6 +143,7 @@ export class AgentStore extends EventEmitter {
     // Legacy API entries retain their stored connection metadata for older
     // clients, while the current conversation governs tool authorization.
     for (const a of list) if (a.type === "openai" && a.openai && typeof a.openai === "object") {
+      if (a.openai.projectAccess) this.storedApiFlags.set(a, { canEdit: !!a.canEdit, canRun: !!a.canRun });
       a.openai.projectAccess ??= "run";
       Object.assign(a, apiCapabilities(a.openai.projectAccess));
       if (typeof a.role === "string")
@@ -188,7 +192,10 @@ export class AgentStore extends EventEmitter {
 
   private save(emit = true) {
     for (const a of this.list) if (a.type === "openai" && a.openai) a.openai.hasKey = !!this.secret(a.id);
-    writePrivateJson(this.file, this.list);
+    writePrivateJson(this.file, this.list.map(a => {
+      const flags = this.storedApiFlags.get(a);
+      return flags && a.type === "openai" ? { ...a, ...flags } : a;
+    }));
     try {
       this.lastWrite = statSync(this.file).mtimeMs;
     } catch {
@@ -253,6 +260,7 @@ export class AgentStore extends EventEmitter {
         defaultModel: def.type === "cli" ? def.defaultModel?.trim() || undefined : undefined,
         defaultEffort: def.defaultEffort?.trim() || undefined,
       };
+      if (old && (old.type !== def.type || old.openai?.projectAccess !== projectAccess)) this.storedApiFlags.delete(old);
       if (old) Object.assign(old, next);
       else this.list.push(next);
     }

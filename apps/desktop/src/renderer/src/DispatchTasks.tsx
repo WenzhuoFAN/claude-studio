@@ -1,6 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useState } from "react";
 import type { AuthInfo, Quota } from "../../shared/types";
-import { ACT_ICON, blockedBy, fmtSec, fmtTokens, taskState, who, type Card, type deriveTasks, type DispatchTask, type TaskCategory } from "./derive";
+import { ACT_ICON, blockedBy, fmtSec, fmtTokens, usageLabel, taskState, who, type Card, type deriveTasks, type DispatchTask, type TaskCategory } from "./derive";
 import { AgentQuota, PresenceAvatar, cleanError, Ticking } from "./display";
 import { WorkspaceIcon } from "./WorkspaceIcon";
 import type { DispatchExpansion } from "./dispatchExpansion";
@@ -166,11 +166,14 @@ function Attempt({ card: c, label, current, context, controls }: { card: Card; l
           )}
           {c.mode === "discuss" && <span>组长与副组长讨论</span>}
           {c.model && <span>{c.model}</span>}
-          {tokens !== undefined && <span>{fmtTokens(tokens)} tokens</span>}
+          {tokens !== undefined && <span>{usageLabel(tokens, c.missingUsage)}</span>}
+          {!!c.cachedTokens && <span>含缓存读取 {fmtTokens(c.cachedTokens)}</span>}
+          {!!c.missingUsage && <span>{c.missingUsage} 次用量未知</span>}
           {c.status !== "running" && <span>{c.files.length} 个文件</span>}
           {c.resumed && <span className="resumed">续接上次</span>}
         </div>
       )}
+      {open && c.selection && <div className="attempt-meta">{c.selection}</div>}
       {open && (c.parentId || c.task.includes("\n") || c.task.length > 48) && <div className="attempt-prompt">{c.task}</div>}
       {c.status === "running" && !c.queued && (
         <div className={"attempt-live " + (login ? "error" : (last?.kind ?? ""))}>
@@ -219,10 +222,12 @@ function Attempt({ card: c, label, current, context, controls }: { card: Card; l
 function TaskTotals({ attempts }: { attempts: Card[] }) {
   const models = new Set<string>();
   const files = new Set<string>();
-  let tokens = 0;
+  let tokens = 0, missing = 0, cached = 0;
   for (const card of attempts) {
     if (card.model) models.add(card.model);
     tokens += card.tokens ?? card.liveTokens ?? 0;
+    missing += card.missingUsage ?? 0;
+    cached += card.cachedTokens ?? 0;
     for (const path of card.files) files.add(path.replace(/^[+~-]\s*/, ""));
   }
   return (
@@ -230,7 +235,9 @@ function TaskTotals({ attempts }: { attempts: Card[] }) {
       <span className="compact-count">{attempts.length} 次委派</span>
       {models.size === 1 && <span>{[...models][0]}</span>}
       {models.size > 1 && <span>{models.size} 个模型</span>}
-      {tokens > 0 && <span>{fmtTokens(tokens)} tokens</span>}
+      {attempts.some((c) => c.tokens !== undefined || c.liveTokens !== undefined) && <span>{usageLabel(tokens, missing)}</span>}
+      {cached > 0 && <span>含缓存读取 {fmtTokens(cached)}</span>}
+      {missing > 0 && <span>{missing} 次未知</span>}
       {files.size > 0 && <span>{files.size} 个文件</span>}
     </div>
   );

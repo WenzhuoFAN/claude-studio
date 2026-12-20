@@ -10,6 +10,7 @@ interface SessionKey {
 
 interface MemberSession extends SessionKey {
   id: string;
+  sessionTotal?: number;
   /** prompt size of the session's last model call; 0 = unknown */
   contextTokens: number;
   contextWindow?: number;
@@ -47,6 +48,11 @@ function readStore(): SessionStore {
   } catch {
     return empty;
   }
+}
+
+export function sessionUsage(agentId: string, id: string) {
+  const previous = readStore().sessions[agentId];
+  return previous?.id === id && previous.sessionTotal !== undefined ? { id, total: previous.sessionTotal } : undefined;
 }
 
 export function pickSession(agentId: string, key: SessionKey): string | undefined {
@@ -92,6 +98,7 @@ export function saveSession(agentId: string, key: SessionKey, result: AgentResul
         store.sessions[agentId] = {
           ...key,
           id: result.sessionId,
+          sessionTotal: result.sessionTotal,
           cwd: path.resolve(key.cwd),
           contextTokens: Number.isFinite(contextTokens) ? contextTokens : 0,
           ...(result.contextWindow ? { contextWindow: result.contextWindow } : {}),

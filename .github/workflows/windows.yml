@@ -37,6 +37,9 @@ jobs:
           node --test apps/desktop/test/computer-controller.test.mjs apps/desktop/test/computer-native.test.mjs packages/bridge/test/windows-command.test.mjs packages/bridge/test/agy-permissions.test.mjs
           node --test --test-name-pattern='Computer Use is offered|a text-only API continues|API members retry invalid Windows-path JSON|an API member with repeated malformed tool calls' packages/bridge/test/api-models.test.mjs
 
+      - name: Test scheduling, verification gates and token accounting
+        run: node --test packages/bridge/test/ranking.test.mjs packages/bridge/test/usage.test.mjs packages/bridge/test/coordination.test.mjs apps/desktop/test/dispatch.test.mjs apps/desktop/test/usage-history.test.mjs
+
       - name: Build (NSIS installer)
         working-directory: apps/desktop
         run: npm run dist

@@ -68,13 +68,29 @@ export class QuotaTracker extends EventEmitter {
   }
 
   private codexAcct = 0;
+  private profileGeneration = 0;
+
+  /** Invalidate every in-flight result before loading another account. */
+  resetForProfile() {
+    this.profileGeneration++;
+    this.cancelCodex?.();
+    this.codexAcct = demoMode() ? 0 : statMtime(codexAuthFile());
+    this.geminiWanted = false;
+    this.balanceRequest?.abort();
+    this.balanceRequest = undefined;
+    for (const account of this.accounts.values()) account.request.abort();
+    this.accounts.clear();
+    this.q = {};
+    this.changed("apiBalances");
+  }
   /**
    * Every 20 s: was Codex signed in again (another ChatGPT account)? Then the old numbers go at once and
    * fresh ones are read; `onSwitch` lets the member status forget a usage limit noted for the old account.
    */
   watchCodexAccount(onSwitch: () => void) {
-    if (demoMode()) return;
+    // The app may have started signed out. Never inspect CLI state while a guest.
     setInterval(() => {
+      if (demoMode()) return;
       const m = statMtime(codexAuthFile());
       if (m === this.codexAcct) return;
       this.codexAcct = m;
@@ -106,6 +122,7 @@ export class QuotaTracker extends EventEmitter {
   /** At startup: take the newest `rate_limit_event` from saved Claude transcripts (if newer than the cache). */
   async seedClaudeFromLogs(files: string[]) {
     if (demoMode()) return;
+    const generation = this.profileGeneration;
     const newest = files.map((file) => ({ file, at: statMtime(file) })).sort((a, b) => b.at - a.at);
     for (const { file, at } of newest) {
       if (at <= (this.q.claude?.at ?? 0)) break;
@@ -125,6 +142,7 @@ export class QuotaTracker extends EventEmitter {
         continue;
       }
       // A live event might have come in while reading the transcript.
+      if (generation !== this.profileGeneration) return;
       if (info && at > (this.q.claude?.at ?? 0)) this.fromClaudeEvent(info, at);
     }
   }
@@ -236,9 +254,10 @@ export class QuotaTracker extends EventEmitter {
     const exe = locateAgy();
     if (!exe) return Promise.resolve();
     // Concurrent usage checks share a single callback, including a re-enable.
+    const generation = this.profileGeneration;
     this.geminiWanted = true;
     return refreshAgyUsage(exe, (q) => {
-      if (!this.geminiWanted) return;
+      if (!this.geminiWanted || generation !== this.profileGeneration || demoMode()) return;
       if (q) this.q.gemini = q;
       else delete this.q.gemini;
       this.changed("gemini");
@@ -269,7 +288,11 @@ export class QuotaTracker extends EventEmitter {
   /** AgentStore replaces the connection object on save, even when only the Key changed.
    * Drop the previous account before waiting for a new value. Custom balances stay in memory. */
   async refreshApiBalances(scope?: "changed" | string[]): Promise<void> {
-    if (!this.agents || demoMode()) return;
+    if (!this.agents) return;
+    if (demoMode()) {
+      if (this.accounts.size || this.q.apiBalances) this.resetForProfile();
+      return;
+    }
     const agents = this.agents;
     const enabled = agents.all().filter(a => a.enabled && a.type === "openai" && a.openai?.hasKey);
     let cleared = false;
@@ -295,7 +318,7 @@ export class QuotaTracker extends EventEmitter {
       const balance = key
         ? await fetchBalance(provider, key, request.signal)
         : { balances: [], at: Date.now(), error: "无法读取保存的 Key" };
-      if (request.signal.aborted) return;
+      if (request.signal.aborted || demoMode() || this.accounts.get(id)?.request !== request) return;
       (this.q.apiBalances ??= {})[id] = balance;
       this.changed("apiBalances");
     }));

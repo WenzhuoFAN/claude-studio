@@ -2,7 +2,7 @@ import { memo, useMemo, useState } from "react";
 import { DEFAULT_GROUP_ID, allGroups, newGroupId, resolveGroup, type GroupPresets } from "../../shared/groups";
 import { DEFAULT_OPTS } from "../../shared/models";
 import type { AgentDef, AuthInfo, Board, Project, Quota, RunEvent, RunMeta, RunOptions } from "../../shared/types";
-import { type deriveTasks, dispatchUsage, fmtSec, fmtTokens, leadWaiting, who } from "./derive";
+import { type deriveTasks, dispatchUsage, usageLabel, fmtSec, fmtTokens, leadWaiting, who } from "./derive";
 import { AgentQuota, PresenceAvatar, STATUS_TEXT, Ticking, cleanError } from "./display";
 import { DispatchTasks } from "./DispatchTasks";
 import { useDispatchExpansion, type DispatchExpansion } from "./dispatchExpansion";
@@ -228,7 +228,7 @@ type SummaryProps = Pick<PanelProps, "model" | "usage" | "running" | "visible" |
 function Overview({ meta, running, visible, model, usage: compact, partial, events, presets, agents, quota, auth, open, onToggle }: SummaryProps) {
   const usage = useMemo(
     () => (open && meta.tokens ? dispatchUsage(model, events, meta, partial) : compact),
-    [compact, open, model, events, meta.tokens, partial],
+    [compact, open, model, events, meta.tokens, meta.cachedTokens, meta.missingUsage, partial],
   );
   const group = useMemo(() => resolveGroup(presets, meta.options?.groupId, agents), [presets, meta.options?.groupId, agents]);
   const lead = meta.turnLead ?? group.lead;
@@ -244,7 +244,7 @@ function Overview({ meta, running, visible, model, usage: compact, partial, even
           <span>
             {running ? <Ticking since={meta.startedAt} active={visible} /> : fmtSec(((meta.endedAt ?? meta.lastAt ?? meta.startedAt) - meta.startedAt) / 1000)}
           </span>
-          <span>{usage.total ? fmtTokens(usage.total) : "—"} tokens</span>
+          <span>{usageLabel(usage.reported ? usage.total : undefined, usage.missing)}</span>
         </span>
         <WorkspaceIcon name="right" size={15} />
       </button>
@@ -257,6 +257,10 @@ function Overview({ meta, running, visible, model, usage: compact, partial, even
             <span>
               {model.passed} 项审查通过 · {model.reworks} 次返工{model.retries > 0 && " · " + model.retries + " 次重试"}
             </span>
+            {usage.cached > 0 && <span title="总量已包含缓存读取。未单列缓存的调用按原始用量计入，实际费用以服务商为准。">
+              已知缓存读取 {fmtTokens(usage.cached)} · 扣除后 {fmtTokens(Math.max(0, usage.total - usage.cached))}
+            </span>}
+            {usage.missing > 0 && <span>有 {usage.missing} 次调用未上报完整用量，仅合计已知部分</span>}
             {(usage.tools > 0 || !!meta.sessionResumed) && (
               <span>
                 {[usage.tools && "工具 " + usage.tools + " 次", meta.sessionResumed && "续接会话 " + meta.sessionResumed + " 次"].filter(Boolean).join(" · ")}
@@ -311,7 +315,9 @@ function Overview({ meta, running, visible, model, usage: compact, partial, even
                     <span className={"pill " + state}>{status}</span>
                   </div>
                   <div className="part-stats">
-                    {p?.tokens ? fmtTokens(p.tokens) : "—"} tokens
+                    {usageLabel(p?.reported ? p.tokens : undefined, p?.missing)}
+                    {!!p?.cached && " · 含缓存读取 " + fmtTokens(p.cached)}
+                    {!!p?.missing && " · "+p.missing+" 次未知"}
                     {!isLead && p?.led && " · 曾带队"}
                     {!!p?.count && (
                       <>

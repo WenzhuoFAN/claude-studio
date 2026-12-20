@@ -127,6 +127,7 @@ test("quota handoff preserves the end of a long user instruction", async () => {
   await app.send(m.id, long);
   finish(calls[1], { ...fail, result: "usage limit reached" });
   assert.equal(calls[2]?.command, "fake-codex");
+  calls[2].line({ type: "item.completed", item: { type: "agent_message", text: "已完成检查" } });
   finish(calls[2], { type: "turn.completed" });
   assert.equal(calls[2].input.includes(long), true);
   assert.equal(app.meta(m.id).status, "done");
@@ -332,7 +333,7 @@ test("parallel Gemini leads share async setup and removing the bridge cannot rac
   assert.equal(app.meta(a.id).status, "stopped");
   assert.equal(calls.length, 1);
   assert.ok(calls[0].input.includes("补充"));
-  finish(calls[0], { event: "result", result: { status: "SUCCESS" } });
+  finish(calls[0], { event: "result", result: { status: "SUCCESS", response: "已完成检查" } });
   await tick();
   assert.equal(app.meta(b.id).status, "done");
   await app.send(b.id, "再试一次");
@@ -368,7 +369,7 @@ test("a relayed message queued during Gemini setup is delivered exactly once aft
   registrations[0].finish(null);
   await tick();
   assert.ok(!calls[0].input.includes("下一项2"));
-  finish(calls[0], { event: "result", result: { status: "SUCCESS", conversation_id: "session-test" } });
+  finish(calls[0], { event: "result", result: { status: "SUCCESS", response: "已完成检查", conversation_id: "session-test" } });
   await tick();
   for (const reg of registrations.slice(1)) {
     reg.finish(null);
@@ -380,7 +381,7 @@ test("a relayed message queued during Gemini setup is delivered exactly once aft
   }
   assert.equal(calls.length, 2);
   assert.equal(calls[1].input.split("下一项2").length, 2);
-  finish(calls[1], { event: "result", result: { status: "SUCCESS" } });
+  finish(calls[1], { event: "result", result: { status: "SUCCESS", response: "已完成检查" } });
   assert.equal(app.meta(a.id).status, "done");
 });
 
@@ -392,6 +393,7 @@ test("a successful quota switch never notifies subscribers that the task has fai
   await tick();
   finish(calls[0], { ...fail, result: "usage limit reached" });
   await tick();
+  calls[1].line({ type: "item.completed", item: { type: "agent_message", text: "已完成检查" } });
   finish(calls[1], { type: "turn.completed" });
   await tick();
   const states = published.map((list) => list.find((r) => r.id === m.id)?.status);
@@ -703,4 +705,30 @@ test("interrupted runs stream worker logs backwards and retain resumable session
   assert.match(msg, /隔离任务/);
   assert.doesNotMatch(msg, /已经完成的检查|thread-hidden|thread-child/);
   assert.equal(fullReads, 0);
+});
+
+test("启动前改派只授权实际成员，继承原任务只读限制，验收仅回写本轮有效编号", async () => {
+  const app = studio();
+  const m = await app.start("检查改派", project, "p", { ...opts, permission: "full" });
+  const lead = calls[0];
+  const { env } = claudeTurn(lead);
+  const taskId = "d9823000000000001";
+  const caller = { runId: m.id, turnId: env.MAO_TURN_ID, agentId: "codex", taskId };
+  const file = path.join(env.MAO_LOG_DIR, "tasks-" + env.MAO_TURN_ID + ".jsonl");
+  const event = (e) => fs.appendFileSync(file, JSON.stringify({ id: taskId, ...e }) + "\n");
+  event({ k: "delegate", who: "codex", task: "检查", accessMode: "read-only" });
+  event({ k: "task_started", who: "glm", selection: "启动前改派" });
+  assert.equal(app.computerScope(caller), null);
+  assert.equal(app.computerScope({ ...caller, agentId: "glm" }).readOnly, true);
+  event({ k: "delegate_result", who: "glm", ok: true, answer: "ok", status: "completed", files: [] });
+  lead.line({
+    type: "assistant",
+    message: { content: [{ type: "text", text: "审查结论：[" + taskId + "] 需返工 — 缺少验证\n审查结论：[d1234567890123456] 通过" }] },
+  });
+  finish(lead);
+  await tick();
+  const rows = JSON.parse(fs.readFileSync(path.join(env.MAO_PERFORMANCE_DIR, "dispatch-history.json"), "utf8"));
+  assert.equal(rows.find((x) => x.id === taskId).verdict, false);
+  assert.ok(!rows.find((x) => x.id === "d1234567890123456"));
+  assert.ok(!JSON.stringify(rows).includes("缺少验证"));
 });

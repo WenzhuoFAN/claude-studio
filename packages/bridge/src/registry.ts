@@ -8,6 +8,8 @@
 import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { addUsage, AgyUsage, normalizeUsage } from "./usage.js";
+import { sessionUsage } from "./sessions.js";
 import { apiCapabilities } from "./apiAccess.js";
 import { agyWorkspaceArgs } from "./agyPermissions.js";
 import type { ComputerReply } from "./computer.js";
@@ -128,22 +130,6 @@ function getPath(obj: any, dotted: string): unknown {
   return dotted.split(".").reduce((o, k) => (o == null ? undefined : o[k]), obj);
 }
 
-const num = (...vs: unknown[]) => vs.find((v): v is number => typeof v === "number");
-
-/** Token usage from a result/stats event, snake_case or camelCase (Gemini CLI: result.stats; Antigravity: result.usage). */
-function usageOf(ev: any): Usage | undefined {
-  const u = ev?.stats ?? ev?.usage ?? (ev?.event === "result" ? ev?.result?.usage : undefined);
-  if (!u || typeof u !== "object") return undefined;
-  const r: Usage = {
-    inputTokens: num(u.input_tokens, u.inputTokens, u.prompt_tokens),
-    cachedInputTokens: num(u.cached, u.cached_tokens, u.cachedInputTokens),
-    outputTokens: num(u.output_tokens, u.outputTokens, u.completion_tokens),
-    totalTokens: num(u.total_tokens, u.totalTokens),
-  };
-  if (r.totalTokens === undefined && (r.inputTokens !== undefined || r.outputTokens !== undefined)) r.totalTokens = (r.inputTokens ?? 0) + (r.outputTokens ?? 0);
-  return r.totalTokens !== undefined ? r : undefined;
-}
-
 class GenericParser implements Parser {
   private lines: string[] = [];
   private answer = "";
@@ -156,7 +142,8 @@ class GenericParser implements Parser {
   private agyLast = { step: -1, text: "" };
   private agyToolStep = -1;
   private agyResponse?: string;
-  constructor(private mode: "text" | "jsonl", private field?: string) {}
+  private agyResult = false;
+  constructor(private mode: "text" | "jsonl", private field?: string, readonly meter = new AgyUsage()) {}
   onRaw(line: string) {
     if (this.mode === "text") this.lines.push(line);
   }
@@ -166,6 +153,7 @@ class GenericParser implements Parser {
       return;
     }
     const step = ev?.step_update;
+    this.meter.step(step);
     if (step && Number.isSafeInteger(step.step_index)) {
       if (step.step_type === "agent_response") {
         if (typeof step.text_delta === "string")
@@ -187,12 +175,14 @@ class GenericParser implements Parser {
       this.answer = this.streamed;
       this.streamed = "";
     }
-    this.use = usageOf(ev) ?? this.use;
+    this.use = normalizeUsage(ev?.stats ?? ev?.usage) ?? this.use;
     if (ev?.type === "result" && ev.status && ev.status !== "success") this.failed = true;
     if (ev?.type === "error" || ev?.error) this.errs.push(String(ev.error?.message ?? ev.error ?? ev.message ?? "error"));
     // Antigravity CLI: {"event":"result","result":{"status":"SUCCESS"|"ERROR","error":…,"denied_actions":[…]}}
     const r = ev?.event === "result" ? ev.result : undefined;
     if (r && typeof r === "object") {
+      this.agyResult = true;
+      this.use = this.meter.finish(r.usage, r.conversation_id);
       if (typeof r.response === "string") this.agyResponse = r.response.trim();
       if (r.status && String(r.status).toUpperCase() !== "SUCCESS") this.failed = true;
       if (r.error) this.errs.push(String(r.error.message ?? r.error));
@@ -215,7 +205,7 @@ class GenericParser implements Parser {
     return (this.streamed || this.answer).trim();
   }
   usage() {
-    return this.use;
+    return this.agyResult ? this.use : this.use ?? this.meter.finish(undefined);
   }
   errors() {
     return this.errs;
@@ -301,6 +291,7 @@ export async function runCliAgent(def: AgentDef, task: string, cwd: string, time
       args.unshift(...(full || customSettings || isScript ? ["--add-dir", cwd] : agyWorkspaceArgs(cwd, extraPaths, plan)));
     }
     const { env, secrets } = freshUserEnv();
+    const parser = new GenericParser(c.output, c.answerField, new AgyUsage(conversation, conversation ? sessionUsage(def.id, conversation) : undefined));
     const r = await runAgent({
       env,
       secrets,
@@ -312,9 +303,9 @@ export async function runCliAgent(def: AgentDef, task: string, cwd: string, time
       task: stdin,
       meta: { mode: plan ? "read-only" : "workspace-write" },
       timeoutSec: Math.max(1, remaining()),
-      parser: new GenericParser(c.output, c.answerField),
+      parser,
     });
-    return { ...r, model: (c.args ?? "").includes("{model}") ? useModel || "默认" : undefined, sessionId: r.sessionId ?? conversation, resumed: !!conversation };
+    return { ...r, model: (c.args ?? "").includes("{model}") ? useModel || "默认" : undefined, sessionId: r.sessionId ?? conversation, sessionTotal: parser.meter.checkpoint?.total, resumed: !!conversation };
   };
   const r = await run(conversationId);
   const changes = r.filesChanged;
@@ -322,14 +313,18 @@ export async function runCliAgent(def: AgentDef, task: string, cwd: string, time
   const canRetry = !r.ok && r.status !== "timeout" && r.status !== "cancelled" && remaining() > 0 && (!scope || !preCancelled.has(scope)) && !changes.added.length && !changes.modified.length && !changes.deleted.length;
   if (agy && plan && canRetry && r.status === "failed" && /被拒绝的操作[^\n]*(?:ReadFile|read_file|view_file|读取文件)|permission[^\n]*read_file/i.test([...r.errors, r.stderrTail].join("\n"))) {
     const fresh = await run(undefined, true);
-    const usage: Usage = { ...r.usage };
-    for (const key of Object.keys(fresh.usage ?? {}) as (keyof Usage)[]) usage[key] = (usage[key] ?? 0) + (fresh.usage?.[key] ?? 0);
+    const usage: Usage = {};
+    addUsage(usage, r.usage);
+    addUsage(usage, fresh.usage);
     return { ...fresh, usage, durationSec: (Date.now() - started) / 1000,
       errors: fresh.ok ? fresh.errors : ["已在本轮授权目录内自动重试文件读取，仍未完成。", ...fresh.errors] };
   }
   if (conversationId && canRetry && /conversation|not found|no such|resume|invalid/i.test([...r.errors, r.stderrTail].join("\n"))) {
     const fresh = await run();
-    return { ...fresh, errors: ["（原来的会话无法继续，已重新开始）", ...fresh.errors] };
+    const usage: Usage = {};
+    addUsage(usage, r.usage);
+    addUsage(usage, fresh.usage);
+    return { ...fresh, usage, durationSec: (Date.now() - started) / 1000, errors: ["（原来的会话无法继续，已重新开始）", ...fresh.errors] };
   }
   return r;
 }

@@ -1,6 +1,9 @@
 // Explicitly shared facts and aggregate execution metrics. Never store prompts or replies in the metrics.
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { assign, type RankingContext } from "./ranking.js";
+import { type Observation, observations, updateObservation } from "./outcomes.js";
+import { normalizeUsage } from "./usage.js";
 import { underLock } from "./board.js";
 import { LOG_DIR, type AgentResult } from "./runner.js";
 
@@ -8,7 +11,8 @@ const board = process.env.MAO_BOARD_PATH;
 const project = board ? path.dirname(board) : undefined;
 const contextFile = process.env.MAO_LOG_DIR ? path.join(LOG_DIR, "context.json") : undefined;
 const projectFile = project ? path.join(project, "shared.json") : undefined;
-const metricsFile = project || process.env.MAO_LOG_DIR ? path.join(project ?? LOG_DIR, "metrics.json") : undefined;
+const directory = process.env.MAO_PERFORMANCE_DIR || project || (process.env.MAO_LOG_DIR ? LOG_DIR : undefined);
+const metricsFile = directory ? path.join(directory, "metrics.json") : undefined;
 const local = new Map<string, Map<string, unknown>>();
 
 function read<T>(file: string | undefined, kind: string): Map<string, T> {
@@ -59,7 +63,7 @@ export function getContext(keys?: string[]) {
     .join("\n");
 }
 
-interface Stats {
+export interface Stats {
   completed: number;
   failed: number;
   approved: number;
@@ -67,37 +71,76 @@ interface Stats {
   seconds: number;
   uncachedTokens: number;
   measured: number;
+  failedUncachedTokens?: number;
+  failedMeasured?: number;
+  cachedTokens?: number;
+  missingCalls?: number;
+  blocked?: number;
+  cancelled?: number;
+  verified?: number;
+  verificationFailed?: number;
 }
 export function stats() {
   return read<Stats>(metricsFile, "stats");
 }
-export function record(who: string, r?: AgentResult, approval?: boolean) {
+export const observe = (id: string, change: Partial<Observation>) => updateObservation(directory, underLock, id, change);
+export function record(who: string, r?: AgentResult, approval?: boolean, signal?: "blocked" | "cancelled" | "verified" | "verificationFailed") {
   return update<Stats>(metricsFile, "stats", (m) => {
-    const s = m.get(who) ?? { completed: 0, failed: 0, approved: 0, rejected: 0, seconds: 0, uncachedTokens: 0, measured: 0 };
-    if (approval !== undefined) approval ? s.approved++ : s.rejected++;
-    else if (!r?.ok) s.failed++;
-    else {
-      s.completed++;
-      s.seconds += r.durationSec;
-      if (r.usage) {
-        s.measured++;
-        s.uncachedTokens += Math.max(0, (r.usage.totalTokens ?? (r.usage.inputTokens ?? 0) + (r.usage.outputTokens ?? 0)) - (r.usage.cachedInputTokens ?? 0));
+    const s: Stats = m.get(who) ?? { completed: 0, failed: 0, approved: 0, rejected: 0, seconds: 0, uncachedTokens: 0, measured: 0 };
+    if (signal) s[signal] = (s[signal] ?? 0) + 1;
+    else if (approval !== undefined) approval ? s.approved++ : s.rejected++;
+    else if (r) {
+      if (r.ok) {
+        s.completed++;
+        s.seconds += r.durationSec;
+      } else s.failed++;
+      const u = normalizeUsage(r.usage);
+      if (u?.cachedInputTokens !== undefined) s.cachedTokens = (s.cachedTokens ?? 0) + u.cachedInputTokens;
+      if (u?.totalTokens === undefined || u.missingCalls) s.missingCalls = (s.missingCalls ?? 0) + (r.usage?.missingCalls || 1);
+      else {
+        const nonCached = u.totalTokens - (u.cachedInputTokens ?? 0);
+        if (r.ok) {
+          s.measured++;
+          s.uncachedTokens += nonCached;
+        } else {
+          s.failedMeasured = (s.failedMeasured ?? 0) + 1;
+          s.failedUncachedTokens = (s.failedUncachedTokens ?? 0) + nonCached;
+        }
       }
     }
     m.set(who, s);
   });
 }
 
-// Only rank equally qualified candidates explicitly supplied by the lead.
-export function choose(ids: string[], queue: string[]) {
-  const strategy = process.env.MAO_STRATEGY;
-  let history: Map<string, Stats>, quota: Record<string, string>;
+export function rankingContext(queue: string[], live?: Record<string, string>): RankingContext {
+  const result: RankingContext = {
+    strategy: process.env.MAO_STRATEGY ?? "balanced",
+    quota: {},
+    queue,
+    history: observations(directory),
+    stats: new Map(),
+    now: Date.now(),
+  };
   try {
-    history = stats();
-    quota = JSON.parse(process.env.MAO_QUOTAS ?? "{}");
+    result.quota = { ...JSON.parse(process.env.MAO_QUOTAS ?? "{}"), ...live };
   } catch {
-    return ids[0];
+    result.quota = live ?? {};
   }
+  try {
+    result.stats = stats();
+  } catch {
+    /* Never expand candidates when old metrics are unreadable. */
+  }
+  return result;
+}
+export function choose(ids: string[], queue: string[]) {
+  const choices = ids.map((who) => ({ who, kind: "read" as const, model: "", adapter: "legacy" }));
+  return assign([{ choices }], rankingContext(queue))[0].who;
+}
+
+// Only rank equally qualified candidates explicitly supplied by the lead.
+export function previousChoice(ids: string[], queue: string[], env: RankingContext) {
+  const { strategy, stats: history, quota } = env;
   const score = (id: string) => {
     const s = history.get(id);
     const load = queue.filter((w) => w === id).length;

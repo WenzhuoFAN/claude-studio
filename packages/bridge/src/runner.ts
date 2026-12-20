@@ -2,6 +2,7 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { Usage } from "./usage.js";
 import type { CmdRecord } from "./cmdpolicy.js";
 import { appendFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
@@ -27,13 +28,7 @@ export function reportTasks(events: Record<string, unknown>[]) {
   appendFileSync(path.join(LOG_DIR, "tasks-" + process.env.MAO_TURN_ID + ".jsonl"), events.map((event) => JSON.stringify({ ...event, at }) + "\n").join(""));
 }
 
-export interface Usage {
-  inputTokens?: number;
-  cachedInputTokens?: number;
-  outputTokens?: number;
-  reasoningTokens?: number;
-  totalTokens?: number;
-}
+export type { Usage } from "./usage.js";
 
 export interface AgentResult {
   agent: string;
@@ -48,6 +43,8 @@ export interface AgentResult {
   /** the model's context window, when known */
   contextWindow?: number;
   sessionId?: string;
+  /** Last cumulative total, never a per-delegation charge. */
+  sessionTotal?: number;
   resumed?: boolean;
   exitCode: number | null;
   errors: string[];

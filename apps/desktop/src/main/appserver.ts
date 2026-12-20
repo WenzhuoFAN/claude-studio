@@ -1,6 +1,7 @@
 // Local endpoint the bridge calls to run OpenAI-compatible agents (the key stays in this process).
 // Listens on 127.0.0.1 only, random port, requires a random per-session bearer token.
 import http from "node:http";
+import { normalizeUsage, type Usage } from "../../../../packages/bridge/src/usage.ts";
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
@@ -17,7 +18,7 @@ export interface OpenAiResult {
   text: string;
   error?: string;
   timeout?: boolean;
-  usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number };
+  usage?: Usage;
   durationSec: number;
   logFile?: string;
 }
@@ -39,6 +40,8 @@ const SYSTEM = (def: AgentDef, asLead: boolean, projectTools: boolean) =>
 export async function callOpenAi(def: AgentDef, key: string | null, task: string, timeoutSec: number, model?: string, onDelta?: (chars: number) => void, cancel?: AbortSignal, asLead = false, projectTools = false, image?: ComputerReply["image"]): Promise<OpenAiResult> {
   const started = Date.now();
   const base = def.openai!.baseUrl.replace(/\/+$/, "");
+  let usage: Usage | undefined;
+  let finishError: string | undefined;
   const dur = () => Math.round((Date.now() - started) / 100) / 10;
   try {
     const res = await fetch(`${base}/chat/completions`, {
@@ -58,23 +61,32 @@ export async function callOpenAi(def: AgentDef, key: string | null, task: string
     });
     if (!res.ok) {
       const body: any = await res.json().catch(() => ({}));
-      return { ok: false, text: "", error: `HTTP ${res.status}: ${String(body?.error?.message ?? body?.error ?? res.statusText).slice(0, 300)}`, durationSec: dur() };
+      const retry = res.headers.get("retry-after");
+      const seconds = retry && /^\d+$/.test(retry) ? Number(retry) : Math.ceil((Date.parse(retry ?? "") - Date.now()) / 1000);
+      const hint = res.status === 429 && Number.isSafeInteger(seconds) && seconds >= 0 ? " Retry-After: " + seconds : "";
+      return {
+        ok: false,
+        text: "",
+        usage: normalizeUsage(body?.usage),
+        error: `HTTP ${res.status}${hint}: ${String(body?.error?.message ?? body?.error ?? res.statusText).slice(0, 300)}`,
+        durationSec: dur(),
+      };
     }
     const ctype = res.headers.get("content-type") ?? "";
     let text = "";
-    let usage: any = {};
     const checkedChoice = (body: any) => {
+      usage = normalizeUsage(body?.usage) ?? usage;
       if (body?.error) throw new Error(String(body.error.message ?? body.error));
       const choice = body?.choices?.[0];
-      if (choice?.finish_reason === "length") throw new Error("回答达到长度上限，内容已截断");
-      if (choice?.finish_reason && choice.finish_reason !== "stop") throw new Error("接口未正常结束回答（" + choice.finish_reason + "）");
+      // Read through the trailing usage chunk, but never return a truncated tool as executable text.
+      if (choice?.finish_reason === "length") finishError = "回答达到长度上限，内容已截断";
+      else if (choice?.finish_reason && choice.finish_reason !== "stop") finishError = "接口未正常结束回答（" + choice.finish_reason + "）";
       return choice;
     };
     if (!ctype.toLowerCase().includes("event-stream")) {
       // Some servers ignore stream:true.
       const body: any = await res.json();
       text = String(checkedChoice(body)?.message?.content ?? "");
-      usage = body?.usage ?? {};
     } else {
       const reader = res.body!.getReader();
       const dec = new TextDecoder();
@@ -108,32 +120,32 @@ export async function callOpenAi(def: AgentDef, key: string | null, task: string
               text += piece;
               onDelta?.(text.length);
             }
-            if (event?.usage) usage = event.usage;
           }
           if (done) break;
         }
       } finally {
         await reader.cancel().catch(() => {});
       }
-      if (!finished) throw new Error("接口在结束标记前断开，未收到完整回答");
+      if (!finished && !finishError) throw new Error("接口在结束标记前断开，未收到完整回答");
     }
+    if (finishError) throw new Error(finishError);
     // Some reasoning models wrap thoughts in <think>…</think>; keep only the answer.
     text = text.replace(/<think>[\s\S]*?<\/think>/g, "").trim();
     return {
       ok: !!text,
       text,
       error: text ? undefined : "接口返回了空回答",
-      usage: { inputTokens: usage.prompt_tokens, outputTokens: usage.completion_tokens, totalTokens: usage.total_tokens },
+      usage,
       durationSec: dur(),
     };
   } catch (e: any) {
     const timeout = e?.name === "TimeoutError" || e?.name === "AbortError";
-    return { ok: false, text: "", error: timeout ? `超时（${timeoutSec}s）` : String(e?.cause?.message ?? e?.message ?? e).slice(0, 300), timeout, durationSec: dur() };
+    return { ok: false, text: "", usage, error: timeout ? `超时（${timeoutSec}s）` : String(e?.cause?.message ?? e?.message ?? e).slice(0, 300), timeout, durationSec: dur() };
   }
 }
 /** members that cannot take work now (id → reason), set by the main process (memberstatus.ts) */
 type StatusProvider = typeof import("./memberstatus").delegationStatus;
-let statusProvider: () => ReturnType<StatusProvider> = () => ({ unavailable: {}, waitingForLogin: {} });
+let statusProvider: (models: Record<string, string>) => ReturnType<StatusProvider> = () => ({ unavailable: {}, waitingForLogin: {}, quotas: {} });
 export const setStatusProvider = (f: typeof statusProvider) => {
   statusProvider = f;
 };
@@ -151,7 +163,19 @@ export function startAppServer(agents: AgentStore, macPermissions?: () => Promis
     // The bridge asks once at startup for the API keys saved in Settings (never written to disk unencrypted).
     if (req.method === "GET" && req.url === "/env") return send(200, { ok: true, env: storedKeyEnv() });
     // The bridge asks before each delegation: an unavailable member is refused at once (no tokens spent).
-    if (req.method === "GET" && req.url === "/status") return send(200, { ok: true, ...statusProvider() });
+    if (req.method === "GET" && req.url === "/status") {
+      const models: Record<string, string> = Object.create(null);
+      const encoded = req.headers["x-studio-models"];
+      if (typeof encoded === "string" && encoded.length < 8000) {
+        try {
+          for (const [id, value] of Object.entries(JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"))))
+            if (typeof value === "string" && value.length <= 500) models[id] = value;
+        } catch {
+          /* Account defaults apply to old or incomplete model hints. */
+        }
+      }
+      return send(200, { ok: true, ...statusProvider(models) });
+    }
     if (macPermissions && req.method === "GET" && req.url === "/mac-permissions") {
       try {
         return send(200, { ok: true, ...await macPermissions() });

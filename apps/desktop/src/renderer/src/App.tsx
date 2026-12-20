@@ -51,7 +51,7 @@ import {
   taskState,
   leadWaiting,
   fmtSec,
-  fmtTokens,
+  usageLabel,
   setRegistry,
   who,
   type Activity as WorkerAct,
@@ -165,7 +165,12 @@ const MsgTime = ({ t }: { t?: number }) =>
     </time>
   ) : null;
 
-const runTokens = (r: RunMeta) => Object.values(r.tokens ?? {}).reduce((a, b) => a + (b ?? 0), 0);
+function savedUsageLabel(r: RunMeta) {
+  const counts = Object.values(r.tokens ?? {});
+  const missing = Object.values(r.missingUsage ?? {}).reduce((a, b) => a + b, 0);
+  if (!counts.length && !missing) return "";
+  return usageLabel(counts.length ? counts.reduce((a, b) => a + b, 0) : undefined, missing);
+}
 
 /** A command refused by the permission rules (not a command that ran and failed). */
 const isDenied = (preview: string) => /denied|not allowed|permission|don't ask mode|requires approval/i.test(preview) && !/exit code/i.test(preview);
@@ -437,7 +442,7 @@ function Sidebar(props: {
   projects: Project[];
   runs: RunMeta[];
   boards: Record<string, Board>;
-  currentTokens: number;
+  currentUsage: string;
   activity: Activity;
   quota: Quota;
   auth: AuthInfo | null;
@@ -492,7 +497,7 @@ function Sidebar(props: {
   };
   const conv = (p: Project, r: RunMeta) => {
       const bc = props.boards[p.id]?.conversations[r.id];
-      const tokens = r.id === selRunId ? props.currentTokens : runTokens(r);
+      const usage = r.id === selRunId ? props.currentUsage : savedUsageLabel(r);
       const waiting = r.status === "running" && bc?.status === "waiting";
       const waitTitle = waiting && bc?.waitingFor ? (props.boards[p.id]?.conversations[bc.waitingFor.conversationId]?.title ?? "其他对话") : "";
       return (
@@ -569,7 +574,7 @@ function Sidebar(props: {
               ) : (
                 <>
                   {timeLabel(r.lastAt ?? r.startedAt)} · {r.status === "interrupted" ? "⏸ 已中断" : STATUS_TEXT[r.status]}
-                  {tokens ? ` · ${fmtTokens(tokens)} tokens` : ""}
+                  {usage && ` · ${usage}`}
                   {r.status === "interrupted" && r.sessionId && (
                     <span
                       className="hist-resume"
@@ -936,7 +941,7 @@ function buildChat(events: RunEvent[]): ChatItem[] {
       }
       case "task_started": {
         const d=delIdx.get(ev.id);
-        if(d)d.ev={...d.ev,queued:false,t:ev.t};
+        if (d) d.ev = { ...d.ev, who: ev.who ?? d.ev.who, selection: ev.selection ?? d.ev.selection, queued: false, t: ev.t };
         break;
       }
       case "delegate_detached": {
@@ -1514,7 +1519,7 @@ function ChatView(props: { onMacPermissions: (trigger: HTMLButtonElement) => voi
                   <span className={"pill " + state.tone}>{label}</span>
                   <span className="dmeta">
                     {elapsed !== undefined ? fmtSec(elapsed) : <Ticking since={it.ev.t} />}
-                    {r ? ` · ${fmtTokens(r.tokens)} tokens · ${r.files.length} 个文件${r.model ? ` · ${r.model}` : ""}` : ""}
+                    {r ? ` · ${usageLabel(r.tokens, r.missingUsage)} · ${r.files.length} 个文件${r.model ? ` · ${r.model}` : ""}` : ""}
                   </span>
                   {r?.resumed && <span className="mtag resumed" title="续接了本对话中该成员的上一次会话">续接上次</span>}
                 </div>
@@ -1537,6 +1542,7 @@ function ChatView(props: { onMacPermissions: (trigger: HTMLButtonElement) => voi
                 {r && !r.ok && r.error && <div className="card-error">{r.error}</div>}
                 <details>
                   <summary>{it.ev.task.split("\n")[0].slice(0, 160)}</summary>
+                  {it.ev.selection && <div className="sublabel">{it.ev.selection}</div>}
                   <pre className="task">{it.ev.task}</pre>
                   {r?.answer && (
                     <>
@@ -1568,7 +1574,7 @@ function ChatView(props: { onMacPermissions: (trigger: HTMLButtonElement) => voi
           case "result":
             return (
               <div key={seq} data-seq={seq} className={"resultbar " + (it.ev.ok ? "ok" : "bad")}>
-                {it.ev.ok ? "本轮完成" : "本轮出错"} · 用时 {fmtSec(it.ev.durationSec ?? 0)} · {it.ev.turns ?? 0} 轮{it.ev.tokens ? ` · ${who(it.ev.who ?? "claude").name} ${fmtTokens(it.ev.tokens)} tokens` : ""}
+                {it.ev.ok ? "本轮完成" : "本轮出错"} · 用时 {fmtSec(it.ev.durationSec ?? 0)} · {it.ev.turns ?? 0} 轮{it.ev.tokens !== undefined || it.ev.missingUsage ? ` · ${who(it.ev.who ?? "claude").name} ${usageLabel(it.ev.tokens, it.ev.missingUsage)}` : ""}
               </div>
             );
           case "notice":
@@ -2538,8 +2544,8 @@ function AppInner() {
   // Use the same assignment index and real-time total in all three panes.
   const dispatch = useMemo(() => deriveTasks(deriveCards(events)), [events, regVer]);
   const usage = useMemo(
-    () => dispatchUsage(dispatch, events, { tokens: meta?.tokens }, !!earlier, false),
-    [dispatch, events, meta?.tokens, earlier],
+    () => dispatchUsage(dispatch, events, { tokens: meta?.tokens, cachedTokens: meta?.cachedTokens, missingUsage: meta?.missingUsage }, !!earlier, false),
+    [dispatch, events, meta?.tokens, meta?.cachedTokens, meta?.missingUsage, earlier],
   );
   const chat = useMemo(
     () => (
@@ -2602,7 +2608,7 @@ function AppInner() {
         projects={projects}
         runs={runs}
         boards={boards}
-        currentTokens={usage.total}
+        currentUsage={usage.reported || usage.missing ? usageLabel(usage.reported ? usage.total : undefined, usage.missing) : ""}
         activity={activity}
         quota={quota}
         auth={auth}
@@ -2618,7 +2624,7 @@ function AppInner() {
         env={env}
       />
     ),
-    [projects, runs, boards, usage.total, activity, quota, auth, sel, env, projectId, regVer, account],
+    [projects, runs, boards, usage.total, usage.reported, usage.missing, activity, quota, auth, sel, env, projectId, regVer, account],
   );
 
   const workspace = (

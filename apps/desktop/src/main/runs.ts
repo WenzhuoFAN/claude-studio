@@ -1,6 +1,7 @@
 // Runs `claude -p --output-format stream-json` in a workdir, parses its stream into
 // normalized RunEvents, persists everything under logs/runs/<id>/ and notifies listeners.
 import { killTree, managedBrowserMcp } from "../../../../packages/bridge/src/locate";
+import { addUsage, AgyUsage, claudeUsage, normalizeUsage, usageFields, type Usage } from "../../../../packages/bridge/src/usage";
 import { agyWorkspaceArgs } from "../../../../packages/bridge/src/agyPermissions";
 import { COMPUTER_PROTOCOL, computerActionLabel, redactLogImages, type ComputerCaller } from "../../../../packages/bridge/src/computerProtocol";
 import type { DesktopScope } from "./computerController";
@@ -10,7 +11,7 @@ import path from "node:path";
 import { EventEmitter } from "node:events";
 import type { Activity, Attachment, RunEvent, RunEventBody, RunMeta, RunOptions, WorkGroup, Worker } from "../shared/types";
 import { locateAgy, locateCodex } from "../../../../packages/bridge/src/locate";
-import { isUsageLimit } from "./memberstatus";
+import { isRateLimit, isUsageLimit } from "./memberstatus";
 import { modelTitle, plainTitle } from "./titles";
 import { CLAUDE_MEMBER, claudeMemberProfile, canLeadPlan, isAgyAgent, leadKind, leadName } from "../shared/groups";
 import { resumeMessage } from "./resume";
@@ -18,14 +19,24 @@ import { ClaudeLines, writeUserMessage } from "./messageStream";
 import { adopt, runAttachDir } from "./attachments";
 import { claudeRule, cleanGrants, grantsPrompt } from "./grants";
 import { ALLOWED_TOOLS, BRIDGE, CLAUDE_MD, DATA, ROOT, RUNS, boardPath, locateClaude } from "./paths";
+import { correctEvents, legacyGeminiCorrections } from "./usageHistory";
 import { edgeEvent, readHistoryPage, reverseHistory } from "./history";
 import { WorkerTail } from "./workers";
-import { updateBoardAsync, type ConvState } from "../../../../packages/bridge/src/board";
+import { updateObservation } from "../../../../packages/bridge/src/outcomes";
+import { underLock, updateBoardAsync, type ConvState } from "../../../../packages/bridge/src/board";
 import type { AgentDef } from "../../../../packages/bridge/src/registry";
 import type { Settings } from "../shared/types";
 import { codexEnvironment, memberEnvironment, modelArgs, type ModelEfforts } from "../shared/models";
 import { hardRulesPrompt } from "../shared/hardrules";
 import { CLAUDE_NO_ATTRIBUTION, attributionGitEnv } from "./attribution";
+
+function withUsage(meta: RunMeta, who: string, delta: { tokens?: number; cachedTokens?: number; missingUsage?: number }) {
+  const next = { ...meta };
+  for (const key of ["tokens", "cachedTokens", "missingUsage"] as const) {
+    if (delta[key] !== undefined) next[key] = { ...meta[key], [who]: (meta[key]?.[who] ?? 0) + delta[key] };
+  }
+  return next;
+}
 
 /** Update this conversation's entry on its project board (best effort). */
 function updateBoard(meta: RunMeta, patch: (c: ConvState) => void) {
@@ -96,6 +107,7 @@ export interface RunContext {
   settings: () => Settings;
   modelEfforts?: ModelEfforts;
   agentsFile: string;
+  dispatchDirectory?: string;
   appUrl: string;
   appToken: string;
   /** the project's 「本项目总是允许」 rules */
@@ -103,9 +115,9 @@ export interface RunContext {
   /** the work group a conversation runs under */
   group?: (meta: RunMeta) => WorkGroup;
   /** live availability of a member (login, key, quota) for the roster */
-  memberState?: (id: string) => { ok: boolean; note: string };
-  /** a member's weekly quota left: 多 / 中 / 少 / 按量付费, "" = unknown (for spreading the work) */
-  memberQuota?: (id: string) => string;
+  memberState?: (id: string, model?: string) => { ok: boolean; note: string };
+  /** a member's limiting quota window or active model packs: 多 / 中 / 少 / 按量付费, "" = unknown (for spreading the work) */
+  memberQuota?: (id: string, model?: string) => string;
   /** a delegation finished: ok, or the error text (usage limits mark the member out) */
   onDelegateResult?: (who: string, ok: boolean, text: string) => void;
   /** every 工作组预设 in order (the built-in 默认 first) */
@@ -152,21 +164,22 @@ function teamRoster(
     }
     const tail = st && !st.ok ? `｜⛔ 不可用：${st.note}` : st?.note ? `｜⚠ ${st.note}` : "";
     const left = quotaOf?.(a.id) || "未知";
-    return `- ${post}${a.name}（${a.id}）${clip(a.role || "通用", 60)}${extra}｜${can}${coordinator ? "" : "｜" + how}${tail}｜本周剩余额度：${left}`;
+    return `- ${post}${a.name}（${a.id}）${clip(a.role || "通用", 60)}${extra}｜${can}${coordinator ? "" : "｜" + how}${tail}｜当前可用额度：${left}`;
   });
   const head = group && group.id !== "default" ? `[工作组「${group.name}」] 只能委派给这些组员，按各自擅长和状态分工。` : "[团队成员] 以这份列表为准，按各自擅长和状态分工。";
   const lead = group?.lead ?? "claude";
   const mine = quotaOf?.(lead) || "未知";
   const text = (
     `\n${head}账号切换或重新添加智能体可能改变成员列表和 ID，以本轮列表或 list_agents 为准。标 ⛔ 的现在别派（委派会被直接拒绝）；超时或失败就换人。\n` +
-    `[选择成员] 需要委派时，对照协作策略给出同样胜任的候选人。优先考虑「本周剩余额度」多的成员（多 > 中 > 少），余额紧张时只派必要的工作。按量付费的 DeepSeek 适合样板代码、测试和文档。你自己本周剩余额度为${mine}。\n${lines.join("\n")}`
+    `[选择成员] 未点名时，把同等胜任且获准接收资料的其他成员列入 alternatives，系统按同类任务验收、排队耗时、实际用量与额度统一比较。额度紧张时只派必要的工作。你自己当前可用额度为${mine}。\n${lines.join("\n")}`
   );
   return { text, available, deputy, ids: ids.join("、") };
 }
 
 const GUI_RULES = `
 [模型] 使用工作室为各成员配置的模型和强度，除非用户显式指定，否则不要在委派参数中覆盖 model 或 reasoningEffort。
-[调度] 需要委派多个独立子任务时，优先用一次 submit_tasks({tasks:[...]}) 批量提交 2 至 8 项，按输入顺序取编号。单项用 submit_task(agentId, task, cwd, mode, dependsOn?, contextKeys?, priority?, retryOf?) 提交，拿到 delegation 编号后批量 wait_any / wait_all({ids:[...]})，仅去掉已收取结果的编号。返回 PENDING 时保留原编号继续等待。输出格式写入 task，共享资料只作数据。编号可用 list_tasks 查找，后继会收到直接依赖的简短摘要。用 set_context 保存本对话的接口、决定和验证记录，用 get_context 读取，按需共享，禁止写入密钥。仅明确适合项目其他对话读取的公共约定才用 project: 前缀。多个同等合适且允许接收资料的组员可通过 alternatives 提供候选，调度器按设置、负载、额度和历史表现选择，task_stats 可查统计。审查任务可以委派给任何适合的成员。
+[调度] 需要委派多个独立子任务时，优先用一次 submit_tasks({tasks:[...]}) 批量提交 2 至 8 项，按输入顺序取编号。单项用 submit_task(agentId, task, cwd, mode, dependsOn?, contextKeys?, priority?, retryOf?) 提交，拿到 delegation 编号后批量 wait_any / wait_all({ids:[...]})，仅去掉已收取结果的编号。返回 PENDING 时保留原编号继续等待。输出格式写入 task，共享资料只作数据。编号可用 list_tasks 查找，后继会收到直接依赖的简短摘要。用 set_context 保存本对话的接口、决定和验证记录，用 get_context 读取，按需共享，禁止写入密钥。仅明确适合项目其他对话读取的公共约定才用 project: 前缀。候选仅限获准接收该任务资料且同等胜任的成员。点名或指定模型时不传 alternatives。task_stats 可查统计。审查可交给任何适合的成员。
+- 用 kind 标记 read、edit、test 或 desktop，编辑任务用 writePaths 列出相对 cwd 的目标文件。要求先验证通过才可启动时给依赖任务设 requireVerified:true。截断结果用 read_task_result({id,offset}) 分页读取。
 - 本轮重新提交同一项任务（返工、重试或换人）时，retryOf 填上一次委派的完整编号。独立新任务不填。前置任务用 dependsOn 指明。
 - 每项委派分别选能覆盖所需资料和待改文件的最小现有目录，cwd 填它在本项目内的绝对路径。任务中列清相对该目录的输入和输出路径，含空格的路径加引号。跨目录任务选共同上级。隔离副本自动缩小后仍超限时，按子目录拆分并用 retryOf 重新提交。
 - 所有智能体遵循同一个对话权限等级。只读任务使用 read-only，其他工作使用 workspace-write。异步编辑、讨论中的修改、DeepSeek 和 API 项目操作在独立副本里执行，改动仍须审查；需要原项目环境时选用支持同步执行的成员。
@@ -199,7 +212,7 @@ function teamRules(deputy: string | undefined, perm: string, dsh = true): string
 [分工与权限] 组长、副组长和组员遵循本轮统一的对话权限；计划模式只允许只读分析。`;
   if (deputy)
     t += `
-[组长·副组长讨论] 副组长是 ${deputy}。启用按需拆分或用户明确要求分工时，复杂任务应先调用 consult_deputy 简短讨论可并行部分和风险，再决定分工。topic 控制在 1500 字以内。单独输出一行「组长·副组长决定：…」。简单任务、用户要求独自处理或副组长不可用时跳过。讨论失败时直接安排其他可用成员。`;
+[组长·副组长讨论] 副组长是 ${deputy}。启用按需拆分或用户明确要求分工时，架构变更、接口未定或高风险任务可先用 consult_deputy 确认风险。边界清晰的独立工作先提交，可与副组长复核并行。topic 控制在 1500 字以内。单独输出一行「组长·副组长决定：…」。简单任务、用户要求独自处理或副组长不可用时跳过。讨论失败时直接安排其他可用成员。`;
   return t;
 }
 
@@ -355,10 +368,14 @@ function readSessionResumed(runDir: string): number {
 
 interface Active {
   tasks: Set<string>;
+  uncollected?: Set<string>;
+  delivered?: Set<string>;
+  performanceDir?: string;
   computerTurn?: string;
   computerTasks?: Map<string, { who: string; readOnly: boolean; started: boolean }>;
   flushComputerTasks?: () => void;
   proposals: Set<string>;
+  approvedDelivery?: boolean;
   /** Small amount of state needed when the current turn alone spans multiple history pages. */
   pendingEvents?: Map<string, RunEvent[]>;
   writing?: Promise<void>;
@@ -512,10 +529,30 @@ export class RunManager extends EventEmitter {
   }
 
   events(id: string): RunEvent[] {
-    return [...reverseHistory(path.join(this.dir(id), "events.jsonl"))].reverse();
+    return correctEvents([...reverseHistory(path.join(this.dir(id), "events.jsonl"))].reverse(), this.meta(id)?.usageCorrections);
+  }
+
+  private async reconcileUsage(id: string) {
+    const m = this.meta(id);
+    const recorded = m?.tokens?.gemini;
+    if (!m || m.usageVersion === 2 || !recorded || this.active.has(id)) return;
+    const corrections = await legacyGeminiCorrections(this.dir(id), recorded);
+    if (this.meta(id) !== m || this.active.has(id)) return;
+    const delta = Object.values(corrections).reduce((sum, [old, current]) => sum + old - current, 0);
+    const next: RunMeta = { ...m, usageVersion: 2 };
+    if (delta > 0 && delta <= recorded) {
+      next.tokens = { ...m.tokens, gemini: recorded - delta };
+      next.usageCorrections = corrections;
+    }
+    try {
+      this.saveMeta(next);
+    } catch {
+      // History remains readable on a read-only volume.
+    }
   }
 
   async historyPage(id: string, before?: number) {
+    if (before === undefined) await this.reconcileUsage(id);
     // Snapshot before awaiting disk I/O. Tasks finishing in the meantime will
     // be reconciled by the page itself or the renderer’s sequenced live events.
     const pending = before === undefined ? [...(this.active.get(id)?.pendingEvents?.values() ?? [])].flat() : [];
@@ -525,6 +562,7 @@ export class RunManager extends EventEmitter {
       const context = pending.filter((e) => e.seq < first).sort((a, b) => a.seq - b.seq);
       page.events.unshift(...context);
     }
+    page.events = correctEvents(page.events, this.meta(id)?.usageCorrections);
     return page;
   }
 
@@ -544,6 +582,10 @@ export class RunManager extends EventEmitter {
     const ev = { ...body, seq, t: Date.now() } as RunEvent;
     appendFileSync(path.join(this.dir(id), "events.jsonl"), JSON.stringify(ev) + "\n");
     this.emit("event", id, ev);
+    if (body.k === "verdict" && body.id) {
+      const turn = this.active.get(id);
+      if (turn?.delivered?.delete(body.id)) void updateObservation(turn.performanceDir, underLock, body.id, { verdict: body.pass }).catch(() => {});
+    }
     if (body.k === "user" || body.k === "exit") {
       const m = this.meta(id);
       if (m) this.saveMeta({ ...m, lastAt: ev.t });
@@ -572,6 +614,7 @@ export class RunManager extends EventEmitter {
     mkdirSync(this.dir(id), { recursive: true });
     const meta: RunMeta = {
       id,
+      usageVersion: 2,
       title: task ? plainTitle(task) : clip(`附件：${(attachments ?? []).map((a) => a.name).join("、")}`, 60),
       titleBy: task ? "draft" : "auto",
       workdir,
@@ -784,17 +827,29 @@ export class RunManager extends EventEmitter {
     active.computerTurn = turn;
     const computerTasks = active.computerTasks = new Map<string, { who: string; readOnly: boolean; started: boolean }>();
     const running = new Set<string>();
+    active.performanceDir = this.performanceDir(meta);
+    const delivered = (active.delivered = new Set<string>());
+    const receipts = new Set<string>();
+    const uncollected = (active.uncollected = new Set<string>());
     const pending = active.pendingEvents = new Map<string, RunEvent[]>();
     const tail = new WorkerTail(
       this.dir(id),
       (body) => {
+        if (body.k === "task_collected") {
+          uncollected.delete(body.id);
+          return;
+        }
         if (body.k === "delegate") {
+          if (body.expectsReceipt) receipts.add(body.id);
           active.tasks.add(body.id);
           computerTasks.set(body.id, { who: body.who, readOnly: (body.accessMode ?? body.mode) !== "workspace-write", started: false });
         }
         if (body.k === "task_started") {
           const task = computerTasks.get(body.id);
-          if (task) task.started = true;
+          if (task) {
+            task.started = true;
+            task.who = body.who;
+          }
           running.add(body.id);
           this.bump(id, body.who, 1);
           updateBoard(meta, (b) => (b.planStep = "正在执行 · " + leadName(body.who, this.ctx.agents(), this.ctx.settings().claudeProfile) + " · " + body.id));
@@ -802,15 +857,17 @@ export class RunManager extends EventEmitter {
         if (body.k === "delegate_result") {
           computerTasks.delete(body.id);
           if (!active.tasks.delete(body.id)) return;
+          delivered.add(body.id);
+          if (receipts.delete(body.id)) uncollected.add(body.id);
           if (body.reviewId) active.proposals.add(body.id);
           if (running.delete(body.id)) this.bump(id, body.who, -1);
           const m = this.meta(id)!;
           const sessionResumed = readSessionResumed(this.dir(id));
-          this.saveMeta({ ...m, tokens: { ...m.tokens, [body.who]: (m.tokens?.[body.who] ?? 0) + (body.tokens ?? 0) }, sessionResumed });
+          this.saveMeta({ ...withUsage(m, body.who, body), sessionResumed });
           this.emit("workerDone", body.who);
           if (body.status !== "cancelled") this.ctx.onDelegateResult?.(body.who, body.ok, body.error ?? "");
         }
-        if (body.k === "task_review") active.proposals.delete(body.id);
+        if (body.k === "task_review" && active.proposals.delete(body.id) && body.approved) active.approvedDelivery = true;
         const ev = this.push(id, body);
         if (body.k === "delegate") pending.set(body.id, [ev]);
         else if (body.k === "task_started" || body.k === "delegate_detached" || (body.k === "delegate_result" && body.reviewId)) pending.get(body.id)?.push(ev);
@@ -823,12 +880,15 @@ export class RunManager extends EventEmitter {
     return tail;
   }
 
+  private pendingWork(a: Active) {
+    return !a.stopped && !!(a.tasks.size || a.proposals.size || a.uncollected?.size);
+  }
   private unfinished(id: string, a: Active) {
-    if (a.stopped || !(a.tasks.size || a.proposals.size)) return false;
+    if (!this.pendingWork(a)) return false;
     this.push(id, {
       k: "notice",
       warn: true,
-      text: `组长退出时仍有 ${a.tasks.size} 项未完成、${a.proposals.size} 项未审。未批准的隔离改动没有写入，请继续检查并重新委派。`,
+      text: `组长退出时仍有 ${a.tasks.size} 项未完成、${a.proposals.size} 项未审、${a.uncollected?.size ?? 0} 项未收取。未批准的隔离改动没有写入，请继续检查并重新委派。`,
     });
     return true;
   }
@@ -845,13 +905,24 @@ export class RunManager extends EventEmitter {
     for (const id of this.active.keys()) this.stop(id);
   }
 
+  private get dispatchDirectory() {
+    return this.ctx.dispatchDirectory ?? path.join(path.dirname(this.ctx.agentsFile), "dispatch");
+  }
+
+  private performanceDir(meta: RunMeta) {
+    const key = meta.projectId || meta.id;
+    return path.join(this.dispatchDirectory, "history-" + path.basename(key));
+  }
+
   /** Environment of the bridge (MCP server) for a conversation: logs, board, permission, work group … */
   private bridgeEnv(meta: RunMeta, runDir: string, attDir: string, grants: ReturnType<typeof cleanGrants>) {
     const g = this.ctx.group?.(meta);
     const settings = this.ctx.settings();
     const agents = this.ctx.agents();
     const perm = meta.options?.permission ?? "whitelist";
-    const team = teamRoster(agents, g, perm, this.ctx.memberState, this.ctx.memberQuota, settings.claudeProfile);
+    const quotaOf = (id: string) => this.ctx.memberQuota?.(id, meta.options?.agentModels?.[id]?.model) ?? "";
+    const status = this.ctx.memberState;
+    const team = teamRoster(agents, g, perm, status ? (id) => status(id, meta.options?.agentModels?.[id]?.model) : undefined, quotaOf, settings.claudeProfile);
     const env: Record<string, string> = {
       ELECTRON_RUN_AS_NODE: "1",
       // 「程序路径」 overrides and the PATH they need (npm CLIs start with #!/usr/bin/env node)
@@ -864,8 +935,10 @@ export class RunManager extends EventEmitter {
       MAO_COMPUTER_RUN_ID: meta.id,
       ...(process.platform === "win32" || process.platform === "darwin" ? { MAO_COMPUTER_USE: "1" } : {}),
       MAO_PARALLEL: String(settings.parallelTasks ?? 3),
+      MAO_CAPACITY_DIR: this.dispatchDirectory,
+      MAO_PERFORMANCE_DIR: this.performanceDir(meta),
       MAO_STRATEGY: settings.strategy ?? "balanced",
-      MAO_QUOTAS: JSON.stringify(Object.fromEntries([...agents, CLAUDE_MEMBER].map((x) => [x.id, this.ctx.memberQuota?.(x.id) ?? ""]))),
+      MAO_QUOTAS: JSON.stringify(Object.fromEntries([...agents, CLAUDE_MEMBER].map((x) => [x.id, quotaOf(x.id)]))),
       MAO_AUTH_DIR: process.env.MAO_AUTH_DIR ?? "",
       ...(process.env.MAO_SIM_CODEX_LOGGED_OUT ? { MAO_SIM_CODEX_LOGGED_OUT: process.env.MAO_SIM_CODEX_LOGGED_OUT } : {}),
       // test override (env) wins over the setting
@@ -873,6 +946,8 @@ export class RunManager extends EventEmitter {
       MAO_PROJECT_DIR: meta.workdir,
       ...(meta.projectId ? { MAO_BOARD_PATH: boardPath(meta.projectId), MAO_CONVERSATION_ID: meta.id } : {}),
       MAO_DEFAULT_TIMEOUT_SEC: String(settings.delegateTimeoutSec),
+      // Native Claude and Codex timeouts are configured below. Keep the shorter poll for AGY.
+      MAO_WAIT_SEC: ["claude", "codex"].includes(g?.lead ?? "claude") ? String(Math.min(300, settings.delegateTimeoutSec + settings.loginWaitSec + 30)) : "45",
       MAO_AGENTS_PATH: this.ctx.agentsFile,
       MAO_APP_URL: this.ctx.appUrl,
       MAO_APP_TOKEN: this.ctx.appToken,
@@ -900,8 +975,18 @@ export class RunManager extends EventEmitter {
   private turn(id: string, text: string, first: boolean, files: Attachment[] = [], steer?: SteerTurn, silent = false) {
     const meta = this.meta(id)!;
     const g = this.ctx.group?.(meta) ?? { id: "default", name: "默认", lead: "claude", members: [] };
-    const handoff = first || meta.turnLead === g.lead ? "" : this.handoff(id, g.lead);
+    const handoff = first || meta.turnLead === g.lead ? "" : this.handoff(id, g.lead, silent);
     if (meta.turnLead !== g.lead) this.saveMeta({ ...meta, turnLead: g.lead });
+    const state = this.ctx.memberState?.(g.lead, meta.options?.agentModels?.[g.lead]?.model);
+    if (state && !state.ok && (isUsageLimit(state.note) || isRateLimit(state.note))) {
+      if (steer) for (const sid of steer.sids) this.push(id, { k: "steer_ack", sid });
+      else if (!silent) this.push(id, { k: "user", text, ...(files.length ? { attachments: files } : {}) });
+      this.push(id, { k: "stderr", text: `组长当前不可用，未发起模型请求。\n${state.note}` });
+      this.push(id, { k: "exit", code: null, stopped: false });
+      this.saveMeta({ ...this.meta(id)!, status: "failed", endedAt: Date.now() });
+      if (!isRateLimit(state.note)) this.switchGroup(id, g.lead, state.note, []);
+      return;
+    }
     if (g.lead !== "claude") {
       void this.spawnLead(id, g, text, handoff, files, steer, silent).catch((error) => {
         this.active.delete(id);
@@ -933,7 +1018,7 @@ export class RunManager extends EventEmitter {
     const usable = (x: string) => {
       const agent = agents.find(a => a.id === x);
       const supported = agent && (meta.options?.permission === "plan" ? canLeadPlan(agent) : leadKind(agent));
-      return (x === "claude" || supported) && (this.ctx.memberState?.(x)?.ok ?? true);
+      return (x === "claude" || supported) && (this.ctx.memberState?.(x, meta.options?.agentModels?.[x]?.model)?.ok ?? true);
     };
     const next = [...groups.slice(at + 1), ...groups.slice(0, Math.max(0, at))].find((g) => !tried.includes(g.id) && g.lead !== lead && usable(g.lead));
     const why = clip(reason.split("\n").find((l) => isUsageLimit(l)) ?? "", 120);
@@ -978,7 +1063,7 @@ export class RunManager extends EventEmitter {
   }
 
   /** What other leads did since `lead` last led this conversation (empty when nothing). */
-  private handoff(id: string, lead: string): string {
+  private handoff(id: string, lead: string, quotaTransfer = false): string {
     const m = this.meta(id)!;
     const seen = m.leadSeen?.[lead];
     const byWho = new Set<string>();
@@ -986,10 +1071,13 @@ export class RunManager extends EventEmitter {
     let digest = "";
     let scanned = 0;
     let omitted = false;
+    let exits = 0;
     // Stop at this lead’s last checkpoint. Bound both the digest and the old
     // user excerpts. A quota transfer still passes the current request verbatim.
     for (const e of reverseHistory(path.join(this.dir(id), "events.jsonl"))) {
       if (e.seq <= (seen ?? 0)) break;
+      if (quotaTransfer && e.k === "exit" && ++exits > 1) break;
+      if (quotaTransfer && e.k === "user") continue;
       if (++scanned > 2048 && byWho.size) {
         omitted = true;
         break;
@@ -1208,6 +1296,9 @@ export class RunManager extends EventEmitter {
     const rawLog = path.join(runDir, "claude.jsonl");
     const tail = this.watchTasks(meta, act, bridgeEnv.MAO_TURN_ID);
     let resultOk = false;
+    let hasAnswer = false,
+      deliveredFiles = false;
+    const edits = new Set<string>();
     let lastResultText = "";
     let errText = "";
     let closeTimer: NodeJS.Timeout | undefined;
@@ -1230,6 +1321,7 @@ export class RunManager extends EventEmitter {
           if (c.type === "text" && c.text?.trim()) {
             // A fast worker may finish before the next log poll.
             tail.flush();
+            hasAnswer = true;
             this.push(id, { k: "text", text: c.text });
             if (Date.now() - lastPlanAt > 1500) {
               lastPlanAt = Date.now();
@@ -1239,6 +1331,8 @@ export class RunManager extends EventEmitter {
             for (const v of verdicts(c.text)) this.push(id, v);
           } else if (c.type === "tool_use") {
             const name: string = c.name ?? "";
+            hasAnswer = false;
+            if (c.id && ["Edit", "Write", "MultiEdit", "NotebookEdit"].includes(name)) edits.add(c.id);
             if (name !== "ToolSearch") {
               const cmd = (name === "Bash" || name === "PowerShell") && typeof c.input?.command === "string" ? c.input.command : undefined;
               const description = toolDescription(c.input?.description);
@@ -1254,6 +1348,7 @@ export class RunManager extends EventEmitter {
       } else if (ev.type === "user") {
         for (const c of ev.message?.content ?? []) {
           if (c.type !== "tool_result") continue;
+          if (edits.delete(c.tool_use_id) && !c.is_error) deliveredFiles = true;
           const txt = resultText(c.content);
           tail.flush();
           this.push(id, { k: "tool_result", id: c.tool_use_id, isError: !!c.is_error, preview: clip(txt, 300) });
@@ -1264,20 +1359,33 @@ export class RunManager extends EventEmitter {
         tail.flush();
         resultOk = !ev.is_error && ev.subtype === "success";
         lastResultText = resultOk ? "" : [ev.result, ...(Array.isArray(ev.errors) ? ev.errors : [])].filter(Boolean).join("\n");
-        const u = ev.usage ?? {};
-        const turnTokens = (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.output_tokens ?? 0);
+        if (resultOk && !hasAnswer && typeof ev.result === "string" && ev.result.trim()) {
+          hasAnswer = true;
+          this.push(id, { k: "text", text: ev.result });
+          for (const v of verdicts(ev.result)) this.push(id, v);
+        }
+        if (resultOk && !hasAnswer && !deliveredFiles && !act.approvedDelivery && !act.stopped) {
+          resultOk = false;
+          lastResultText = "Claude 未返回最终答复，也没有文件交付。请检查上方工具调用和权限提示。";
+          this.push(id, { k: "stderr", text: lastResultText });
+        }
+        hasAnswer = false;
+        deliveredFiles = false;
+        act.approvedDelivery = false;
+        edits.clear();
+        const usage = usageFields(claudeUsage(ev.usage));
         this.push(id, {
           k: "result",
-          ok: resultOk,
+          ok: resultOk && !this.pendingWork(act),
           costUsd: ev.total_cost_usd,
           durationSec: ev.duration_ms ? Math.round(ev.duration_ms / 1000) : undefined,
           turns: ev.num_turns,
           text: lastResultText || String(ev.result ?? ""),
           outputTokens: ev.usage?.output_tokens,
-          tokens: turnTokens,
+          ...usage,
         });
         const m = this.meta(id)!;
-        this.saveMeta({ ...m, costUsd: (m.costUsd ?? 0) + (ev.total_cost_usd ?? 0), tokens: { ...m.tokens, claude: (m.tokens?.claude ?? 0) + turnTokens } });
+        this.saveMeta({ ...withUsage(m, "claude", usage), costUsd: (m.costUsd ?? 0) + (ev.total_cost_usd ?? 0) });
         // Turn over. Nothing unread on stdin → close it so claude exits. Otherwise claude starts
         // another turn with the unread message (its echo cancels the fallback below).
         if (!act.unacked.length) closeStdin();
@@ -1322,7 +1430,7 @@ export class RunManager extends EventEmitter {
       this.saveMeta({ ...this.meta(id)!, status, endedAt: Date.now(), ...(status === "done" ? { triedGroups: undefined } : {}) });
       this.markSeen(id, "claude");
       const reason = `${lastResultText}\n${errText}`;
-      const outOfQuota = status === "failed" && !act.redirect && isUsageLimit(reason);
+      const outOfQuota = status === "failed" && !act.redirect && isUsageLimit(reason) && !isRateLimit(reason);
       if (status !== "stopped") this.ctx.onDelegateResult?.("claude", status === "done", reason);
       // A finished conversation must not keep blocking others: release whatever it still claims.
       updateBoard(meta, (c) => {
@@ -1530,13 +1638,18 @@ export class RunManager extends EventEmitter {
     const startedAt = Date.now();
     let buf = "";
     let ok = false;
-    let tokens = 0;
+    const usage: Usage = {};
+    const meter = new AgyUsage(session, meta.leadUsage?.[g.lead]);
+    let agyFinished = false;
+    let lastAnswer = "",
+      deliveredFiles = false;
     const leadErrors: string[] = [];
     let errText = "";
     const tail = this.watchTasks(meta, act, env.MAO_TURN_ID);
     const agyText = new Map<number, string>();
     const say = (t: string) => {
       if (!t.trim()) return;
+      lastAnswer = t.trim();
       tail.flush();
       this.push(id, { k: "text", text: t, who: g.lead });
       const firstLine =
@@ -1559,6 +1672,7 @@ export class RunManager extends EventEmitter {
       if (!tool.id || !tool.name) return;
       const previous = reportedTools.get(tool.id);
       if (previous === null) return;
+      if (!previous) lastAnswer = "";
       if (!previous) this.push(id, { ...tool, ...(outcome ? {} : { started: true }) });
       if (outcome) {
         const description = tool.description ?? previous?.description;
@@ -1588,7 +1702,7 @@ export class RunManager extends EventEmitter {
         } else if (ev.type === "action_result") {
           this.push(id, { k: "tool_result", id: ev.id, isError: ev.failed, preview: clip(ev.summary, 300) });
         } else if (ev.type === "answer" || ev.type === "error") {
-          tokens = ev.tokens ?? 0;
+          addUsage(usage, { totalTokens: ev.tokens, cachedInputTokens: ev.cachedTokens, missingCalls: ev.missingUsage });
           if (ev.type === "answer") {
             say(ev.text);
             ok = true;
@@ -1613,6 +1727,7 @@ export class RunManager extends EventEmitter {
             );
           } else if (it.type === "file_change") {
             const isError = it.status === "failed";
+            if (completed && !isError && it.changes?.length) deliveredFiles = true;
             reportTool(
               { k: "tool", id: it.id, name: "Edit", summary: (it.changes ?? []).map((c: any) => c.path).join(", "), ...(description ? { description } : {}) },
               completed ? { isError, preview: isError ? "文件修改失败" : "" } : undefined,
@@ -1629,9 +1744,12 @@ export class RunManager extends EventEmitter {
           }
         } else if (ev.type === "turn.completed") {
           ok = true;
-          const u = ev.usage ?? {};
-          tokens += (u.input_tokens ?? 0) + (u.output_tokens ?? 0);
+          addUsage(usage, normalizeUsage(ev.usage));
         } else if (ev.type === "turn.failed" || ev.type === "error") {
+          if (ev.type === "turn.failed") {
+            ok = false;
+            addUsage(usage, normalizeUsage(ev.usage));
+          }
           leadErrors.push(String(ev.error?.message ?? ev.message ?? "error"));
           this.push(id, { k: "stderr", text: clip(leadErrors[leadErrors.length - 1], 500) });
         }
@@ -1639,6 +1757,7 @@ export class RunManager extends EventEmitter {
         const su = ev.step_update;
         if (ev.event === "init" && ev.conversation_id) this.saveMeta({ ...this.meta(id)!, leadSessions: { ...this.meta(id)!.leadSessions, [g.lead]: ev.conversation_id } });
         if (su) {
+          meter.step(su);
           if (su.conversation_id && !this.meta(id)!.leadSessions?.[g.lead])
             this.saveMeta({ ...this.meta(id)!, leadSessions: { ...this.meta(id)!.leadSessions, [g.lead]: su.conversation_id } });
           const sid = `agy-${su.step_index}`;
@@ -1660,6 +1779,7 @@ export class RunManager extends EventEmitter {
               const cmd = typeof p.CommandLine === "string" ? p.CommandLine : undefined;
               const completed = su.state !== "ACTIVE";
               const isError = !!(su.state === "ERROR" || info.error || info.result?.isError || info.output?.isError);
+              if (completed && !isError && /^(write_to_file|replace_file_content|multi_replace_file_content|write_file|edit_file)$/.test(tool)) deliveredFiles = true;
               const txt = completed && (isError || tool === "mcp__mao-bridge__check_mac_permissions") ? (info.error ? String(info.error.message ?? info.error) : redactLogImages(mcpText(info.result ?? info.output ?? ""))) : "";
               const description = toolDescription(p.Description, p.description, p.Explanation, input?.description, info.description);
               reportTool(
@@ -1671,7 +1791,10 @@ export class RunManager extends EventEmitter {
         } else if (ev.event === "result") {
           const r = ev.result ?? {};
           ok = String(r.status ?? "").toUpperCase() === "SUCCESS";
-          tokens += r.usage?.total_tokens ?? 0;
+          if (!agyFinished) addUsage(usage, meter.finish(r.usage, r.conversation_id ?? this.meta(id)?.leadSessions?.[g.lead]));
+          agyFinished = true;
+          const answer = typeof r.response === "string" ? r.response.trim() : "";
+          if (answer && answer !== lastAnswer) say(answer);
           if (r.conversation_id) this.saveMeta({ ...this.meta(id)!, leadSessions: { ...this.meta(id)!.leadSessions, [g.lead]: r.conversation_id } });
           if (r.error) {
             leadErrors.push(String(r.error?.message ?? r.error));
@@ -1701,13 +1824,28 @@ export class RunManager extends EventEmitter {
       // A queued turn may reuse this registration in the same event-loop tick.
       if (releaseBridge) queueMicrotask(releaseBridge);
       tail.stop();
+      if (kind === "agy" && !agyFinished) addUsage(usage, meter.finish(undefined));
       if (this.unfinished(id, act)) ok = false;
+      if (ok && !act.stopped && !lastAnswer && !deliveredFiles && !act.approvedDelivery) {
+        ok = false;
+        this.push(id, { k: "stderr", text: name + " 未返回最终答复，也没有文件交付。请检查上方工具调用和权限提示。" });
+      }
       this.active.delete(id);
       this.busy.delete(id);
       this.emit("activity", this.activity());
       const m = this.meta(id)!;
-      this.saveMeta({ ...m, tokens: { ...m.tokens, [g.lead]: (m.tokens?.[g.lead] ?? 0) + tokens } });
-      this.push(id, { k: "result", who: g.lead, ok: ok && code === 0 && !act.stopped, text: "", tokens, durationSec: Math.round((Date.now() - startedAt) / 1000) });
+      const fields = usageFields(usage);
+      const next = withUsage(m, g.lead, fields);
+      if (kind === "agy") next.leadUsage = { ...m.leadUsage, [g.lead]: meter.checkpoint };
+      this.saveMeta(next);
+      this.push(id, {
+        k: "result",
+        who: g.lead,
+        ok: ok && code === 0 && !act.stopped,
+        text: "",
+        ...fields,
+        durationSec: Math.round((Date.now() - startedAt) / 1000),
+      });
       this.push(id, { k: "exit", code, stopped: act.stopped, ...(act.redirect ? { redirect: true } : {}) });
       const status = act.stopped ? "stopped" : code === 0 && ok ? "done" : "failed";
       errText = errText.trim();
@@ -1715,7 +1853,7 @@ export class RunManager extends EventEmitter {
       this.saveMeta({ ...this.meta(id)!, status, endedAt: Date.now(), ...(status === "done" ? { triedGroups: undefined } : {}) });
       this.markSeen(id, g.lead);
       const reason = `${leadErrors.join("\n")}\n${errText}`;
-      const outOfQuota = status === "failed" && !act.redirect && isUsageLimit(reason);
+      const outOfQuota = status === "failed" && !act.redirect && isUsageLimit(reason) && !isRateLimit(reason);
       if (status !== "stopped") this.ctx.onDelegateResult?.(g.lead, status === "done", reason);
       updateBoard(meta, (c) => {
         c.status = status;
