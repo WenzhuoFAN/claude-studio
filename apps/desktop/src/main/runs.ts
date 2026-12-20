@@ -115,9 +115,9 @@ export interface RunContext {
   /** the work group a conversation runs under */
   group?: (meta: RunMeta) => WorkGroup;
   /** live availability of a member (login, key, quota) for the roster */
-  memberState?: (id: string, model?: string) => { ok: boolean; note: string };
+  memberState?: (id: string, model?: string, effort?: string) => { ok: boolean; note: string };
   /** a member's limiting quota window or active model packs: 多 / 中 / 少 / 按量付费, "" = unknown (for spreading the work) */
-  memberQuota?: (id: string, model?: string) => string;
+  memberQuota?: (id: string, model?: string, effort?: string) => string;
   /** a delegation finished: ok, or the error text (usage limits mark the member out) */
   onDelegateResult?: (who: string, ok: boolean, text: string) => void;
   /** every 工作组预设 in order (the built-in 默认 first) */
@@ -874,6 +874,7 @@ export class RunManager extends EventEmitter {
         else if (body.k === "delegate_result" || body.k === "task_review") pending.delete(body.id);
       },
       turn,
+      (info, at) => this.emit("claudeQuota", info, at),
     );
     active.flushComputerTasks = () => tail.flush();
     tail.start();
@@ -920,9 +921,9 @@ export class RunManager extends EventEmitter {
     const settings = this.ctx.settings();
     const agents = this.ctx.agents();
     const perm = meta.options?.permission ?? "whitelist";
-    const quotaOf = (id: string) => this.ctx.memberQuota?.(id, meta.options?.agentModels?.[id]?.model) ?? "";
+    const quotaOf = (id: string) => this.ctx.memberQuota?.(id, meta.options?.agentModels?.[id]?.model, meta.options?.agentModels?.[id]?.effort) ?? "";
     const status = this.ctx.memberState;
-    const team = teamRoster(agents, g, perm, status ? (id) => status(id, meta.options?.agentModels?.[id]?.model) : undefined, quotaOf, settings.claudeProfile);
+    const team = teamRoster(agents, g, perm, status ? (id) => status(id, meta.options?.agentModels?.[id]?.model, meta.options?.agentModels?.[id]?.effort) : undefined, quotaOf, settings.claudeProfile);
     const env: Record<string, string> = {
       ELECTRON_RUN_AS_NODE: "1",
       // 「程序路径」 overrides and the PATH they need (npm CLIs start with #!/usr/bin/env node)
@@ -977,7 +978,7 @@ export class RunManager extends EventEmitter {
     const g = this.ctx.group?.(meta) ?? { id: "default", name: "默认", lead: "claude", members: [] };
     const handoff = first || meta.turnLead === g.lead ? "" : this.handoff(id, g.lead, silent);
     if (meta.turnLead !== g.lead) this.saveMeta({ ...meta, turnLead: g.lead });
-    const state = this.ctx.memberState?.(g.lead, meta.options?.agentModels?.[g.lead]?.model);
+    const state = this.ctx.memberState?.(g.lead, meta.options?.agentModels?.[g.lead]?.model, meta.options?.agentModels?.[g.lead]?.effort);
     if (state && !state.ok && (isUsageLimit(state.note) || isRateLimit(state.note))) {
       if (steer) for (const sid of steer.sids) this.push(id, { k: "steer_ack", sid });
       else if (!silent) this.push(id, { k: "user", text, ...(files.length ? { attachments: files } : {}) });
@@ -1018,7 +1019,7 @@ export class RunManager extends EventEmitter {
     const usable = (x: string) => {
       const agent = agents.find(a => a.id === x);
       const supported = agent && (meta.options?.permission === "plan" ? canLeadPlan(agent) : leadKind(agent));
-      return (x === "claude" || supported) && (this.ctx.memberState?.(x, meta.options?.agentModels?.[x]?.model)?.ok ?? true);
+      return (x === "claude" || supported) && (this.ctx.memberState?.(x, meta.options?.agentModels?.[x]?.model, meta.options?.agentModels?.[x]?.effort)?.ok ?? true);
     };
     const next = [...groups.slice(at + 1), ...groups.slice(0, Math.max(0, at))].find((g) => !tried.includes(g.id) && g.lead !== lead && usable(g.lead));
     const why = clip(reason.split("\n").find((l) => isUsageLimit(l)) ?? "", 120);
@@ -1855,6 +1856,7 @@ export class RunManager extends EventEmitter {
       const reason = `${leadErrors.join("\n")}\n${errText}`;
       const outOfQuota = status === "failed" && !act.redirect && isUsageLimit(reason) && !isRateLimit(reason);
       if (status !== "stopped") this.ctx.onDelegateResult?.(g.lead, status === "done", reason);
+      this.emit("workerDone", g.lead);
       updateBoard(meta, (c) => {
         c.status = status;
         c.claims = [];

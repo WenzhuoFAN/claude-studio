@@ -27,11 +27,13 @@ module.exports = async (win) =>
     check(state() === "已拒绝", "Rejected proposal reported as complete");
     check(document.querySelector(".task-row[data-state=failed]") && document.querySelector(".task-summary .all[aria-pressed=true]"), "Stale filter hid a resolved proposal");
     push({ k: "stderr", text: "old failure" });
-    push({ k: "result", ok: true, tokens: 0, text: "" });
+    push({ k: "result", ok: true, tokens: 821120, cachedTokens: 675757, outputTokens: 3790, text: "" });
     push({ k: "exit", code: 0 });
     push({ k: "user", text: "second" });
     push({ k: "exit", code: null });
     await show();
+    const detail = document.querySelector(".resultbar")?.title ?? "";
+    check(["821,120", "675,757", "145,363", "3,790", "缓存读取"].every(value => detail.includes(value)), "Missing per-turn cache breakdown " + detail);
     const box = document.querySelector(".exitbox");
     check(box && !box.innerText.includes("old failure"), "New turn hid its own exit or inherited old diagnostics");
   } finally {

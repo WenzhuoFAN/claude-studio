@@ -1,6 +1,7 @@
 import { useContext, useEffect, useState, type CSSProperties } from "react";
 import { balanceProvider, providerFor, validProviderLogo } from "../../shared/providers";
-import type { ApiBalance, AuthInfo, GlmPack, Quota, RunMeta, SubQuota } from "../../shared/types";
+import { glmModelLabel, glmPackModel, glmPackPriority, nextGlmChange } from "../../shared/glm";
+import type { AgentDef, ApiBalance, AuthInfo, GlmPack, Quota, RunMeta, SubQuota } from "../../shared/types";
 import { fmtSec, who } from "./derive";
 import { WorkspaceIcon } from "./WorkspaceIcon";
 import { PresenceContext, presence, type Presence } from "./presence";
@@ -77,7 +78,7 @@ function QuotaRing({ label, left }: { label: string; left: number }) {
 }
 
 // Refresh idle panels at expiry. A resource pack can outlive the maximum timer delay.
-function useQuotaExpiry(next: number) {
+export function useQuotaExpiry(next: number) {
   const [tick, refresh] = useState(0);
   useEffect(() => {
     if (!Number.isFinite(next)) return;
@@ -145,25 +146,38 @@ function groupPacks(packs: GlmPack[]) {
   return [...groups.values()].sort((a, b) => Number(b.scope === "通用") - Number(a.scope === "通用"));
 }
 
-function GlmQuota({ q, model }: { q: ApiBalance; model?: string }) {
+function GlmQuota({ q, api, pinned, effort, loading }: {
+  q: ApiBalance; api: NonNullable<AgentDef["openai"]>; pinned?: string; effort?: string; loading: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const now = Date.now();
   const packs = (q.packs ?? []).filter(p => !p.expiresAt || p.expiresAt > now)
     .sort((a, b) => (a.expiresAt ?? Infinity) - (b.expiresAt ?? Infinity));
-  useQuotaExpiry(packs[0]?.expiresAt ?? Infinity);
+  useQuotaExpiry(nextGlmChange(q, now));
   const groups = groupPacks(packs);
+  const automatic = !pinned && glmPackPriority(api);
+  const route = automatic ? glmPackModel(api, q, effort, now) : undefined;
+  const model = pinned || route || api.model;
   const selected = model?.trim().toLowerCase();
+  const matched = groups.some(g => g.unit === "tokens" && (g.scope === "通用" || g.scope === selected));
+  const waiting = loading && !q.packs && !q.packError;
   return (
     <>
-      <div className="glm-quota" title={"更新于 " + resetLabel(q.at)}>
+      <div className="glm-quota" title={"资源包更新于 " + resetLabel(q.packAt ?? q.at)}>
+        {automatic && !waiting && (
+          <span className={"glm-route" + (route ? " matched" : "")}
+            title={(route ? "按专属包自动选择，默认模型为 " : "暂无匹配的专属包，使用默认模型 ") + api.model + (effort ? " · 推理强度 " + effort : "")}>
+            {route ? "自动 · " : "默认 · "}{glmModelLabel(model)}
+          </span>
+        )}
         {groups.map(({ scope, unit, total }) => unit === "tokens" && (scope === "通用" || scope === selected) && (
           <span key={scope} className="quota" title={scope === "通用" ? "通用资源包" : model + " 专属资源包"}>
             {scope === "通用" ? "通用" : "本模型专属"} <b>{packCount.format(total)} tokens</b>
           </span>
         ))}
         <div className="glm-funds">
-          <BalanceLine q={q} name="智谱" warn={!packs.length && !q.packError} />
-          {q.packError ? <span title={q.packError}>资源包读取失败</span> : !packs.length ? <span>无可用资源包</span> : (
+          {!q.at && loading ? <span>余额读取中…</span> : <BalanceLine q={q} name="智谱" warn={!matched && !q.packError && !waiting} />}
+          {waiting ? <span>资源包读取中…</span> : q.packError ? <span title={q.packError}>资源包读取失败</span> : !packs.length ? <span>无可用资源包</span> : (
             <button type="button" className="linkbtn" aria-expanded={open} onClick={() => setOpen(!open)}>
               {packs.length} 个资源包 <WorkspaceIcon name="right" size={12} />
             </button>
@@ -175,7 +189,7 @@ function GlmQuota({ q, model }: { q: ApiBalance; model?: string }) {
           {groups.map(({ scope, unit, total, items }, i) => (
             <div key={i}>
               <div className="glm-pack-line">
-                <span>{scope.replace(/^glm-/, "GLM-").replace(/-flashx$/, "-FlashX").replace(/-flash$/, "-Flash")}</span>
+                <span>{scope.startsWith("glm-") ? glmModelLabel(scope) : scope}{scope === route && unit === "tokens" ? " · 优先" : ""}</span>
                 <b>{packCount.format(total)} {unit}</b>
               </div>
               {items.map(({ remaining, expiresAt }, j) => (
@@ -199,7 +213,9 @@ export function DeepseekBalance({ q }: { q?: ApiBalance }) {
 }
 
 /** The same account reading in the roster, overview and expanded task. */
-export function AgentQuota({ id, quota, auth, model, compact = false }: { id: string; quota: Quota; auth: AuthInfo | null; model?: string; compact?: boolean }) {
+export function AgentQuota({ id, quota, auth, model, effort, compact = false }: {
+  id: string; quota: Quota; auth: AuthInfo | null; model?: string; effort?: string; compact?: boolean;
+}) {
   const agent = who(id);
   if (id === "deepseek") return <DeepseekBalance q={quota.deepseek} />;
   if (agent.api) {
@@ -208,7 +224,10 @@ export function AgentQuota({ id, quota, auth, model, compact = false }: { id: st
     if (!balanceProvider(base)) return <span className="quota muted">暂不支持查余额</span>;
     if (!agent.api?.hasKey) return <span className="quota muted">未配置 Key</span>;
     const q = quota.apiBalances?.[id];
-    if (q?.packs || q?.packError) return <GlmQuota q={q} model={model || agent.api.model} />;
+    const loading = !!quota.refreshing?.includes(id);
+    if (q && (q.packs || q.packError || (loading && balanceProvider(base) === "zhipu")))
+      return <GlmQuota q={q} api={agent.api} pinned={model} effort={effort ?? agent.defaultEffort} loading={loading} />;
+    if (loading && !q) return <span className="quota muted">读取中…</span>;
     return <BalanceLine q={q} name={agent.name} />;
   }
   const source = id === "claude" || id === "codex" ? id : agent.agy ? "gemini" : undefined;

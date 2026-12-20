@@ -37,11 +37,11 @@ export function apiCatalog(entries: any[]): AgentModelList {
 }
 
 /** GET {baseUrl}/models on an OpenAI-compatible endpoint. Some providers have no such route: the caller still lets the user type a name. */
-export async function fetchApiModels(baseUrl: string, key?: string | null): Promise<AgentModelList> {
+export async function fetchApiModels(baseUrl: string, key?: string | null, signal?: AbortSignal): Promise<AgentModelList> {
   const base = String(baseUrl ?? "").trim().replace(/\/+$/, "");
   if (!/^https?:\/\//i.test(base)) return { models: [], error: "接口地址要以 http:// 或 https:// 开头" };
   try {
-    const res = await fetch(`${base}/models`, { headers: key ? { authorization: `Bearer ${key}` } : {}, signal: AbortSignal.timeout(10000) });
+    const res = await fetch(`${base}/models`, { headers: key ? { authorization: `Bearer ${key}` } : {}, signal: signal ?? AbortSignal.timeout(10000), redirect: "error" });
     if (res.status === 401 || res.status === 403) return { models: [], error: `HTTP ${res.status}：API Key 无效或没有权限` };
     if (res.status === 404 || res.status === 405) return { models: [], error: "这个接口没有提供模型列表（/models），请手动填写模型名" };
     if (!res.ok) return { models: [], error: `HTTP ${res.status}` };

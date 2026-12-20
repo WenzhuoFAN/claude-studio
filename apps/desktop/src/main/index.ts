@@ -2,7 +2,8 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, net, proto
 import { macPrivacyUrl, readMacPermissions } from "./macPermissions";
 import { pathToFileURL } from "node:url";
 import { resumeMessage } from "./resume";
-import { clearAccountLimits, clearLimit, earliestBack, memberState, noteDelegationError, noteDelegationOk, quotaLeft, delegationStatus, type StatusSources } from "./memberstatus";
+import { clearAccountLimits, clearLimit, clearRecoveredBalance, earliestBack, memberState, noteDelegationError, noteDelegationOk, quotaLeft, delegationStatus, type StatusSources } from "./memberstatus";
+import { glmEfforts, glmPackModel, glmRoutes } from "../shared/glm";
 import { catalogEfforts, validateModelOptions } from "../shared/models";
 import { agyCatalog, fetchApiModels, listedEfforts } from "./modelCatalog";
 import { allGroups, resolveGroup } from "../shared/groups";
@@ -33,6 +34,7 @@ import { takeOverOldKeys } from "./secretstore";
 import { RunManager } from "./runs";
 import { ProjectStore } from "./projects";
 import { QuotaTracker } from "./quota";
+import { profileIsGuest } from "./profileStorage";
 import { AuthManager } from "./auth";
 import { AgentStore } from "./agents";
 import { Accounts } from "./accounts";
@@ -398,7 +400,10 @@ function registerIpc() {
   ipcMain.handle("installUpdate", (_event, state, version) => requestUpdate(state, version));
   ipcMain.handle("saveAgent", (_e, def: AgentDef, apiKey?: string | null) => { accounts.requireWorkspace(); return agents.upsert(def, apiKey); });
   ipcMain.handle("removeAgent", (_e, id: string) => { accounts.requireWorkspace(); return agents.remove(id); });
-  ipcMain.handle("setAgentDefaults", (_e, id: string, model?: string | null, effort?: string | null) => { accounts.requireWorkspace(); return agents.setDefaults(id, model == null ? null : String(model), effort == null ? null : String(effort)); });
+  ipcMain.handle("setAgentDefaults", (_e, id: string, model?: string | null, effort?: string | null, autoGlmPacks?: boolean) => {
+    accounts.requireWorkspace();
+    return agents.setDefaults(id, model == null ? null : String(model), effort == null ? null : String(effort), autoGlmPacks);
+  });
   ipcMain.handle("agentModels", async (_e, id: string) => {
     const agent = agents.get(id);
     const source = agent?.openai ?? agent?.cli;
@@ -896,13 +901,27 @@ app.whenReady().then(async () => {
   }, (caller, action) => computer.run(caller, action));
   agents.on("changed", (list) => win?.webContents.send("agentsChanged", list));
   // live member availability (login / key / quota / usage limits reported by delegations), for the lead and the bridge
+  // Focus and dispatch can arrive in the same event loop. Avoid re-running
+  // discovery for every member and applying old cold-start data for ten minutes.
+  let checkedAt = 0;
+  const refreshStale = () => {
+    const now = Date.now();
+    if (now - checkedAt < 10_000 || profileIsGuest()) return;
+    checkedAt = now;
+    quota.refreshCodexIfStale(2 * 60_000);
+    if (geminiBackground()) quota.refreshGeminiIfStale(process.platform === "win32" ? 30 * 60_000 : 2 * 60_000);
+    if (now - (quota.q.deepseek?.at ?? 0) >= 60_000) void quota.refreshDeepseek();
+    void quota.refreshApiBalances("stale");
+  };
+  const effectiveModel = (id: string, pinned?: string, effort?: string) => {
+    if (pinned) return pinned;
+    const agent = agents.get(id);
+    return glmPackModel(agent?.openai, quota.q.apiBalances?.[id], effort ?? agent?.defaultEffort) ?? agent?.openai?.model;
+  };
   const statusSrc: StatusSources = {
     auth: () => auth.info,
     quota: () => {
-      // asked before every lead turn and delegation: keep Codex's numbers recent (read again in the background)
-      quota.refreshCodexIfStale(2 * 60 * 1000);
-      // Gemini: only when background agy runs are allowed (Windows: off by default)
-      if (geminiBackground()) quota.refreshGeminiIfStale(process.platform === "win32" ? 30 * 60 * 1000 : 2 * 60 * 1000);
+      refreshStale();
       return quota.q;
     },
     installed: (id) => {
@@ -923,31 +942,30 @@ app.whenReady().then(async () => {
       if (geminiBackground()) queueMicrotask(() => agyStatus().catch(() => {}));
       return agyCachedLogin();
     },
-    model: id => agents.get(id)?.openai?.model,
+    model: id => effectiveModel(id),
     isAgy: (id) => {
       const a = agents.get(id);
       return !!a && isAntigravity(a);
     },
   };
-  setStatusProvider((models) =>
-    delegationStatus(
-      [
-        "claude",
-        ...agents
-          .all()
-          .filter((a) => a.enabled)
-          .map((a) => a.id),
-      ],
-      { ...statusSrc, model: (id) => models[id] || statusSrc.model?.(id) },
-    ),
-  );
+  setStatusProvider(async (pins, efforts, prepare) => {
+    refreshStale();
+    await Promise.all(prepare.filter(id => !pins[id]).map(id => quota.prepareApi(id)));
+    const enabled = agents.all().filter(a => a.enabled);
+    const routes = glmRoutes(enabled, quota.q, pins, efforts);
+    const status = delegationStatus(["claude", ...enabled.map(a => a.id)], {
+      ...statusSrc,
+      model: id => pins[id] || routes[id] || agents.get(id)?.openai?.model,
+    });
+    return { ...status, routes };
+  });
   runs = new RunManager({
     agents: () => agents.all(),
     settings: loadSettings,
     modelEfforts: (id, model) => {
       const agent = agents.get(id);
       const source = agent?.openai ?? agent?.cli;
-      return catalogEfforts(id, model, modelsCache, source && memberCatalogs.get(source));
+      return catalogEfforts(id, model, modelsCache, source && memberCatalogs.get(source)) ?? glmEfforts(agent?.openai?.baseUrl, model);
     },
     get agentsFile() {
       return agents.file;
@@ -959,8 +977,8 @@ app.whenReady().then(async () => {
     appToken: appSrv.token,
     projectRules: (pid) => projects.get(pid)?.allowRules ?? [],
     group: (m) => resolveGroup(getPresets(), m.options?.groupId, agents.all()),
-    memberState: (id, model) => memberState(id, model ? { ...statusSrc, model: () => model } : statusSrc),
-    memberQuota: (id, model) => quotaLeft(id, statusSrc, model),
+    memberState: (id, model, effort) => memberState(id, { ...statusSrc, model: () => effectiveModel(id, model, effort) }),
+    memberQuota: (id, model, effort) => quotaLeft(id, statusSrc, effectiveModel(id, model, effort)),
     onDelegateResult: (who, ok, text) => (ok ? noteDelegationOk(who) : noteDelegationError(who, text)),
     groups: () => allGroups(getPresets(), agents.all()),
     earliestBack: (ids) => earliestBack(ids, quota.q),
@@ -1008,6 +1026,7 @@ app.whenReady().then(async () => {
       if (ownerChanged) {
         clearAccountLimits();
         forgetAgyStatus();
+        checkedAt = 0;
         quota.resetForProfile();
         quotaOwner = owner;
       }
@@ -1034,9 +1053,18 @@ app.whenReady().then(async () => {
   settingsEvents.on("changed", () => accounts.changedSoon());
   keyEvents.on("changed", () => accounts.changedSoon());
   agents.on("changed", () => void quota.refreshApiBalances("changed"));
-  quota.on("changed", (q, source) => {
-    win?.webContents.send("quota", q);
+  let pendingQuotaNotice = false;
+  quota.on("changed", (q, source, id) => {
+    // Coalesce simultaneous starts/finishes, never wait for slower providers.
+    if (!pendingQuotaNotice) {
+      pendingQuotaNotice = true;
+      setImmediate(() => {
+        pendingQuotaNotice = false;
+        if (win && !win.isDestroyed()) win.webContents.send("quota", quota.q);
+      });
+    }
     // a fresh reading with room left ends a usage limit noted from a failed delegation
+    if (source === "apiBalances" && id) clearRecoveredBalance(id, { ...statusSrc, quota: () => q });
     const c = q.codex;
     if (source === "codex" && c && Date.now() - c.at < 60_000 && [c.short, c.weekly].every((w) => !w || w.usedPercent < 100 || w.resetsAt <= Date.now()))
       clearLimit("codex", true);
@@ -1046,12 +1074,12 @@ app.whenReady().then(async () => {
       for (const a of agents.all()) if (isAntigravity(a)) clearLimit(a.id, true);
   });
   quota.watchCodexAccount(() => clearLimit("codex"));
-  runs.on("claudeQuota", (info) => quota.fromClaudeEvent(info));
+  runs.on("claudeQuota", (info, at) => quota.fromClaudeEvent(info, at));
   runs.on("workerDone", (who: string) => {
     const a = agents.get(who);
     if (who === "codex") quota.refreshCodex();
     else if (who === "deepseek") quota.refreshDeepseek();
-    else if (a?.type === "openai") void quota.refreshApiBalances([who]);
+    else if (a?.type === "openai") void quota.afterApiUse(who);
     else if (a && isAntigravity(a) && geminiBackground()) quota.refreshGemini();
   });
   void quota
@@ -1073,6 +1101,12 @@ app.whenReady().then(async () => {
     quota.refreshDeepseek();
     void quota.refreshApiBalances();
   }, 10 * 60 * 1000);
+  app.on("browser-window-focus", (_event, focused) => {
+    if (focused === win) refreshStale();
+  });
+  setInterval(() => {
+    if (win?.isFocused()) refreshStale();
+  }, 30_000).unref();
   const idleAgyUpdate = () => {
     if (accounts.status().mode !== "guest" && !runs.list().some((r) => r.status === "running")) updateAgyIfDue(path.join(DATA, "agy-update.txt"));
   };

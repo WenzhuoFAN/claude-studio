@@ -32,6 +32,8 @@ export interface Request {
   /** Internal, already validated by the submitting tool. Not in the public schema. */
   candidates?: string[];
   profile?: Candidate;
+  /** Frozen only at execution, never treated as a user-specified model pin. */
+  apiRoute?: { baseUrl: string; model: string; effort?: string };
   legacyChoice?: string;
   selection?: string;
   contextKeys?: string[];
@@ -356,7 +358,7 @@ export class Scheduler {
       "delegation: " +
       t.id +
       "\n" +
-      (r && !t.cancelled ? formatResult(r, true) : "agent: " + t.who + " status: " + status + " duration: 0s\nerrors:\n  " + error);
+      (r && !t.cancelled ? formatResult(r, true) : "agent: " + t.who + " status: " + status + " duration: " + (r?.durationSec ?? 0) + "s\nerrors:\n  " + error);
     if (out?.workspace) t.output += "\n隔离副本：" + out.workspace;
     if (f) t.output += delegationConflicts(f, t.args.cwd);
     if (out?.checks?.length) t.output += "\n⚠ " + out.checks.join("\n");
@@ -427,6 +429,19 @@ export class Scheduler {
     return "已请求取消 " + id;
   }
 
+  /** An explicit cancellation by the lead is also a request for that
+   * attempt's terminal status. UI/shutdown cancellation still needs a wait.
+   * Never collect a result which beat the cancellation or silently approve it. */
+  async cancelForLead(id: string, reason: string) {
+    const t = this.get(id);
+    const active = t.state === "queued" || t.state === "running";
+    const message = this.cancel(id, reason);
+    if (!active) return message + (t.collected ? "" : "，请用 wait_all 收取已有结果。");
+    const result = await this.wait([id], false, false, 3_000);
+    if (!t.collected) return "PENDING · " + message + "，尚未确认停止，请用 wait_all 收取 " + id + " 后再重派。";
+    return result.text;
+  }
+
   close() {
     this.closed = true;
     clearInterval(this.cancelTimer);
@@ -449,7 +464,7 @@ export class Scheduler {
     return body.slice(offset, offset + 8000) + (offset + 8000 < body.length ? "\n下一页 offset=" + (offset + 8000) : "");
   }
 
-  async wait(ids: string[], any = false, legacy = false) {
+  async wait(ids: string[], any = false, legacy = false, maxWaitMs = Math.max(1, Number(process.env.MAO_WAIT_SEC) || 45) * 1000) {
     const wanted = [...new Set(ids)].map((id) => this.get(id));
     const start = Date.now(),
       seq0 = seq();
@@ -498,7 +513,7 @@ export class Scheduler {
         return { text: header + "\n" + result + boundedText(notes, 2000), isError: ready.some((t) => stateOf(t) === "failed") };
       }
       const steering = seq() > seq0;
-      if (steering || (!legacy && Date.now() - start >= Math.max(1, Number(process.env.MAO_WAIT_SEC) || 45) * 1000)) {
+      if (steering || (!legacy && Date.now() - start >= maxWaitMs)) {
         const first = wanted[0];
         if (legacy) reportTask({ k: "delegate_detached", id: first.id, bg: first.id });
         return {

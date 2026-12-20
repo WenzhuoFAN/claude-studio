@@ -43,7 +43,7 @@ export interface AgentDef {
     healthCmd?: string;
     loginCmd?: string;
   };
-  openai?: { baseUrl: string; model: string; hasKey?: boolean; projectAccess?: "text" | "read" | "edit" | "run" };
+  openai?: { baseUrl: string; model: string; hasKey?: boolean; autoGlmPacks?: boolean; projectAccess?: "text" | "read" | "edit" | "run" };
   /** Default model when Claude does not pass one (DeepSeek, CLI agents via {model}). API agents use openai.model. */
   defaultModel?: string;
   /** Default reasoning / thinking level (DeepSeek, CLI agents via {effort}, API agents as reasoning_effort). */
@@ -85,6 +85,17 @@ export function readAgents(): AgentDef[] {
   }, ...list];
 }
 
+/** Retain explicit pins even when they equal the configured default. */
+export function memberOverrides(): Record<string, { model?: string; effort?: string | null }> {
+  try {
+    const choice = JSON.parse(process.env.MAO_AGENT_MODELS || "{}");
+    if (choice && typeof choice === "object" && !Array.isArray(choice)) return choice;
+  } catch {
+    // No valid overrides.
+  }
+  return {};
+}
+
 function readRegistry(): AgentDef[] {
   const f = process.env.MAO_AGENTS_PATH;
   if (!f) return []; // standalone bridge with the original built-in tools
@@ -92,13 +103,7 @@ function readRegistry(): AgentDef[] {
     const list: AgentDef[] = JSON.parse(readFileSync(f, "utf8").replace(/^\uFEFF/, ""));
     if (!Array.isArray(list) || list.some(a => !a || typeof a.id !== "string" || !a.id)) throw new Error("invalid registry");
     // this conversation's own choice (composer) wins over 设置's default
-    let ov: Record<string, { model?: string; effort?: string | null }> = {};
-    try {
-      const choice = JSON.parse(process.env.MAO_AGENT_MODELS || "{}");
-      if (choice && typeof choice === "object" && !Array.isArray(choice)) ov = choice;
-    } catch {
-      /* ignore */
-    }
+    const ov = memberOverrides();
     return list.map((a) => {
       if (typeof a.name !== "string" || !a.name) a.name = a.id;
       if (a.type === "openai" && a.openai) Object.assign(a, apiCapabilities(a.openai.projectAccess));

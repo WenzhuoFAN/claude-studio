@@ -4,6 +4,8 @@ import { marked } from "marked";
 import DOMPurify from "dompurify";
 import { PERMISSIONS } from "../../shared/types";
 import { DEFAULT_OPTS, catalogEfforts, modelChoice, savedModelOptions, setModelChoice } from "../../shared/models";
+import { glmEfforts, glmModelLabel, glmPackModel, glmPackPriority, nextGlmChange } from "../../shared/glm";
+import { providerFor } from "../../shared/providers";
 import { shown } from "./privacy";
 import { previewOf, stageInput } from "./attachments";
 import { MAX_COUNT } from "../../shared/attachmentLimits";
@@ -30,7 +32,7 @@ import type {
   RunOptions,
   PathCheck,
 } from "../../shared/types";
-import { Avatar, PresenceAvatar, STUDIO_ICON, STATUS_TEXT, Ticking, acc, cleanError } from "./display";
+import { Avatar, PresenceAvatar, STUDIO_ICON, STATUS_TEXT, Ticking, acc, cleanError, useQuotaExpiry } from "./display";
 import { DispatchPanel } from "./DispatchPanel";
 import { PresenceContext, presence } from "./presence";
 import { AgentLogo } from "./AgentLogo";
@@ -52,6 +54,7 @@ import {
   leadWaiting,
   fmtSec,
   usageLabel,
+  turnUsageDetails,
   setRegistry,
   who,
   type Activity as WorkerAct,
@@ -1519,7 +1522,8 @@ function ChatView(props: { onMacPermissions: (trigger: HTMLButtonElement) => voi
                   <span className={"pill " + state.tone}>{label}</span>
                   <span className="dmeta">
                     {elapsed !== undefined ? fmtSec(elapsed) : <Ticking since={it.ev.t} />}
-                    {r ? ` · ${usageLabel(r.tokens, r.missingUsage)} · ${r.files.length} 个文件${r.model ? ` · ${r.model}` : ""}` : ""}
+                    {r ? ` · ${usageLabel(r.tokens, r.missingUsage)} · ${r.files.length} 个文件${r.model ? ` · ${r.model}` : ""}`
+                      : card.status === "running" && card.liveTokens !== undefined ? ` · ${usageLabel(card.liveTokens)}` : ""}
                   </span>
                   {r?.resumed && <span className="mtag resumed" title="续接了本对话中该成员的上一次会话">续接上次</span>}
                 </div>
@@ -1535,7 +1539,7 @@ function ChatView(props: { onMacPermissions: (trigger: HTMLButtonElement) => voi
                         {ACT_ICON[it.last.kind]} {it.last.text}
                       </span>
                     ) : (
-                      <span className="act">启动中…</span>
+                      <span className="act">{who(it.ev.who).api ? "等待 API 返回…" : "启动中…"}</span>
                     )}
                   </div>
                 )}
@@ -1573,7 +1577,7 @@ function ChatView(props: { onMacPermissions: (trigger: HTMLButtonElement) => voi
             );
           case "result":
             return (
-              <div key={seq} data-seq={seq} className={"resultbar " + (it.ev.ok ? "ok" : "bad")}>
+              <div key={seq} data-seq={seq} title={turnUsageDetails(it.ev)} className={"resultbar " + (it.ev.ok ? "ok" : "bad")}>
                 {it.ev.ok ? "本轮完成" : "本轮出错"} · 用时 {fmtSec(it.ev.durationSec ?? 0)} · {it.ev.turns ?? 0} 轮{it.ev.tokens !== undefined || it.ev.missingUsage ? ` · ${who(it.ev.who ?? "claude").name} ${usageLabel(it.ev.tokens, it.ev.missingUsage)}` : ""}
               </div>
             );
@@ -1683,6 +1687,7 @@ function loadOpts(key = "runOptions"): RunOptions {
 
 /** Composer permission and model choices. Narrow layouts show only their icons. */
 function OptionsChips({
+  quota,
   opts,
   setOpts,
   models,
@@ -1692,6 +1697,7 @@ function OptionsChips({
   settings,
 }: {
   settings: Partial<Settings>;
+  quota: Quota;
   opts: RunOptions;
   setOpts: (o: RunOptions) => void;
   models: CodexModel[];
@@ -1752,8 +1758,15 @@ function OptionsChips({
       () => setLists((x) => ({ ...x, [id]: { models: [] } })),
     );
   }, [open]);
-  const listedLevels = (id: string, model: string) => catalogEfforts(id, model, models, lists[id]);
-  const choice = (id: string) => modelChoice(id, opts, settings, other(id), listedLevels);
+  useQuotaExpiry(Math.min(...Object.values(quota.apiBalances ?? {}).map(q => nextGlmChange(q))));
+  const listedLevels = (id: string, model: string) =>
+    catalogEfforts(id, model, models, lists[id]) ?? glmEfforts(other(id)?.openai?.baseUrl, model);
+  const choice = (id: string) => {
+    const agent = other(id);
+    const v = modelChoice(id, opts, settings, agent, listedLevels);
+    const route = !v.customModel ? glmPackModel(agent?.openai, quota.apiBalances?.[id], v.effort) : undefined;
+    return { ...v, route };
+  };
   const agentName = (id: string) => (id === "claude" ? who(id).name : id === "codex" ? "ChatGPT" : (other(id)?.name ?? id));
   const modelName = (id: string, value: string) => {
     if (!value) return "由工具决定";
@@ -1764,7 +1777,7 @@ function OptionsChips({
   const describe = (id: string) => {
     const v = choice(id);
     const level = !v.effort && listedLevels(id, v.model)?.length === 0 ? "固定" : effortName(id, v.effort, other(id));
-    const parts = [v.modelOk ? modelName(id, v.model) : "", v.effortOk ? level : ""];
+    const parts = [v.route ? "自动 · " + glmModelLabel(v.route) : v.modelOk ? modelName(id, v.model) : "", v.effortOk ? level : ""];
     return parts.filter(Boolean).join(" · ") || "由工具决定";
   };
   const agentShort = (id: string) => (choice(id).custom ? describe(id) : agentName(id));
@@ -1791,7 +1804,19 @@ function OptionsChips({
     const a = other(id);
     const v = choice(id);
     const source = id === "claude" ? CLAUDE_MODELS : id === "codex" ? models.map((m) => m.slug) : lists[id]?.models;
-    const list = [...new Set([...(source ?? []), v.defaultModel, v.customModel].filter(Boolean))];
+    const auto = glmPackPriority(a?.openai);
+    const optionsFor = (model: string) => {
+      const nextLevels = id === "claude" ? claudeEfforts(model || v.defaultModel) : listedLevels(id, model || v.defaultModel);
+      const reset = id === "codex" || (v.customEffort && nextLevels && !nextLevels.includes(v.customEffort));
+      return setModelChoice(opts, id, { model, ...(reset ? { effort: "" } : {}) });
+    };
+    // While pinned, preview what selecting "自动" would actually do.
+    const preview = auto && v.customModel
+      ? glmPackModel(a?.openai, quota.apiBalances?.[id], modelChoice(id, optionsFor(""), settings, a, listedLevels).effort)
+      : v.route;
+    const fallback = auto && !source?.length ? providerFor(a?.openai?.baseUrl)?.models : undefined;
+    const values = [...(fallback ?? source ?? []), preview, v.defaultModel, v.customModel].filter((m): m is string => !!m);
+    const list = [...new Map(values.map(m => [auto ? m.toLowerCase() : m, m])).values()];
     const levels = (model: string) =>
       id === "claude" ? claudeEfforts(model) : id === "codex" ? codexEfforts(model, models) : agentEfforts(a, model, lists[id]);
     return (
@@ -1818,15 +1843,10 @@ function OptionsChips({
           <select
             value={v.customModel}
             disabled={!v.modelOk}
-            title={v.modelOk ? modelName(id, v.model) : "参数模板中没有 {model}"}
-            onChange={(e) => {
-              const model = e.target.value;
-              const nextLevels = id === "claude" ? claudeEfforts(model || v.defaultModel) : listedLevels(id, model || v.defaultModel);
-              const reset = id === "codex" || (v.customEffort && nextLevels && !nextLevels.includes(v.customEffort));
-              setOpts(setModelChoice(opts, id, { model, ...(reset ? { effort: "" } : {}) }));
-            }}
+            title={v.route ? "按资源包自动选择 " + glmModelLabel(v.route) : v.modelOk ? modelName(id, v.model) : "参数模板中没有 {model}"}
+            onChange={(e) => setOpts(optionsFor(e.target.value))}
           >
-            <option value="">{v.modelOk ? "默认（" + modelName(id, v.defaultModel) + "）" : "不支持"}</option>
+            <option value="">{auto ? "自动（" + (preview ? glmModelLabel(preview) : v.defaultModel) + "）" : v.modelOk ? "默认（" + modelName(id, v.defaultModel) + "）" : "不支持"}</option>
             {v.modelOk && !source && (
               <option disabled value="loading">
                 正在读取可选模型…
@@ -1847,12 +1867,14 @@ function OptionsChips({
             value={v.customEffort}
             inherited={v.defaultEffort}
             disabled={!v.effortOk}
-            options={levels(v.model)}
+            options={levels(v.route ?? v.model)}
             onChange={(effort) => setOpts(setModelChoice(opts, id, { effort }))}
           />
         </label>
         <div className="muted small">
-          {!v.modelOk && !v.effortOk
+          {auto
+            ? v.customModel ? "已指定模型。选择「自动」后恢复专属包优先。" : "旧版专属包优先，无匹配用 " + v.defaultModel + "。"
+            : !v.modelOk && !v.effortOk
             ? "该智能体的命令行模板不支持切换模型和强度。"
             : v.custom
               ? "点「默认」让模型和强度都跟随设置。"
@@ -2771,6 +2793,7 @@ function AppInner() {
             {project && (
               <OptionsChips
                 key={draftKey}
+                quota={quota}
                 settings={modelSettings}
                 opts={shownOpts}
                 setOpts={changeOpts}

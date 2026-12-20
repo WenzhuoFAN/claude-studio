@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import { isAgyAgent } from "../../shared/groups";
 import { catalogEfforts } from "../../shared/models";
+import { glmEfforts } from "../../shared/glm";
 import type { AgentDef, AgentModelList, CodexModel } from "../../shared/types";
 import { who } from "./derive";
 
@@ -44,7 +45,7 @@ export function codexEfforts(model: string, models: CodexModel[]) {
 
 export function agentEfforts(agent: AgentDef | undefined, model: string, catalog?: AgentModelList) {
   if (agent?.builtin === "deepseek") return DEEPSEEK;
-  const levels = catalogEfforts(agent?.id ?? "", model, null, catalog);
+  const levels = catalogEfforts(agent?.id ?? "", model, null, catalog) ?? glmEfforts(agent?.openai?.baseUrl, model);
   if (levels) return levels;
   return agent && isAgyAgent(agent) ? EXTENDED : COMMON;
 }

@@ -83,3 +83,58 @@ test("E3 从访客启动后登录，应启用 Codex 账号变更的专用定时�
   timer?.();
   assert.ok(switched);
 });
+
+test("Claude delegated CLI limits update live from its stream and never become worker chatter", () => {
+  const dir = fs.mkdtempSync(path.join(tmp, "member-"));
+  selectProfile(dir);
+  const tracker = new QuotaTracker();
+  const events = [];
+  const tail = new WorkerTail(
+    dir,
+    (e) => events.push(e),
+    "brief",
+    (info, at) => tracker.fromClaudeEvent(info, at),
+  );
+  const now = Date.now();
+  const record = (at, fraction) =>
+    JSON.stringify({
+      t: new Date(at).toISOString(),
+      kind: "event",
+      ev: {
+        type: "rate_limit_event",
+        rate_limit_info: { unifiedWindows: { five_hour: { utilization: fraction, resetsAt: Math.floor(now / 1000) + 5000 } } },
+      },
+    }) + "\n";
+  const append = (file, s) => fs.appendFileSync(path.join(dir, file), s);
+  for (const who of ["claude", "other"])
+    append("tasks-brief.jsonl", JSON.stringify({ k: "log", id: "d0011223344556677", who, file: who + ".jsonl" }) + "\n");
+  append("claude.jsonl", record(now - 300, 0.9));
+  append("other.jsonl", record(now, 0.2));
+  tail.flush();
+  assert.equal(tracker.q.claude?.short?.usedPercent, 90);
+  assert.equal(tracker.q.claude.at, now - 300);
+  assert.equal(
+    events.some((e) => e.who === "claude" && e.text.includes("rate_limit_event")),
+    false,
+  );
+  tracker.fromClaudeEvent({ unifiedWindows: { five_hour: { utilization: 0.4, resetsAt: Math.floor(now / 1000) + 5000 } } }, now);
+  append("claude.jsonl", record(now - 100, 1));
+  tail.stop();
+  tracker.fromClaudeEvent({ status: "allowed" });
+  assert.equal(tracker.q.claude.short.usedPercent, 40);
+  assert.equal(tracker.q.claude.at, now);
+});
+
+test("API usage updates carry only cumulative token counts until the final result", () => {
+  const dir = fs.mkdtempSync(path.join(tmp, "progress-"));
+  const events = [];
+  const tail = new WorkerTail(dir, (e) => events.push(e), "live");
+  const id = "d0011223344556677";
+  const lines = [300, -1, 1.25, "420", null, 880].map((tokens) => JSON.stringify({ k: "worker_tokens", id, tokens, text: "ignored" }));
+  fs.writeFileSync(path.join(dir, "tasks-live.jsonl"), lines.join("\n") + "\n");
+  tail.stop();
+  assert.deepEqual(events, [
+    { k: "worker_tokens", id, tokens: 300 },
+    { k: "worker_tokens", id, tokens: 880 },
+  ]);
+});

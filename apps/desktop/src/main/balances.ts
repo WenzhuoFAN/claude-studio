@@ -47,7 +47,9 @@ function query(url: string, key: string, signal: AbortSignal) {
   return fetch(url, { signal, redirect: "error", headers: { Authorization: `Bearer ${key}`, Accept: "application/json" } });
 }
 
-async function fetchFunds(provider: Provider, key: string, signal: AbortSignal): Promise<ApiBalance> {
+/** Money and inventory are independent. A slow request must not hold back the other. */
+export async function fetchFunds(provider: Provider, key: string, cancel: AbortSignal): Promise<ApiBalance> {
+  const signal = AbortSignal.any([cancel, AbortSignal.timeout(8_000)]);
   const failed = (error: string) => ({ balances: [], error, at: Date.now() });
   try {
     const res = await query(endpoints[provider], key, signal);
@@ -94,7 +96,8 @@ function parsePack(row: any, now: number): GlmPack | undefined {
   return { scope, remaining, unit, expiresAt };
 }
 
-async function fetchPacks(key: string, signal: AbortSignal): Promise<Pick<ApiBalance, "packs" | "packError">> {
+export async function fetchPacks(key: string, cancel: AbortSignal): Promise<Pick<ApiBalance, "packs" | "packError">> {
+  const signal = AbortSignal.any([cancel, AbortSignal.timeout(8_000)]);
   const packs: GlmPack[] = [];
   const ids = new Set<string>();
   const now = Date.now();
@@ -126,13 +129,4 @@ async function fetchPacks(key: string, signal: AbortSignal): Promise<Pick<ApiBal
   } catch {
     return signal.aborted ? { packError: "资源包查询超时或取消" } : { packError: "资源包查询失败" };
   }
-}
-
-/** Only forward safe amounts, scope labels and errors. Never pass through upstream payloads or redirects. */
-export async function fetchBalance(provider: Provider, key: string, signal: AbortSignal): Promise<ApiBalance> {
-  const timeout = AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
-  const funds = fetchFunds(provider, key, timeout);
-  if (provider !== "zhipu") return funds;
-  const [balance, resources] = await Promise.all([funds, fetchPacks(key, timeout)]);
-  return { ...balance, ...resources };
 }

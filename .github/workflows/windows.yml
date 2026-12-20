@@ -40,6 +40,9 @@ jobs:
       - name: Test scheduling, verification gates and token accounting
         run: node --test packages/bridge/test/ranking.test.mjs packages/bridge/test/usage.test.mjs packages/bridge/test/coordination.test.mjs apps/desktop/test/dispatch.test.mjs apps/desktop/test/usage-history.test.mjs
 
+      - name: Test quota refresh and GLM pack selection
+        run: node --test apps/desktop/test/glm.test.mjs apps/desktop/test/quota.test.mjs
+
       - name: Build (NSIS installer)
         working-directory: apps/desktop
         run: npm run dist

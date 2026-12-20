@@ -174,11 +174,13 @@ const GroupQuota = memo(function GroupQuota({ agents, agentModels, presets, meta
   const open = expanded.quota !== false;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const reading = (id: string) => !!quota.refreshing?.includes(who(id).agy ? "gemini" : id);
+  const pending = ids.filter(reading);
   const refresh = async () => {
     setBusy(true);
     setError("");
     try {
-      await mao.refreshQuota(ids);
+      await mao.refreshQuota(ids.filter(id => !reading(id)));
     } catch {
       setError("刷新失败，请稍后重试");
     } finally {
@@ -193,19 +195,19 @@ const GroupQuota = memo(function GroupQuota({ agents, agentModels, presets, meta
           <WorkspaceIcon name="right" size={14} />
         </button>
         {open && (
-          <button className="quota-refresh" disabled={busy} onClick={refresh} aria-label="刷新额度和余额"
+          <button className="quota-refresh" disabled={busy && !pending.length} onClick={refresh} aria-label="刷新额度和余额"
             title="手动读取工作组的订阅额度、API 余额和智谱资源包，包含已关闭后台读取的 Gemini。Claude 在对话运行时更新。">
-            <WorkspaceIcon name="refresh" size={13} />{busy ? "刷新中…" : "刷新"}
+            <WorkspaceIcon name="refresh" size={13} />{pending.length ? "刷新中 " + pending.length : busy ? "刷新中…" : "刷新"}
           </button>
         )}
       </div>
       {open && (
         <div className="quota-list">
           {(expanded.allQuotas ? ids : ids.slice(0, QUOTA_PREVIEW)).map(id => (
-            <div key={id} className="quota-row" data-member={id}>
+            <div key={id} className="quota-row" data-member={id} aria-busy={reading(id)}>
               <PresenceAvatar who={id} size={19} />
-              <span className="quota-name" title={who(id).name}>{who(id).name}</span>
-              <AgentQuota id={id} quota={quota} auth={auth} model={agentModels?.[id]?.model} compact />
+              <span className="quota-name" title={who(id).name + (reading(id) ? " · 正在刷新" : "")}>{who(id).name}</span>
+              <AgentQuota id={id} quota={quota} auth={auth} model={agentModels?.[id]?.model} effort={agentModels?.[id]?.effort} compact />
             </div>
           ))}
           {ids.length > QUOTA_PREVIEW && (
@@ -336,7 +338,7 @@ function Overview({ meta, running, visible, model, usage: compact, partial, even
                       </>
                     )}
                   </div>
-                  <AgentQuota id={id} quota={quota} auth={auth} model={meta.options?.agentModels?.[id]?.model} />
+                  <AgentQuota id={id} quota={quota} auth={auth} model={meta.options?.agentModels?.[id]?.model} effort={meta.options?.agentModels?.[id]?.effort} />
                 </div>
               </div>
             );

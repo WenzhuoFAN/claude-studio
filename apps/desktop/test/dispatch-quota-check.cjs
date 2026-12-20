@@ -11,7 +11,7 @@ async function checkQuotas() {
     ...agents.slice(0, 2),
     { id: "deepseek", name: "DeepSeek", type: "builtin", builtin: "deepseek", enabled: true },
     api("kimi", "Kimi", "https://api.moonshot.cn/v1"),
-    api("glm", "智谱 GLM", "https://open.bigmodel.cn/api/paas/v4"),
+    { ...api("glm", "智谱 GLM", "https://open.bigmodel.cn/api/paas/v4"), defaultEffort: "low" },
     api("proxy", "自定义服务".repeat(8), "https://unknown.test/v1"),
     api("local", "本地模型", "http://127.0.0.1:11434/v1"),
     { ...agents[1], id: "off", enabled: false },
@@ -82,7 +82,35 @@ async function checkQuotas() {
     has("glm", "0.00 CNY");
     has("glm", "6 个资源包");
     check(!row("glm").querySelector(".hot"), "Zero cash with packs is not exhausted");
-    check(!row("glm").innerText.includes("19,996,304"), "A Flash pack was counted toward GLM-5.4");
+    has("glm","自动 · GLM-5.3-Flash");
+    has("glm","19,996,304");
+    check(!row("glm").innerText.includes("3,000,000"),"FlashX was counted towards Flash");
+    check(el('.optchips [data-agent="glm"]').title.includes("GLM-5.3-Flash"),"Composer does not show effective model");
+    const glmChip = () => el('.optchips [data-agent="glm"]');
+    glmChip().click();
+    await wait();
+    const [models, effort] = document.querySelectorAll(".optpop.agent select");
+    check(models.selectedOptions[0].text.includes("GLM-5.3-Flash") && effort.selectedOptions[0].text.includes("low"), "Automatic preview lost effort");
+    const pick = async (select, value) => {
+      select.value = value;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      await wait();
+    };
+    await pick(models, "GLM-5.4");
+    check(glmChip().title.includes("GLM-5.4") && !row("glm").innerText.includes("19,996,304"), "Explicit pin to default was ignored");
+    check(models.options[0].text.includes("GLM-5.3-Flash"), "While pinned the auto option must still preview the correct route");
+    await pick(effort, "max");
+    await pick(models, "");
+    has("glm", "自动 · GLM-5.3-Flash");
+    check(glmChip().title.includes("max") && window.lastOptions.agentModels.glm.effort === "max", "Re-enabling auto erased effort");
+    check(!window.lastOptions.agentModels.glm.model, "Manual model was kept pinned");
+    el(".optpop .model-default").click();
+    await wait();
+    glmChip().click();
+    await wait();
+    window.agentsChanged(list.map(a => a.id === "glm" ? { ...a, openai: { ...a.openai, autoGlmPacks: false } } : a));
+    await wait();
+    check(!row("glm").innerText.includes("19,996,304"), "A Flash pack was counted toward pinned GLM-5.4");
     window.agentsChanged(list.map(a => a.id === "glm" ? { ...a, openai: { ...a.openai, model: "GLM-5.3-Flash" } } : a));
     await wait();
     has("glm", "本模型专属");
@@ -129,6 +157,13 @@ async function checkQuotas() {
     has("local", "本地");
     for (const node of document.querySelectorAll(".quota-row, .quota-row .quota, .panel-body"))
       check(node.scrollWidth <= node.clientWidth + 1, "Quota panel overflow " + node.className);
+    window.quotaChanged({...q, refreshing:["gemini","glm"]});
+    await wait();
+    check(row("glm").getAttribute("aria-busy")==="true" && row("gemini").getAttribute("aria-busy")==="true","Pending sources not visible");
+    check(row("kimi").getAttribute("aria-busy")!=="true","A fast provider was incorrectly marked busy");
+    window.quotaChanged({...q,refreshing:["gemini"]});
+    await wait();
+    check(row("glm").getAttribute("aria-busy")!=="true"&&!el(".quota-refresh").disabled,"Slow Gemini still blocks other sources");
     let refreshed;
     window.mao.refreshQuota = async ids => {
       refreshed = ids;

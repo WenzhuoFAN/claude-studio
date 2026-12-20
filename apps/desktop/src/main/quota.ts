@@ -10,13 +10,15 @@ import { createReadStream, existsSync, readFileSync, statSync, writeFileSync } f
 import { createInterface } from "node:readline";
 import path from "node:path";
 import { EventEmitter } from "node:events";
-import type { AgentDef, Quota, QuotaWindow } from "../shared/types";
+import type { AgentDef, ApiBalance, Quota, QuotaWindow } from "../shared/types";
 import { deepseekKey, locateAgy, locateCodex } from "../../../../packages/bridge/src/locate";
 import { refreshAgyUsage } from "./antigravity";
 import { profileFile, profileIsGuest } from "./profileStorage";
 import { balanceProvider } from "../shared/providers";
 import type { AgentStore } from "./agents";
-import { fetchBalance } from "./balances";
+import { fetchFunds, fetchPacks } from "./balances";
+import { fetchApiModels } from "./modelCatalog";
+import { glmCatalog, glmPackPriority } from "../shared/glm";
 
 export { parseAgyUsage } from "./antigravity";
 
@@ -35,14 +37,29 @@ const codexAuthFile = () => path.join(process.env.CODEX_HOME || path.join(os.hom
 /** A Codex reading older than this is not trusted for "used up" (the account may have changed, the window reset). */
 export const CODEX_FRESH_MS = 15 * 60 * 1000;
 
+const API_REFRESH_MS = 60_000;
+interface AccountCheck {
+  config: AgentDef["openai"];
+  request: AbortController;
+  funds?: Promise<void>;
+  packs?: Promise<void>;
+  catalog?: Promise<void>;
+  catalogDue?: number;
+  consumption?: number;
+  prepareUntil?: number;
+}
+
 export class QuotaTracker extends EventEmitter {
   q: Quota = {};
   private cancelCodex?: () => void;
   private geminiWanted = false;
-  private balanceRequest?: AbortController;
+  private codexPending?: Promise<void>;
+  private geminiPending?: Promise<void>;
+  private balanceRequest?: { controller: AbortController; key: string; done: Promise<void> };
+  private readonly pending = new Map<string, number>();
 
   private readonly agents?: Pick<AgentStore, "all" | "keyForEndpoint">;
-  private readonly accounts = new Map<string, { config: AgentDef["openai"]; request: AbortController }>();
+  private readonly accounts = new Map<string, AccountCheck>();
 
   constructor(agents?: Pick<AgentStore, "all" | "keyForEndpoint">) {
     super();
@@ -76,7 +93,9 @@ export class QuotaTracker extends EventEmitter {
     this.cancelCodex?.();
     this.codexAcct = demoMode() ? 0 : statMtime(codexAuthFile());
     this.geminiWanted = false;
-    this.balanceRequest?.abort();
+    this.geminiPending = undefined;
+    this.balanceRequest?.controller.abort();
+    this.pending.clear();
     this.balanceRequest = undefined;
     for (const account of this.accounts.values()) account.request.abort();
     this.accounts.clear();
@@ -107,16 +126,38 @@ export class QuotaTracker extends EventEmitter {
     if (Date.now() - (this.q.codex?.at ?? 0) > maxAgeMs) this.refreshCodex().catch(() => {});
   }
 
-  private changed(source: keyof Quota) {
+  /** Progress stays in memory. A stale callback cannot clear another profile’s pending state. */
+  private checking(id: string) {
+    const generation = this.profileGeneration;
+    const count = this.pending.get(id) ?? 0;
+    this.pending.set(id, count + 1);
+    if (!count) this.progress();
+    return () => {
+      if (generation !== this.profileGeneration) return;
+      const remaining = (this.pending.get(id) ?? 1) - 1;
+      if (remaining) this.pending.set(id, remaining);
+      else {
+        this.pending.delete(id);
+        this.progress();
+      }
+    };
+  }
+  private progress() {
+    if (this.pending.size) this.q.refreshing = [...this.pending.keys()];
+    else delete this.q.refreshing;
+    this.emit("changed", this.q, "refreshing");
+  }
+
+  private changed(source: keyof Quota, id?: string) {
     try {
       if (source !== "apiBalances" && !demoMode()) {
-        const { apiBalances, ...builtins } = this.q;
+        const { apiBalances, refreshing, ...builtins } = this.q;
         writeFileSync(file(), JSON.stringify(builtins, null, 2));
       }
     } catch {
       /* ignore */
     }
-    this.emit("changed", this.q, source);
+    this.emit("changed", this.q, source, id);
   }
 
   /** At startup: take the newest `rate_limit_event` from saved Claude transcripts (if newer than the cache). */
@@ -149,17 +190,22 @@ export class QuotaTracker extends EventEmitter {
 
   /** From a stream-json `rate_limit_event`. */
   fromClaudeEvent(info: any, at = Date.now()) {
-    if (demoMode()) return;
+    if (demoMode() || !Number.isFinite(at) || at < (this.q.claude?.at ?? 0)) return;
     const w = info?.unifiedWindows ?? {};
     const win = (x: any): QuotaWindow | undefined =>
-      x && typeof x.utilization === "number" ? { usedPercent: Math.round(x.utilization * 1000) / 10, resetsAt: (x.resetsAt ?? 0) * 1000, status: x.status } : undefined;
-    this.q.claude = { short: win(w.five_hour), weekly: win(w.seven_day), shortLabel: "5 小时", at };
+      x && Number.isFinite(x.utilization) && Number.isFinite(x.resetsAt ?? 0)
+        ? { usedPercent: Math.round(x.utilization * 1000) / 10, resetsAt: (x.resetsAt ?? 0) * 1000, status: x.status }
+        : undefined;
+    const short = win(w.five_hour), weekly = win(w.seven_day);
+    if (!short && !weekly) return;
+    this.q.claude = { short, weekly, shortLabel: "5 小时", at };
     this.changed("claude");
   }
 
   /** Ask Codex's app-server for the account's rate limits. */
   refreshCodex(): Promise<void> {
-    if (demoMode() || this.cancelCodex) return Promise.resolve();
+    if (demoMode()) return Promise.resolve();
+    if (this.codexPending) return this.codexPending;
     let exe: string;
     try {
       exe = locateCodex();
@@ -167,7 +213,8 @@ export class QuotaTracker extends EventEmitter {
       return Promise.resolve();
     }
     const acct = statMtime(codexAuthFile());
-    return new Promise<void>((resolve) => {
+    const finish = this.checking("codex");
+    return this.codexPending = new Promise<void>((resolve) => {
       const p = spawn(exe, ["app-server"], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
       let buf = "";
       let finished = false;
@@ -176,6 +223,8 @@ export class QuotaTracker extends EventEmitter {
         finished = true;
         clearTimeout(timer);
         this.cancelCodex = undefined;
+        this.codexPending = undefined;
+        finish();
         try {
           p.kill();
         } catch {
@@ -184,7 +233,7 @@ export class QuotaTracker extends EventEmitter {
         resolve();
       };
       this.cancelCodex = done;
-      const timer = setTimeout(done, 20000);
+      const timer = setTimeout(done, 10_000);
       const send = (o: object) => p.stdin.write(JSON.stringify(o) + "\n");
       p.on("error", done);
       p.on("close", done);
@@ -256,16 +305,21 @@ export class QuotaTracker extends EventEmitter {
     // Concurrent usage checks share a single callback, including a re-enable.
     const generation = this.profileGeneration;
     this.geminiWanted = true;
-    return refreshAgyUsage(exe, (q) => {
+    if (this.geminiPending) return this.geminiPending;
+    const finish = this.checking("gemini");
+    return this.geminiPending = refreshAgyUsage(exe, (q) => {
       if (!this.geminiWanted || generation !== this.profileGeneration || demoMode()) return;
       if (q) this.q.gemini = q;
       else delete this.q.gemini;
       this.changed("gemini");
+    }).finally(() => {
+      if (generation === this.profileGeneration) this.geminiPending = undefined;
+      finish();
     });
   }
 
   forgetDeepseek() {
-    this.balanceRequest?.abort();
+    this.balanceRequest?.controller.abort();
     this.balanceRequest = undefined;
     if (!this.q.deepseek) return;
     delete this.q.deepseek;
@@ -276,18 +330,33 @@ export class QuotaTracker extends EventEmitter {
     if (demoMode()) return;
     const key = deepseekKey();
     if (!key) return this.forgetDeepseek();
-    this.balanceRequest?.abort();
-    const request = this.balanceRequest = new AbortController();
-    const balance = await fetchBalance("deepseek", key, request.signal);
-    if (request.signal.aborted) return;
-    this.q.deepseek = balance;
-    this.balanceRequest = undefined;
-    this.changed("deepseek");
+    if (this.balanceRequest?.key === key) return this.balanceRequest.done;
+    if (this.balanceRequest) this.forgetDeepseek();
+    const controller = new AbortController();
+    const finish = this.checking("deepseek");
+    const done = fetchFunds("deepseek", key, controller.signal).then(balance => {
+      if (controller.signal.aborted || demoMode()) return;
+      this.q.deepseek = balance;
+      this.changed("deepseek");
+    }).finally(() => {
+      if (this.balanceRequest?.controller === controller) this.balanceRequest = undefined;
+      finish();
+    });
+    this.balanceRequest = { controller, key, done };
+    return done;
   }
 
-  /** AgentStore replaces the connection object on save, even when only the Key changed.
-   * Drop the previous account before waiting for a new value. Custom balances stay in memory. */
-  async refreshApiBalances(scope?: "changed" | string[]): Promise<void> {
+  /** A task finishing during an earlier read needs one trailing check. Several
+   * completions coalesce, and the cash endpoint never stalls pack updates. */
+  afterApiUse(id: string) {
+    const account = this.accounts.get(id);
+    if (account) account.consumption = (account.consumption ?? 0) + 1;
+    return this.refreshApiBalances([id]);
+  }
+
+  /** Only background reads are age-limited. An explicit refresh joins matching
+   * work already in flight. A change of connection always starts from scratch. */
+  async refreshApiBalances(scope?: "changed" | "stale" | string[]): Promise<void> {
     if (!this.agents) return;
     if (demoMode()) {
       if (this.accounts.size || this.q.apiBalances) this.resetForProfile();
@@ -308,19 +377,91 @@ export class QuotaTracker extends EventEmitter {
     if (cleared) this.changed("apiBalances");
     await Promise.all(enabled.map(async ({ id, openai }) => {
       const provider = balanceProvider(openai?.baseUrl);
-      if (!provider || (Array.isArray(scope) && !scope.includes(id))) return;
+      if (!provider || !openai || (Array.isArray(scope) && !scope.includes(id))) return;
       const previous = this.accounts.get(id);
       if (scope === "changed" && previous) return;
-      previous?.request.abort();
-      const request = new AbortController();
-      this.accounts.set(id, { config: openai, request });
-      const key = agents.keyForEndpoint(id, openai?.baseUrl);
-      const balance = key
-        ? await fetchBalance(provider, key, request.signal)
-        : { balances: [], at: Date.now(), error: "无法读取保存的 Key" };
-      if (request.signal.aborted || demoMode() || this.accounts.get(id)?.request !== request) return;
-      (this.q.apiBalances ??= {})[id] = balance;
-      this.changed("apiBalances");
+      const q = this.q.apiBalances?.[id];
+      const due = (at?: number) => scope !== "stale" || !at || Date.now() - at >= API_REFRESH_MS;
+      const account: AccountCheck = previous ?? { config: openai, request: new AbortController() };
+      const money = !account.funds && due(q?.at);
+      const packs = provider === "zhipu" && !account.packs && due(q?.packAt);
+      const catalog = glmPackPriority(openai) && !account.catalog && (account.catalogDue ?? 0) <= Date.now();
+      if (money || packs || catalog) {
+        this.accounts.set(id, account);
+        const { signal } = account.request;
+        const key = agents.keyForEndpoint(id, openai.baseUrl);
+        if (!key) {
+          account.request.abort();
+          // Retain ownership of this error so removing or replacing the connection clears it.
+          this.accounts.set(id, { config: openai, request: new AbortController() });
+          (this.q.apiBalances ??= {})[id] = { balances: [], at: Date.now(), error: "无法读取保存的 Key" };
+          this.changed("apiBalances", id);
+          return;
+        }
+        const publish = (part: Partial<ApiBalance>) => {
+          if (signal.aborted || demoMode() || this.accounts.get(id) !== account) return;
+          const balances = this.q.apiBalances ??= {};
+          balances[id] = { ...(balances[id] ?? { balances: [], at: 0 }), ...part };
+          this.changed("apiBalances", id);
+        };
+        const start = (kind: "funds" | "packs" | "catalog", read: () => Promise<Partial<ApiBalance>>) => {
+          if (kind !== "funds" && !account.packs && !account.catalog) account.prepareUntil = undefined;
+          const finish = this.checking(id);
+          const run = async () => {
+            while (!signal.aborted) {
+              const before = account.consumption;
+              const part = await read();
+              if (kind !== "catalog" && before !== account.consumption) continue;
+              publish(part);
+              break;
+            }
+          };
+          account[kind] = run().finally(() => {
+            account[kind] = undefined;
+            finish();
+          });
+        };
+        if (money) start("funds", async () => ({
+          available: undefined, error: undefined, ...await fetchFunds(provider, key, signal),
+        }));
+        if (packs) start("packs", async () => ({
+          packs: undefined, packError: undefined, ...await fetchPacks(key, signal), packAt: Date.now(),
+        }));
+        if (catalog) start("catalog", async () => {
+          const stop = AbortSignal.any([signal, AbortSignal.timeout(3_000)]);
+          const packCatalog = glmCatalog(await fetchApiModels(openai.baseUrl, key, stop));
+          account.catalogDue = Date.now() + (packCatalog ? 60 : 5) * 60_000;
+          return packCatalog ? { packCatalog } : {};
+        });
+      }
+      await Promise.all([account.funds, account.packs, account.catalog]);
     }));
+  }
+
+  /** Give a cold (or recently used) GLM task a bounded opportunity to use its
+   * own grant. Never wait for the cash API, other agents or a CLI here. */
+  async prepareApi(id: string) {
+    if (demoMode()) return;
+    const a = this.agents?.all().find(a => a.id === id && a.enabled);
+    if (!a?.openai?.hasKey || !glmPackPriority(a.openai)) return;
+    const last = this.q.apiBalances?.[id]?.packAt ?? 0;
+    if ((!last || Date.now() - last >= API_REFRESH_MS) && !this.accounts.get(id)?.packs) {
+      void this.refreshApiBalances([id]);
+    }
+    const account = this.accounts.get(id);
+    if (!account?.packs && !account?.catalog) return;
+    // A candidate can be checked twice, while ranking and just before execution.
+    // Both share one time budget for the same pending read.
+    const remaining = (account.prepareUntil ??= Date.now() + 1_500) - Date.now();
+    if (remaining <= 0) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        Promise.all([account.packs, account.catalog]),
+        new Promise<void>(resolve => { timer = setTimeout(resolve, remaining); }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 }

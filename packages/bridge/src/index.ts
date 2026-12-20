@@ -6,7 +6,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { DEFAULT_TIMEOUT_SEC, checkCwd, claudeMember, delegateToClaude, delegateToCodex, delegateToDeepseek } from "./agents.js";
 import { runApiMember } from "./apiWork.js";
-import { cliHealthy, isAgyAgent, readAgents, runCliAgent, type AgentDef } from "./registry.js";
+import { cliHealthy, isAgyAgent, memberOverrides, readAgents, runCliAgent, type AgentDef } from "./registry.js";
 import { ensureAgentLogin, readAuth } from "./auth.js";
 import { claimFiles, collabEnabled, postNote, projectStatus, readNotes, releaseFiles, takeUnread, waitForFiles } from "./collab.js";
 import { isolatedScope, delegationScope, preCancelled, type AgentResult } from "./runner.js";
@@ -43,18 +43,32 @@ const GROUP: { name?: string; lead?: string; deputy?: string; members: { id: str
  * Ask the desktop app whether a member can take work now (logged in, key / balance, quota). An unavailable
  * one is refused at once — no process started, no tokens spent — with the members that are available.
  */
+const automaticGlm = (a: AgentDef) => a.openai?.autoGlmPacks !== false
+  && a.openai?.baseUrl.trim().replace(/\/+$/, "") === "https://open.bigmodel.cn/api/paas/v4";
+
 async function availability(
   registry: AgentDef[],
   assigned?: string,
   model?: string,
-): Promise<{ unavailable: Record<string, string>; quotas?: Record<string, string> }> {
+  prepare: string[] = [],
+): Promise<{ unavailable: Record<string, string>; quotas?: Record<string, string>; routes?: Record<string, string> }> {
   const url = process.env.MAO_APP_URL;
   if (!url || !process.env.MAO_APP_TOKEN) return { unavailable: {} };
   try {
-    const models = registry.filter((a) => a.type === "openai").map((a) => [a.id, a.id === assigned && model ? model : a.openai?.model]);
-    const overrides = Buffer.from(JSON.stringify(Object.fromEntries(models))).toString("base64url");
+    const pins = memberOverrides();
+    const api = registry.filter(a => a.enabled && a.type === "openai" && a.openai);
+    const models = Object.fromEntries(api.map(a => [a.id, a.id === assigned && model ? model : pins[a.id]?.model]));
+    const efforts = Object.fromEntries(api.map(a => [a.id, a.defaultEffort]));
+    const encode = (values: object) => Buffer.from(JSON.stringify(values)).toString("base64url");
+    const selected = encode(models), levels = encode(efforts);
+    const targets = api.filter(a => prepare.includes(a.id) && !models[a.id] && automaticGlm(a)).map(a => a.id).join(",");
     const r = await fetch(url + "/status", {
-      headers: { authorization: "Bearer " + process.env.MAO_APP_TOKEN, ...(overrides.length < 8000 ? { "x-studio-models": overrides } : {}) },
+      headers: {
+        authorization: "Bearer " + process.env.MAO_APP_TOKEN,
+        ...(selected.length < 8000 ? { "x-studio-models": selected } : {}),
+        ...(levels.length < 6000 ? { "x-studio-efforts": levels } : {}),
+        ...(targets && targets.length <= 2_000 ? { "x-studio-prepare": targets } : {}),
+      },
       signal: AbortSignal.timeout(3000),
     });
     const j: any = await r.json();
@@ -62,7 +76,18 @@ async function availability(
     // Allow one already assigned job to join an active sign-in. Automatic
     // selection still skips it. A later cancel on disk wins over an old reply.
     if (assigned === "codex" && j?.waitingForLogin?.codex && process.env.MAO_AUTH_DIR && readAuth("codex")?.state === "logging_in") delete unavailable.codex;
-    return { unavailable, quotas: j?.quotas };
+    const routes: Record<string, string> = Object.create(null);
+    for (const a of api) {
+      const route = j?.routes?.[a.id];
+      if (models[a.id] || !a.openai || !automaticGlm(a)) continue;
+      if (typeof route === "string" && /^glm-[\w.-]{1,42}$/i.test(route)) {
+        // This is the transient registry read for this one ranking or preflight.
+        // Update it before scoring so execution and model history agree.
+        routes[a.id] = route;
+        a.openai.model = route;
+      }
+    }
+    return { unavailable, quotas: j?.quotas, routes };
   } catch {
     return { unavailable: {} }; // app not reachable: let the delegation try
   }
@@ -193,7 +218,7 @@ function explain(choice: ReturnType<typeof assign>[number], strategy: string, co
 async function prepareMember(who: string, args: Request, busy: string[]) {
   const registry = readAgents();
   const pinned = !args.candidates?.length;
-  const live = await availability(registry, pinned ? who : undefined, args.model);
+  const live = await availability(registry, pinned ? who : undefined, args.model, pinned ? [who] : args.candidates);
   if (pinned) {
     validate(who, args, registry);
     const blocked = unavailableReason(who, live.unavailable);
@@ -219,6 +244,10 @@ async function prepareMember(who: string, args: Request, busy: string[]) {
     }
     validate(who, args, registry);
   }
+  const def = registry.find(a => a.id === who);
+  args.apiRoute = def?.openai && live.routes?.[who]
+    ? { baseUrl: def.openai.baseUrl, model: def.openai.model, effort: def.defaultEffort }
+    : undefined;
   args.profile = candidate(who, args, registry);
   return who;
 }
@@ -226,7 +255,8 @@ async function prepareMember(who: string, args: Request, busy: string[]) {
 async function enqueue(items: z.infer<typeof submission>[]) {
   const registry = readAgents();
   const pick = items.some((t) => t.alternatives?.length);
-  const live = pick ? await availability(registry) : { unavailable: {} as Record<string, string> };
+  const candidates = items.flatMap(t => t.alternatives?.length ? [t.agentId, ...t.alternatives] : []).filter(inGroup);
+  const live = pick ? await availability(registry, undefined, undefined, candidates) : { unavailable: {} as Record<string, string> };
   const pending = scheduler.list().filter((t) => t.state === "queued" || t.state === "running");
   const local = pending.map((t) => t.agentId);
   const external = pick ? activeWorkers().filter((id) => !pending.some((t) => t.agentId === id && t.state === "running")) : [];
@@ -335,10 +365,10 @@ for (const name of ["cancel_task", "cancel_delegation"])
   server.registerTool(
     name,
     {
-      description: "Cancel one queued or running task. Review already completed proposals separately.",
+      description: "Cancel one queued or running task and collect the cancellation result. On PENDING wait_all before retrying. Collect and review already completed work separately.",
       inputSchema: { id: z.string(), reason: z.string().min(1) },
     },
-    ({ id, reason }) => guard(() => text(scheduler.cancel(id, reason))),
+    ({ id, reason }) => guard(async () => text(await scheduler.cancelForLead(id, reason))),
   );
 server.registerTool(
   "set_context",
@@ -461,6 +491,12 @@ async function runMember(agentId: string, a: Request, asyncTask: boolean, assign
   const deepseek = agentId === "deepseek" || def?.builtin === "deepseek";
   const cancelled = () => preCancelled.has(delegationScope.getStore()!);
   if (cancelled()) throw new Error("已取消");
+  if (a.apiRoute) {
+    if (def?.type !== "openai" || def.openai?.baseUrl !== a.apiRoute.baseUrl)
+      throw new Error("智谱接入已更改，请重新提交任务。");
+    def.defaultEffort = a.apiRoute.effort;
+    def.openai.model = a.apiRoute.model;
+  }
   if (def?.type === "openai") return runApiMember(def, a, assignment, cancelled);
   // Generic command-line models without the needed native capabilities can
   // still use the same reviewed project tools as API models. Their process
@@ -743,7 +779,11 @@ if (process.env.MAO_APP_URL && process.env.MAO_APP_TOKEN) {
 if (process.argv[2] === "--lead") {
   if (!GROUP || GROUP.lead !== process.env.MAO_LEAD || inGroup(process.env.MAO_LEAD ?? "")) throw new Error("工作组组长配置无效");
   const { runLead } = await import("./lead.js");
-  await runLead(server, scheduler);
+  await runLead(server, scheduler, async lead => {
+    if (!automaticGlm(lead)) return;
+    const live = await availability([lead], lead.id, undefined, [lead.id]);
+    if (live.unavailable[lead.id]) throw new Error(live.unavailable[lead.id]);
+  });
 } else {
   process.stdin.on("close", () => {
     scheduler.close();

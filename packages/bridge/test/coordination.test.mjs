@@ -327,3 +327,25 @@ test("跨会话等待审批只占用目标文件，不占用成员或其他文�
     first.close();
   }
 });
+
+test("取消请求在运行进程停止前不能产生收取回执或允许重派", async () => {
+  const gate = Promise.withResolvers();
+  const s = new Scheduler(async (who) => {
+    await gate.promise;
+    return outcome(who, { ok: false, status: "cancelled", finalAnswer: "" });
+  });
+  const id = s.submit("a", job("slow"));
+  try {
+    const pending = await s.cancelForLead(id, "still stopping");
+    assert.match(pending, /^PENDING.*wait_all/);
+    assert.equal(s.list()[0].collected, false);
+    assert.throws(() => s.submit("a", job("retry", { retryOf: id })), /仍在运行/);
+    gate.resolve();
+    const result = await s.wait([id]);
+    assert.match(result.text, /status: cancelled/);
+    assert.equal(s.list()[0].collected, true);
+  } finally {
+    gate.resolve();
+    s.close();
+  }
+});

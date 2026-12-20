@@ -109,3 +109,25 @@ test("同一账号接收云端设置后保留本机调度记录，不进入云�
   assert.equal(r.writes, 0);
   assert.equal(r.sync, "synced");
 });
+
+test("GLM opt-out survives editing and profile sync, old profiles keep the same canonical fields", () => {
+  const agent = {
+    id: "glm",
+    type: "openai",
+    name: "GLM",
+    color: "#5b7cff",
+    role: "test",
+    enabled: true,
+    canEdit: true,
+    canRun: true,
+    defaultEffort: "low",
+    openai: { baseUrl: "https://open.bigmodel.cn/api/paas/v4", model: "GLM-5.4", projectAccess: "run" },
+  };
+  const normalized = (a) => normalizeProfile({ ...emptyProfile(), agents: [...BUILTINS, a] }).agents.find((x) => x.id === "glm");
+  assert.equal(Object.hasOwn(normalized(agent).openai, "autoGlmPacks"), false);
+  const edited = normalized({ ...agent, openai: { ...agent.openai, autoGlmPacks: false } });
+  assert.equal(edited.openai.autoGlmPacks, false);
+  assert.equal(normalized(edited).openai.autoGlmPacks, false);
+  assert.equal(normalized(edited).defaultEffort, "low");
+  assert.equal(normalized({ ...agent, openai: { ...agent.openai, autoGlmPacks: true } }).openai.autoGlmPacks, undefined);
+});

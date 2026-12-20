@@ -311,3 +311,60 @@ test("遇到带 HTTP 日期的 429 时转为可用的等待秒数", async (t) =>
   assert.match(result.error, /Retry-After: (8[5-9]|90)/);
   assert.equal(result.usage.totalTokens, 130);
 });
+
+test("只读委派跨页读取后保留文件线索，重复读取无新进展时提前请求结论", async (t) => {
+  const pages = [
+    ["app.js", 0],
+    ["app.js", 16000],
+    ["task.js", 0],
+    ["data.js", 0],
+  ];
+  const f = await fixture(t, (id, n, prompt) => {
+    if (id === "head") return n === 1 ? tool("submit_task", job("a")) : "总结";
+    if (prompt.includes("[工作室收尾]")) return "只读分析完成";
+    const [file, offset] = pages[(n - 1) % pages.length];
+    return tool("read_file", { path: n % 2 ? "./" + file : file, offset });
+  });
+  for (const [file, size] of [
+    ["app.js", 32000],
+    ["task.js", 16000],
+    ["data.js", 16000],
+  ])
+    fs.writeFileSync(path.join(f.cwd, file), (file + " ").padEnd(size, "x"));
+  const r = await f.run();
+  assert.equal(r.exit, 0);
+  const prompts = f.prompts.a;
+  assert.ok(prompts.length > pages.length && prompts.length <= 11, "a loop should finish early, got " + prompts.length);
+  assert.doesNotMatch(prompts[4], /连续重复|工作室收尾/);
+  assert.match(prompts[4], /app\.js[\s\S]+offset=16000/);
+  assert.match(prompts[5], /重复读取/);
+  const final = prompts.at(-1);
+  for (const name of ["app.js", "task.js", "data.js"]) assert.ok(final.includes(name));
+  assert.match(final, /工作室收尾/);
+  assert.ok(final.length < 38000);
+  assert.ok(f.prompts.head.at(-1).includes("只读分析完成"));
+  const running = r.trace.filter((e) => e.k === "worker_tokens");
+  assert.deepEqual(
+    running.slice(0, 3).map((e) => e.tokens),
+    [130, 260, 390],
+  );
+  assert.ok(running.every((e) => Object.keys(e).every((k) => ["k", "id", "tokens", "at"].includes(k))));
+});
+
+test("组长与成员各保留最后一次答复机会，新的分页不算重复，超过预算的工具不能执行", async (t) => {
+  const f = await fixture(t, (id, n, prompt) => {
+    if (n === 24 && prompt.includes("[工作室收尾]")) return "最终结论";
+    if (id === "head" && n === 1) return tool("submit_task", job("a"));
+    return tool("read_file", { path: "pages.txt", offset: (n - 1) * 100 });
+  });
+  fs.writeFileSync(path.join(f.cwd, "pages.txt"), "x".repeat(4000));
+  const r = await f.run();
+  assert.equal(r.exit, 0);
+  assert.equal(r.final.text, "最终结论");
+  for (const prompts of [f.prompts.head, f.prompts.a]) {
+    assert.equal(prompts.length, 24);
+    assert.ok(prompts.slice(0, -1).every((text) => !text.includes("[工作室收尾]")));
+    assert.match(prompts.at(-1), /工作室收尾/);
+  }
+  assert.equal(r.final.tokens, 24 * 130);
+});

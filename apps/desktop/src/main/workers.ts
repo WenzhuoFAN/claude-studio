@@ -62,7 +62,9 @@ export class WorkerTail {
   private runDir: string;
   private emit: Emit;
   private turn: string;
-  constructor(runDir: string, emit: Emit, turn: string) {
+  private claudeQuota?: (info: unknown, at: number) => void;
+  constructor(runDir: string, emit: Emit, turn: string, claudeQuota?: (info: unknown, at: number) => void) {
+    this.claudeQuota = claudeQuota;
     this.runDir = runDir;
     this.emit = emit;
     this.turn = turn;
@@ -88,6 +90,11 @@ export class WorkerTail {
             return;
           }
           if (typeof ev.id !== "string") return;
+          if (ev.k === "worker_tokens") {
+            if (Number.isSafeInteger(ev.tokens) && ev.tokens >= 0)
+              this.emit({ k: "worker_tokens", id: ev.id, tokens: ev.tokens });
+            return;
+          }
           if (ev.k === "log") {
             // An API member announces the same append-only log on every model call.
             if (typeof ev.file === "string" && !this.files.has(ev.file) && path.basename(ev.file) === ev.file && ev.file.endsWith(".jsonl"))
@@ -135,6 +142,13 @@ export class WorkerTail {
     }
     if (rec.kind === "abort") return out("error", `已终止 DeepSeek：${clip(String(rec.reason ?? ""), 200)}`);
     if (rec.kind === "sandbox_acl") return out("error", "DeepSeek 无法在隔离副本中准备沙箱，命令未执行");
+    // A delegated Claude reports the same limits as a lead. Its log can be
+    // tailed later than a newer live read, so retain the runner's timestamp.
+    if (st.who === "claude" && rec.kind === "event" && rec.ev?.type === "rate_limit_event") {
+      const at = Date.parse(rec.t);
+      if (Number.isFinite(at) && at <= Date.now()) this.claudeQuota?.(rec.ev.rate_limit_info, at);
+      return;
+    }
     // Registry agents (not codex / deepseek): show plain output lines as they come.
     if (st.who !== "codex" && st.who !== "deepseek") {
       if (rec.kind === "stdout") out("say", clip(rec.line));

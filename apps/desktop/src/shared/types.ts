@@ -341,12 +341,16 @@ export interface ApiBalance {
   balances: { currency: string; total: string }[];
   /** Account-level GLM packs are independent of the monetary balance. [] means a successful empty query. */
   packs?: GlmPack[];
+  packAt?: number;
+  packCatalog?: AgentModelList;
   packError?: string;
   error?: string;
   at: number;
 }
 
 export interface Quota {
+  /** In-memory source IDs for independent progress indicators. */
+  refreshing?: string[];
   claude?: SubQuota;
   codex?: SubQuota;
   /** Gemini on Antigravity (`agy usage --json`, the "Gemini Models" group) */
@@ -490,7 +494,7 @@ export interface MaoApi {
   setAgentAvatar(id: string, pngDataUrl: string): Promise<void>;
   testAgent(def: AgentDef, apiKey?: string | null): Promise<AgentTestResult>;
   /** 设置 → 各智能体默认模型 */
-  setAgentDefaults(id: string, model: string | null, effort: string | null): Promise<AgentDef>;
+  setAgentDefaults(id: string, model: string | null, effort: string | null, autoGlmPacks?: boolean): Promise<AgentDef>;
   agentModels(id: string): Promise<AgentModelList>;
   /** GET {baseUrl}/models for the add/edit dialog. apiKey: typed key, null = no key, undefined = the saved key of agent id. */
   probeModels(baseUrl: string, apiKey?: string | null, id?: string): Promise<AgentModelList>;

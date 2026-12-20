@@ -11,7 +11,7 @@ import { EventEmitter } from "node:events";
 import type { AgentDef } from "../../../../packages/bridge/src/registry";
 import { DATA } from "./paths";
 import { profileFile, profileIsGuest, writePrivateJson } from "./profileStorage";
-import { PROVIDERS, sameEndpoint, validProviderLogo } from "../shared/providers";
+import { PROVIDERS, balanceProvider, sameEndpoint, validProviderLogo } from "../shared/providers";
 
 export const AGENTS_FILE = path.join(DATA, "agents.json");
 const secretsFile = () => profileFile("secrets.json");
@@ -260,6 +260,8 @@ export class AgentStore extends EventEmitter {
         defaultModel: def.type === "cli" ? def.defaultModel?.trim() || undefined : undefined,
         defaultEffort: def.defaultEffort?.trim() || undefined,
       };
+      if (next.openai && balanceProvider(next.openai.baseUrl) === "zhipu" &&
+          (def.openai?.autoGlmPacks ?? old?.openai?.autoGlmPacks) === false) next.openai.autoGlmPacks = false;
       if (old && (old.type !== def.type || old.openai?.projectAccess !== projectAccess)) this.storedApiFlags.delete(old);
       if (old) Object.assign(old, next);
       else this.list.push(next);
@@ -270,7 +272,7 @@ export class AgentStore extends EventEmitter {
   }
 
   /** 设置 → 各智能体默认模型. API agents keep their model in openai.model (it cannot be empty). */
-  setDefaults(id: string, model?: string | null, effort?: string | null) {
+  setDefaults(id: string, model?: string | null, effort?: string | null, autoGlmPacks?: boolean) {
     const a = this.get(id);
     if (!a) throw new Error("没有这个智能体");
     // undefined / null = keep the current value
@@ -282,6 +284,10 @@ export class AgentStore extends EventEmitter {
     if (a.type === "openai") {
       if (!m) throw new Error("API 智能体必须填写模型名");
       a.openai!.model = m;
+      if (typeof autoGlmPacks === "boolean" && balanceProvider(a.openai!.baseUrl) === "zhipu") {
+        if (autoGlmPacks) delete a.openai!.autoGlmPacks;
+        else a.openai!.autoGlmPacks = false;
+      }
     } else {
       a.defaultModel = m || undefined;
     }

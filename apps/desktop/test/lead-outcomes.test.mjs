@@ -267,3 +267,38 @@ test("短暂限流支持毫秒与小数秒，服务端 Retry-After 优先", () =
   assert.equal(member.resetFrom("try again in 2.5 seconds", now), now + 2500);
   assert.equal(member.resetFrom("Retry-After: 45 try again in 1 minute", now), now + 45000);
 });
+
+test("新资源包立即参与分派，迟到的现金读数不能延长旧包或恢复短期限流", () => {
+  const at = Date.now(),
+    id = "auto-glm";
+  const b = { at: 0, packAt: at, balances: [], packs: [{ scope: "glm-5.3-flash", remaining: 400000, unit: "tokens" }] };
+  const src = {
+    quota: () => ({ apiBalances: { [id]: b } }),
+    auth: () => ({}),
+    installed: () => true,
+    isAgy: () => false,
+    model: () => "glm-5.3-flash",
+  };
+  assert.equal(member.quotaLeft(id, src), "多");
+  b.at = at;
+  b.packAt = 0;
+  assert.equal(member.quotaLeft(id, src), "");
+  member.noteDelegationError(id, "余额不足");
+  b.at = Date.now() - 5000;
+  b.balances = [{ currency: "CNY", total: "11" }];
+  member.clearRecoveredBalance(id, src);
+  assert.equal(member.memberState(id, src).ok, false, "an old positive balance cannot clear a newer failure");
+  b.balances = [];
+  b.packAt = Date.now() - 5000;
+  member.clearRecoveredBalance(id, src);
+  assert.equal(member.memberState(id, src).ok, false);
+  b.packAt = Date.now();
+  member.clearRecoveredBalance(id, { ...src, model: () => "glm-5.4" });
+  assert.equal(member.memberState(id, src).ok, false);
+  member.clearRecoveredBalance(id, src);
+  assert.equal(member.memberState(id, src).ok, true);
+  member.noteDelegationError(id, "HTTP 429 Retry-After: 40");
+  member.clearRecoveredBalance(id, src);
+  assert.equal(member.memberState(id, src).ok, false);
+  member.clearLimit(id);
+});

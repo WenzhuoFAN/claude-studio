@@ -33,6 +33,13 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
   let finishProbe;
   let push;
   const mocks = {
+    setAgentDefaults:async(id,model,effort,autoGlmPacks)=>{
+      const a=roster.find(a=>a.id===id);
+      const next={...a,openai:{...a.openai,autoGlmPacks}};
+      roster=roster.map(item=>item.id===id?next:item);
+      window.agentsChanged(roster);
+      return next;
+    },
     setupInfo:async()=>setup, onSetup:fn=>{push=fn;return ()=>{};},
     saveSettings:async patch=>{
       const next=await saveSettings(patch);
@@ -82,6 +89,15 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     push(setup); await wait();
     await toggle("glm");
     check(button("测试连接",card("glm")) && button("删除",card("glm")) && !button("删除",card("codex")),"Custom agent actions missing");
+    check(!one(".glm-pack-toggle",card("glm")),"GLM automation exposed for third-party URL");
+    roster=roster.map(a=>a.id!=="glm"?a:{...a,openai:{...a.openai,baseUrl:"https://open.bigmodel.cn/api/paas/v4"}});
+    window.agentsChanged(roster); await wait();
+    const prefer=()=>one(".glm-pack-toggle input",card("glm"));
+    check(prefer()?.checked,"Missing GLM auto-select default");
+    check(card("glm").innerText.includes("max")&&!card("glm").innerText.includes("medium"),"Incorrect reasoning controls");
+    await click(prefer());
+    check(!prefer().checked && roster.find(a=>a.id==="glm").openai.autoGlmPacks===false,"Could not opt out of GLM auto selection");
+    await click(prefer());
     await click(button("测试连接",card("glm")));
     check(card("glm").innerText.includes("GLM OK"),"Custom test result missing");
     check(one(".sc-key",card("glm"))?.innerText.includes("已加密保存"),"Custom API credentials status missing");

@@ -4,7 +4,7 @@ import path from "node:path";
 import type { AgentDef, Settings, WorkGroup } from "../shared/types";
 import { validateModelOptions } from "../shared/models";
 import { normalizeClaudeProfile } from "../shared/claudeProfile";
-import { PROVIDERS, sameEndpoint, validProviderLogo } from "../shared/providers";
+import { PROVIDERS, balanceProvider, sameEndpoint, validProviderLogo } from "../shared/providers";
 import { decryptSecret, encryptSecret } from "./secretstore";
 import { writePrivateJson } from "./profileStorage";
 
@@ -101,6 +101,8 @@ function normalizeAgent(value: unknown): AgentDef {
     const model = str(api.model, 160);
     if (!model) return fail() as never;
     agent.openai = { baseUrl: url, model, projectAccess: ["text", "read", "edit", "run"].includes(api.projectAccess) ? api.projectAccess : "run" };
+    // Absent means enabled. Avoid changing canonical hashes on existing accounts.
+    if (api.autoGlmPacks === false && balanceProvider(url) === "zhipu") agent.openai.autoGlmPacks = false;
   }
   // Gemini is located afresh on every device by AgentStore.
   if (type === "cli" && builtin !== "gemini") {

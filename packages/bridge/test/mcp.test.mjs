@@ -915,3 +915,48 @@ test("priority applies from the first slot of a batch and proposal approval stil
   const events = fs.readFileSync(path.join(logs, "tasks-turn1.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
   assert.equal(events.find((e) => e.k === "task_started").id, ids[1]);
 });
+
+test("cancelling and immediately reassigning an API-style job returns exactly one receipt for the stopped attempt", async (t) => {
+  const { call, submit, logs } = await setup(t);
+  const read = { mode: "read-only" };
+  const id = await submit("alice", "DELAY", read);
+  const queued = await submit("alice", "queued", read);
+  const trace = () => fs.readFileSync(path.join(logs, "tasks-turn1.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
+  for (let i = 0; i < 50 && !trace().some((e) => e.k === "task_started" && e.id === id); i++) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.ok(trace().some((e) => e.k === "task_started" && e.id === id));
+  for (const [name, task] of [
+    ["cancel_delegation", queued],
+    ["cancel_task", id],
+  ]) {
+    const reply = await call(name, { id: task, reason: "slow" });
+    assert.equal(reply.error, false);
+    assert.match(reply.text, /status: cancelled/);
+    assert.deepEqual(
+      trace()
+        .filter((e) => e.id === task && ["delegate_result", "task_collected"].includes(e.k))
+        .map((e) => e.k),
+      ["delegate_result", "task_collected"],
+    );
+  }
+  const retry = await submit("alice", "retry", { ...read, retryOf: id });
+  assert.match((await call("wait_all", { ids: [retry] })).text, /status: completed/);
+  assert.equal(JSON.parse((await call("list_tasks")).text).filter((t) => !t.collected).length, 0);
+  await call("wait_all", { ids: [id] });
+  assert.equal(trace().filter((e) => e.id === id && e.k === "task_collected").length, 1);
+});
+
+test("a late cancel cannot consume an unseen completed result or approve its files", async (t) => {
+  const { call, submit, cwd } = await setup(t);
+  const id = await submit("alice", "WRITE");
+  const task = async () => JSON.parse((await call("list_tasks")).text).find((row) => row.id === id);
+  for (let i = 0; i < 80 && !(await task()).reviewId; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+  const ready = await task();
+  assert.ok(ready.reviewId);
+  const late = await call("cancel_task", { id, reason: "too late" });
+  assert.match(late.text, /已结束/);
+  assert.equal((await task()).collected, false);
+  assert.equal((await task()).reviewId, ready.reviewId);
+  assert.equal(fs.existsSync(path.join(cwd, "worker.txt")), false);
+  await call("wait_all", { ids: [id] });
+  await call("review_changes", { id: ready.reviewId, decision: "reject" });
+});

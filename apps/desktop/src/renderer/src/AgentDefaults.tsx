@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import type { AgentDef, AgentModelList, Settings } from "../../shared/types";
 import { catalogEfforts, modelChoice } from "../../shared/models";
-import { providerFor } from "../../shared/providers";
+import { balanceProvider, providerFor } from "../../shared/providers";
+import { glmEfforts } from "../../shared/glm";
 import { EffortPicker, agentEfforts, claudeEfforts, codexEfforts, useCodexModels } from "./EffortPicker";
 import { cleanError } from "./display";
 import { Help } from "./Help";
@@ -87,6 +88,7 @@ export function AgentDefaults({ agent, settings, saveSettings, retry }: Props) {
 
   const api = agent?.type === "openai";
   const { modelOk, effortOk, model, effort } = modelChoice(id, undefined, settings, agent);
+  const bigModel = api && balanceProvider(agent.openai?.baseUrl) === "zhipu";
   const backup = api && list?.error ? providerFor(agent.openai?.baseUrl)?.models : undefined;
   const options = id === "claude"
     ? CLAUDE_MODEL_LIST.map(m => ({ value: m, label: m[0].toUpperCase() + m.slice(1) }))
@@ -104,7 +106,7 @@ export function AgentDefaults({ agent, settings, saveSettings, retry }: Props) {
     } else if (id === "codex") {
       save(saveSettings({ codexModel: value, codexEffort: "" }));
     } else {
-      const supported = catalogEfforts(id, value, null, list);
+      const supported = catalogEfforts(id, value, null, list) ?? glmEfforts(agent?.openai?.baseUrl, value);
       save(window.mao.setAgentDefaults(id, value, effort && supported && !supported.includes(effort) ? "" : null));
     }
   }
@@ -128,6 +130,19 @@ export function AgentDefaults({ agent, settings, saveSettings, retry }: Props) {
         </span>
         <EffortPicker id={id} agent={agent} value={effort} options={levels} disabled={!effortOk} onChange={changeEffort} />
       </div>
+      {bigModel && (
+        <div className="agent-line">
+          <span className="agent-label">
+            智谱资源包
+            <Help>先选支持当前强度的旧版模型，同代优先选有效期最短的专属包。无可用专属包或查询失败时使用默认模型，可能消耗通用包或余额。在对话里指定模型可临时关闭自动选择。</Help>
+          </span>
+          <label className="agent-switch glm-pack-toggle">
+            <input type="checkbox" checked={agent.openai?.autoGlmPacks !== false}
+              onChange={e => save(window.mao.setAgentDefaults(id, null, null, e.currentTarget.checked))} />
+            优先使用旧版模型专属包
+          </label>
+        </div>
+      )}
       {list?.error && (
         <span className="small muted" title={list.error}>
           读取模型列表失败，{backup?.length ? "已列出常用模型，也可自定义" : "可自定义模型"}{" "}

@@ -426,3 +426,187 @@ test("a demo session cannot display cached or live personal quota or balance dat
     delete process.env.MAO_DEMO_MODE;
   }
 });
+
+const nextTick = () => new Promise((resolve) => setImmediate(resolve));
+const glmUrl = "https://open.bigmodel.cn/api/paas/v4";
+const glmRows = (rows = [activePack]) => Response.json({ code: 200, rows, total: rows.length });
+const funds = (n = 0) => Response.json({ success: true, data: { availableBalance: n } });
+
+test("GLM pack and cash reads publish independently and coalesce concurrent checks", async (t) => {
+  const tracker = withApiAgents([apiAgent("glm", glmUrl)]);
+  const slow = Promise.withResolvers();
+  const checks = t.mock.method(globalThis, "fetch", async (url) => (url === packList ? glmRows() : slow.promise));
+  const first = tracker.refreshApiBalances();
+  const second = tracker.refreshApiBalances(["glm"]);
+  await nextTick();
+  try {
+    assert.equal(tracker.q.apiBalances?.glm?.packs?.[0]?.remaining, 5_000_000);
+    assert.equal(checks.mock.callCount(), 2);
+    assert.deepEqual(tracker.q.refreshing, ["glm"]);
+  } finally {
+    slow.resolve(funds(8));
+    await Promise.all([first, second]);
+  }
+  assert.equal(tracker.q.apiBalances.glm.balances[0].total, "8");
+  assert.ok(!tracker.q.refreshing?.length);
+  const pending = Promise.withResolvers();
+  checks.mock.mockImplementation(async (url) => (url === packList ? pending.promise : funds(5)));
+  const third = tracker.refreshApiBalances();
+  await nextTick();
+  try {
+    assert.equal(tracker.q.apiBalances.glm.balances[0].total, "5");
+    assert.equal(tracker.q.apiBalances.glm.packs[0].remaining, 5_000_000);
+  } finally {
+    pending.resolve(glmRows([]));
+    await third;
+  }
+  assert.deepEqual(tracker.q.apiBalances.glm.packs, []);
+});
+test("Stale checks skip fresh providers, but a GLM task can use a new pack before the slower cash request", async (t) => {
+  const a = apiAgent("glm", glmUrl);
+  a.openai.model = "GLM-5.4";
+  a.defaultEffort = "low";
+  const tracker = withApiAgents([a, apiAgent("kimi", "https://api.moonshot.cn/v1")]);
+  const cash = Promise.withResolvers();
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    calls.push(url);
+    assert.equal(options.redirect, "error");
+    if (url === glmUrl + "/models") return Response.json({ data: [{ id: "GLM-5.3-Flash" }, { id: "glm-5.4" }, { id: "private" }] });
+    if (url === packList) return glmRows();
+    if (url.includes("moonshot")) return Response.json({ code: 0, data: { available_balance: 1 } });
+    return cash.promise;
+  });
+  const first = tracker.refreshApiBalances();
+  try {
+    await nextTick();
+    const prepared = await Promise.race([tracker.prepareApi("glm").then(() => "ready"), nextTick().then(() => "waiting")]);
+    assert.equal(prepared, "ready");
+    assert.equal(tracker.q.apiBalances.glm.packs[0].scope, "glm-5.3-flash");
+    assert.doesNotMatch(JSON.stringify(tracker.q), /private|fixture/);
+  } finally {
+    cash.resolve(funds());
+    await first;
+  }
+  assert.equal(calls.length, 4);
+  await tracker.refreshApiBalances("stale");
+  assert.equal(calls.length, 4);
+  tracker.q.apiBalances.glm.packAt = 0;
+  await tracker.prepareApi("glm");
+  assert.equal(calls.filter((x) => x === packList).length, 2);
+  assert.equal(calls.filter((x) => x === glmUrl + "/models").length, 1);
+  assert.equal(calls.filter((x) => x.includes("moonshot")).length, 1);
+  tracker.fromClaudeEvent(info(0.2));
+  assert.doesNotMatch(fs.readFileSync(cache, "utf8"), /refreshing|packCatalog|packAt|glm/);
+});
+test("same-key DeepSeek and Codex join a pending refresh instead of aborting or returning early", async (t) => {
+  const tracker = new QuotaTracker();
+  const gate = Promise.withResolvers();
+  process.env.TEST_STUDIO_KEY = "same";
+  const check = t.mock.method(globalThis, "fetch", async () => {
+    await gate.promise;
+    return Response.json({ is_available: true });
+  });
+  const a = tracker.refreshDeepseek(),
+    b = tracker.refreshDeepseek();
+  const x = tracker.refreshCodex();
+  let finished = false;
+  const y = tracker.refreshCodex().then(() => {
+    finished = true;
+  });
+  await nextTick();
+  try {
+    assert.equal(check.mock.callCount(), 1);
+    assert.equal(calls.length, 1);
+    assert.equal(finished, false);
+    assert.deepEqual([...tracker.q.refreshing].sort(), ["codex", "deepseek"]);
+  } finally {
+    gate.resolve();
+    calls[0].close();
+    await Promise.all([a, b, x, y]);
+  }
+  assert.ok(!tracker.q.refreshing?.length);
+});
+
+test("post-use refresh during an older read schedules just one follow-up before another GLM task starts", async (t) => {
+  const a = apiAgent("glm", glmUrl);
+  a.openai.model = "GLM-5.4";
+  const tracker = withApiAgents([a]);
+  const slow = Promise.withResolvers(),
+    afterUse = Promise.withResolvers(),
+    cash = Promise.withResolvers();
+  let reads = 0,
+    fundsRead = 0;
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url.endsWith("/models")) return Response.json({ data: [{ id: "glm-5.3-flash" }] });
+    if (url === packList) {
+      if (++reads === 1) return glmRows();
+      return reads === 2 ? slow.promise : afterUse.promise;
+    }
+    if (++fundsRead === 1) return funds();
+    await cash.promise;
+    return funds();
+  });
+  await tracker.refreshApiBalances();
+  const earlier = tracker.refreshApiBalances(["glm"]);
+  try {
+    const checks = [tracker.afterApiUse("glm"), tracker.afterApiUse("glm")];
+    let ready = false;
+    const next = tracker.prepareApi("glm").then(() => {
+      ready = true;
+    });
+    await nextTick();
+    assert.equal(ready, false);
+    slow.resolve(glmRows());
+    await nextTick();
+    assert.equal(ready, false);
+    assert.equal(reads, 3);
+    afterUse.resolve(glmRows([]));
+    await next;
+    assert.deepEqual(tracker.q.apiBalances.glm.packs, []);
+    cash.resolve();
+    await Promise.all(checks);
+    assert.equal(reads, 3);
+    assert.equal(fundsRead, 3);
+  } finally {
+    slow.resolve(glmRows());
+    cash.resolve();
+    afterUse.resolve(glmRows([]));
+    await earlier;
+  }
+});
+
+test("a connection with an unreadable key does not leave its error behind after deletion", async (t) => {
+  const list = [apiAgent("lost", glmUrl)];
+  const tracker = new QuotaTracker({ all: () => list, keyForEndpoint: () => null });
+  const fetch = t.mock.method(globalThis, "fetch", async () => {
+    throw Error("no request expected");
+  });
+  await tracker.refreshApiBalances();
+  assert.match(tracker.q.apiBalances.lost.error, /Key/);
+  list.length = 0;
+  await tracker.refreshApiBalances("changed");
+  assert.equal(tracker.q.apiBalances?.lost, undefined);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("preflight still waits for an in-flight model list after packs have arrived", async (t) => {
+  const a = apiAgent("glm", glmUrl);
+  a.openai.model = "GLM-5.4";
+  const tracker = withApiAgents([a]);
+  const directory = Promise.withResolvers();
+  t.mock.method(globalThis, "fetch", async (url) => (url.endsWith("/models") ? directory.promise : url === packList ? glmRows() : funds()));
+  const started = tracker.refreshApiBalances();
+  await nextTick();
+  try {
+    assert.equal(tracker.q.apiBalances.glm.packs.length, 1);
+    const ready = tracker.prepareApi("glm");
+    assert.equal(await Promise.race([ready.then(() => true), nextTick().then(() => false)]), false);
+    directory.resolve(Response.json({ data: [{ id: "GLM-5.4" }] }));
+    await ready;
+    assert.deepEqual(tracker.q.apiBalances.glm.packCatalog.models, ["GLM-5.4"]);
+  } finally {
+    directory.resolve(Response.json({ data: [] }));
+    await started;
+  }
+});

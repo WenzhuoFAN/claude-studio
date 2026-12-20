@@ -16,6 +16,7 @@ export interface MemberState {
 }
 
 interface Limit {
+  at: number;
   until: number;
   reason: string;
   throttled: boolean;
@@ -80,9 +81,10 @@ export const isRateLimit = (text: string) =>
 export function noteDelegationError(who: string, text: string) {
   const throttled = isRateLimit(text);
   if (!text || !(isUsageLimit(text) || throttled)) return;
-  const until = resetFrom(text, Date.now(), throttled ? 60_000 : 3600_000);
+  const at = Date.now();
+  const until = resetFrom(text, at, throttled ? 60_000 : 3600_000);
   const reason = throttled ? "请求过于频繁，请稍后重试" : /balance|余额/i.test(text) ? "余额不足" : `额度用尽，${approxRecovery(until)}`;
-  limited.set(who, { until, reason, throttled });
+  limited.set(who, { at, until, reason, throttled });
 }
 
 /** A member needs every blocking window to reopen. Different members are alternatives. */
@@ -139,6 +141,7 @@ function subState(raw: SubQuota | undefined): MemberState {
 
 function usableTokens(balance: ApiBalance, model?: string) {
   const now = Date.now();
+  if (balance.packError || now - (balance.packAt ?? balance.at) >= CODEX_FRESH_MS) return 0;
   return (balance.packs ?? []).reduce((sum, p) => p.unit === "tokens" && (p.expiresAt ?? Infinity) > now &&
     (p.scope === "通用" || p.scope === model?.trim().toLowerCase()) ? sum + p.remaining : sum, 0);
 }
@@ -146,7 +149,22 @@ function usableTokens(balance: ApiBalance, model?: string) {
 /** A missing balance, an expired reading and zero cash are not proof of unavailability. */
 function freshBalance(id: string, q: Quota) {
   const balance = id === "deepseek" ? q.deepseek : q.apiBalances?.[id];
-  return balance && Date.now() - balance.at < CODEX_FRESH_MS ? balance : undefined;
+  if (!balance) return;
+  if (Date.now() - balance.at < CODEX_FRESH_MS) return balance;
+  if (balance.packAt && Date.now() - balance.packAt < CODEX_FRESH_MS)
+    return { ...balance, available: undefined, balances: [] };
+}
+
+/** Only a fresh, usable balance belonging to this account can end a balance error.
+ * Daily quotas, model request ceilings and Retry-After are independent of money. */
+export function clearRecoveredBalance(id: string, src: StatusSources) {
+  const failure = limited.get(id);
+  if (failure?.reason !== "余额不足") return;
+  const balance = freshBalance(id, src.quota());
+  if (!balance) return;
+  const funds = balance.at >= failure.at && !balance.error && balance.available !== false && balance.balances.some(b => Number(b.total) > 0);
+  const tokens = (balance.packAt ?? balance.at) >= failure.at && usableTokens(balance, src.model?.(id)) > 0;
+  if (funds || tokens) clearLimit(id, true);
 }
 
 /** Status of one member (ids as in the agent registry). */

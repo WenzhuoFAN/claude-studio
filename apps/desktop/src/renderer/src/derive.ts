@@ -28,7 +28,7 @@ export interface Card {
   answer?: string;
   verdict?: { pass: boolean; text: string };
   activity: Activity[];
-  /** token count reported while still running (DeepSeek only) */
+  /** Cumulative progress while running. The final count replaces this snapshot. */
   liveTokens?: number;
   /** "Codex 单元 2", "DeepSeek 修复 #2" … */
   label: string;
@@ -382,8 +382,9 @@ export interface AgentInfo {
   color: string;
   /** data URL of a user-supplied avatar */
   avatar?: string;
-  /** API (text-only) agent */
+  /** API agent and its configured reasoning preference. */
   api?: AgentDef["openai"];
+  defaultEffort?: string;
   brand?: string;
   logo?: string;
   /** runs Antigravity CLI (Gemini): its quota is the Google subscription's */
@@ -416,6 +417,7 @@ export function setRegistry(list: AgentDef[], avatars: Record<string, string>, c
       color: a.color || "#9aa4b2",
       avatar: avatars[a.id],
       api: a.openai,
+      defaultEffort: a.defaultEffort,
       brand: a.brand,
       logo: a.logo,
       agy: a.builtin === "gemini" || (a.type === "cli" && /(^|[\\/])agy(\.exe)?$/i.test(a.cli?.exe ?? "")),
@@ -433,6 +435,17 @@ export function fmtSec(sec: number): string {
   const m = Math.floor(s / 60);
   if (m < 60) return `${m}m ${String(s % 60).padStart(2, "0")}s`;
   return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
+}
+
+export function turnUsageDetails({ tokens, cachedTokens, outputTokens, missingUsage }: Extract<RunEvent, { k: "result" }>) {
+  if (tokens === undefined || !Number.isFinite(tokens)) return;
+  const fmt = (n: number) => n.toLocaleString("zh-CN");
+  const rows = [(missingUsage ? "已知用量 " : "本轮合计 ") + fmt(tokens) + " tokens"];
+  if (cachedTokens !== undefined && cachedTokens > 0 && cachedTokens <= tokens) {
+    rows.push("其中缓存读取 " + fmt(cachedTokens), "扣除已知缓存读取后 " + fmt(tokens - cachedTokens));
+  }
+  if (outputTokens !== undefined && outputTokens >= 0 && outputTokens <= tokens) rows.push("其中输出 " + fmt(outputTokens));
+  return rows.join("\n");
 }
 
 export function usageLabel(tokens: number | undefined, missing = 0): string {

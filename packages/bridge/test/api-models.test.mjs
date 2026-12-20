@@ -403,6 +403,7 @@ test("API members retry invalid Windows-path JSON and complete the intended file
   assert.equal(a.prompts.length, 4);
   assert.match(a.prompts[1], /上一步工具调用未执行[\s\S]+Windows/);
   assert.match(a.prompts[2], /上一步工具调用未执行/);
+  assert.doesNotMatch(a.prompts[3], /上一步工具调用未执行/);
   assert.match(result, /tokens: .*"totalTokens":12/);
   assert.match(result, /审查编号/);
   const target = path.join(a.project,file);
@@ -516,6 +517,7 @@ for (const decision of [false, true])
     const final = await a.runLead();
     assert.ok(asked);
     assert.match(a.prompts[1], /上一步工具调用未执行/);
+    assert.doesNotMatch(a.prompts[2], /上一步工具调用未执行/);
     assert.match(final.text, decision ? /已批准/ : /拒绝/);
     assert.equal(a.read(), decision ? "module.exports = 2;\n" : "module.exports = 1;\n");
   });
@@ -573,4 +575,156 @@ test("cancelling an API worker during a test discards all partial changes", { sk
   assert.match(result, /cancelled/);
   assert.doesNotMatch(result, /审查编号/);
   assert.equal(a.read(), "module.exports = 1;\n");
+});
+
+test("GLM pack choice reaches lead, deputy, queued and direct members, respects explicit models and stays fixed across tool calls", async (t) => {
+  const { execFile } = await import("node:child_process");
+  const { startAppServer, setStatusProvider } = await desktopRelay();
+  const { glmRoutes } = await import("../../../apps/desktop/src/shared/glm.ts");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "studio-glm-route-"));
+  const registry = path.join(root, "agents.json"),
+    cwd = path.join(root, "workspace");
+  fs.mkdirSync(cwd);
+  const endpoint = "https://open.bigmodel.cn/api/paas/v4",
+    flash = "glm-5.3-flash",
+    x = "glm-5.3-flashx";
+  const definitions = ["glm", "conversation", "effort", "manual"].map((id) => ({
+    id,
+    name: id,
+    enabled: true,
+    type: "openai",
+    openai: { model: "GLM-5.4", baseUrl: endpoint, hasKey: true, ...(id === "manual" ? { autoGlmPacks: false } : {}) },
+    defaultEffort: "low",
+  }));
+  fs.writeFileSync(registry, JSON.stringify(definitions));
+  const overrides = { conversation: { model: "GLM-5.4", effort: "high" }, effort: { effort: "max" } };
+  const requests = [],
+    prepared = [];
+  let remaining = flash,
+    step = 0;
+  const factory = t.mock.method(http, "createServer");
+  const app = await startAppServer({ get: (id) => definitions.find((a) => a.id === id), secret: () => null });
+  setStatusProvider(async (models, efforts, prepare) => {
+    if (prepare?.length) prepared.push(prepare);
+    const q = {
+      apiBalances: Object.fromEntries(
+        definitions.map((a) => [a.id, { at: Date.now(), balances: [], packs: [{ scope: remaining, remaining: 120000, unit: "tokens" }] }]),
+      ),
+    };
+    return { unavailable: {}, waitingForLogin: {}, quotas: {}, routes: glmRoutes(definitions, q, models, efforts) };
+  });
+  t.after(() => {
+    setStatusProvider(() => ({ unavailable: {}, waitingForLogin: {}, quotas: {} }));
+    factory.mock.calls[0].result.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const nativeFetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (String(url).startsWith(app.url + "/")) return nativeFetch(url, options);
+    assert.equal(url, endpoint + "/chat/completions");
+    const p = JSON.parse(options.body);
+    requests.push([p.model, p.reasoning_effort]);
+    if (++step === 1) remaining = x;
+    const content = step === 1 ? JSON.stringify({ studioTool: "list_files", arguments: { path: "." } }) : "ok";
+    return Response.json({
+      choices: [{ message: { content }, finish_reason: "stop" }],
+      usage: { prompt_tokens: 60, completion_tokens: 4, total_tokens: 64 },
+    });
+  });
+  const entry = fileURLToPath(new URL("../dist/index.js", import.meta.url));
+  const env = {
+    MAO_APP_URL: app.url,
+    MAO_APP_TOKEN: app.token,
+    MAO_AGENTS_PATH: registry,
+    MAO_AGENT_MODELS: JSON.stringify(overrides),
+    MAO_PROJECT_DIR: cwd,
+    MAO_LOG_DIR: path.join(root, "logs"),
+    MAO_TURN_ID: "routing",
+    MAO_DEPUTY: "glm",
+    MAO_PERFORMANCE_DIR: path.join(root, "stats"),
+  };
+  const client = new Client({ name: "glm-test", version: "1" });
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [entry], env }));
+  t.after(() => client.close());
+  const call = async (name, args) => {
+    const r = await client.callTool({ name, arguments: args });
+    assert.ok(!r.isError, r.content[0].text);
+    return r.content[0].text;
+  };
+  const job = (agentId, extra = {}) => ({ agentId, cwd, task: "check", mode: "read-only", ...extra });
+  const first = await call("delegate_to_agent", job("glm"));
+  assert.match(first, /model: glm-5\.3-flash\b/);
+  assert.deepEqual(requests.splice(0), [
+    [flash, "low"],
+    [flash, "low"],
+  ]);
+  const queued = await call("submit_task", job("effort"));
+  await call("wait_all", { ids: [queued.match(/delegation: (d\w+)/)[1]] });
+  await call("consult_deputy", { cwd, topic: "look" });
+  await call("delegate_to_agent", job("conversation"));
+  await call("delegate_to_agent", job("glm", { model: "glm-5.4" }));
+  await call("delegate_to_agent", job("manual"));
+  assert.deepEqual(requests.splice(0), [
+    [x, "max"],
+    [x, "low"],
+    ["GLM-5.4", "high"],
+    ["glm-5.4", "low"],
+    ["GLM-5.4", "low"],
+  ]);
+  const auto = await call("submit_task", job("glm", { alternatives: ["effort", "conversation", "manual"] }));
+  await call("wait_all", { ids: [auto.match(/delegation: (d\w+)/)[1]] });
+  assert.equal(requests.splice(0).length, 1);
+  assert.ok(
+    prepared.some((ids) => Array.isArray(ids) && ids.length === 2 && ids.includes("glm") && ids.includes("effort")),
+    "prepare eligible automatic candidates together before scoring",
+  );
+  remaining = flash;
+  await new Promise((resolve, reject) => {
+    const child = execFile(
+      process.execPath,
+      [entry, "--lead"],
+      {
+        cwd,
+        timeout: 10000,
+        env: {
+          ...env,
+          PATH: process.env.PATH,
+          HOME: root,
+          MAO_GROUP: JSON.stringify({ lead: "glm", members: [{ id: "manual" }] }),
+          MAO_LEAD: "glm",
+          MAO_TURN_ID: "lead",
+        },
+      },
+      (error, out, err) => (error ? reject(new Error(out + err)) : resolve()),
+    );
+    child.stdin.end("[当前用户请求]\ncheck");
+  });
+  assert.deepEqual(requests, [[flash, "low"]]);
+  assert.ok(prepared.some((ids) => ids.length === 1 && ids[0] === "glm") && prepared.some((ids) => ids.length === 1 && ids[0] === "effort"));
+  const stats = fs.readFileSync(path.join(root, "stats", "dispatch-history.json"), "utf8");
+  assert.match(stats, /glm-5\.3-flash · low/);
+  assert.match(stats, /glm-5\.3-flashx · max/);
+  assert.equal(JSON.parse(fs.readFileSync(registry, "utf8"))[0].openai.model, "GLM-5.4");
+});
+
+test("a tool response on the final call cannot trigger a desktop action or commit pending work", async (t) => {
+  const actions = [];
+  const a = await apiProject(
+    t,
+    [fix, ...Array.from({ length: 22 }, (_, i) => tool("read_file", { path: "math.js", offset: i })), tool("computer_use", { action: "observe" })],
+    {
+      computer: async (_, op) => {
+        actions.push(op.action);
+        return { ok: true, text: "observed" };
+      },
+    },
+  );
+  const result = await a.member();
+  assert.equal(a.prompts.length, 24);
+  assert.match(a.prompts.at(-1), /工作室收尾/);
+  assert.equal(a.read(), "module.exports = 1;\n");
+  assert.match(result, /status: failed/);
+  assert.match(result, /tokens: .*"totalTokens":72/);
+  assert.doesNotMatch(result, /审查编号/);
+  assert.deepEqual(actions, []);
 });

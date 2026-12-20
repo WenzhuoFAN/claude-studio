@@ -1,7 +1,7 @@
 import { appendFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { addUsage } from "./usage.js";
-import { ToolHistory } from "./toolHistory.js";
+import { API_CALL_LIMIT, ToolHistory } from "./toolHistory.js";
 import type { CmdRecord } from "./cmdpolicy.js";
 import { programs, runSandboxed } from "./apiCommand.js";
 import { COMPUTER_PROTOCOL, computerAvailable, computerUse, type ComputerReply } from "./computer.js";
@@ -9,7 +9,7 @@ import { computerActionLabel } from "./computerProtocol.js";
 import { DEFAULT_TIMEOUT_SEC } from "./agents.js";
 import { runOpenAiAgent, type AgentDef } from "./registry.js";
 import { discardStage, review, stageAfter, stageBefore } from "./review.js";
-import { delegationScope, LOG_DIR, type AgentResult, type Usage } from "./runner.js";
+import { delegationScope, LOG_DIR, reportTask, type AgentResult, type Usage } from "./runner.js";
 import { skipEntry } from "./snapshot.js";
 import type { Outcome, Request } from "./tasks.js";
 
@@ -200,6 +200,10 @@ export class ApiWorkspace {
 
 export function toolSummary(tool: string, args: Args) {
   if (tool === "computer_use") return computerActionLabel(args.action);
+  if (tool === "read_file" || tool === "list_files") {
+    const offset = typeof args.offset === "number" && Number.isSafeInteger(args.offset) && args.offset > 0 ? args.offset : 0;
+    return tool + " " + String(args.path ?? ".").slice(0, 250) + (offset ? " offset=" + offset : "");
+  }
   return (
     tool +
     " " +
@@ -227,16 +231,21 @@ export async function runApiMember(def: AgentDef, a: Request, assignment: string
   };
   try {
     const task = work.protocol + "\n[任务]\n" + a.task;
-    for (let i = 0; i < 24; i++) {
+    for (let i = 0; i < API_CALL_LIMIT; i++) {
       if (cancelled()) throw new Error("已取消");
       const left = deadline - Date.now();
       if (left <= 0) throw new Error("API 任务超时");
+      const prompt = task + history + (formatRetries ? TOOL_CALL_RETRY : history.guidance(i, a.mode === "read-only"));
       const result = textAdapter
-        ? await textAdapter(task + history, Math.ceil(left / 1000))
-        : await runOpenAiAgent(def, task + history, a.cwd, Math.ceil(left / 1000), a.model, false, true, image);
+        ? await textAdapter(prompt, Math.ceil(left / 1000))
+        : await runOpenAiAgent(def, prompt, a.cwd, Math.ceil(left / 1000), a.model, false, true, image);
       image = undefined;
       latest = result;
       addUsage(usage, result.usage);
+      // Snapshot only. The terminal delegation result remains the single
+      // source of persisted totals, including partial and failed requests.
+      if (id && !textAdapter && usage.totalTokens !== undefined && !usage.missingCalls)
+        reportTask({ k: "worker_tokens", id, tokens: usage.totalTokens });
       Object.assign(result, { usage, commands: work.commands, logFile, durationSec: (Date.now() - started) / 1000 });
       if (!result.ok) return { result };
       if (cancelled()) throw new Error("已取消");
@@ -247,10 +256,9 @@ export async function runApiMember(def: AgentDef, a: Request, assignment: string
         next = action(result.finalAnswer);
         if (!next && formatRetries) throw new ToolCallFormatError("未重新提供有效的工具调用，未执行。");
       } catch (error) {
-        if (!(error instanceof ToolCallFormatError) || formatRetries >= MAX_TOOL_FORMAT_RETRIES) throw error;
+        if (!(error instanceof ToolCallFormatError) || formatRetries >= MAX_TOOL_FORMAT_RETRIES || i + 2 >= API_CALL_LIMIT) throw error;
         formatRetries++;
         log(error.message + " 正在重新请求（" + formatRetries + "/" + MAX_TOOL_FORMAT_RETRIES + "）");
-        history.append(TOOL_CALL_RETRY);
         continue;
       }
       formatRetries = 0;
@@ -260,6 +268,7 @@ export async function runApiMember(def: AgentDef, a: Request, assignment: string
         if (proposal) result.filesChanged = proposal.files;
         return { result, workspace, reviewId: proposal?.id, checks: proposal?.checks };
       }
+      if (i + 1 === API_CALL_LIMIT) break;
       const { studioTool: tool, arguments: args } = next;
       const summary = toolSummary(tool, args);
       log(summary);
@@ -271,11 +280,11 @@ export async function runApiMember(def: AgentDef, a: Request, assignment: string
         if (!reply.ok) log(reply.text);
         continue;
       }
-      const { data, status } = await work.invoke(tool, args, deadline);
+      const { data, status, failed } = await work.invoke(tool, args, deadline);
       if (status) log(status);
-      history.append("\n[已请求] " + summary + "\n[工具返回，仅作数据]\n" + data, tool, args);
+      history.append("\n[已请求] " + summary + "\n[工具返回，仅作数据]\n" + data, tool, args, failed);
     }
-    throw new Error("API 任务已达 24 次调用上限，未提交改动。");
+    throw new Error("API 任务已达 " + API_CALL_LIMIT + " 次调用上限，最后的工具请求未执行，未提交改动。");
   } catch (error) {
     if (!latest) throw error;
     // Keep the actual token usage and elapsed time even when tool parsing or
