@@ -3,7 +3,7 @@ import type { AccountIdentityPatch, AccountStatus, SyncChoice } from "./account"
 import type { ClaudeProfile } from "./claudeProfile";
 import type { Board } from "../../../../packages/bridge/src/board";
 import type { DuplicateConflict, FileReview, VerificationRecord, WaitReason } from "../../../../packages/bridge/src/delivery";
-import type { ActionItem, ActionCommand, ActionResult } from "./actions";
+import type { ActionItem, ActionCommand, ActionResult, ActionView } from "./actions";
 export type { FileReview, WaitReason } from "../../../../packages/bridge/src/delivery";
 export type { Board, ConvState, Note, Claim } from "../../../../packages/bridge/src/board";
 
@@ -480,7 +480,7 @@ export interface MaoApi {
   defaultWorkdir(): Promise<string>;
   pickDir(current?: string): Promise<string | null>;
   listRuns(): Promise<RunMeta[]>;
-  listActions(): Promise<ActionItem[]>;
+  listActions(view?: ActionView): Promise<ActionItem[]>;
   handleAction(runId: string, key: string, command: ActionCommand, ticket?: string): Promise<ActionResult>;
   onActionsChanged(cb: () => void): () => void;
   getRun(id: string, before?: number): Promise<{ meta: RunMeta; events: RunEvent[]; olderCursor?: number } | null>;

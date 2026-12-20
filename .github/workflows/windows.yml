@@ -43,6 +43,9 @@ jobs:
       - name: Test quota refresh and GLM pack selection
         run: node --test apps/desktop/test/branding.test.mjs apps/desktop/test/glm.test.mjs apps/desktop/test/quota.test.mjs
 
+      - name: Test Windows shortcut ownership and icon resources
+        run: node --test apps/desktop/test/windows-icon.test.mjs
+
       - name: Build (NSIS installer)
         working-directory: apps/desktop
         run: npm run dist
@@ -67,6 +70,10 @@ jobs:
           cat smoke.log
           kill $pid 2>/dev/null || true
           grep -q "\[smoke\] OK" smoke.log
+
+      - name: Verify packaged program, window and taskbar icons
+        shell: pwsh
+        run: ./apps/desktop/test/window-icon.ps1 -Executable ./dist/win-unpacked/ClaudeStudio.exe -OutputDir "$env:RUNNER_TEMP\studio-icons"
 
       - uses: actions/upload-artifact@v4
         with:

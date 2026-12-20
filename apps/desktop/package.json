@@ -91,6 +91,9 @@
       "executableName": "ClaudeStudio",
       "target": "nsis",
       "icon": "build/icon.ico",
+      "extraResources": [
+        { "from": "build/icon.ico", "to": "StarweaveStudio.ico" }
+      ],
       "verifyUpdateCodeSignature": false
     },
     "nsis": {

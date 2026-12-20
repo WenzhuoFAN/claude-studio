@@ -13,7 +13,7 @@ Object.assign(window.mao, {
   listRuns: async () => runs,
   listProjects: async () => projects,
   getRun: async id => ({ meta: runs.find(r => r.id === id), events: events[id] }),
-  listActions: async () => [...actions],
+  listActions: async () => actions.filter(a => !a.expiresAt || a.expiresAt > Date.now()),
   onActionsChanged: fn => { notify = fn; return () => { notify = () => {}; }; },
   handleAction: async (run, key, command, ticket) => {
     if (command === "resume" && ticket !== "checked")
@@ -24,3 +24,8 @@ Object.assign(window.mao, {
   cancelTask: async (run, id) => close(run, "conflict:" + id),
 });
 window.reviewed = () => close("r1", "review:d0000000000000001");
+window.expiringFailure = () => {
+  actions.push({ key: "run:1", runId: "expiring", projectId: "project0", thread: "测试", kind: "failed",
+    since: Date.now() - 86400000 + 650, expiresAt: Date.now() + 650, title: "普通失败", detail: "即将到期", blocked: 0, seq: 1 });
+  notify(); // No further events arrive at expiry.
+};

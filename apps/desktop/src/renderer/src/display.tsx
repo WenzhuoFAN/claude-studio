@@ -42,7 +42,7 @@ export function PresenceAvatar({ who: id, size = 26, presence: explicit }: { who
     : { state: "off", tip: who(id).name + "：不可用" });
   return (
     <span className={"pres " + status.state} data-agent={id} role="img" title={status.tip} aria-label={status.tip}
-      style={{ width: size, height: size }}>
+      style={{ "--presence-size": size + "px" } as CSSProperties}>
       <Avatar who={id} size={size - 4} />
     </span>
   );

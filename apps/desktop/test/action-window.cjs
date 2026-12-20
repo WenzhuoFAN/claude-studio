@@ -71,6 +71,10 @@ app.whenReady().then(async () => {
     await until(() => q(".top-title")?.textContent === "本地数据迁移" && q(".denycard"), "approval in second project");
     [...q(".denycard").querySelectorAll("button")].find(b => b.innerText === "拒绝").click();
     await until(() => count(2), "rejected permission resolves");
+    q(".action-entry").click();
+    window.expiringFailure();
+    await until(() => count(3) && q(".action-card[data-kind=failed]"), "new ordinary failure");
+    await until(() => count(2) && !q(".action-card[data-kind=failed]"), "age out without a click or notification");
   })()`);
   win.destroy();
   app.exit(0);

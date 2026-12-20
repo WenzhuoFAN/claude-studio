@@ -12,7 +12,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import electron from "electron";
 import { DispatchStore } from "../../../packages/bridge/src/dispatchStore.ts";
 
-async function inspect(shot, redispatch) {
+async function inspect(shot, redispatch, archiveShot) {
   const report = {};
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const q = s => document.querySelector(s);
@@ -53,6 +53,50 @@ async function inspect(shot, redispatch) {
       await until(() => document.activeElement?.id === "attempt-d0000000000000001", "review jump");
     }
     report.title = q(".top-title").textContent;
+    if (!redispatch) {
+      const cards = () => [...document.querySelectorAll(".action-card")];
+      const count = n => q(".action-badge")?.textContent === String(n);
+      const home = async () => {
+        q(".action-entry").click();
+        await until(() => q(".action-heading h1")?.textContent === "待处理", "pending heading");
+      };
+      const pick = (name, value) => {
+        const select = q('select[aria-label="' + name + '"]');
+        select.value = value;
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      };
+      if (!q(".action-entry").textContent.includes("待处理")) throw new Error("missing pending entry");
+      await home();
+      q("[data-kind=approval] .action-jump").click();
+      await until(() => !!q(".denycard button"), "permission decision");
+      [...q(".denycard").querySelectorAll("button")].find(b => b.textContent === "拒绝").click();
+      await until(() => count(4), "permission handled");
+      await home();
+      q("[data-kind=question] [data-command=resolve]").click();
+      await until(() => count(3) && !q("[data-kind=question]"), "archive removes only the handled question");
+      q('[data-view="archived"]').click();
+      await until(() => q(".action-heading h1")?.textContent === "已归档" && cards().length === 2, "archive view");
+      if (!count(3) || cards()[0].dataset.kind !== "question" || q(".action-card [data-command]") ||
+          cards().some(c => !c.querySelector("time") || !c.textContent.includes("查看原对话"))) throw new Error("unsafe archive actions");
+      if (archiveShot) {
+        console.log("__SIZE__:1180,780");
+        await wait(300);
+        console.log("__SHOT__:" + archiveShot);
+        await wait(3100);
+      }
+      pick("筛选项目", "project1");
+      await until(() => cards().length === 1 && cards()[0].dataset.kind === "approval", "archive project");
+      pick("筛选项目", "");
+      pick("筛选事项类型", "question");
+      await until(() => cards().length === 1 && cards()[0].dataset.kind === "question", "archive kind");
+      q('[data-view="pending"]').click();
+      await until(() => cards().length === 3 && count(3), "archive does not change pending filters or count");
+      q('[data-view="archived"]').click();
+      await until(() => !!q("[data-kind=question] .action-jump"), "open history again");
+      q("[data-kind=question] .action-jump").click();
+      await until(() => q(".top-title")?.textContent === "统一色彩变量" && !q(".action-center"), "archive deep link");
+      report.archived = (await window.mao.listActions("archived")).map(a => a.kind).sort();
+    }
   } catch (e) {
     report.error = String(e);
   }
@@ -146,7 +190,8 @@ export async function recoveryWorkflow(t, { projects, runs, events }, redispatch
   } finally { store.close(); }
   const script = join(dir, "check.js");
   const shot = !redispatch && process.env.STUDIO_PHASE2_CAPTURE;
-  writeFileSync(script, "(" + inspect.toString() + ")(" + JSON.stringify(shot || "") + "," + redispatch + ")");
+  writeFileSync(script, "(" + inspect.toString() + ")(..." +
+    JSON.stringify([shot || "", redispatch, process.env.STUDIO_ARCHIVE_CAPTURE || ""]) + ")");
   const desktop = fileURLToPath(new URL("../", import.meta.url));
   const launch = promisify(execFile)(electron, [desktop, "--disable-background-networking", "--no-first-run"], {
     timeout: 30000, killSignal: "SIGKILL", cwd: desktop, env: { ...env, MAO_UI_SCRIPT: script },
@@ -181,6 +226,7 @@ export async function recoveryWorkflow(t, { projects, runs, events }, redispatch
     assert.ok(history.some(e => e.k === "verification" && e.source === "snapshot" && e.passed));
     assert.equal(JSON.parse(readFileSync(join(work, "fixture.json"), "utf8")).result, "回归测试");
   } else {
+    assert.deepEqual(report.archived, ["approval", "question"]);
     assert.match(report.warning, /SHA-256/);
     assert.equal(report.title, "交付面板与批量审查");
     assert.equal(readFileSync(theme, "utf8"), "edited");

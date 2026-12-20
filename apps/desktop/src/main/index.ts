@@ -2,7 +2,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, net, proto
 import { macPrivacyUrl, readMacPermissions } from "./macPermissions";
 import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
-import type { ActionCommand } from "../shared/actions";
+import type { ActionCommand, ActionView } from "../shared/actions";
 import { resumeMessage } from "./resume";
 import { clearAccountLimits, clearLimit, clearRecoveredBalance, earliestBack, memberState, noteDelegationError, noteDelegationOk, quotaLeft, delegationStatus, type StatusSources } from "./memberstatus";
 import { glmEfforts, glmPackModel, glmRoutes } from "../shared/glm";
@@ -28,11 +28,14 @@ import { installGitHooks } from "./attribution";
 import type { AgentModelList, Attachment, BlobPart, CodexModel, EnvStatus, MacPrivacyPane, RunOptions } from "../shared/types";
 import { cleanStaging, imagePath, preview, stageBlob, stageFiles } from "./attachments";
 import { installEditContextMenu } from "./editContextMenu";
+import { windowsAppId, windowsIcon } from "./windowsIcon";
 
 // macOS: an app started from Finder has a minimal PATH and no shell variables (API keys): load the login shell's.
 loginShellEnv();
-// Same id as the installer's shortcuts (build.appId): needed for Windows notifications and taskbar grouping.
-if (process.platform === "win32") app.setAppUserModelId("io.github.claude-studio");
+// Keep the installed app grouped with its NSIS shortcuts. Development runs
+// use electron.exe and must not share its pinned icon or relaunch command.
+const appId = app.isPackaged ? windowsAppId : windowsAppId + ".dev";
+if (process.platform === "win32") app.setAppUserModelId(appId);
 import { APP_NAME, BRIDGE, DATA, DEFAULT_WORKDIR, PACKAGED, ROOT, RUNS, USER_DIR, boardPath, locateClaude, migrateRepoData } from "./paths";
 import { takeOverOldKeys } from "./secretstore";
 import { RunManager } from "./runs";
@@ -317,6 +320,7 @@ function createWindow() {
       : process.platform === "win32"
         ? { backgroundMaterial: "mica", backgroundColor: "#00000000" }
         : {};
+  const icon = process.platform === "win32" ? windowsIcon(app, shell, APP_NAME) : path.join(app.getAppPath(), "build", "icon.png");
   win = new BrowserWindow({
     width: 1480,
     height: 920,
@@ -325,7 +329,8 @@ function createWindow() {
     backgroundColor: "#0f1115",
     ...material,
     title: APP_NAME,
-    icon: path.join(app.getAppPath(), "build", process.platform === "win32" ? "icon.ico" : "icon.png"),
+    show: process.platform !== "win32",
+    icon,
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, "../preload/index.js"),
@@ -339,6 +344,18 @@ function createWindow() {
   // Window title shows the running build, e.g. "Starweave Studio v1.0.1" (or "… 开发版").
   const title = `${APP_NAME} v${app.getVersion()}${PACKAGED ? "" : " 开发版"}`;
   win.setTitle(title);
+  if (process.platform === "win32") {
+    // Explorer needs a real file outside app.asar for the taskbar group.
+    // Set the complete pinning metadata before the first visible frame.
+    win.setAppDetails({
+      appId,
+      appIconPath: icon,
+      appIconIndex: 0,
+      relaunchCommand: PACKAGED ? `"${process.execPath}"` : `"${process.execPath}" "${app.getAppPath()}"`,
+      relaunchDisplayName: PACKAGED ? APP_NAME : APP_NAME + " 开发版",
+    });
+    win.show();
+  }
   win.on("page-title-updated", (e) => e.preventDefault());
   // X hides to the tray (设置 → 关闭窗口时最小化到托盘); Ctrl+Q quits for real.
   win.on("close", (e) => onWindowClose(e));
@@ -402,8 +419,8 @@ function registerIpc() {
     return r.canceled ? null : r.filePaths[0] ?? null;
   });
   ipcMain.handle("listRuns", () => runs.list());
-  ipcMain.handle("listActions", () => accounts.status().mode === "guest"
-    ? [] : runs.listActions(new Set(projects.list().map(p => p.id))));
+  ipcMain.handle("listActions", (_e, view?: ActionView) => accounts.status().mode === "guest"
+    ? [] : runs.listActions(new Set(projects.list().map(p => p.id)), undefined, view));
   ipcMain.handle("handleAction", (_e, id: string, key: string, command: ActionCommand, ticket?: string) => {
     accounts.requireWorkspace();
     const run = runs.list().find(r => r.id === id);
@@ -570,7 +587,7 @@ function registerIpc() {
     const m = runs.meta(id);
     if (!m) throw new Error("没有这个对话");
     if (m.status === "interrupted" || (await runs.listActions()).some(a => a.runId === id && a.recoveryAt))
-      throw new Error("这个对话有中断记录，请在「等我处理」中校验文件后继续");
+      throw new Error("这个对话有中断记录，请在「待处理」中校验文件后继续");
     if (!m.sessionId) throw new Error("这个对话还没有可继续的会话：请直接重新描述任务");
     const last = edgeEvent(path.join(runs.runDir(id), "events.jsonl"), "lastUser");
     return runs.send(id, resumeMessage(m, last ? [last] : []));

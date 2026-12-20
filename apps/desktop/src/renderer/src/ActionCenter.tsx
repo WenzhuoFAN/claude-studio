@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { actionLabels, filterActions, type ActionCommand, type ActionItem, type ActionKind, type ActionFilter, type ActionResult } from "../../shared/actions";
+import { actionLabels, filterActions, type ActionCommand, type ActionItem, type ActionKind, type ActionFilter, type ActionResult, type ActionView } from "../../shared/actions";
 import type { Project } from "../../shared/types";
 import { cleanError } from "./display";
 import { waitReasonText } from "./derive";
@@ -8,28 +8,37 @@ import "./actions.css";
 
 const api = window.mao;
 const kinds = Object.keys(actionLabels) as ActionKind[];
+const archiveLabels = { ...actionLabels, verification: "验证记录" };
+const archiveTime = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
 
-export function useActions(projects: Project[], account: string) {
+export function useActions(projects: Project[], account: string, view: ActionView | null = "pending") {
   const [items, setItems] = useState<ActionItem[]>([]);
   const [error, setError] = useState("");
-  useEffect(() => { setItems([]); setError(""); }, [account]);
+  const [loaded, setLoaded] = useState(false);
+  useEffect(() => { setItems([]); setError(""); setLoaded(false); }, [account, view]);
   useEffect(() => {
+    if (!view) return;
     let disposed = false, pending = false, busy = false;
-    let timer: number | undefined;
+    let timer: number | undefined, expiry: number | undefined;
     const refresh = async () => {
       if (disposed) return;
       if (busy) { pending = true; return; }
       busy = true;
       try {
-        const next = await api.listActions?.();
+        const next = await api.listActions?.(view) ?? [];
         if (!disposed) {
-          setItems(next ?? []);
+          setItems(next);
           setError("");
+          // An ordinary failure can age out even with no new run events.
+          window.clearTimeout(expiry);
+          const end = next.reduce((min, item) => Math.min(min, item.expiresAt ?? Infinity), Infinity);
+          if (Number.isFinite(end)) expiry = window.setTimeout(() => void refresh(), Math.max(50, Math.min(end - Date.now() + 10, 2_000_000_000)));
         }
       } catch (e) {
         if (!disposed) setError(cleanError(e));
       } finally {
         busy = false;
+        if (!disposed) setLoaded(true);
         if (!disposed && pending) { pending = false; void refresh(); }
       }
     };
@@ -43,10 +52,11 @@ export function useActions(projects: Project[], account: string) {
       disposed = true;
       off?.();
       window.clearTimeout(timer);
+      window.clearTimeout(expiry);
       window.removeEventListener("focus", changed);
     };
-  }, [projects, account]);
-  return { items, error };
+  }, [projects, account, view]);
+  return { items, error, loaded };
 }
 
 function duration(ms: number) {
@@ -65,8 +75,10 @@ function ActionCard({ item, project, jump, now }: { item: ActionItem; project: s
   const [warning, setWarning] = useState<ActionResult>();
   const [error, setError] = useState("");
   const { kind, runId, key, taskId, blocked } = item;
+  const archived = item.archivedAt !== undefined;
+  const time = item.archivedAt ?? item.since;
   const act = async (command: ActionCommand | "cancel") => {
-    if (busy) return;
+    if (busy || archived) return;
     setError("");
     setBusy(true);
     try {
@@ -82,31 +94,31 @@ function ActionCard({ item, project, jump, now }: { item: ActionItem; project: s
   const reason = item.waitReason && waitReasonText(item.waitReason,
     "taskId" in item.waitReason && item.waitReason.taskId === taskId ? item.taskNumber : undefined);
   const icon = kind === "approval" ? "permissions" : kind === "verification" ? "verify" : kind;
-  const label = kind === "review" ? "前往审查" : kind === "verification" ? "查看验证" : kind === "question" ? "去回复" :
+  const label = archived ? "查看原对话" : kind === "review" ? "前往审查" : kind === "verification" ? "查看验证" : kind === "question" ? "去回复" :
     kind === "approval" && !item.native ? "前往审批" : taskId ? "查看任务" : "查看对话";
-  const markHandled = !blocked && (kind === "failed" || kind === "verification" || kind === "question");
+  const markHandled = !archived && !blocked && (kind === "failed" || kind === "verification" || kind === "question");
   return (
     <article className="action-card" data-kind={kind} data-run={runId} aria-label={project + " · " + item.title}>
       <div className="action-glyph"><WorkspaceIcon name={icon} size={21} /></div>
       <div className="action-copy">
         <div className="action-source">
-          <b>{actionLabels[kind]}</b>
+          <b>{archived ? archiveLabels[kind] : actionLabels[kind]}</b>
           <span className="action-project" title={project}>{project}</span>
           <span className="action-thread" title={item.thread}>{item.thread}</span>
         </div>
         <h2 title={item.title}>{item.title}</h2>
-        <div className="action-detail">{item.detail}</div>
-        {reason && <div className="action-reason" title={reason}>{reason}</div>}
+        {(!archived || kind === "failed" || kind === "verification") && <div className="action-detail">{item.detail}</div>}
+        {!archived && reason && <div className="action-reason" title={reason}>{reason}</div>}
       </div>
       <div className="action-side">
         <div className="action-time">
-          {blocked > 0 && <span className="action-blocked">阻塞 {blocked} 项</span>}
-          <time dateTime={new Date(item.since).toISOString()} title={new Date(item.since).toLocaleString()}>
-            <WorkspaceIcon name="elapsed" size={14} />{duration(now - item.since)}
+          {archived ? <span>已处理</span> : blocked > 0 && <span className="action-blocked">阻塞 {blocked} 项</span>}
+          <time dateTime={new Date(time).toISOString()} title={new Date(time).toLocaleString()}>
+            {archived ? archiveTime.format(time) : <><WorkspaceIcon name="elapsed" size={14} />{duration(now - item.since)}</>}
           </time>
         </div>
         <div className="action-buttons">
-          {kind === "interrupted" && !abandoning && (
+          {!archived && kind === "interrupted" && !abandoning && (
             <>
               <button className="action-minor" disabled={busy} onClick={() => setAbandoning(true)}>安全放弃</button>
               {item.canRedispatch && !warning &&
@@ -117,9 +129,9 @@ function ActionCard({ item, project, jump, now }: { item: ActionItem; project: s
               </button>
             </>
           )}
-          {kind === "conflict" && <button className="action-minor" data-command="cancel" disabled={busy} onClick={() => void act("cancel")}>取消本次派工</button>}
-          {markHandled && <button className="action-minor" disabled={busy} onClick={() => void act("resolve")}
-            title="仅移出等我处理，不改变任务或验证状态">已处理</button>}
+          {!archived && kind === "conflict" && <button className="action-minor" data-command="cancel" disabled={busy} onClick={() => void act("cancel")}>取消本次派工</button>}
+          {markHandled && <button className="action-minor" data-command="resolve" disabled={busy} onClick={() => void act("resolve")}
+            title="将此事项归档，保留原对话和任务状态">标为已处理</button>}
           <button className="action-jump" disabled={busy} onClick={() => jump(item)}>
             {label}<WorkspaceIcon name="forward" size={15} />
           </button>
@@ -137,12 +149,22 @@ function ActionCard({ item, project, jump, now }: { item: ActionItem; project: s
   );
 }
 
-export function ActionCenter({ items, projects, jump, close, error, focusRun }: {
-  items: ActionItem[]; projects: Project[]; jump: Jump; close: () => void; error: string; focusRun?: string;
+export function ActionCenter({ items: pending, projects, jump, close, error: pendingError, focusRun, account }: {
+  items: ActionItem[]; projects: Project[]; jump: Jump; close: () => void; error: string; focusRun?: string; account: string;
 }) {
-  const [filter, setFilter] = useState<ActionFilter>(() => focusRun
-    ? { kind: "interrupted", projectId: items.find(a => a.runId === focusRun)?.projectId }
+  const [archived, setArchived] = useState(false);
+  const history = useActions(projects, account, archived ? "archived" : null);
+  const items = archived ? history.items : pending;
+  const error = archived ? history.error : pendingError;
+  const loading = archived && !history.loaded;
+  const [pendingFilter, setPendingFilter] = useState<ActionFilter>(() => focusRun
+    ? { kind: "interrupted", projectId: pending.find(a => a.runId === focusRun)?.projectId }
     : {});
+  const [archiveFilter, setArchiveFilter] = useState<ActionFilter>({});
+  const filter = archived ? archiveFilter : pendingFilter;
+  const setFilter = archived ? setArchiveFilter : setPendingFilter;
+  const heading = archived ? "已归档" : "待处理";
+  const labels = archived ? archiveLabels : actionLabels;
   useEffect(() => {
     if (!focusRun) return;
     document.querySelector<HTMLElement>('.action-card[data-run="' + CSS.escape(focusRun) + '"] [data-command="resume"]')?.focus();
@@ -163,15 +185,29 @@ export function ActionCenter({ items, projects, jump, close, error, focusRun }: 
   const blocked = items.reduce((n, a) => n + a.blocked, 0);
   const active = !!(filter.projectId || filter.kind);
   return (
-    <main className="action-center" aria-label="等我处理">
+    <main className="action-center" aria-label={heading} data-archived={archived}>
       <div className="action-content">
         <header className="action-heading">
           <div>
-            <h1>等我处理</h1>
-            <p>{items.length ? <>{unique.size} 个项目 · {items.length} 项待处理{blocked > 0 && <> · <strong>{blocked} 项下游任务受阻</strong></>}</> : "汇总所有项目中需要你确认的事项"}</p>
+            <h1>{heading}</h1>
+            <p aria-live="polite">{loading ? "正在读取归档记录…" : items.length
+              ? <>{unique.size} 个项目 · {items.length} 项{heading}{blocked > 0 && <> · <strong>{blocked} 项下游任务受阻</strong></>}</>
+              : archived ? "在这里查找已处理的事项" : "汇总所有项目中需要你确认的事项"}</p>
           </div>
-          <button className="action-back" onClick={close}>返回工作区 <kbd>Esc</kbd></button>
+          <div className="action-nav">
+            <button className="action-back action-switch" data-view={archived ? "pending" : "archived"} onClick={() => setArchived(!archived)}>
+              <WorkspaceIcon name={archived ? "inbox" : "archive"} size={16} />{archived ? "返回待处理" : "已归档"}
+            </button>
+            <button className="action-back" onClick={close}>返回工作区 <kbd>Esc</kbd></button>
+          </div>
         </header>
+        {archived ? <p className="action-info">这里保存你标为「已处理」的事项和权限审批记录。原对话保持不变。</p> :
+          <details className="action-info">
+            <summary>哪些事项会显示在这里？</summary>
+            <p>这里列出需要审查、答复、授权、复验或恢复的事项，以及阻塞后续任务的问题。</p>
+            <p>已完成、已停止或已归档对话中的旧错误不会计入。普通失败只显示最近 24 小时内未解决的记录，重试后移除旧错误。</p>
+            <p>标为已处理后可在「已归档」查看。归档不会改变原对话、文件审查或验证结果。</p>
+          </details>}
         <div className="action-toolbar">
           <label><WorkspaceIcon name="folder" /><select aria-label="筛选项目" value={filter.projectId ?? ""}
             onChange={e => setFilter({ ...filter, projectId: e.target.value })}>
@@ -182,14 +218,14 @@ export function ActionCenter({ items, projects, jump, close, error, focusRun }: 
           <label><WorkspaceIcon name="inbox" /><select aria-label="筛选事项类型" value={filter.kind ?? ""}
             onChange={e => setFilter({ ...filter, kind: e.target.value as ActionKind })}>
             <option value="">全部类型</option>
-            {kinds.map(k => <option value={k} key={k}>{actionLabels[k]}</option>)}
+            {kinds.map(k => <option value={k} key={k}>{labels[k]}</option>)}
           </select></label>
           {active && <button className="action-minor" onClick={() => setFilter({ sort: filter.sort })}>清除筛选</button>}
-          <label className="action-sort"><WorkspaceIcon name="sorter" /><select aria-label="排序方式" value={filter.sort ?? "priority"}
+          <label className="action-sort"><WorkspaceIcon name="sorter" /><select aria-label="排序方式" value={filter.sort ?? (archived ? "newest" : "priority")}
             onChange={e => setFilter({ ...filter, sort: e.target.value as ActionFilter["sort"] })}>
-            <option value="priority">阻塞与优先级</option>
-            <option value="oldest">等待最久</option>
-            <option value="newest">最新收到</option>
+            {!archived && <option value="priority">阻塞与优先级</option>}
+            <option value="oldest">{archived ? "最早归档" : "等待最久"}</option>
+            <option value="newest">{archived ? "最近归档" : "最新收到"}</option>
             <option value="project">按项目</option>
             <option value="kind">按事项类型</option>
           </select></label>
@@ -198,9 +234,9 @@ export function ActionCenter({ items, projects, jump, close, error, focusRun }: 
         <div className="action-list">
           {results.map(item => <ActionCard key={item.runId + ":" + item.key} item={item}
             project={names.get(item.projectId ?? "") ?? "未归类"} jump={jump} now={now} />)}
-          {!error && !results.length && <div className="action-empty">
-            <WorkspaceIcon name="inbox" size={38} />
-            <h2>{active ? "没有匹配的事项" : "目前没有需要你处理的事项"}</h2>
+          {!loading && !error && !results.length && <div className="action-empty">
+            <WorkspaceIcon name={archived ? "archive" : "inbox"} size={38} />
+            <h2>{active ? "没有匹配的事项" : archived ? "暂时没有已归档的事项" : "目前没有需要你处理的事项"}</h2>
             {active && <button className="btn small" onClick={() => setFilter({})}>查看全部</button>}
           </div>}
         </div>

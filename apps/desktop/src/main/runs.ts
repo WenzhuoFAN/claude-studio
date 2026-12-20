@@ -18,7 +18,7 @@ import { CLAUDE_MEMBER, claudeMemberProfile, canLeadPlan, isAgyAgent, leadKind, 
 import { resumeMessage } from "./resume";
 import { ActionJournal } from "./actionJournal";
 import { existingStore, RecoveryChecks, recoveryMessage, scanDispatch } from "./recovery";
-import type { ActionCommand, ActionItem, ActionResult } from "../shared/actions";
+import type { ActionCommand, ActionItem, ActionResult, ActionView } from "../shared/actions";
 import type { StoredTask } from "../../../../packages/bridge/src/dispatchStore";
 import { ClaudeLines, writeUserMessage } from "./messageStream";
 import { adopt, runAttachDir } from "./attachments";
@@ -525,18 +525,26 @@ export class RunManager extends EventEmitter {
     return !!active && !active.stopped && active.computerTurn === turn;
   }
 
-  async listActions(registered?: Set<string>, runId?: string): Promise<ActionItem[]> {
+  async listActions(registered?: Set<string>, runId?: string, view: ActionView = "pending"): Promise<ActionItem[]> {
     const profile = this.dispatchDirectory;
-    const runs = this.list().filter(m => (!runId || runId === m.id) && (!registered || !m.projectId || registered.has(m.projectId)));
-    const out: ActionItem[] = [];
-    await this.actionJournal.loadAll(runs, id => path.join(this.dir(id), "events.jsonl"));
-    if (profile !== this.dispatchDirectory) return [];
-    const { interrupted } = this.detectInterruptions();
+    const interrupted = view === "archived" ? new Map<string, StoredTask>() : this.detectInterruptions().interrupted;
     const byRun = new Map<string, StoredTask[]>();
     for (const job of interrupted.values()) {
       if (!byRun.has(job.runId)) byRun.set(job.runId, []);
       byRun.get(job.runId)!.push(job);
     }
+    // The badge only needs active, failed and recoverable conversations.
+    // Opening the archive or deciding an inline permission loads older logs.
+    const runs = this.list().filter(m => {
+      if (registered && m.projectId && !registered.has(m.projectId)) return false;
+      if (runId) return runId === m.id;
+      if (view === "archived") return true;
+      return m.archivedAt == null && (byRun.has(m.id) || (m.status !== "done" && m.status !== "stopped"));
+    });
+    await this.actionJournal.loadAll(runs, id => path.join(this.dir(id), "events.jsonl"));
+    if (profile !== this.dispatchDirectory) return [];
+    if (view === "archived") return runs.flatMap(run => this.actionJournal.get(run.id).archived(run));
+    const out: ActionItem[] = [];
     for (const run of runs) {
       const id = run.id;
       const index = this.actionJournal.get(id);
@@ -558,7 +566,7 @@ export class RunManager extends EventEmitter {
             waitReason: job.waitReason, fileReviews: job.fileReviews, at: job.interruptedAt! });
         }
       }
-      for (const item of index.list(m)) {
+      for (const item of index.pending(m)) {
         if (!item.recoveryAt) out.push(item);
         else {
           const job = interrupted.get(item.taskId!);
@@ -573,16 +581,20 @@ export class RunManager extends EventEmitter {
   async handleAction(id: string, key: string, command: ActionCommand, ticket?: string): Promise<ActionResult> {
     const profile = this.dispatchDirectory;
     const items = await this.listActions(undefined, id);
-    const item = items.find(a => a.key === key);
     const m = this.metas.get(id);
-    if (!m || profile !== this.dispatchDirectory || !item) throw new Error("事项已处理或不属于当前对话");
+    if (!m || profile !== this.dispatchDirectory) throw new Error("原对话已不存在");
+    // A permission card in the original thread can still record a decision
+    // after the lead has exited and its reminder has left the global inbox.
+    const item = items.find(a => a.key === key);
+    const inline = !item && command === "resolve" && this.actionJournal.get(id).hasInlineApproval(key);
+    if (!item && !inline) throw new Error("事项已处理或不属于当前对话");
     if (command === "resolve") {
-      if (item.native || !["failed", "question", "approval", "verification"].includes(item.kind) || item.blocked)
+      if (item && (item.native || !["failed", "question", "approval", "verification"].includes(item.kind) || item.blocked))
         throw new Error("该事项需要在原对话处理");
       this.push(id, { k: "action_resolved", key, decision: command });
       return {};
     }
-    if (item.kind !== "interrupted" || (command !== "resume" && command !== "abandon" && !(command === "redispatch" && item.canRedispatch)))
+    if (item?.kind !== "interrupted" || (command !== "resume" && command !== "abandon" && !(command === "redispatch" && item.canRedispatch)))
       throw new Error("无效的恢复操作");
     if (command !== "abandon" && (this.active.has(id) || this.orphanRuns.has(id))) throw new Error("原对话仍在运行，请等它结束后再继续");
     if (item.taskId && item.recoveryAt) {
@@ -673,7 +685,8 @@ export class RunManager extends EventEmitter {
     renameSync(file + ".tmp", file);
     const prior = this.metas.get(m.id);
     this.metas.set(m.id, m);
-    if (prior?.title !== m.title || prior.status !== m.status || prior.projectId !== m.projectId) this.emit("actions");
+    if (prior?.title !== m.title || prior.status !== m.status || prior.projectId !== m.projectId || prior.archivedAt !== m.archivedAt)
+      this.emit("actions");
     // Finishing one lead can immediately start another. Publish only the final
     // snapshot for this tick so the tray never announces a spurious failure.
     if (this.notifyPending || !this.listenerCount("runs")) return;

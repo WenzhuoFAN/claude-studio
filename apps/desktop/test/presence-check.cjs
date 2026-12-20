@@ -43,12 +43,31 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     offline("fixed");
     check(!document.querySelector(".sidebar-team .presence-dot, .sidebar-team .bridge-dot"), "Status dots are still visible");
     check(document.querySelector(".team-label").innerText.includes("4 位在线"), "Online count changed");
+    const label = document.querySelector(".team-label");
+    check(label.getBoundingClientRect().height <= 1 && getComputedStyle(label).position === "absolute",
+      "The accessibility summary still takes up a row in the sidebar");
+    check(avatar("claude").getBoundingClientRect().width >= 36, "Sidebar portraits did not grow");
 
     env = {...env, agents:{...env.agents, [extra.id]:""}};
     window.agentsChanged([...roster, extra]);
     await wait();
     check(active(extra.id) === green, "New agent doesn't share the same green ring");
     check(avatar(extra.id).querySelector(".avatar.letter"), "Missing custom fallback avatar");
+    const row = document.querySelector(".presence");
+    for (const width of [197, 224, 251]) {
+      const group = document.querySelector(".sidebar-team");
+      group.style.width = width + "px";
+      const boxes = [...row.querySelectorAll(".pres")].map(node => node.getBoundingClientRect());
+      const images = [...row.querySelectorAll(".avatar")].map(node => node.getBoundingClientRect());
+      const rows = new Map();
+      for (const box of boxes) rows.set(box.top, (rows.get(box.top) ?? 0) + 1);
+      check(boxes.length === 6 && [...rows.values()].join(",") === (width < 220 ? "3,3" : "6"),
+        "Unbalanced six-agent layout at " + width + "px");
+      check(boxes.every((b, i) => b.width >= 33 && b.width === b.height && Math.abs(images[i].width - b.width + 4) < .1 &&
+        images[i].width === images[i].height), "Distorted or undersized avatar at " + width + "px");
+      check(row.scrollHeight === row.clientHeight && row.scrollWidth === row.clientWidth, "Clipped avatar row");
+      group.style.removeProperty("width");
+    }
 
     if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
       const before = ring(avatar(extra.id)).transform;
@@ -56,7 +75,7 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
       check(ring(avatar(extra.id)).transform !== before, "Online light doesn't move");
 
       const list = document.querySelector(".presence");
-      list.style.width = "238px"; // Exactly fits six 30px avatars, five 10px gaps and two 4px paddings.
+      list.style.width = "238px"; // Six enlarged avatars, including space for the rotating rings.
       const animations = list.getAnimations({subtree:true}).filter(animation => animation.animationName === "presence-flow");
       check(animations.length === 5, "Expected five animated rings");
       animations.forEach(animation => animation.pause());

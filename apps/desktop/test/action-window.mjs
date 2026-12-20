@@ -29,7 +29,7 @@ function demo() {
     append({ k: "user", text: title });
     const submit = (task, i = n, who = "codex") => append({ k: "delegate", id: id(i), who, task, queued: true });
     add(append, submit, meta);
-    actions.push(...index.list(meta));
+    actions.push(...index.pending(meta));
     runs.push(meta);
   }
   thread(1, 0, "交付面板与批量审查", 26, "running", (add, submit) => {
@@ -66,8 +66,10 @@ function demo() {
   thread(6, 2, "统一色彩变量", 3, "running", (add, submit) => {
     submit("更新导航组件中的主题色变量");
     add({ k: "task_wait", id: id(6), waitReason: { kind: "external_files", holder: { taskId: id(7), leader: "claude", runId: "r7", paths: ["src/theme.css"] } } });
+    add({ k: "tool", id: "choice", name: "AskUserQuestion", summary: "是否保留当前的主题色变量？" });
   });
   assert.equal(actions.length, 6);
+  assert.ok(!actions.some(a => a.runId === "r4"), "a completed conversation ending in a question is not actionable");
   return { projects, runs, actions, events };
 }
 

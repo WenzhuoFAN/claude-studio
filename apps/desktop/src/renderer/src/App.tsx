@@ -644,6 +644,7 @@ function Sidebar(props: {
   const team = ["claude", ...AGENT_ORDER].map((id) => ({ id, ...presence(id, env, props.activity, props.quota, props.auth ?? undefined) }));
   const busy = team.filter((agent) => agent.state === "busy").length;
   const online = team.filter((agent) => agent.state !== "off").length;
+  const columns = team.length <= 6 ? team.length : Math.min(6, Math.ceil(team.length / 2));
   const selRunId = props.sel?.kind === "run" ? props.sel.id : null;
   const selNewPid = props.sel?.kind === "new" ? props.sel.projectId : null;
   return (
@@ -652,8 +653,9 @@ function Sidebar(props: {
         <img className="brand-mark" src={STUDIO_ICON} alt="" width={30} height={30} draggable={false} />
         <span className="brand-title">{APP_NAME}</span>
       </div>
-      <button className="action-entry" aria-pressed={props.actionsOpen} onClick={() => props.onActions()}>
-        <WorkspaceIcon name="inbox" size={18} />等我处理
+      <button className="action-entry" aria-pressed={props.actionsOpen} onClick={() => props.onActions()}
+        title="查看各项目需要你处理的事项和已归档记录">
+        <WorkspaceIcon name="inbox" size={18} />待处理
         {props.items.length > 0 && <span className="action-badge" aria-live="polite">{props.items.length}</span>}
       </button>
       <div className="project-search">
@@ -805,14 +807,11 @@ function Sidebar(props: {
           </div>,
           document.body,
         )}
-      <div className="sidebar-team">
-        <div className="team-label">
-          <span>智能体</span>
-          <span>{busy ? busy + " 位工作中" : online + " 位在线"}</span>
-        </div>
-        <div className="presence">
+      <div className="sidebar-team" role="group" aria-labelledby="team-summary">
+        <span id="team-summary" className="team-label">智能体，{busy ? busy + " 位工作中" : online + " 位在线"}</span>
+        <div className="presence" style={{ "--columns": columns } as React.CSSProperties}>
           {team.map(({ id, state, tip }) => (
-            <PresenceAvatar key={id} who={id} size={30} presence={{ state, tip }} />
+            <PresenceAvatar key={id} who={id} size={40} presence={{ state, tip }} />
           ))}
         </div>
       </div>
@@ -2162,7 +2161,8 @@ function AppInner() {
   const [accountLoaded, setAccountLoaded] = useState(false);
   const [actionsOpen, setActionsOpen] = useState<boolean | string>(false);
   const [actionFocus, setActionFocus] = useState<ActionItem>();
-  const actions = useActions(projects, account.mode + ":" + account.user?.id + ":" + account.profileEpoch);
+  const actionAccount = account.mode + ":" + account.user?.id + ":" + account.profileEpoch;
+  const actions = useActions(projects, actionAccount);
   const permissionTrigger = useRef<HTMLButtonElement | null>(null);
   const [presets, setPresets] = useState<GroupPresets | null>(null);
   // Keep separate preferences for compact and wide windows.
@@ -2386,7 +2386,9 @@ function AppInner() {
   useEffect(() => {
     if (!actionFocus || actionFocus.runId !== selected) return;
     const frame = requestAnimationFrame(() => {
-      if (actionFocus.kind === "approval" && actionFocus.toolId) {
+      if (actionFocus.archivedAt !== undefined) {
+        document.querySelector('[data-seq="' + actionFocus.seq + '"]')?.scrollIntoView({ block: "center" });
+      } else if (actionFocus.kind === "approval" && actionFocus.toolId) {
         const node = document.getElementById("approval-" + actionFocus.toolId);
         node?.focus({ preventScroll: true });
         node?.scrollIntoView({ block: "center" });
@@ -2680,7 +2682,8 @@ function AppInner() {
   const workspace = (
     <div inert={!!showSettings} className={"app" + (leftOpen ? "" : " left-closed") + (showRight ? "" : " right-closed")}>
       {sidebar}
-      {actionsOpen && <ActionCenter key={String(actionsOpen)} focusRun={typeof actionsOpen === "string" ? actionsOpen : undefined} items={actions.items} error={actions.error} projects={projects}
+      {actionsOpen && <ActionCenter key={actionAccount + ":" + actionsOpen} account={actionAccount}
+        focusRun={typeof actionsOpen === "string" ? actionsOpen : undefined} items={actions.items} error={actions.error} projects={projects}
         jump={item => void selectRun(item.runId, item)} close={() => setActionsOpen(false)} />}
       <main className={"center" + (actionsOpen ? " action-hidden" : "")} inert={!!actionsOpen}>
         <header className="topbar">
