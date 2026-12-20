@@ -5,11 +5,13 @@ import { randomUUID } from "node:crypto";
 import type { ActionCommand } from "../shared/actions";
 import { resumeMessage } from "./resume";
 import { clearAccountLimits, clearLimit, clearRecoveredBalance, earliestBack, memberState, noteDelegationError, noteDelegationOk, quotaLeft, delegationStatus, type StatusSources } from "./memberstatus";
+import { affectedTasks, causeOf, NoticeBatch, NoticeGate } from "../shared/actions";
+import type { RunEvent } from "../shared/types";
 import { glmEfforts, glmPackModel, glmRoutes } from "../shared/glm";
 import { catalogEfforts, validateModelOptions } from "../shared/models";
 import { agyCatalog, fetchApiModels, listedEfforts } from "./modelCatalog";
-import { allGroups, resolveGroup } from "../shared/groups";
-import { getPresets, migrateProjectGroups, orderPresets, presetEvents, savePreset, setDefaultOrder, setDefaultPreset } from "./grouppresets";
+import { allGroups, resolveGroup, savedGroup } from "../shared/groups";
+import { getPresets, migrateProjectGroups, orderPresets, presetEvents, savePreset, setDefaultPreset } from "./grouppresets";
 import { checkPath, cleanGrants } from "./grants";
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
@@ -488,10 +490,23 @@ function registerIpc() {
     if (/^https:\/\/[\w.-]+(\/\S*)?$/.test(String(url))) shell.openExternal(String(url));
   });
   ipcMain.handle("getSettings", () => loadSettings());
+  ipcMain.handle("efficiency", (_e, filter) => {
+    accounts.requireWorkspace();
+    return runs.efficiency(projects.list(), filter ?? {});
+  });
+  ipcMain.handle("setProjectBudget", (_e, id: string, tokens: number) => {
+    accounts.requireWorkspace();
+    if (!projects.list().some(p => p.id === id) || !Number.isSafeInteger(tokens) || tokens < 0)
+      throw new Error("项目或预算无效");
+    const budgets = { ...loadSettings().projectTokenBudgets };
+    if (tokens) budgets[id] = tokens;
+    else delete budgets[id];
+    saveSettings({ projectTokenBudgets: budgets });
+  });
   ipcMain.handle("saveSettings", (_e, s: Partial<Settings>) => {
     accounts.requireWorkspace();
     // 工作组预设 have their own calls: a settings form holding an older copy must not write them back
-    if (s && typeof s === "object") for (const k of ["groupPresets", "defaultGroupId", "defaultMemberOrder"] as const) delete (s as any)[k];
+    if (s && typeof s === "object") for (const k of ["groupPresets", "defaultGroupId", "defaultMemberOrder", "projectTokenBudgets"] as const) delete (s as any)[k];
     const before = JSON.stringify(loadSettings().agentPaths ?? {});
     const next = saveSettings(s);
     if (Object.hasOwn(s, "claudeProfile")) win?.webContents.send("agentsChanged", agents.all());
@@ -545,6 +560,11 @@ function registerIpc() {
     else if (action === "retry") auth.retry(agent);
   });
   ipcMain.handle("createProject", (_e, name: string, folder: string) => projects.create(name, folder));
+  ipcMain.handle("quotaAction", (_e, id: string, ticket: string, command: "cancel" | "resume") => {
+    accounts.requireWorkspace();
+    if (!runs.list().some(r => r.id === id)) throw new Error("对话已不存在");
+    return runs.quotaAction(id, ticket, command);
+  });
   ipcMain.handle("resumeRun", async (_e, id: string) => {
     accounts.requireWorkspace();
     const m = runs.meta(id);
@@ -590,7 +610,6 @@ function registerIpc() {
   ipcMain.handle("saveGroupPreset", (_e, g: WorkGroup | null, del?: string) => { accounts.requireWorkspace(); return savePreset(g, del ? String(del) : undefined, projects); });
   ipcMain.handle("orderGroupPresets", (_e, ids: unknown) => orderPresets(Array.isArray(ids) ? ids.map(String) : []));
   ipcMain.handle("setDefaultGroup", (_e, id: string) => setDefaultPreset(String(id ?? "")));
-  ipcMain.handle("setDefaultMemberOrder", (_e, ids: unknown) => setDefaultOrder(Array.isArray(ids) ? ids.map(String) : []));
   ipcMain.handle("setProjectRules", (_e, id: string, rules: unknown, on: boolean) => {
     const r = cleanRules(rules);
     if (r) projects.setAllowRules(id, r, !!on);
@@ -613,7 +632,9 @@ function registerIpc() {
     if (!existsSync(project.folder)) throw new Error(`项目文件夹不存在：${project.folder}`);
     const workdir = project.folder;
     const opts = cleanOptions(options);
-    const lead = resolveGroup(getPresets(), opts.groupId, agents.all()).lead;
+    const group = savedGroup(getPresets(), opts.groupId, agents.all());
+    if (!group) throw new Error("请先创建并选择工作组，草稿已保留");
+    const { lead } = group;
     if (lead === "claude" && !locateClaude())
       throw new Error(
         process.platform === "win32"
@@ -677,7 +698,7 @@ function cleanOptions(options?: Partial<RunOptions>): RunOptions {
     paths: cleanGrants(options?.paths),
     permission: PERMISSIONS.includes(options?.permission as Permission) ? (options!.permission as Permission) : "whitelist",
     allowOnce: cleanRules(options?.allowOnce),
-    groupId: /^[\w-]{1,40}$/.test(String(options?.groupId ?? "")) ? String(options!.groupId) : undefined,
+    groupId: /^[\w-]{1,41}$/.test(String(options?.groupId ?? "")) ? String(options!.groupId) : undefined,
   };
   // per-conversation model / reasoning level of other members (Gemini, DeepSeek, API agents), keyed by agent id
   const am: NonNullable<RunOptions["agentModels"]> = {};
@@ -997,12 +1018,21 @@ app.whenReady().then(async () => {
     appUrl: appSrv.url,
     appToken: appSrv.token,
     projectRules: (pid) => projects.get(pid)?.allowRules ?? [],
-    group: (m) => resolveGroup(getPresets(), m.options?.groupId, agents.all()),
+    // MAO_AUTORUN_TASK predates the picker and has a documented headless Claude entry point.
+    // Interactive conversations, including recovery actions, always require an existing preset.
+    group: (m) => process.env.MAO_AUTORUN_TASK && m.options?.groupId === undefined
+      ? resolveGroup(getPresets(), undefined, agents.all())
+      : savedGroup(getPresets(), m.options?.groupId, agents.all()),
     memberState: (id, model, effort) => memberState(id, { ...statusSrc, model: () => effectiveModel(id, model, effort) }),
     memberQuota: (id, model, effort) => quotaLeft(id, statusSrc, effectiveModel(id, model, effort)),
     onDelegateResult: (who, ok, text) => (ok ? noteDelegationOk(who) : noteDelegationError(who, text)),
     groups: () => allGroups(getPresets(), agents.all()),
     earliestBack: (ids) => earliestBack(ids, quota.q),
+    canResume: m => {
+      accounts.requireWorkspace();
+      return !!m.projectId && accounts.status().sync !== "expired" &&
+        projects.list().some(p => p.id === m.projectId && path.resolve(p.folder) === path.resolve(m.workdir));
+    },
     browserMode: () => browserMode(),
   });
   projects = new ProjectStore();
@@ -1172,6 +1202,30 @@ app.whenReady().then(async () => {
 
 /** Tray icon / menu follow the runs and updates; Windows notifications when the user is away. */
 function watchForNotifications() {
+  const gate = new NoticeGate();
+  // Allow the scheduler to publish the whole batch (including any automatic
+  // repair) before notifying. Transient and already cleared blocks disappear.
+  let touched = new NoticeBatch();
+  let alerts: NodeJS.Timeout | undefined;
+  runs.on("event", (id: string, e: RunEvent) => {
+    if (!touched.add(id, e)) return;
+    alerts ??= setTimeout(async () => {
+      alerts = undefined;
+      const batch = touched;
+      touched = new NoticeBatch();
+      if (accounts.status().mode === "guest") return;
+      try {
+        const items = await runs.listActions(new Set(projects.list().map(p => p.id)));
+        for (const item of items) {
+          if (!batch.has(item)) continue;
+          const key = causeOf(item);
+          if (!key || !gate.allow(item.projectId || item.runId, key)) continue;
+          const title = item.kind === "stall" ? "成员疑似停滞" : item.kind === "conflict" ? "派工等待文件锁" : "交付需要验证";
+          notifyAway(title, "「" + item.thread + "」" + (affectedTasks(item) ? " · " + affectedTasks(item) + " 项受阻" : "") + "，点这里查看。", item.runId);
+        }
+      } catch (error) { console.warn("[dispatch] 提醒读取失败", error); }
+    }, 1200);
+  });
   const last = new Map<string, string>(runs.list().map((r) => [r.id, r.status]));
   runs.on("runs", (list: { id: string; title: string; status: string }[]) => {
     for (const r of list) {
@@ -1187,7 +1241,7 @@ function watchForNotifications() {
   const authWas: Record<string, string> = {};
   auth.on("changed", (a: Record<string, { state: string }>) => {
     for (const [id, s] of Object.entries(a)) {
-      if (s.state === "needed" && authWas[id] !== "needed") {
+      if (s.state === "needed" && authWas[id] !== "needed" && gate.allow("login", id)) {
         const name = id === "claude" ? "Claude" : id === "codex" ? "Codex" : (agents.get(id)?.name ?? id);
         notifyAway(`${name} 需要登录`, "有任务在等它登录，点这里打开窗口完成登录。");
       }

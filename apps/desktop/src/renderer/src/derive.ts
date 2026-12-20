@@ -16,6 +16,7 @@ export interface Card {
   dependsOn?: string[];
   requireVerified?: boolean;
   waitReason?: WaitReason;
+  rework?: Extract<RunEvent, { k: "rework" }>["rework"];
   reviewId?: string;
   fileReviews?: FileReview[];
   preflight?: Extract<RunEvent, { k: "verification" }>;
@@ -23,6 +24,7 @@ export interface Card {
   approved?: boolean;
   expired?: boolean;
   interrupted?: boolean;
+  suspended?: boolean;
   startedAt: number;
   endedAt?: number;
   durationSec?: number;
@@ -56,17 +58,21 @@ export function taskState(c: Card): { tone: Card["status"] | "waiting" | "partia
   const review = reviewSummary(c);
   if (review?.status === "partial") return { tone: "partial", label: "部分合并" };
   if (c.interrupted) return { tone: "failed", label: "已中断" };
+  if (c.suspended) return { tone: "waiting", label: "前置任务挂起" };
+  if (c.rework?.state === "held") return { tone: "waiting", label: "挂起待处理" };
   if (c.expired) return { tone: "failed", label: "未合并" };
   if (review?.status === "pending") return { tone: "waiting", label: "待审查" };
   if (review?.status === "rejected" || c.approved === false) return { tone: "failed", label: "已拒绝" };
   if (c.reviewId) return { tone: "waiting", label: "待合并" };
   if (c.queued) return { tone: "waiting", label: "排队中" };
+  if (c.waitReason?.kind === "stalled") return { tone: "waiting", label: "疑似停滞" };
   if (c.status === "running") return { tone: "running", label: c.detached ? "后台进行中" : "运行中" };
   if (c.status === "cancelled") return { tone: "cancelled", label: "已取消" };
   if (c.status === "failed") return { tone: "failed", label: "失败" };
   if (c.verification?.status === "stale") return { tone: "waiting", label: "需重新验证" };
   if (c.verification?.passed === false || (!c.verification && c.preflight?.passed === false)) return { tone: "failed", label: "验证失败" };
   if (c.verdict?.pass === false) return { tone: "failed", label: "需返工" };
+  if (c.rework?.state === "assigned") return { tone: "waiting", label: "等待复验" };
   if (review?.status === "merged") return { tone: "done", label: "全部合并" };
   return { tone: "done", label: c.verdict ? "已通过" : "已完成" };
 }
@@ -111,6 +117,13 @@ export function waitText(c: Card, byId: TaskIndex): string {
   return waitReasonText(reason, byId);
 }
 
+export function quotaResumeText(reason: Extract<WaitReason, { kind: "quota_resume" }>) {
+  const due = new Date(reason.retryAt);
+  const day = due.toDateString() === new Date().toDateString() ? "" : (due.getMonth() + 1) + "月" + due.getDate() + "日 ";
+  const time = due.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+  return { waiting: "等待 " + who(reason.agentId).name + " 额度恢复", plan: "预计 " + day + time + " 自动续做" };
+}
+
 export function waitReasonText(reason: WaitReason, byId?: TaskIndex | number): string {
   if ("taskId" in reason) {
     const task = typeof byId === "number" ? byId : byId?.get(reason.taskId)?.task.number ?? reason.taskId;
@@ -126,6 +139,11 @@ export function waitReasonText(reason: WaitReason, byId?: TaskIndex | number): s
       return "等待另一组长 " + who(holder.leader).name + " 释放 " + (holder.paths.join("、") || "工作区") + " 的写锁（#" + holder.taskId + "）";
     }
     case "quota": return "等待模型额度恢复";
+    case "stalled": return who(reason.agentId).name + " 已无输出超过 " + reason.minutes + " 分钟，疑似停滞";
+    case "quota_resume": {
+      const { waiting, plan } = quotaResumeText(reason);
+      return waiting + "（" + plan + "）";
+    }
     case "capacity": return "等待并发名额";
     case "desktop": return "等待桌面空闲";
     case "preparing": return "正在检查启动条件";
@@ -237,6 +255,9 @@ export function deriveCards(events: RunEvent[]): Card[] {
       if (c.mode !== "discuss") previous.set(c.who, c);
       cards.push(c);
       byId.set(ev.id, c);
+    } else if (ev.k === "rework") {
+      const c = byId.get(ev.id);
+      if (c) c.rework = ev.rework;
     } else if (ev.k === "task_interrupted") {
       let c = byId.get(ev.id);
       if (!c) {
@@ -249,7 +270,14 @@ export function deriveCards(events: RunEvent[]): Card[] {
         fileReviews: ev.fileReviews ?? c.fileReviews, endedAt: ev.at, error: ev.reason });
     } else if (ev.k === "task_wait") {
       const c = byId.get(ev.id);
-      if (c?.queued) c.waitReason = ev.waitReason;
+      if (c && (c.queued || ev.waitReason.kind === "stalled")) c.waitReason = ev.waitReason;
+    } else if (ev.k === "task_responsive") {
+      const c = byId.get(ev.id);
+      if (c?.waitReason?.kind === "stalled") c.waitReason = undefined;
+    } else if (ev.k === "task_suspended") {
+      const c = byId.get(ev.id);
+      if (c) Object.assign(c, { suspended: true, status: "cancelled", queued: false, endedAt: ev.t, durationSec: 0,
+        waitReason: { kind: "verification", taskId: ev.cause } });
     } else if (ev.k === "task_started") {
       const c = byId.get(ev.id);
       if (c) {

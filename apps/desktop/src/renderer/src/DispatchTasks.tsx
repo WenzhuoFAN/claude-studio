@@ -40,13 +40,13 @@ function jump(id: string) {
 }
 
 function statusText(card: Card, model: Model) {
-  if (card.queued) return waitText(card, model.byId);
+  if (card.queued || card.waitReason?.kind === "stalled") return waitText(card, model.byId);
   if (card.status === "running" && !card.queued && !card.detached) return "进行中";
   return taskState(card).label;
 }
 
 function Duration({ card, active }: { card: Card; active: boolean }) {
-  if (card.queued) return <>尚未开始</>;
+  if (card.queued || card.suspended) return <>尚未开始</>;
   if (card.status === "running") return <Ticking since={card.startedAt} active={active} />;
   return <>{fmtSec(card.durationSec ?? ((card.endedAt ?? card.startedAt) - card.startedAt) / 1000)}</>;
 }
@@ -201,6 +201,14 @@ function Attempt({ card: c, label, current, context, controls }: { card: Card; l
         </div>
       )}
       {open && c.selection && <div className="attempt-meta">{c.selection}</div>}
+      {open && c.rework && <div className="repair-evidence">
+        <b>自动返工 {c.rework.attempt}/{c.rework.max}</b>
+        <span>{c.rework.reason || (c.rework.state === "passed" ? "复验通过" : "原成员 " + who(c.rework.author).name)}</span>
+        <details><summary>{c.rework.failure.cases[0] || c.rework.failure.trace[0] || "查看失败摘要"}</summary>
+          <pre>{[c.rework.failure.command, ...c.rework.failure.cases, ...c.rework.failure.trace,
+            c.rework.failure.files.join("、")].join("\n")}</pre>
+        </details>
+      </div>}
       {open && (c.parentId || c.task.includes("\n") || c.task.length > 48) && <div className="attempt-prompt">{c.task}</div>}
       {c.status === "running" && !c.queued && (
         <div className={"attempt-live " + (login ? "error" : (last?.kind ?? ""))}>

@@ -1,10 +1,10 @@
 import { memo, useMemo, useState } from "react";
-import { DEFAULT_GROUP_ID, allGroups, newGroupId, resolveGroup, type GroupPresets } from "../../shared/groups";
-import { DEFAULT_OPTS } from "../../shared/models";
-import type { AgentDef, AuthInfo, Board, Project, Quota, RunEvent, RunMeta, RunOptions } from "../../shared/types";
+import { savedGroups, type GroupPresets } from "../../shared/groups";
+import type { AgentDef, AuthInfo, Board, Project, Quota, RunEvent, RunMeta, RunOptions, WorkGroup } from "../../shared/types";
 import { type deriveTasks, dispatchUsage, usageLabel, fmtSec, fmtTokens, leadWaiting, who } from "./derive";
 import { AgentQuota, PresenceAvatar, STATUS_TEXT, Ticking, cleanError } from "./display";
 import { DispatchTasks } from "./DispatchTasks";
+import { ResumeCard } from "./QuotaResume";
 import { useDispatchExpansion, type DispatchExpansion } from "./dispatchExpansion";
 import { WorkspaceIcon } from "./WorkspaceIcon";
 
@@ -27,6 +27,8 @@ interface PanelProps {
   auth: AuthInfo | null;
   agents: AgentDef[];
   presets: GroupPresets | null;
+  group?: WorkGroup;
+  onPickGroup: (id: string) => void;
   onManageGroups: () => void;
   onOpenRun: (id: string) => void;
 }
@@ -42,6 +44,8 @@ const WorkGroupCard = memo(function WorkGroupCard({
   agents,
   running,
   presets,
+  group: cur,
+  onPickGroup,
   expansion,
   onManage,
 }: {
@@ -50,43 +54,34 @@ const WorkGroupCard = memo(function WorkGroupCard({
   agents: AgentDef[];
   running: boolean;
   presets: GroupPresets | null;
+  group?: WorkGroup;
+  onPickGroup: (id: string) => void;
   expansion: DispatchExpansion;
   onManage: () => void;
 }) {
-  const groups = allGroups(presets, agents);
-  const curId = (meta ? meta.options?.groupId : newGroupId(presets)) || DEFAULT_GROUP_ID;
-  const cur = groups.find((group) => group.id === curId) ?? groups[0];
+  const groups = savedGroups(presets);
   const { expanded, setExpanded } = expansion;
-  const open = expanded.group === true;
-  const members = cur.members;
-  const nextLead = running && meta?.turnLead && meta.turnLead !== cur.lead;
+  const open = !cur || expanded.group === true;
+  const members = cur?.members ?? [];
+  const nextLead = cur && running && meta?.turnLead && meta.turnLead !== cur.lead;
   const [err, setErr] = useState("");
-  const pick = async (id: string) => {
-    setErr("");
-    try {
-      if (meta) await mao.setRunOptions(meta.id, { ...DEFAULT_OPTS, ...meta.options, groupId: id });
-      await mao.setDefaultGroup(id); // new conversations start with the one picked last
-    } catch (e) {
-      setErr(cleanError(e));
-    }
-  };
   const nameOf = (id: string) => (id === "claude" ? who(id).name : (agents.find((a) => a.id === id)?.name ?? id));
   return (
     <div className="card wgcard">
-      <button className="wg-toggle" aria-expanded={open} aria-controls={open ? "group-settings" : undefined} onClick={() => setExpanded("group", !open)}>
+      {cur && <button className="wg-toggle" aria-expanded={open} aria-controls={open ? "group-settings" : undefined} onClick={() => setExpanded("group", !open)}>
         <span className="wg-avatars" aria-hidden="true">
           {[cur.lead, ...members.slice(0, 3).map((m) => m.id)].map((id) => (
             <PresenceAvatar key={id} who={id} size={26} />
           ))}
         </span>
         <span className="dispatch-label">
-          <b title={cur.name}>{cur.id === DEFAULT_GROUP_ID ? "默认工作组" : cur.name}</b>
+          <b title={cur.name}>{cur.name}</b>
           <small>
             {nameOf(cur.lead)} 组长 · {members.length + 1} 人
           </small>
         </span>
         <WorkspaceIcon name="right" size={16} />
-      </button>
+      </button>}
       {nextLead && (
         <div className="wg-note">
           本轮由 {nameOf(meta.turnLead!)} 带队，下一轮切换为 {nameOf(cur.lead)}
@@ -94,25 +89,27 @@ const WorkGroupCard = memo(function WorkGroupCard({
       )}
       {open && (
         <div className="wg-settings" id="group-settings">
+          {!cur && <span className="muted small">{meta ? "原工作组不可用，请重新选择" : groups.length ? "为这次对话选择工作组" : "还没有工作组，请先创建"}</span>}
           <div className="wg-head">
             <b>{nextLead ? "下一轮" : "工作组"}</b>
-            <select
+            {groups.length > 0 && <select
               aria-label="选择工作组"
-              value={groups.some((g) => g.id === curId) ? curId : DEFAULT_GROUP_ID}
-              onChange={(e) => pick(e.target.value)}
+              value={groups.some((g) => g.id === cur?.id) ? cur?.id : ""}
+              onChange={(e) => onPickGroup(e.target.value)}
               title={meta ? (running ? "改动从下一轮生效" : "这个对话接下来由哪个工作组完成") : "新对话用哪个工作组"}
             >
+              <option value="" disabled>请选择工作组</option>
               {groups.map((g) => (
                 <option key={g.id} value={g.id}>
                   {g.name.includes(nameOf(g.lead)) ? g.name : `${g.name}（${nameOf(g.lead)} 组长）`}
                 </option>
               ))}
-            </select>
+            </select>}
             <button className="linkbtn small" onClick={onManage} title="在设置里新建、编辑、排序工作组预设">
-              管理预设
+              {groups.length ? "管理预设" : "创建工作组"}
             </button>
           </div>
-          <div className="wg-members" id="workgroup-members">
+          {cur && <div className="wg-members" id="workgroup-members">
             <span className="wg-m lead" title="组长：规划、委派、审查">
               <PresenceAvatar who={cur.lead} size={22} />
               <span className="wg-name" title={nameOf(cur.lead)}>
@@ -129,7 +126,7 @@ const WorkGroupCard = memo(function WorkGroupCard({
                 {m.id === cur.deputy ? <span className="tag deputy role r-deputy">副组长</span> : <span className="tag role r-member">组员</span>}
               </span>
             ))}
-          </div>
+          </div>}
           {(project.allowRules?.length ?? 0) > 0 && (
             <details className="wg-rules" open={expanded.rules === true} onToggle={e => setExpanded("rules", e.currentTarget.open)}>
               <summary className="small muted">本项目总是允许的命令（{project.allowRules!.length}）</summary>
@@ -162,13 +159,12 @@ const WorkGroupCard = memo(function WorkGroupCard({
 
 const QUOTA_PREVIEW = 6;
 
-type GroupQuotaProps = Pick<PanelProps, "agents" | "agentModels" | "presets" | "meta" | "running" | "quota" | "auth"> & {
+type GroupQuotaProps = Pick<PanelProps, "agents" | "agentModels" | "meta" | "running" | "quota" | "auth"> & {
+  group: WorkGroup;
   expansion: DispatchExpansion;
 };
 
-const GroupQuota = memo(function GroupQuota({ agents, agentModels, presets, meta, running, quota, auth, expansion }: GroupQuotaProps) {
-  const selected = meta ? meta.options?.groupId : newGroupId(presets);
-  const group = resolveGroup(presets, selected, agents);
+const GroupQuota = memo(function GroupQuota({ agents, agentModels, group, meta, running, quota, auth, expansion }: GroupQuotaProps) {
   const lead = running && meta?.turnLead ? meta.turnLead : group.lead;
   const ids = [...new Set([lead, group.lead, ...group.members.map(m => m.id)])];
   const { expanded, setExpanded } = expansion;
@@ -223,20 +219,19 @@ const GroupQuota = memo(function GroupQuota({ agents, agentModels, presets, meta
   );
 });
 
-type SummaryProps = Pick<PanelProps, "model" | "usage" | "running" | "visible" | "events" | "quota" | "auth" | "presets" | "agents"> & PanelDisclosure & {
+type SummaryProps = Pick<PanelProps, "model" | "usage" | "running" | "visible" | "events" | "quota" | "auth" | "group" | "agents"> & PanelDisclosure & {
   meta: RunMeta;
   partial: boolean;
 };
 
-function Overview({ meta, running, visible, model, usage: compact, partial, events, presets, agents, quota, auth, open, onToggle }: SummaryProps) {
+function Overview({ meta, running, visible, model, usage: compact, partial, events, group, agents, quota, auth, open, onToggle }: SummaryProps) {
   const usage = useMemo(
     () => (open && meta.tokens ? dispatchUsage(model, events, meta, partial) : compact),
     [compact, open, model, events, meta.tokens, meta.cachedTokens, meta.missingUsage, partial],
   );
-  const group = useMemo(() => resolveGroup(presets, meta.options?.groupId, agents), [presets, meta.options?.groupId, agents]);
-  const lead = meta.turnLead ?? group.lead;
+  const lead = meta.turnLead ?? group?.lead;
   const members = open
-    ? [...new Set([lead, ...group.members.map((m) => m.id), ...usage.members.keys()])].filter((id) => id === lead || usage.members.has(id))
+    ? [...new Set([...(lead ? [lead] : []), ...(group?.members ?? []).map((m) => m.id), ...usage.members.keys()])].filter((id) => id === lead || usage.members.has(id))
     : [];
   const waiting = open && running && leadWaiting(events);
   return (
@@ -273,7 +268,7 @@ function Overview({ meta, running, visible, model, usage: compact, partial, even
           {members.map((id) => {
             const p = usage.members.get(id);
             const isLead = id === lead;
-            const role = isLead ? "组长" : group.deputy === id ? "副组长" : "组员";
+            const role = isLead ? "组长" : group?.deputy === id ? "副组长" : "组员";
             const state = isLead
               ? waiting
                 ? "waiting"
@@ -438,7 +433,7 @@ const ProjectFeed = memo(function ProjectFeed({ meta, board, runs, onOpenRun, op
 });
 
 export function DispatchPanel(props: PanelProps) {
-  const { meta, project, model, earlier, running, visible, agents, presets } = props;
+  const { meta, project, model, earlier, running, visible, agents, presets, group } = props;
   const partial = !!earlier;
   const expansion = useDispatchExpansion(props.scope);
   const { expanded, setExpanded } = expansion;
@@ -448,8 +443,9 @@ export function DispatchPanel(props: PanelProps) {
         <h3>分工面板</h3>
       </div>
       <div className="panel-body">
-        {project && <WorkGroupCard project={project} meta={meta} agents={agents} running={running} presets={presets} expansion={expansion} onManage={props.onManageGroups} />}
-        {(project || meta) && <GroupQuota agents={agents} agentModels={props.agentModels} presets={presets} meta={meta} running={running} quota={props.quota} auth={props.auth} expansion={expansion} />}
+        {meta?.quotaPause && <ResumeCard key={meta.quotaPause.id} runId={meta.id} pause={meta.quotaPause} />}
+        {project && <WorkGroupCard group={group} onPickGroup={props.onPickGroup} project={project} meta={meta} agents={agents} running={running} presets={presets} expansion={expansion} onManage={props.onManageGroups} />}
+        {group && (project || meta) && <GroupQuota agents={agents} agentModels={props.agentModels} group={group} meta={meta} running={running} quota={props.quota} auth={props.auth} expansion={expansion} />}
         {!meta ? (
           <div className="empty-small pad">开始对话后，这里会显示每个子任务由谁负责、实时进度和组长的审查结论。</div>
         ) : (
@@ -472,7 +468,7 @@ export function DispatchPanel(props: PanelProps) {
                 visible={visible}
                 partial={partial}
                 events={props.events}
-                presets={presets}
+                group={group}
                 agents={agents}
                 quota={props.quota}
                 auth={props.auth}

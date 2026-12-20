@@ -120,6 +120,7 @@ export async function runLead(server: McpServer, scheduler: Scheduler, prepareAp
       // Results can finish while the model reviews a different proposal. Resume
       // collection from the scheduler's receipts, never from the previous prompt.
       const jobs = scheduler.list();
+      if (jobs.some(t => t.state === "held")) throw new Error("自动返工已挂起，已保留失败现场，请人工核对。");
       const unread = jobs.filter((t) => !t.collected);
       const blocked = jobs.some((t) => t.reviewId || t.waitingVerification?.length);
       const toCollect = unread.filter((t) => !blocked || t.state === "done" || t.state === "failed" || t.state === "review");

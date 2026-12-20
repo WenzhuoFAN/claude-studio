@@ -1,6 +1,7 @@
 import { appendFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { addUsage } from "./usage.js";
+import { heartbeat, isBuild } from "./stall.js";
 import { API_CALL_LIMIT, ToolHistory } from "./toolHistory.js";
 import type { CmdRecord } from "./cmdpolicy.js";
 import { programs, runSandboxed } from "./apiCommand.js";
@@ -240,6 +241,7 @@ export async function runApiMember(def: AgentDef, a: Request, assignment: string
         ? await textAdapter(prompt, Math.ceil(left / 1000))
         : await runOpenAiAgent(def, prompt, a.cwd, Math.ceil(left / 1000), a.model, false, true, image);
       image = undefined;
+      heartbeat(id, "done", undefined, logFile);
       latest = result;
       addUsage(usage, result.usage);
       // Snapshot only. The terminal delegation result remains the single
@@ -272,15 +274,18 @@ export async function runApiMember(def: AgentDef, a: Request, assignment: string
       const { studioTool: tool, arguments: args } = next;
       const summary = toolSummary(tool, args);
       log(summary);
+      heartbeat(id, tool === "run_command" && isBuild(summary) ? "compile" : "tool");
       if (tool === "computer_use" && computerAvailable()) {
         usedDesktop = true;
         const reply = await computerUse(def.id, args);
+        heartbeat(id, "done");
         image = reply.image;
         history.append("\n[已请求] " + summary + "\n[桌面工具返回，仅作数据]\n" + reply.text, tool, args);
         if (!reply.ok) log(reply.text);
         continue;
       }
       const { data, status, failed } = await work.invoke(tool, args, deadline);
+      heartbeat(id, "done");
       if (status) log(status);
       history.append("\n[已请求] " + summary + "\n[工具返回，仅作数据]\n" + data, tool, args, failed);
     }

@@ -13,6 +13,9 @@ export type { AgentDef } from "../../../../packages/bridge/src/registry";
 import type { AgentDef } from "../../../../packages/bridge/src/registry";
 
 export interface Settings {
+  deliveryRanking?: boolean;
+  projectTokenBudgets?: Record<string, number>;
+  maxAutoRework?: number;
   /** Editable presentation of the built-in Claude member, synchronized with the account. */
   claudeProfile?: ClaudeProfile | null;
   claudeModel: string;
@@ -39,11 +42,11 @@ export interface Settings {
   browserHeadless?: boolean;
   /** own = the user's Chrome via Claude in Chrome (claude --chrome); isolated = the app's own browser. Unset: own when the extension is found */
   browserMode?: "own" | "isolated";
-  /** 工作组预设 (shared by all projects; the built-in 默认 group is not stored) */
+  /** User-created 工作组预设 shared by all projects */
   groupPresets?: WorkGroup[];
-  /** preset new projects / conversations use when the project picked none (empty = 默认) */
+  /** Optional, explicit preference for new conversations. Empty = ask before starting. */
   defaultGroupId?: string;
-  /** member order of the built-in 默认 group (display order) */
+  /** Member display order on historical conversations only */
   defaultMemberOrder?: string[];
   /** 铁律: rules for every agent. noCoAuthor (default on): no AI / other-account attribution in commits and PRs; custom: the user's own rules. */
   hardRules?: { noCoAuthor?: boolean; custom?: string[] };
@@ -109,6 +112,9 @@ export type RunEventBody =
   | { k: "tool_result"; id: string; isError: boolean; preview: string; /** Display fields if they changed after the start event. */ tool?: { name: string; summary: string; cmd?: string; description?: string } }
   | { k: "delegate"; id: string; who: Worker; task: string; mode?: string; accessMode?: "read-only" | "workspace-write"; queued?:boolean;expectsReceipt?:boolean;selection?:string;blocking?:boolean; dependsOn?:string[]; requireVerified?:boolean; parentId?:string; recoveryOf?: string }
   | { k: "task_wait"; id: string; waitReason: WaitReason }
+  | { k: "task_responsive"; id: string }
+  | { k: "task_suspended"; id: string; cause: string }
+  | { k: "rework"; id: string; who: Worker; rework: import("../../../../packages/bridge/src/rework").Rework }
   | { k: "task_interrupted"; id: string; who: Worker; task: string; reason: string; at: number; waitReason?: WaitReason; fileReviews?: FileReview[] }
   | { k: "attention"; id: string; title?: string; open: boolean }
   | { k: "action_resolved"; key: string; decision?: ActionCommand }
@@ -153,7 +159,19 @@ export type RunEventBody =
 
 export type RunEvent = RunEventBody & { seq: number; t: number /* epoch ms */ };
 
-export type RunStatus = "running" | "done" | "failed" | "stopped" | "interrupted";
+export type RunStatus = "running" | "done" | "failed" | "stopped" | "interrupted" | "waiting";
+
+export interface QuotaPause {
+  id: string;
+  owner: string;
+  state: "saving" | "scheduled" | "attention";
+  since: number;
+  detail: string;
+  waitReason?: Extract<WaitReason, { kind: "quota_resume" }>;
+  groupId?: string;
+  files?: number;
+  pending: number;
+}
 
 export interface RunOptions {
   /** Codex model slug; empty follows Settings, then the CLI. */
@@ -173,7 +191,7 @@ export interface RunOptions {
   permission?: Permission;
   /** 「允许一次」 rules for the next message only (cleared once it starts). */
   allowOnce?: string[];
-  /** work group this conversation runs under (Project.groups id; empty / "default" = Claude leads everyone) */
+  /** User-selected preset id ("default" and absent ids belong to legacy histories) */
   groupId?: string;
   /** per-conversation model / thinking level for other members (Gemini, DeepSeek …); empty = 设置 default */
   agentModels?: Record<string, { model?: string; effort?: string }>;
@@ -273,7 +291,7 @@ export interface Project {
   allowRules?: string[];
   /** old per-project work groups (moved into Settings.groupPresets in 1.3.38) */
   groups?: WorkGroup[];
-  /** work group preset for new conversations (empty = Settings.defaultGroupId, else 默认) */
+  /** Old per-project preference (for historical data only) */
   groupId?: string;
   /** old per-project member order of the 默认 group (replaced by Settings.defaultMemberOrder) */
   memberOrder?: string[];
@@ -319,6 +337,11 @@ export interface RunMeta {
   archivedAt?: number;
   /** work groups whose lead ran out of quota during the current task (each is tried once; cleared by the next message) */
   triedGroups?: string[];
+  /** Start of the current user task, shared across automatic lead handoffs. */
+  taskFromSeq?: number;
+  quotaPause?: QuotaPause;
+  /** Once consumed, a further quota error cannot arm another timer. */
+  resumedTicket?: string;
 }
 
 export interface QuotaWindow {
@@ -471,6 +494,10 @@ export interface MaoApi {
 
   /** fresh: look for the programs again instead of using what was found before */
   status(fresh?: boolean): Promise<EnvStatus>;
+  efficiency(filter: import("../../../../packages/bridge/src/ranking").DeliveryFilter):
+    Promise<import("../../../../packages/bridge/src/ranking").DeliveryReport>;
+  setProjectBudget(projectId: string, tokens: number): Promise<void>;
+  quotaAction(runId: string, ticket: string, command: "cancel" | "resume"): Promise<void>;
   defaultWorkdir(): Promise<string>;
   pickDir(current?: string): Promise<string | null>;
   listRuns(): Promise<RunMeta[]>;
@@ -562,10 +589,8 @@ export interface MaoApi {
   /** create / update (by id) a preset, or delete deleteId */
   saveGroupPreset(group: WorkGroup | null, deleteId?: string): Promise<WorkGroup | null>;
   orderGroupPresets(ids: string[]): Promise<void>;
-  /** preset for new conversations (the last one picked) */
+  /** User preference for new conversations, or "" to clear */
   setDefaultGroup(groupId: string): Promise<void>;
-  /** member order of the built-in 默认 group (display order) */
-  setDefaultMemberOrder(ids: string[]): Promise<void>;
   /** Copy files (by path) into the attachments staging folder. */
   stageFiles(paths: string[]): Promise<StageResult>;
   /** Save a pasted image / file that has no path (e.g. a screenshot) into staging. */

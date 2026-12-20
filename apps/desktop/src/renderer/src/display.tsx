@@ -16,6 +16,7 @@ export const STATUS_TEXT: Record<RunMeta["status"], string> = {
   failed: "失败",
   stopped: "已停止",
   interrupted: "已中断",
+  waiting: "已挂起",
 };
 
 export function Avatar({ who: id, size = 26 }: { who: string; size?: number }) {

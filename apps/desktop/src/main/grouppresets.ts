@@ -16,7 +16,7 @@ export function getPresets(): GroupPresets {
 }
 const changed = () => presetEvents.emit("changed", getPresets());
 
-/** Create / update a preset (by id), or delete one (projects and the default that used it go back to 默认). */
+/** Create / update a preset (by id), or delete one (clear the preference if it referred to this group). */
 export function savePreset(g: WorkGroup | null, deleteId: string | undefined, projects: ProjectStore): WorkGroup | null {
   const list = [...(loadSettings().groupPresets ?? [])];
   if (deleteId) {
@@ -58,17 +58,11 @@ export function orderPresets(ids: string[]) {
   changed();
 }
 
-/** Preset for new conversations (the one picked last in the right panel). */
+/** Explicit preference for new conversations, or empty to ask each time. */
 export function setDefaultPreset(id: string) {
   const ok = !id || id === "default" || (loadSettings().groupPresets ?? []).some((g) => g.id === id);
   if (!ok) throw new Error("没有这个工作组预设");
   saveSettings({ defaultGroupId: !id || id === "default" ? undefined : id });
-  changed();
-}
-
-/** Member order of the built-in 默认 group (display order). */
-export function setDefaultOrder(ids: string[]) {
-  saveSettings({ defaultMemberOrder: ids.filter((x) => ID.test(x)).slice(0, 50) });
   changed();
 }
 

@@ -44,9 +44,9 @@ function portableSettings(v: unknown): Partial<Settings> {
     if (s[key] != null) out[key] = str(s[key], 160);
   }
   validateModelOptions(out as Settings);
-  for (const key of ["smartSplit", "dshCommands", "minimizeToTray", "keepAwake", "geminiBackground", "browserHeadless"] as const)
+  for (const key of ["smartSplit", "dshCommands", "minimizeToTray", "keepAwake", "geminiBackground", "browserHeadless", "deliveryRanking"] as const)
     if (typeof s[key] === "boolean") out[key] = s[key];
-  for (const [key, min, max] of [["parallelTasks", 1, 8], ["delegateTimeoutSec", 60, 3600], ["loginWaitSec", 30, 3600]] as const)
+  for (const [key, min, max] of [["maxAutoRework", 0, 5], ["parallelTasks", 1, 8], ["delegateTimeoutSec", 60, 3600], ["loginWaitSec", 30, 3600]] as const)
     if (Number.isFinite(s[key])) out[key] = Math.max(min, Math.min(max, Math.round(s[key])));
   if (["balanced", "speed", "economy"].includes(s.strategy)) out.strategy = s.strategy;
   if (["glass", "classic"].includes(s.appearance)) out.appearance = s.appearance;
@@ -180,7 +180,15 @@ export function readAccountProfile(dir: string): AccountProfile {
 
 export function deviceSettings(dir: string): Partial<Settings> {
   const s = obj(read(dir, "settings.json", {}));
-  return { ...(safeRecord(s.agentPaths) ? { agentPaths: s.agentPaths } : {}), ...(s.trayHintShown ? { trayHintShown: true } : {}) };
+  // Project IDs and their budgets belong to this workspace on this device.
+  const budgets = safeRecord(s.projectTokenBudgets)
+    ? Object.fromEntries(Object.entries(s.projectTokenBudgets).filter(([, n]) => Number.isSafeInteger(n) && n > 0))
+    : undefined;
+  return {
+    ...(budgets ? { projectTokenBudgets: budgets } : {}),
+    ...(safeRecord(s.agentPaths) ? { agentPaths: s.agentPaths } : {}),
+    ...(s.trayHintShown ? { trayHintShown: true } : {}),
+  };
 }
 
 /** Write a complete staged profile. Secret encryption uses the host's stable keychain/DPAPI. */

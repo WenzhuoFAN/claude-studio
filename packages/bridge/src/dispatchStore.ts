@@ -111,12 +111,50 @@ export class DispatchStore {
       CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, state TEXT NOT NULL, pid INTEGER NOT NULL, body TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS completed(intent TEXT PRIMARY KEY, at INTEGER NOT NULL, holder TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS cancellations(id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE);
+      CREATE TABLE IF NOT EXISTS quota_resumes(
+        run TEXT PRIMARY KEY, ticket TEXT UNIQUE NOT NULL, manifest TEXT NOT NULL, pid INTEGER DEFAULT 0, lease TEXT
+      );
     `);
   }
 
   private dir: string;
 
   close() { this.db.close(); }
+
+  // A waiting ticket is not a reservation. At admission it is consumed and
+  // becomes a workspace lease, in the same transaction as the conflict check.
+  armResume(run: string, ticket: string, manifest: string) {
+    this.db.prepare("INSERT INTO quota_resumes(run,ticket,manifest) VALUES(?,?,?)").run(run, ticket, manifest);
+  }
+
+  pendingResume(run: string, ticket: string) {
+    return this.db.prepare("SELECT manifest FROM quota_resumes WHERE run=? AND ticket=? AND pid=0")
+      .get(run, ticket)?.manifest as string | undefined;
+  }
+
+  claimResume(run: string, ticket: string, lease: Lease) {
+    return this.db.prepare("UPDATE quota_resumes SET pid=?, lease=?, manifest='' WHERE run=? AND ticket=? AND pid=0")
+      .run(process.pid, JSON.stringify(lease), run, ticket).changes === 1;
+  }
+
+  cancelResume(run: string, ticket: string) {
+    return this.db.prepare("DELETE FROM quota_resumes WHERE run=? AND ticket=? AND pid=0").run(run, ticket).changes === 1;
+  }
+
+  ownsResume(run: string, ticket: string) {
+    return !!this.db.prepare("SELECT 1 FROM quota_resumes WHERE run=? AND ticket=? AND pid=? AND lease IS NOT NULL")
+      .get(run, ticket, process.pid);
+  }
+
+  finishResume(run: string, ticket: string) {
+    this.db.prepare("DELETE FROM quota_resumes WHERE run=? AND ticket=? AND pid=?").run(run, ticket, process.pid);
+  }
+
+  resumeLeases(exceptRun?: string): Lease[] {
+    return this.db.prepare("SELECT lease FROM quota_resumes WHERE pid>0").all()
+      .map(row => JSON.parse(String(row.lease)) as Lease)
+      .filter(l => l.runId !== exceptRun && alive(l.pid));
+  }
 
   // Admission, ownership checks and the resulting lease are indivisible across
   // processes. Neither hashing nor any model work happens inside the transaction.
@@ -194,6 +232,9 @@ export class DispatchStore {
   // Also called inside admission. A crash while waiting for a slot must not
   // lose the job, nor may it leave a phantom reservation behind.
   reap() {
+    for (const row of this.db.prepare("SELECT DISTINCT pid FROM quota_resumes WHERE pid>0").all()) {
+      if (!alive(Number(row.pid))) this.db.prepare("DELETE FROM quota_resumes WHERE pid=?").run(row.pid);
+    }
     const records: StoredTask[] = [];
     const owners = this.db.prepare("SELECT DISTINCT pid FROM jobs WHERE state!='interrupted'").all();
     for (const owner of owners) {

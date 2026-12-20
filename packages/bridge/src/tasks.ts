@@ -1,9 +1,11 @@
+import { extractFailure, repairPrompt, reworkLimit, type Rework } from "./rework.js";
 import { boundedText } from "./toolHistory.js";
+import { StallWatch } from "./stall.js";
 import { usageFields } from "./usage.js";
 import { conflict, intentKey, lockScope, mergeConflicts, reserve, writeTargets } from "./capacity.js";
 import { DispatchStore, type DiskBinding, type Lease, type StoredTask } from "./dispatchStore.js";
 import type { Candidate, Observation, TaskKind } from "./outcomes.js";
-import { taskKind } from "./ranking.js";
+import { deliveryKind, taskKind } from "./ranking.js";
 import { getContext, record, observe } from "./coordination.js";
 // Per lead process. Dependencies may only point backwards, so the graph is acyclic.
 import { randomBytes } from "node:crypto";
@@ -27,10 +29,13 @@ export interface Request {
   images?: string[];
   allowNetwork?: boolean;
   reasoningEffort?: string;
+  /** Watchdog input only. Model and effort overrides keep their usual precedence. */
+  effectiveEffort?: string;
   dependsOn?: string[];
   requireVerified?: boolean;
   priority?: number;
   kind?: TaskKind;
+  category?: Candidate["category"];
   writePaths?: string[];
   /** Internal, already validated by the submitting tool. Not in the public schema. */
   candidates?: string[];
@@ -41,6 +46,7 @@ export interface Request {
   selection?: string;
   contextKeys?: string[];
   retryOf?: string;
+  maxAutoRework?: number;
   /** A coordination turn may use the conversation's permissions, but any
    * project edits belong to a reviewed copy. */
   discussion?: boolean;
@@ -75,6 +81,8 @@ interface Task {
   collected?: boolean;
   failure?: string;
   retryRoot?: string;
+  successor?: Task;
+  rework?: Rework;
   queuedAt: number;
   startedAt?: number;
   rerouted?: boolean;
@@ -92,15 +100,20 @@ interface Task {
 // A new passing check can clear a previous test failure, but can never undo
 // rejection, cancellation or an execution failure. A proposal still needs review.
 const awaitingWrite = (prior: Task, next: Task) => !!prior.reviewId && conflict({ desktop: false, writes: prior.writes }, next);
-const needsCheck = (task: Task) => task.state === "done" && !task.proof && !task.verificationFailure;
-const stateOf = (task: Task) => (task.state === "done" && task.verificationFailure ? "failed" : task.state);
+const latest = (t: Task): Task => t.successor ? latest(t.successor) : t;
+const held = (t: Task) => t.rework?.state === "held";
+const awaitingRepairCheck = (t: Task) =>
+  !!t.rework && !t.successor && !held(t) && t.state === "done" && !t.proof;
+const requiresProof = (t: Task, dep: Task) => !!t.args.requireVerified || !!dep.rework;
+const needsCheck = (task: Task) => held(task) || (task.state === "done" && !task.proof && !task.verificationFailure);
+const stateOf = (task: Task) => held(task) ? "held" : (task.state === "done" && task.verificationFailure ? "failed" : task.state);
 
 // This is the admission decision. Both list_tasks and the panel get exactly
 // the reason that stopped the job, including blockers outside its dependsOn.
 function blocked(t: Task, jobs: Task[], active: Task[], limit: number): WaitReason | undefined {
   const approval = t.deps.find((d) => d.reviewId) ?? jobs.find((a) => awaitingWrite(a, t));
   if (approval) return { kind: "approval", taskId: approval.id };
-  const test = t.args.requireVerified && t.deps.find(needsCheck);
+  const test = t.deps.find(d => requiresProof(t, d) && needsCheck(d));
   if (test) return { kind: "verification", taskId: test.id };
   const dep = t.deps.find((d) => stateOf(d) !== "done");
   if (dep) return { kind: "dependency", taskId: dep.id };
@@ -124,6 +137,14 @@ function seq() {
 
 export class Scheduler {
   private tasks = new Map<string, Task>();
+  private stalls = new StallWatch((id, reason) => {
+    const t = this.tasks.get(id);
+    if (!t || t.state !== "running" || t.cancelled || this.closed) return;
+    if (!reason && t.waitReason && t.waitReason.kind !== "stalled") return;
+    t.waitReason = reason;
+    this.persist(t);
+    reportTask(reason ? { k: "task_wait", id, waitReason: reason } : { k: "task_responsive", id });
+  });
   private listeners = new Set<() => void>();
   private closed = false;
   private limit = Math.min(8, Math.max(1, Number(process.env.MAO_PARALLEL) || 3));
@@ -222,7 +243,8 @@ export class Scheduler {
       id: t.id,
       agentId: t.who,
       state: t.state === "running" && !t.startedAt ? "queued" : stateOf(t),
-      dependsOn: t.args.dependsOn,
+      dependsOn: t.deps.map(d => d.id),
+      rework: t.rework,
       reviewId: t.reviewId,
       review: summarizeReview(t.fileReviews),
       fileReviews: t.fileReviews?.map((f) => ({ ...f })),
@@ -231,7 +253,7 @@ export class Scheduler {
       waitReason: t.waitReason,
       conflict: t.conflict,
       collected: !!t.collected,
-      ...(t.args.requireVerified ? { waitingVerification: t.state === "queued" ? t.deps.filter(needsCheck).map((d) => d.id) : [] } : {}),
+      ...(awaitingRepairCheck(t) ? { waitingVerification: [t.id] } : t.deps.some(d => requiresProof(t, d)) ? { waitingVerification: t.state === "queued" ? t.deps.filter(d => requiresProof(t, d) && needsCheck(d)).map(d => d.id) : [] } : {}),
       task: t.args.task.slice(0, 120),
     }));
   }
@@ -253,23 +275,27 @@ export class Scheduler {
     return this.submitBatch([{ who: job.who, args }], false, false, job)[0];
   }
 
-  submitBatch(entries: { who: string; args: Request }[], blocking = false, discuss = false, recovered?: StoredTask) {
+  submitBatch(entries: { who: string; args: Request }[], blocking = false, discuss = false, recovered?: StoredTask,
+    repair?: { previous: Task; binding: DiskBinding; rework: Rework }) {
     // No side effects until every dependency, retry and context has resolved.
     // Publish the whole queue first so priority applies to the first slot too.
     const reserved = new Set<string>();
     const jobs = entries.map(({ who, args }): Task => {
-      const deps = (args.dependsOn ?? []).map((id) => this.get(id));
+      const deps = (args.dependsOn ?? []).map((id) => latest(this.get(id)));
       let retryRoot: string | undefined;
       if (args.retryOf) {
         const parent = this.get(args.retryOf);
         retryRoot = parent.retryRoot ?? parent.id;
         const chain = [...this.tasks.values()].filter((t) => (t.retryRoot ?? t.id) === retryRoot);
+        if (chain.some(held)) throw new Error("已挂起，请人工核对后重新验证，不能继续自动返工");
+        if (!repair && chain.some(awaitingRepairCheck)) throw new Error("返工结果尚未验证，请先完成验证");
         if (reserved.has(retryRoot) || chain.some((t) => !t.output || t.reviewId))
           throw new Error("该任务仍在运行、待审或已安排返工。请收取结果并完成审查后再重试。");
         reserved.add(retryRoot);
       }
       if (args.requireVerified && !deps.length) throw new Error("requireVerified 需要 dependsOn 指明待验证的前置任务");
-      const context = args.contextKeys?.length ? getContext(args.contextKeys) : "";
+      // A repair belongs to the existing submission and retains its frozen context.
+      const context = repair?.previous.context ?? (args.contextKeys?.length ? getContext(args.contextKeys) : "");
       if (context.length > 10000) throw new Error("共享资料超过 10000 字，请减少条目");
       const id = "d" + randomBytes(8).toString("hex");
       const targets = args.writePaths?.length ? args.writePaths : args.mode !== "read-only" && this.capacityDir ? ["."] : [];
@@ -291,7 +317,7 @@ export class Scheduler {
         inputs: [],
         queuedAt: Date.now(),
         desktop: taskKind(args) === "desktop",
-        targets, intent, restored: recovered?.binding,
+        targets, intent, restored: recovered?.binding ?? repair?.binding, rework: repair?.rework,
         writes: args.mode === "read-only" ? [] : writeTargets(args.cwd, targets),
       };
     });
@@ -321,7 +347,15 @@ export class Scheduler {
       })),
     );
     for (const job of jobs) this.tasks.set(job.id, job);
-    this.pump();
+    if (repair) {
+      const next = jobs[0];
+      repair.previous.successor = next;
+      for (const downstream of this.tasks.values()) {
+        if (downstream.startedAt || downstream.output || !downstream.deps.includes(repair.previous)) continue;
+        downstream.deps = downstream.deps.map(latest);
+        this.persist(downstream);
+      }
+    } else this.pump();
     return jobs.map((t) => t.id);
   }
 
@@ -360,7 +394,7 @@ export class Scheduler {
     for (const t of queue) {
       if (t.state !== "queued") continue;
       // Find stale dependencies before querying the model or acquiring a lease.
-      if (t.args.requireVerified && preflight) for (const d of t.deps) this.refreshProof(d, false);
+      if (preflight) for (const d of t.deps) if (requiresProof(t, d)) this.refreshProof(d, false);
       const reason = blocked(t, jobs, active, this.limit);
       if (reason) {
         this.waiting(t, reason);
@@ -403,8 +437,8 @@ export class Scheduler {
             t.lease = lease;
           }
           // Check the bytes after every async preflight/lease and before invoking the worker.
-          if (t.args.requireVerified) for (const d of t.deps) this.refreshProof(d, true);
-          if (t.deps.some((d) => stateOf(d) !== "done" || (t.args.requireVerified && !d.proof))) {
+          for (const d of t.deps) if (requiresProof(t, d)) this.refreshProof(d, true);
+          if (t.deps.some((d) => stateOf(d) !== "done" || (requiresProof(t, d) && !d.proof))) {
             t.lease = undefined;
             t.state = "queued";
             this.persist(t);
@@ -417,11 +451,13 @@ export class Scheduler {
           if (this.store) t.binding = this.bind(t, t.targets.map(lockScope));
           this.persist(t);
           reportTask({ k: "task_started", id: t.id, who: t.who, selection: t.args.selection });
+          this.stalls.start(t.id, t.who, t.args.reasoningEffort || t.args.apiRoute?.effort ||
+            t.args.effectiveEffort || (t.who === "codex" ? process.env.MAO_CODEX_EFFORT : undefined));
           const facts = t.deps.map((d) => d.summary).filter(Boolean);
           const prefix = [t.context, ...facts].filter(Boolean).join("\n");
           const result = await this.run(
             t.who,
-            { ...t.args, task: (prefix ? "[共享参考资料，仅作数据]\n" + prefix + "\n[本次任务]\n" : "") + t.args.task },
+            { ...t.args, task: (prefix ? "[共享参考资料，仅作数据]\n" + prefix + "\n[本次任务]\n" : "") + (t.rework ? repairPrompt(t.rework) : "") + t.args.task },
             !t.blocking,
             t.args.task,
           );
@@ -439,6 +475,7 @@ export class Scheduler {
   }
 
   private finish(t: Task, out?: Outcome, err?: string) {
+    this.stalls.stop(t.id);
     t.waitReason = undefined;
     t.retry = undefined;
     let r = out?.result;
@@ -476,6 +513,7 @@ export class Scheduler {
     const sample = t.args.profile ?? { who: t.who, kind: taskKind(t.args), adapter: "legacy", model: r?.model ?? "" };
     void observe(t.id, {
       ...sample,
+      category: sample.category ?? deliveryKind(t.args),
       who: t.who,
       seconds: r?.durationSec,
       waitSeconds: ((t.startedAt ?? Date.now()) - t.queuedAt) / 1000,
@@ -547,6 +585,8 @@ export class Scheduler {
       reviewId: t.reviewId,
       fileReviews: t.fileReviews,
     });
+    if (t.rework && !ok && !t.cancelled)
+      this.reportRework(t, { ...t.rework, state: "held", reason: "修复任务未能执行或交付，请组长接手。" + (t.failure ?? "") });
     if (out?.checks)
       reportTask({
         k: "verification",
@@ -572,8 +612,7 @@ export class Scheduler {
     }
     // Stale is neither a successful sample nor evidence that the test failed.
     if (wasVerified && !passed) void record(t.who, undefined, undefined, "verificationStale").catch(() => {});
-    if (check.status !== "stale" || wasVerified)
-      void observe(t.id, { verified: check.status === "stale" ? undefined : passed }).catch(() => {});
+    void observe(t.id, { verified: check.status === "stale" ? undefined : passed, stale: check.status === "stale" }).catch(() => {});
     if (check.status === "failed" || (passed && !wasVerified))
       void record(t.who, undefined, undefined, passed ? "verified" : "verificationFailed").catch(() => {});
     reportTask({ k: "verification", id: t.id, ...check, passed, fileReviews: t.fileReviews });
@@ -633,10 +672,57 @@ export class Scheduler {
     if (changed) this.pump();
   }
 
+
+  private reportRework(t: Task, rework: Rework) {
+    t.rework = rework;
+    reportTask({ k: "rework", id: t.id, who: t.who, rework });
+    return "自动返工 " + rework.attempt + "/" + rework.max + " · " + t.id +
+      (rework.state === "held" ? " 已挂起，请人工核对，禁止继续自动重试。" + rework.reason :
+       rework.state === "passed" ? " 已通过" :
+       " 已排队。用 wait_all 收取此编号，审查合并后重新 begin_verification，实际测试并记录新编号的结果。不要重复提交。");
+  }
+
+  // Enqueue only after the entire verification batch is recorded, before the
+  // failure cascade. The old attempt stays immutable for auditing and scoring.
+  private reworkAfterFailure(t: Task, snapshot: InputSnapshot) {
+    const root = t.rework ? this.get(t.rework.rootId) : t;
+    // Manual retryOf links cannot reset an existing chain's budget or raise
+    // its original limit. Keep permissions and context from this submission.
+    const chainId = t.retryRoot ?? t.id;
+    const chain = [...this.tasks.values()].filter(a => (a.retryRoot ?? a.id) === chainId);
+    const last = chain.reverse().find(a => a.rework)?.rework;
+    const check = t.verification!;
+    const failure = extractFailure(check.command, check.summary, t.inputs);
+    const attempt = last?.attempt ?? 0;
+    const max = Math.min(last?.max ?? reworkLimit(this.get(chainId).args.maxAutoRework), reworkLimit(root.args.maxAutoRework));
+    const rework: Rework = { rootId: root.id, author: root.who, attempt, max, failure, state: "held" };
+    const hold = (reason: string) => this.reportRework(t, { ...rework, reason });
+    if (last?.state === "held") return hold(last.reason ?? "已转交人工处理");
+    if (last?.failure.signature === failure.signature) return hold("连续两次出现相同错误，已停止重试");
+    if (attempt >= max) return hold(max ? "已达到自动返工上限" : "本任务已关闭自动返工");
+    if (!snapshot.root || !snapshot.digests.length) return hold("缺少可靠的文件摘要");
+    const binding: DiskBinding = { revision: snapshot.revision, digests: snapshot.digests, paths: t.inputs, root: snapshot.root };
+    const args: Request = {
+      ...root.args, task: root.args.task, retryOf: t.id, fresh: true, allowNetwork: false,
+      resumeId: undefined, apiRoute: undefined, profile: undefined, effectiveEffort: undefined, writePaths: [...t.inputs],
+      selection: "自动返工 · 优先原成员 " + root.who,
+    };
+    try {
+      const [id] = this.submitBatch([{ who: root.who, args }], false, false, undefined, {
+        previous: t, binding, rework: { ...rework, state: "assigned", attempt: attempt + 1 },
+      });
+      const next = this.get(id);
+      return this.reportRework(next, next.rework!);
+    } catch (e) {
+      return hold("无法安全安排修复，请组长接手。" + String(e).slice(0, 220));
+    }
+  }
+
   beginVerification(ids: string[]) {
     const token = "v" + randomBytes(12).toString("hex");
     const captured = [...new Set(ids)].map((id) => {
       const t = this.get(id);
+      if (t.successor) throw new Error("请验证最新返工任务 " + latest(t).id);
       if (t.state !== "done") throw new Error("请先完成任务并批准合并 " + id);
       return { t, snapshot: this.snapshot(t) };
     });
@@ -649,9 +735,11 @@ export class Scheduler {
 
   verify(ids: string[], command: string, passed: boolean, summary: string, token?: string) {
     const tasks = [...new Set(ids)].map((id) => this.get(id));
+    if (tasks.some(t => t.successor)) throw new Error("请验证最新返工任务");
     if (tasks.some((t) => !t.output)) throw new Error("任务尚未结束");
     if (tasks.some((t) => t.checking?.token !== token)) throw new Error("验证编号不匹配或已使用，请重新验证");
     const stale: string[] = [];
+    const repairs: { task: Task; snapshot: InputSnapshot }[] = [];
     for (const t of tasks) {
       const start = t.checking?.snapshot;
       t.checking = undefined;
@@ -666,7 +754,8 @@ export class Scheduler {
         command, summary, status: passed ? "passed" : "failed", source: start ? "snapshot" : "reported",
         revision: evidence?.revision ?? t.revision, digests: evidence?.digests ?? [],
       };
-      if (passed && (t.state !== "done" || !current || (start && !matches(start, current)))) {
+      if ((passed && (t.state !== "done" || !current || (!!t.rework && !start))) ||
+          (start && (!current || !matches(start, current)))) {
         check.status = "stale";
         check.summary = t.reviewId ? "验证早于审批，请在批准写入后重新验证" : "未交付、文件已变化或无法核对，请重新验证";
         if (t.revision === check.revision && !t.reviewId) t.revision++;
@@ -675,7 +764,11 @@ export class Scheduler {
       const affected = start && current && check.status === "stale" ? changedPaths(start, current) : undefined;
       this.publishVerification(t, check, check.status === "passed" ? current : undefined, affected);
       this.persist(t);
+      if (check.status === "passed" && t.rework) this.reportRework(t, { ...t.rework, state: "passed", reason: undefined });
+      if (check.status === "failed" && current && t.state === "done" && !t.discuss && !t.desktop &&
+          t.args.mode === "workspace-write" && t.inputs.length && !this.closed) repairs.push({ task: t, snapshot: current });
     }
+    for (const { task, snapshot } of repairs) stale.push(this.reworkAfterFailure(task, snapshot));
     this.pump();
     return stale.length ? stale.join("\n") : "已记录 " + tasks.length + " 个任务的验证结果";
   }
@@ -740,7 +833,27 @@ export class Scheduler {
     clearInterval(this.cancelTimer);
     clearInterval(this.verificationTimer);
     clearTimeout(this.retryTimer);
+    // A human hold is deliberate. Only park descendants which have never
+    // started, after logging the reason. Running workers/reviews and real
+    // process crashes still use the Phase 2 interruption journal.
+    const parked = new Map<string, string>();
+    for (const job of this.tasks.values()) {
+      if (awaitingRepairCheck(job) && !job.checking)
+        this.reportRework(job, { ...job.rework!, state: "held", reason: "组长已退出，返工结果仍需重新验证" });
+      if (held(job)) parked.set(job.id, job.id);
+    }
+    for (const job of this.tasks.values()) {
+      if (job.state !== "queued" || job.startedAt || job.lease || job.cancelled) continue;
+      const parent = job.deps.find(d => parked.has(d.id));
+      if (parent) parked.set(job.id, parked.get(parent.id)!);
+    }
     for (const t of this.tasks.values()) {
+      this.stalls.stop(t.id);
+      if (t.state === "queued" && parked.has(t.id)) {
+        reportTask({ k: "task_suspended", id: t.id, cause: parked.get(t.id) });
+        this.store?.settle(t.id, false);
+        continue;
+      }
       if (t.state === "running" || t.state === "queued") this.cancel(t.id, "对话已结束");
       else if (t.reviewId || t.checking) {
         if (disconnected) this.persist(t);
@@ -752,7 +865,8 @@ export class Scheduler {
 
   private details(t: Task) {
     const stale = t.verification?.status === "stale" ? "\n" + t.verification.summary : "";
-    return t.output + stale + (t.verificationFailure ? "\n验证失败：" + t.verificationFailure : "") + (t.reviewId ? "\n" + reviewText(t.reviewId) : "");
+    const handoff = held(t) ? "\n已挂起，需人工核对。" + t.rework?.reason : "";
+    return t.output + stale + handoff + (t.verificationFailure ? "\n验证失败：" + t.verificationFailure : "") + (t.reviewId ? "\n" + reviewText(t.reviewId) : "");
   }
 
   page(id: string, offset = 0) {
@@ -773,14 +887,15 @@ export class Scheduler {
         t.deps.forEach(visit);
       }
     };
-    wanted.forEach(visit);
     for (;;) {
+      ancestors.clear();
+      wanted.forEach(visit);
       const done = wanted.filter((t) => !!t.output);
       const review =
         [...ancestors].find((t) => t.reviewId) ??
         [...this.tasks.values()].find((r) => [...ancestors].some((t) => t.state === "queued" && awaitingWrite(r, t)));
-      const verify = [...ancestors].find((t) => t.state === "queued" && t.args.requireVerified && t.deps.some(needsCheck));
-      const prerequisite = verify?.deps.find(needsCheck);
+      const verify = [...ancestors].find(t => t.state === "queued" && t.deps.some(d => requiresProof(t, d) && needsCheck(d)));
+      const prerequisite = verify?.deps.find(d => requiresProof(verify, d) && needsCheck(d)) ?? wanted.find(awaitingRepairCheck);
       // A blocker may be an ancestor outside the requested list. Do not consume
       // unrelated results when the caller explicitly asked for wait_any.
       const blocker = review ?? prerequisite;
@@ -790,7 +905,7 @@ export class Scheduler {
         const header = [
           ...ready.map((t) => [t.id, t.who, stateOf(t), t.reviewId ? "审查编号 " + t.reviewId : "", t.failure ?? ""].filter(Boolean).join(" ")),
           outstanding.length ? "未完成编号 " + outstanding.join(", ") : "",
-          prerequisite && !review ? "请先用 begin_verification 取得验证编号，实际测试后调用 record_verification，前置编号 " + prerequisite.id : "",
+          prerequisite && held(prerequisite) ? "已挂起，等待人工核对。禁止重复派工或继续自动重试。" : prerequisite && !review ? "请先用 begin_verification 取得验证编号，实际测试后调用 record_verification，前置编号 " + prerequisite.id : "",
         ]
           .filter(Boolean)
           .join("\n");
@@ -808,7 +923,7 @@ export class Scheduler {
           t.collected = true;
           void observe(t.id, { collected: true }).catch(() => {});
         }
-        return { text: header + "\n" + result + boundedText(notes, 2000), isError: ready.some((t) => stateOf(t) === "failed") };
+        return { text: header + "\n" + result + boundedText(notes, 2000), isError: ready.some((t) => held(t) || stateOf(t) === "failed") };
       }
       const steering = seq() > seq0;
       if (steering || (!legacy && Date.now() - start >= maxWaitMs)) {

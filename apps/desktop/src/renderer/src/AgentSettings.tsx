@@ -45,7 +45,7 @@ function AgentCard({ agent, info, open, onToggle, onRecheck, settings, saveSetti
   const tool = toolId && info?.tools.find(t => t.id === toolId);
   const custom = agent && !agent.builtin;
   const api = agent?.type === "openai";
-  const badge = !agent ? "默认组长" : agent.builtin === "codex" ? "Codex" : agent.builtin === "deepseek" ? "dsh"
+  const badge = !agent ? "Claude Code" : agent.builtin === "codex" ? "Codex" : agent.builtin === "deepseek" ? "dsh"
     : agent.builtin === "gemini" ? "Antigravity" : api ? "API" : "命令行";
   const role = (agent ? agent.role : claude.role) || "未填写职责";
   const { model, modelOk } = modelChoice(id, undefined, settings, agent);
