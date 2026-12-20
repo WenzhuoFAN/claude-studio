@@ -78,9 +78,16 @@ jobs:
           ls files/StarweaveStudio-Setup-$V.exe files/StarweaveStudio-Setup-$V.exe.blockmap files/StarweaveStudio-$V-mac-universal.zip files/StarweaveStudio-$V-mac-universal.dmg
       - name: Publish
         run: |
-          [ -n "$NOTES" ] || NOTES="Starweave Studio v$V
-
-          已安装 1.1.0 及以上版本的电脑会自动更新；更早的版本请手动下载安装包安装一次。"
-          printf '%s\n' "$NOTES" > notes.md
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/v$V"
+          {
+            printf '## 下载 Starweave Studio v%s · Download\n\n' "$V"
+            printf '**[Windows · EXE](%s/StarweaveStudio-Setup-%s.exe)** · ' "$base" "$V"
+            printf '**[macOS · Universal DMG](%s/StarweaveStudio-%s-mac-universal.dmg)** (Apple silicon & Intel)\n\n' "$base" "$V"
+            printf '%s\n\n' '已有用户请在「设置 → 关于与更新」检查更新。早于 v1.1.0 的版本需手动安装一次。'
+            printf '[安装与升级说明 · Installation](https://github.com/%s/blob/%s/docs/installation.md)\n' "$GITHUB_REPOSITORY" "$GITHUB_SHA"
+            if [ -n "$NOTES" ]; then
+              printf '\n---\n\n%s\n' "$NOTES"
+            fi
+          } > notes.md
           gh release create "v$V" files/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Starweave Studio v$V" --notes-file notes.md
           echo "https://github.com/$GITHUB_REPOSITORY/releases/tag/v$V"
