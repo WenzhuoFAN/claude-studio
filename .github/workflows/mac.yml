@@ -177,6 +177,7 @@ jobs:
             dist/*.blockmap
             dist/latest-mac.yml
           if-no-files-found: error
+          retention-days: 1
 
       - name: Upload to the release
         if: inputs.tag != ''
