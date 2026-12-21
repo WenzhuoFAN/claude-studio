@@ -15,6 +15,7 @@ import { addUsage, usageFields, type Usage } from "./usage.js";
 import { isolatedScope } from "./runner.js";
 import type { Scheduler } from "./tasks.js";
 import { computerAvailable, computerUse, type ComputerReply } from "./computer.js";
+import { COMPUTER_ACTIONS } from "./computerProtocol.js";
 
 const protocol = `[工作室组长协议]
 直接回答用户时输出正文。需要操作时，只输出一个 JSON 对象，例如
@@ -156,7 +157,7 @@ export async function runLead(server: McpServer, scheduler: Scheduler, prepareAp
             .join("\n")
         : "";
       const guidance = formatRetries ? TOOL_CALL_RETRY : history.guidance(round);
-      const reply = await ask(lead, instructions + history + reminder + guidance, dir, work.enabled, image);
+      const reply = await ask(lead, instructions + (desktopUser ? "\n" + COMPUTER_ACTIONS : "") + history + reminder + guidance, dir, work.enabled, image);
       image = undefined;
       addUsage(usage, reply.usage);
       if (!reply.ok || !reply.finalAnswer.trim()) throw new Error(reply.errors.join("\n") || reply.stderrTail || "组长没有返回有效答复");

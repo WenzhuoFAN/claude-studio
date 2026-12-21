@@ -90,9 +90,11 @@ test(
         .join("\n"),
     );
     assert.deepEqual(meta.tokens, { claude: 90, codex: 240 });
+    assert.equal(meta.cachedTokens.codex, 120);
     assert.equal(JSON.parse(fs.readFileSync(path.join(project, "fixture.json"), "utf8")).result, "回归测试");
     const ofKind = (k) => events.filter((e) => e.k === k);
     assert.equal(ofKind("delegate_result").filter((e) => e.ok).length, 3);
+    assert.deepEqual(ofKind("delegate_result").map(e => [e.tokens, e.cachedTokens]), [[80, 40], [80, 40], [80, 40]]);
     assert.equal(ofKind("verification").filter((e) => e.passed && e.command === "JSON.parse").length, 2);
     const [first, second, redo] = ofKind("delegate");
     assert.deepEqual(redo.dependsOn, [first.id]);

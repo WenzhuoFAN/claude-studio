@@ -753,3 +753,26 @@ test("a redirect without a later stop still delivers the new request once", asyn
   finish(calls[1]);
   assert.equal(app.meta(m.id).status, "done");
 });
+
+test("Codex lead reports only incremental tokens and cache after restart, including failed turns", async () => {
+  const first = studio();
+  const m = await first.start("第一题", project, "p", { ...opts, groupId: "second" });
+  const emit = (child, input, cached, output, failed = false) => {
+    child.line({ type: "thread.started", thread_id: "test-codex-cost" });
+    if (!failed) child.line({ type: "item.completed", item: { type: "agent_message", text: "已回答" } });
+    finish(child, { type: failed ? "turn.failed" : "turn.completed", usage: {
+      input_tokens: input, cached_input_tokens: cached, output_tokens: output,
+    } });
+  };
+  emit(calls[0], 23012, 7424, 5);
+  const app = studio();
+  await app.send(m.id, "第二题");
+  assert.ok(calls[1].args.includes("test-codex-cost"));
+  emit(calls[1], 46045, 30433, 10);
+  await app.send(m.id, "第三题");
+  emit(calls[2], 46065, 30438, 15, true);
+  const results = app.events(m.id).filter(e => e.k === "result");
+  assert.deepEqual(results.map(e => [e.tokens, e.cachedTokens]), [[23017, 7424], [23038, 23009], [25, 5]]);
+  assert.equal(app.meta(m.id).tokens.codex, 46080);
+  assert.equal(app.meta(m.id).cachedTokens.codex, 30438);
+});

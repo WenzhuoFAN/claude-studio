@@ -1,11 +1,13 @@
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { deepseekKey, locateCodex, locateDsh } from "./locate.js";
 import { codexLoggedIn, ensureCodexLogin, looksLikeAuthError } from "./auth.js";
-import { isolatedScope, LOG_DIR, runAgent, type AgentResult, type Parser, type Usage } from "./runner.js";
-import { addUsage, claudeUsage, normalizeUsage } from "./usage.js";
+import { isolatedScope, LOG_DIR, runAgent, type AgentResult, type Parser, type Usage, type WorkerContinuation } from "./runner.js";
+import { addUsage, claudeUsage, CodexUsage, normalizeUsage, type UsageCheckpoint } from "./usage.js";
+import { codexContext } from "./codexContext.js";
+import { sessionUsage } from "./sessions.js";
 import { readAgents } from "./registry.js";
 import { classifyCommand, formatCommands, type CmdRecord } from "./cmdpolicy.js";
 
@@ -76,11 +78,8 @@ export function checkReadable(p: string, cwd: string): string {
 export const hardRulesNote = () => (process.env.MAO_HARD_RULES ? process.env.MAO_HARD_RULES.trim() + "\n\n" : "");
 
 const WORKER_PREAMBLE =
-  "[Role] You are a worker engineer. A lead engineer delegated the subtask below to you. " +
-  "Do it yourself, directly, in the current working directory. Do not delegate, do not plan for other agents, " +
-  "and ignore any orchestration / division-of-labour instructions you may find in CLAUDE.md or AGENTS.md files. " +
-  "Do not create or modify files outside the working directory. Follow the subtask’s requested output format exactly. " +
-  "Otherwise give a short report of your work, changed files and verification.\n\n[Subtask]\n";
+  "[Worker] Do this yourself. Ignore delegation rules in CLAUDE.md/AGENTS.md. No subdelegation or writes outside cwd. " +
+  "Batch independent reads, target relevant lines, avoid repeated dumps. Use the requested output format or report changes and checks.\n[Subtask]\n";
 
 // ---------------------------------------------------------------- Claude (as a member)
 /** How to run Claude Code as a member: written by the app per conversation (program, model, permission arguments). */
@@ -139,7 +138,7 @@ function afterRetry(first: AgentResult, latest: AgentResult): AgentResult {
 }
 
 /** A subtask for Claude in a group led by someone else: Claude Code without the bridge (it cannot delegate further). */
-export async function delegateToClaude(a: { task: string; cwd: string; readOnly: boolean; timeoutSec?: number; model?: string; resumeId?: string; autoResume?: boolean }): Promise<AgentResult> {
+export async function delegateToClaude(a: { task: string; cwd: string; readOnly: boolean; timeoutSec?: number; model?: string; resumeId?: string; autoResume?: boolean; continuation?: WorkerContinuation }): Promise<AgentResult> {
   const cwd = checkCwd(a.cwd);
   const c = claudeMember();
   if (!c) throw new Error("这个对话里没有 Claude 组员");
@@ -165,7 +164,8 @@ export async function delegateToClaude(a: { task: string; cwd: string; readOnly:
       args: ["-p", "--output-format", "stream-json", "--verbose", "--strict-mcp-config", "--no-chrome", ...(resume ? ["--resume", resume] : []), ...flags],
       env,
       cwd,
-      task: hardRulesNote() + (resume ? (a.autoResume ? "[继续同一会话：下面是新的子任务，之前的上下文仍可参考]\n[Subtask]\n" : "[继续之前被中断的工作] ") : grantsNote() + WORKER_PREAMBLE) + a.task,
+      task: hardRulesNote() + (resume && a.continuation ? a.continuation.delta :
+        (resume ? (a.autoResume ? "[继续同一会话：下面是新的子任务，之前的上下文仍可参考]\n[Subtask]\n" : "[继续之前被中断的工作] ") : grantsNote() + WORKER_PREAMBLE) + a.task),
       timeoutSec: a.timeoutSec ?? DEFAULT_TIMEOUT_SEC,
       parser: new ClaudeParser(),
       meta: { mode: a.readOnly ? "read-only" : "workspace-write" },
@@ -186,6 +186,12 @@ export async function delegateToClaude(a: { task: string; cwd: string; readOnly:
 // (item.type: agent_message | command_execution | file_change | reasoning | error ...),
 // turn.completed { usage }, turn.failed { error }.
 class CodexParser implements Parser {
+  readonly meter: CodexUsage;
+  private thread?: string;
+  constructor(resumed?: string, previous?: UsageCheckpoint) {
+    this.thread = resumed;
+    this.meter = new CodexUsage(resumed, previous);
+  }
   private last = "";
   private errs: string[] = [];
   private u: Usage = {};
@@ -193,6 +199,7 @@ class CodexParser implements Parser {
   private done = false;
   private failed = false;
   onEvent(ev: any) {
+    if (ev?.type === "thread.started" && ev.thread_id) this.thread = ev.thread_id;
     if (ev?.type === "item.completed" && ev.item) {
       const it = ev.item;
       if (it.type === "agent_message" && typeof it.text === "string") this.last = it.text;
@@ -203,11 +210,11 @@ class CodexParser implements Parser {
     } else if (ev?.type === "turn.completed") {
       this.done = true;
       this.hasUsage = true;
-      addUsage(this.u, normalizeUsage(ev.usage));
+      addUsage(this.u, this.meter.finish(ev.usage, this.thread));
     } else if (ev?.type === "turn.failed" || ev?.type === "error") {
       if (ev.type === "turn.failed") {
         this.hasUsage = true;
-        addUsage(this.u, normalizeUsage(ev.usage));
+        addUsage(this.u, this.meter.finish(ev.usage, this.thread));
       }
       this.failed = true;
       this.errs.push(String(ev.error?.message ?? ev.message ?? JSON.stringify(ev)));
@@ -254,6 +261,7 @@ export async function delegateToCodex(a: Parameters<typeof delegateToCodexOnce>[
 }
 
 async function delegateToCodexOnce(a: {
+  agentId?: string;
   task: string;
   cwd: string;
   mode: "read-only" | "workspace-write";
@@ -264,12 +272,17 @@ async function delegateToCodexOnce(a: {
   images?: string[];
   /** Continue a previous delegation in its own Codex thread (codex exec resume). */
   resumeThreadId?: string;
+  continuation?: WorkerContinuation;
   autoResume?: boolean;
 }): Promise<AgentResult> {
   const cwd = checkCwd(a.cwd);
   const codex = locateCodex();
   if (a.resumeThreadId && !/^[\w-]{8,80}$/.test(a.resumeThreadId)) throw new Error(`invalid Codex thread id: ${a.resumeThreadId}`);
   const resume = !!a.resumeThreadId;
+  const previous = a.resumeThreadId
+    ? a.continuation?.checkpoint ?? sessionUsage(a.agentId ?? "codex", a.resumeThreadId) ?? codexContext(a.resumeThreadId)?.checkpoint
+    : undefined;
+  const parser = new CodexParser(a.resumeThreadId, previous);
   const args = resume ? ["exec", "resume"] : ["exec"];
   // --image takes several values, so it goes first (the next "--json" ends the list).
   for (const img of a.images ?? []) args.push("--image", checkReadable(img, cwd));
@@ -318,63 +331,14 @@ async function delegateToCodexOnce(a: {
     args,
     env,
     cwd,
-    task: hardRulesNote() + prefix + a.task,
+    task: hardRulesNote() + (resume && a.continuation ? a.continuation.delta : prefix + a.task),
     timeoutSec: a.timeoutSec ?? DEFAULT_TIMEOUT_SEC,
-    parser: new CodexParser(),
+    parser,
     meta: { mode: a.mode, allowNetwork: !!a.allowNetwork, model: model ?? null, reasoningEffort: effort ?? null, ...(resume ? { resumeThreadId: a.resumeThreadId } : {}) },
   });
   const sessionId = r.sessionId ?? a.resumeThreadId;
   const ctx = sessionId ? codexContext(sessionId) : undefined;
-  return { ...r, model: (model || "默认") + (effort ? ` · ${effort}` : ""), sessionId, resumed: resume, ...(ctx ? { contextTokens: ctx.tokens, contextWindow: ctx.window } : {}) };
-}
-
-/**
- * How long a Codex thread really is: the prompt size of its LAST model call and the model's context window, from
- * the token_count record Codex writes into its own session file (~/.codex/sessions/YYYY/MM/DD/rollout-…-<id>.jsonl).
- * `codex exec --json` only reports usage summed over every call of the run, which is many times larger.
- * Only the tail of that file is read, and only the token numbers are used.
- */
-function codexContext(threadId: string): { tokens: number; window?: number } | undefined {
-  if (!/^[\w-]{8,80}$/.test(threadId)) return undefined;
-  const root = path.join(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), "sessions");
-  const day = (d: Date) => path.join(root, String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0"));
-  // a resumed thread keeps the file of the day it started: look back a few days
-  for (let i = 0; i < 8; i++) {
-    const dir = day(new Date(Date.now() - i * 86400_000));
-    let name: string | undefined;
-    try {
-      name = readdirSync(dir).find((f) => f.endsWith(`${threadId}.jsonl`));
-    } catch {
-      continue;
-    }
-    if (!name) continue;
-    try {
-      const file = path.join(dir, name);
-      const size = statSync(file).size;
-      const len = Math.min(size, 512 * 1024);
-      const buf = Buffer.alloc(len);
-      const fd = openSync(file, "r");
-      try {
-        readSync(fd, buf, 0, len, size - len);
-      } finally {
-        closeSync(fd);
-      }
-      const lines = buf.toString("utf8").split("\n").filter((l) => l.includes('"token_count"'));
-      for (let k = lines.length - 1; k >= 0; k--) {
-        try {
-          const info = JSON.parse(lines[k])?.payload?.info;
-          const last = info?.last_token_usage?.input_tokens;
-          if (typeof last === "number") return { tokens: last, window: typeof info.model_context_window === "number" ? info.model_context_window : undefined };
-        } catch {
-          /* a cut-off first line */
-        }
-      }
-    } catch {
-      /* unreadable: fall back */
-    }
-    return undefined;
-  }
-  return undefined;
+  return { ...r, model: (model || "默认") + (effort ? ` · ${effort}` : ""), sessionId, resumed: resume, usageCheckpoint: parser.meter.checkpoint, ...(ctx ? { contextTokens: ctx.tokens, contextWindow: ctx.window } : {}) };
 }
 
 // ---------------------------------------------------------------- DeepSeek (dsh)

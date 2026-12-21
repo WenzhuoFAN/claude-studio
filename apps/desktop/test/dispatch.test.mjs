@@ -1,6 +1,20 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { deriveCards, deriveTasks, blockedBy, dispatchUsage } from "../src/renderer/src/derive.ts";
+import { deriveCards, deriveTasks, blockedBy, dispatchUsage, turnUsageDetails } from "../src/renderer/src/derive.ts";
+
+test("Claude usage shows the input breakdown, leaving incomplete and older results intact", () => {
+  const turn = { k: "result", tokens: 31148, cachedTokens: 20760, cacheCreationTokens: 10373, outputTokens: 13 };
+  const detail = turnUsageDetails(turn);
+  for (const line of ["本轮合计 31,148", "缓存读取 20,760", "缓存写入 10,373", "其他输入 2", "输出 13"]) assert.ok(detail.includes(line), line);
+  assert.match(detail, /不等于/);
+  for (const patch of [{ cacheCreationTokens: undefined }, { cacheCreationTokens: 32000 }, { outputTokens: undefined }, { missingUsage: 1 }]) {
+    const legacy = turnUsageDetails({ ...turn, ...patch });
+    assert.doesNotMatch(legacy, /其他输入|缓存写入/);
+    assert.match(legacy, /缓存读取 20,760/);
+  }
+  assert.match(turnUsageDetails({ ...turn, cachedTokens: 0, cacheCreationTokens: 0 }), /其他输入 31,135/);
+  assert.equal(turnUsageDetails({ k: "result", missingUsage: 1 }), undefined);
+});
 
 const request = (id, extra) => ({ k: "delegate", who: "codex", id, queued: true, task: "Fix billing", ...extra });
 const result = (id, extra) => ({ k: "delegate_result", id, ok: true, files: [], ...extra });

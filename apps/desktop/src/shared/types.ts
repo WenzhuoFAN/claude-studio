@@ -2,6 +2,7 @@
 import type { AccountIdentityPatch, AccountStatus, SyncChoice } from "./account";
 import type { ClaudeProfile } from "./claudeProfile";
 import type { Board } from "../../../../packages/bridge/src/board";
+import type { UsageCheckpoint } from "../../../../packages/bridge/src/usage";
 import type { DuplicateConflict, FileReview, VerificationRecord, WaitReason } from "../../../../packages/bridge/src/delivery";
 import type { ActionItem, ActionCommand, ActionResult, ActionView } from "./actions";
 export type { FileReview, WaitReason } from "../../../../packages/bridge/src/delivery";
@@ -149,7 +150,7 @@ export type RunEventBody =
   /** Something the app did by itself (e.g. switched the work group because the lead ran out of quota). */
   | { k: "notice"; text: string; warn?: boolean; quotaHandoff?: boolean }
   /** Claude costUsd is the increase since its previous known reading. Legacy events may contain session totals. */
-  | { k: "result"; who?: string; ok: boolean; costUsd?: number; durationSec?: number; turns?: number; text: string; outputTokens?: number; tokens?: number; cachedTokens?: number; missingUsage?: number }
+  | { k: "result"; who?: string; ok: boolean; costUsd?: number; durationSec?: number; turns?: number; text: string; outputTokens?: number; tokens?: number; cachedTokens?: number; cacheCreationTokens?: number; missingUsage?: number }
   | { k: "exit"; code: number | null; stopped: boolean; /** stopped for 打断并改向 (the conversation continues) */ redirect?: boolean };
 
 export type RunEvent = RunEventBody & { seq: number; t: number /* epoch ms */ };
@@ -316,10 +317,15 @@ export interface RunMeta {
   usageVersion?: 2;
   /** Old and reconciled totals for unmodified 2.0.4 history rows, keyed by sequence. */
   usageCorrections?: Record<string, [number, number]>;
-  leadUsage?: Record<string, { id: string; total: number } | undefined>;
+  /** Last native cumulative usage for each lead session, across process restarts. */
+  leadUsage?: Record<string, UsageCheckpoint | undefined>;
   /** delegations in this conversation that continued a member's earlier session (from sessions.json) */
   sessionResumed?: number;
   sessionId?: string;
+  /** The Claude transcript has only had explicit text-only turns so far. */
+  claudeTextOnly?: boolean;
+  /** Fingerprint of the original Studio rules recorded by Claude Code. */
+  claudePromptHash?: string;
   /** sessions of non-Claude leads (Codex thread id / Antigravity conversation id), by lead */
   leadSessions?: Record<string, string>;
   /** per lead: the last event seq it has seen (what came after is handed over when it leads again) */

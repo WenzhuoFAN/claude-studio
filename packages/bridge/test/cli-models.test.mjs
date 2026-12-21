@@ -26,7 +26,7 @@ case "$0" in
 esac
 `;
 
-async function launch(t, overrides = {}, provider = "deepseek-official") {
+async function launch(t, overrides = {}, provider = "deepseek-official", extraEnv = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "studio-models-"));
   const cwd = path.join(root, "project");
   fs.mkdirSync(cwd);
@@ -71,6 +71,7 @@ async function launch(t, overrides = {}, provider = "deepseek-official") {
         MAO_AGENT_MODELS: JSON.stringify(overrides),
         MAO_PROJECT_DIR: cwd,
         MAO_LOG_DIR: path.join(root, "logs"),
+        ...extraEnv,
       },
     }),
   );
@@ -105,6 +106,15 @@ test("Codex and Claude apply configured choices and exactly one task model overr
   assert.deepEqual(await run("codex", { model: "task-model", reasoningEffort: "high" }), ["task-model", "high"]);
   assert.deepEqual(await run("claude"), ["sonnet", "medium"]);
   assert.deepEqual(await run("claude", { model: "opus" }), ["opus", "medium"]);
+});
+
+test("Codex keeps the desktop effort when the lead guesses another value for the configured model", posix, async (t) => {
+  const run = await launch(t, {}, undefined, { MAO_LEAD: "claude", MAO_CODEX_EFFORT: "medium" });
+  assert.deepEqual(await run("codex", { reasoningEffort: "minimal" }), ["codex-configured", "medium"]);
+  assert.deepEqual(await run("codex", { model: "codex-configured", reasoningEffort: "low" }), ["codex-configured", "medium"]);
+  assert.deepEqual(await run("codex", { model: "another-model", reasoningEffort: "high" }), ["another-model", "high"]);
+  const unpinned = await launch(t, {}, undefined, { MAO_LEAD: "claude", MAO_CODEX_EFFORT: "" });
+  assert.deepEqual(await unpinned("codex", { reasoningEffort: "low" }), ["codex-configured", "low"]);
 });
 
 test("DeepSeek, Gemini and custom CLI use configured defaults or per-conversation choices", posix, async (t) => {

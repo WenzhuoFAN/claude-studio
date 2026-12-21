@@ -4,8 +4,8 @@ import { addUsage } from "./usage.js";
 import { API_CALL_LIMIT, ToolHistory } from "./toolHistory.js";
 import type { CmdRecord } from "./cmdpolicy.js";
 import { programs, runSandboxed } from "./apiCommand.js";
-import { COMPUTER_PROTOCOL, computerAvailable, computerUse, type ComputerReply } from "./computer.js";
-import { computerActionLabel } from "./computerProtocol.js";
+import { computerAvailable, computerUse, type ComputerReply } from "./computer.js";
+import { computerActionLabel, COMPUTER_OFFER, COMPUTER_ACTIONS } from "./computerProtocol.js";
 import { DEFAULT_TIMEOUT_SEC } from "./agents.js";
 import { runOpenAiAgent, type AgentDef } from "./registry.js";
 import { discardStage, review, stageAfter, stageBefore } from "./review.js";
@@ -99,7 +99,7 @@ export class ApiWorkspace {
           programs.join(", ") +
           "。检查退出码和错误，必要时修复后复测。若命令隔离器本身不可用，报告未能验证的项目并继续其他可执行工作。"
         : "本次不可运行命令。",
-      ...(computerAvailable() ? [COMPUTER_PROTOCOL] : []),
+      ...(computerAvailable() ? [COMPUTER_OFFER] : []),
     ].join("\n");
   }
   get scope() {
@@ -235,7 +235,7 @@ export async function runApiMember(def: AgentDef, a: Request, assignment: string
       if (cancelled()) throw new Error("已取消");
       const left = deadline - Date.now();
       if (left <= 0) throw new Error("API 任务超时");
-      const prompt = task + history + (formatRetries ? TOOL_CALL_RETRY : history.guidance(i, a.mode === "read-only"));
+      const prompt = task + (usedDesktop ? "\n" + COMPUTER_ACTIONS : "") + history + (formatRetries ? TOOL_CALL_RETRY : history.guidance(i, a.mode === "read-only"));
       const result = textAdapter
         ? await textAdapter(prompt, Math.ceil(left / 1000))
         : await runOpenAiAgent(def, prompt, a.cwd, Math.ceil(left / 1000), a.model, false, true, image);

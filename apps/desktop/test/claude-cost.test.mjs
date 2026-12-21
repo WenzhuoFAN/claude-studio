@@ -26,6 +26,9 @@ test("Claude 续聊只增加两次累计费用的差额，token 仍取本轮 usa
   assert.equal(app.meta(id).costUsd, 1.75);
   assert.equal(app.meta(id).tokens.claude, 110);
   assert.equal(app.meta(id).cachedTokens.claude, 80);
+  const readings = app.events(id).filter(e => e.k === "result");
+  assert.deepEqual(readings.map(e => e.cacheCreationTokens), [8, 8]);
+  assert.deepEqual(readings.map(e => e.outputTokens), [5, 5]);
 });
 
 test("同进程内再次返回累计费用，零用量错误不重复累计", async () => {

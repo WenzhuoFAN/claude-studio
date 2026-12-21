@@ -54,3 +54,54 @@ test("Claude 只上报输出的异常响应保留已知量和缺失标识，显�
   assert.deepEqual(usageFields(claudeUsage({ output_tokens: 5 })), { tokens: 5, missingUsage: 1 });
   assert.deepEqual(usageFields(claudeUsage({ input_tokens: 0, output_tokens: 5 })), { tokens: 5 });
 });
+
+test("Codex differences thread totals for inputs, outputs and cache across resumes", async () => {
+  const { CodexUsage } = await import("../dist/usage.js");
+  const first = new CodexUsage();
+  const start = { input_tokens: 23012, cached_input_tokens: 7424, output_tokens: 5 };
+  const next = { input_tokens: 46045, cached_input_tokens: 30433, output_tokens: 10 };
+  assert.deepEqual(first.finish(start, "thread"), normalizeUsage(start));
+  const meter = new CodexUsage("thread", first.checkpoint);
+  assert.deepEqual(meter.finish(next, "thread"), { inputTokens: 23033, cachedInputTokens: 23009, outputTokens: 5, totalTokens: 23038 });
+  assert.deepEqual(usageFields(meter.finish(next, "thread")), { tokens: 0, cachedTokens: 0 });
+  assert.equal(meter.finish({ ...next, input_tokens: 46055, output_tokens: 15 }, "thread").totalTokens, 15);
+  assert.deepEqual(meter.finish(next, "different"), normalizeUsage(next));
+});
+
+test("Codex never charges an unknown resume baseline, empty failures or a different thread", async () => {
+  const { CodexUsage } = await import("../dist/usage.js");
+  const meter = new CodexUsage("resumed", { id: "other", total: 77 });
+  const reading = { input_tokens: 100, cached_input_tokens: 52, output_tokens: 5 };
+  assert.equal(meter.finish(reading, "resumed"), undefined);
+  assert.equal(meter.finish(undefined), undefined);
+  assert.equal(meter.finish({ input_tokens: 0, output_tokens: 0 }).totalTokens, 0);
+  assert.equal(meter.finish({ input_tokens: 115, output_tokens: 7 }).totalTokens, 17);
+  assert.equal(meter.finish({ input_tokens: 120, output_tokens: 12, cached_input_tokens: 58 }).cachedInputTokens, undefined);
+  assert.deepEqual(meter.finish(reading), normalizeUsage(reading)); // reset counter
+  assert.equal(meter.finish({ input_tokens: 110, cached_input_tokens: 70, output_tokens: 5 }).cachedInputTokens, undefined);
+  assert.deepEqual(usageFields(new CodexUsage().finish({ input_tokens: 8 })), { tokens: 8, missingUsage: 1 });
+});
+
+test("Codex reads an older thread's last cumulative usage for the first resume after upgrade", async (t) => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const os = await import("node:os");
+  const { codexContext } = await import("../dist/codexContext.js");
+  const { CodexUsage } = await import("../dist/usage.js");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "studio-native-thread-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const day = new Date();
+  const file = path.join(dir, String(day.getFullYear()), String(day.getMonth()+1).padStart(2,"0"), String(day.getDate()).padStart(2,"0"), "rollout-fixture-thread-alpha.jsonl");
+  fs.mkdirSync(path.dirname(file), { recursive:true });
+  const line = { type: "event_msg", payload: { type: "token_count", info: {
+    last_token_usage: { input_tokens: 25 }, model_context_window: 100000,
+    total_token_usage: { input_tokens: 200, output_tokens: 50, total_tokens: 250, cached_input_tokens: 180 },
+  } } };
+  fs.writeFileSync(file, "x".repeat(600000) + "\n" + JSON.stringify(line) + "\n");
+  const ctx = codexContext("thread-alpha", dir);
+  assert.equal(ctx.tokens,25);
+  assert.equal(ctx.window,100000);
+  const meter = new CodexUsage("thread-alpha", ctx.checkpoint);
+  assert.deepEqual(usageFields(meter.finish({ input_tokens: 260, output_tokens: 60, cached_input_tokens: 215 })), { tokens: 70, cachedTokens: 35 });
+  assert.equal(codexContext("../thread-alpha", dir),undefined);
+});

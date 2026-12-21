@@ -692,6 +692,11 @@ test("MCP guidance does not require board calls on every independent read-only t
     assert.doesNotMatch(guidance[name], /\balways\b|\b(?:every|each) (?:run|turn)\b/i, name);
   }
   assert.match(guidance.project_status, /read.only/i);
+  const tool = name => tools.find(t => t.name === name).inputSchema.properties;
+  for (const fields of [tool("submit_task"), tool("submit_tasks").tasks.items.properties]) {
+    assert.match(fields.fresh.description, /unrelated/i);
+    assert.match(fields.fresh.description, /follow-up/i);
+  }
   assert.match(guidance.release_files, /\b(?:if|only|when)\b.*\bclaims?\b/i);
 });
 
@@ -971,3 +976,130 @@ test("a late cancel cannot consume an unseen completed result or approve its fil
   await call("wait_all", { ids: [id] });
   await call("review_changes", { id: ready.reviewId, decision: "reject" });
 });
+
+test("Codex member resumes its own thread without adding the prior usage twice", { skip: process.platform === "win32" }, async t => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "studio-codex-meter-"));
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+  const exe = path.join(folder, "codex");
+  fs.writeFileSync(exe, `#!/bin/sh
+if [ "$1" = login ]; then exit 0; fi
+cat >/dev/null
+echo '{"type":"thread.started","thread_id":"mock-codex-thread"}'
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}'
+if [ "$2" = resume ]; then
+  echo '{"type":"turn.completed","usage":{"input_tokens":46045,"cached_input_tokens":30433,"output_tokens":10}}'
+else
+  echo '{"type":"turn.completed","usage":{"input_tokens":23012,"cached_input_tokens":7424,"output_tokens":5}}'
+fi
+`, { mode: 0o700 });
+  const { call, cwd } = await setup(t, { CODEX_PATH: exe, CODEX_HOME: folder, MAO_LOGIN_WAIT_SEC: "0" });
+  const run = async () => (await call("delegate_to_codex", { task: "check", cwd, mode: "read-only" })).text;
+  assert.match(await run(), /"totalTokens":23017/);
+  const second = await run();
+  assert.match(second, /"totalTokens":23038/);
+  assert.match(second, /"cachedInputTokens":23009/);
+});
+
+test("Codex desktop member sends only new observations on resume and can recover the full task on session loss", {skip:process.platform==="win32"}, async t => {
+  const http = await import("node:http");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "studio-worker-followup-"));
+  const ops = [];
+  const server = http.createServer(async (req,res) => {
+    if (req.url !== "/computer/action") return res.end("{}");
+    let text = "";
+    for await (const part of req) text += part;
+    const action = JSON.parse(text).operation.action;
+    ops.push(action);
+    res.end(JSON.stringify({ok:true,text:"data-round-" + ops.length}));
+  });
+  await new Promise(r=>server.listen(0,"127.0.0.1",r));
+  t.after(() => {server.close();fs.rmSync(dir,{recursive:true,force:true});});
+  const exe = path.join(dir,"codex");
+  fs.writeFileSync(exe,`#!/bin/sh
+if [ "$1" = login ]; then exit 0; fi
+n=1
+while [ -f "$CODEX_HOME/stdin$n" ]; do n=$((n+1)); done
+cat > "$CODEX_HOME/stdin$n"
+if [ "$n" = 3 ] && [ "$2" = resume ]; then echo 'session not found' >&2; exit 1; fi
+echo '{"type":"thread.started","thread_id":"fixture-computer-session"}'
+if [ "$n" -lt 3 ]; then
+  echo '{"type":"item.completed","item":{"type":"agent_message","text":"{\\"studioTool\\":\\"computer_use\\",\\"arguments\\":{\\"action\\":\\"observe\\"}}"}}'
+else
+  echo '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}'
+fi
+echo '{"type":"turn.completed","usage":{"input_tokens":'$((n*20))',"cached_input_tokens":'$((n*10))',"output_tokens":'$n'}}'
+`,{mode:0o700});
+  const {call,cwd} = await setup(t,{
+    CODEX_PATH:exe,CODEX_HOME:dir,MAO_LOGIN_WAIT_SEC:"0",MAO_APP_URL:"http://127.0.0.1:"+server.address().port,
+    MAO_APP_TOKEN:"fixture",MAO_COMPUTER_USE:"1",MAO_COMPUTER_RUN_ID:"local",MAO_HARD_RULES:"test-policy",
+  });
+  const answer = await call("delegate_to_codex",{cwd,task:"unique-original-task",mode:"read-only"});
+  assert.equal(answer.error,false,answer.text);
+  assert.deepEqual(ops,["observe","observe","release"]);
+  const [first,second,third,fresh] = [1,2,3,4].map(n=>fs.readFileSync(path.join(dir,"stdin"+n),"utf8"));
+  for(const msg of [first,second,third,fresh])assert.match(msg,/test-policy/);
+  assert.match(first,/unique-original-task/);
+  assert.match(first,/"action":"observe"/);
+  assert.doesNotMatch(first,/"action":"click"/);
+  assert.match(second,/data-round-1/);
+  assert.match(second,/"action":"click"/);
+  assert.doesNotMatch(second,/unique-original-task/);
+  assert.match(third,/data-round-2/);
+  assert.doesNotMatch(third,/data-round-1|unique-original-task/);
+  assert.match(fresh,/unique-original-task[\s\S]*data-round-1[\s\S]*data-round-2/);
+  assert.match(answer.text,/"totalTokens":126/); // 21 + 21 + 84 after restarting
+});
+
+for (const member of ["Claude", "Antigravity"]) {
+  test(member + " desktop member sends only new data on native resume with the original permissions", { skip: process.platform === "win32" }, async t => {
+    const http = await import("node:http");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "studio-native-resume-"));
+    const actions = [];
+    const server = http.createServer(async (req, res) => {
+      if (req.url !== "/computer/action") return res.end("{}");
+      let data = "";
+      for await (const chunk of req) data += chunk;
+      actions.push(JSON.parse(data).operation.action);
+      res.end(JSON.stringify({ ok: true, text: "synthetic-observation" }));
+    });
+    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => { server.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+    const claude = member === "Claude";
+    const exe = path.join(dir, claude ? "claude" : "agy");
+    const config = path.join(dir, "config.json");
+    const event = (answer, total) => JSON.stringify(claude
+      ? { type: "result", session_id: "test-session", subtype: "success", result: answer, usage: { input_tokens: total - 2, output_tokens: 2 } }
+      : { event: "result", result: { conversation_id: "test-session", status: "SUCCESS", response: answer, usage: { total_tokens: total } } });
+    const observe = JSON.stringify({ studioTool: "computer_use", arguments: { action: "observe" } });
+    fs.writeFileSync(exe, `#!/bin/sh
+case " $* " in
+  *" ${claude ? "--resume" : "--conversation"} test-session "*)
+    cat > "${dir}/second"
+    printf '%s\\n' "$@" > "${dir}/flags"
+    printf '%s\\n' '${event("success", claude ? 12 : 43)}' ;;
+  *)
+    cat > "${dir}/first"
+    printf '%s\\n' '${event(observe, 31)}' ;;
+esac
+`, { mode: 0o700 });
+    fs.writeFileSync(config, JSON.stringify({ exe, read: ["--permission-mode", "dontAsk", "--disallowedTools", "Edit"] }));
+    const { call, registry, submit } = await setup(t, {
+      HOME: dir, MAO_APP_TOKEN: "fixture", MAO_APP_URL: "http://127.0.0.1:" + server.address().port,
+      MAO_COMPUTER_USE: "1", MAO_COMPUTER_RUN_ID: "test", MAO_CLAUDE_MEMBER: config, MAO_HARD_RULES: "test-hard-rule",
+    });
+    if (!claude) {
+      const list = JSON.parse(fs.readFileSync(registry, "utf8"));
+      list[0].cli = { exe, input: "stdin", output: "jsonl", answerField: "result.response" };
+      fs.writeFileSync(registry, JSON.stringify(list));
+    }
+    const id = await submit(claude ? "claude" : "alice", "original-task", { mode: "read-only" });
+    const result = await call("wait_all", { ids: [id] });
+    assert.match(result.text, /"totalTokens":43/);
+    assert.deepEqual(actions, ["observe", "release"]);
+    const read = file => fs.readFileSync(path.join(dir, file), "utf8");
+    assert.match(read("first"), /original-task/);
+    assert.match(read("second"), /test-hard-rule[\s\S]*synthetic-observation/);
+    assert.doesNotMatch(read("second"), /original-task/);
+    assert.match(read("flags"), claude ? /--disallowedTools\nEdit/ : /--mode\nplan/);
+  });
+}

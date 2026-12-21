@@ -2,7 +2,7 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { Usage } from "./usage.js";
+import type { Usage, UsageCheckpoint } from "./usage.js";
 import type { CmdRecord } from "./cmdpolicy.js";
 import { appendFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
@@ -30,6 +30,13 @@ export function reportTasks(events: Record<string, unknown>[]) {
 
 export type { Usage } from "./usage.js";
 
+/** Use only with the same live native session. The ordinary task is still
+ * self-contained in case the CLI has to restart without that session. */
+export interface WorkerContinuation {
+  delta: string;
+  checkpoint?: UsageCheckpoint;
+}
+
 export interface AgentResult {
   agent: string;
   ok: boolean;
@@ -45,6 +52,7 @@ export interface AgentResult {
   sessionId?: string;
   /** Last cumulative total, never a per-delegation charge. */
   sessionTotal?: number;
+  usageCheckpoint?: UsageCheckpoint;
   resumed?: boolean;
   exitCode: number | null;
   errors: string[];

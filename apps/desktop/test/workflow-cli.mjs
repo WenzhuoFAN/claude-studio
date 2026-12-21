@@ -38,9 +38,11 @@ else if (program === "codex" && verb === "exec") {
     } else assert.ok(args.includes("read-only"));
     assert.equal(JSON.parse(fs.readFileSync("fixture.json", "utf8")).result, "回归测试");
   }
-  console.log(JSON.stringify({ type: "thread.started", thread_id: "fake-thread" }));
+  console.log(JSON.stringify({ type: "thread.started", thread_id: args.includes("workspace-write") ? "write-thread" : "fake-thread" }));
   console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "组员执行成功" } }));
-  console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 60, output_tokens: 20 } }));
+  // Like codex exec resume, include the first read in the retry's thread counters.
+  const n = args.includes("resume") ? 2 : 1;
+  console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: n * 60, cached_input_tokens: n * 40, output_tokens: n * 20 } }));
 } else if (program === "claude" && verb === "-p") {
   const require = createRequire(new URL("../../../packages/bridge/package.json", import.meta.url));
   const { Client } = require("@modelcontextprotocol/sdk/client/index.js");

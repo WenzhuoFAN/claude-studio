@@ -11,6 +11,7 @@ interface SessionKey {
 interface MemberSession extends SessionKey {
   id: string;
   sessionTotal?: number;
+  usageCheckpoint?: AgentResult["usageCheckpoint"];
   /** prompt size of the session's last model call; 0 = unknown */
   contextTokens: number;
   contextWindow?: number;
@@ -52,6 +53,7 @@ function readStore(): SessionStore {
 
 export function sessionUsage(agentId: string, id: string) {
   const previous = readStore().sessions[agentId];
+  if (previous?.id === id && previous.usageCheckpoint?.id === id) return previous.usageCheckpoint;
   return previous?.id === id && previous.sessionTotal !== undefined ? { id, total: previous.sessionTotal } : undefined;
 }
 
@@ -99,6 +101,7 @@ export function saveSession(agentId: string, key: SessionKey, result: AgentResul
           ...key,
           id: result.sessionId,
           sessionTotal: result.sessionTotal,
+          usageCheckpoint: result.usageCheckpoint,
           cwd: path.resolve(key.cwd),
           contextTokens: Number.isFinite(contextTokens) ? contextTokens : 0,
           ...(result.contextWindow ? { contextWindow: result.contextWindow } : {}),

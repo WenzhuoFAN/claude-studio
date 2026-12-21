@@ -82,6 +82,47 @@ export function usageFields(u?: Usage) {
 export interface UsageCheckpoint {
   id: string;
   total: number;
+  input?: number;
+  output?: number;
+  cached?: number;
+}
+
+/** Codex exec resume reports counters for the thread, including earlier turns.
+ * Keep the raw reading separate from per-call totals, including cache reads. */
+export class CodexUsage {
+  private thread?: string;
+  checkpoint?: UsageCheckpoint;
+
+  constructor(resumed?: string, previous?: UsageCheckpoint) {
+    this.thread = resumed;
+    if (resumed && previous?.id === resumed && count(previous.total) !== undefined) this.checkpoint = previous;
+  }
+
+  finish(raw: unknown, id = this.thread): Usage | undefined {
+    const prior = this.checkpoint;
+    const resumed = !!id && id === this.thread;
+    if (!resumed) this.checkpoint = undefined;
+    this.thread = id;
+    const cur = normalizeUsage(raw);
+    const total = cur?.totalTokens;
+    if (!cur || total === undefined) return;
+    if (cur.missingCalls) return resumed ? undefined : cur;
+    if (total === 0 && resumed) return cur; // a failed attempt may have no usage
+    if (id) this.checkpoint = { id, total, input: cur.inputTokens, output: cur.outputTokens, cached: cur.cachedInputTokens };
+    if (!resumed) return cur;
+    // No trusted baseline for an old, imported thread. The new reading is a
+    // checkpoint for the next request, not evidence for this request's cost.
+    if (!prior) return;
+    if (total < prior.total) return cur;
+    const delta = (n?: number, before?: number) => n !== undefined && before !== undefined &&
+      count(before) !== undefined && n >= before ? n - before : undefined;
+    const input = delta(cur.inputTokens, prior.input);
+    const output = delta(cur.outputTokens, prior.output);
+    const tokens = total - prior.total;
+    if (input === undefined || output === undefined || input + output !== tokens) return { totalTokens: tokens };
+    return normalizeUsage({ totalTokens: tokens, inputTokens: input, outputTokens: output,
+      cachedInputTokens: delta(cur.cachedInputTokens, prior.cached) });
+  }
 }
 
 /** Antigravity returns cumulative session usage, with repeated per-step snapshots while streaming. */

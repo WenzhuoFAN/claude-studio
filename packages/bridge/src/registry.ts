@@ -15,7 +15,7 @@ import { apiRole } from "./apiRole.js";
 import { agyWorkspaceArgs } from "./agyPermissions.js";
 import type { ComputerReply } from "./computer.js";
 import { freshUserEnv, locateAgy } from "./locate.js";
-import { isolatedScope, delegationScope, cancellers, preCancelled, reportTask, runAgent, type AgentResult, type Parser, type Usage } from "./runner.js";
+import { isolatedScope, delegationScope, cancellers, preCancelled, reportTask, runAgent, type AgentResult, type Parser, type Usage, type WorkerContinuation } from "./runner.js";
 import { attachDir, claudeMember, grantDir, grantsNote, hardRulesNote, pathGrants } from "./agents.js";
 
 export type ApiBuiltin = "glm" | "kimi";
@@ -250,7 +250,7 @@ export function isAgyAgent(def: AgentDef): boolean {
 }
 
 /** Run a registered CLI agent. Exit code 0 = success. */
-export async function runCliAgent(def: AgentDef, task: string, cwd: string, timeoutSec: number, model?: string, resumeId?: string, readOnly = false, autoResume = false): Promise<AgentResult> {
+export async function runCliAgent(def: AgentDef, task: string, cwd: string, timeoutSec: number, model?: string, resumeId?: string, readOnly = false, autoResume = false, continuation?: WorkerContinuation): Promise<AgentResult> {
   let c = def.cli!;
   // built-in Gemini: the app's own Antigravity CLI, else the user's (it may have been installed after agents.json was written)
   if (def.builtin === "gemini") {
@@ -271,12 +271,12 @@ export async function runCliAgent(def: AgentDef, task: string, cwd: string, time
   const conversationId = agy && resumeId && /^[\w-]{8,80}$/.test(resumeId) ? resumeId : undefined;
   const quote = (a: string) => (/[\s"&|<>^]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a);
   const run = async (conversation?: string, retryRead = false): Promise<AgentResult> => {
-    const prefix = conversation && autoResume ? "[继续同一会话：下面是新的子任务]\n" : "";
+    const prefix = conversation && autoResume && !continuation ? "[继续同一会话：下面是新的子任务]\n" : "";
     const readOnlyNote = agy && plan
       ? "[只读审查] 仅使用读取文件、列目录、搜索内容等专用工具。不要调用终端、执行命令或修改文件；遇到权限限制也要汇报已核查的文件和实际结论。\n"
       : "";
     const retry = retryRead ? "[读取重试] 上一次文件读取被拒绝。请在已授权的工作目录内使用相对路径和专用文件读取工具重新核查，需要其他路径时说明具体缺失项。\n" : "";
-    const prompt = hardRulesNote() + grantsNote() + prefix + readOnlyNote + retry + task;
+    const prompt = hardRulesNote() + grantsNote() + prefix + readOnlyNote + retry + (conversation && continuation ? continuation.delta : task);
     const args = fillArgs(c.args ?? "", { cwd, task: c.input === "arg" ? prompt : "", model: useModel, effort: def.defaultEffort || "", dirs });
     const stdin = c.input === "stdin" ? prompt : c.input === "stream-json" ? JSON.stringify({ event: "user", message: { content: prompt } }) + "\n" : "";
     if (c.input === "arg" && !(c.args ?? "").includes("{task}")) args.push(prompt);
@@ -307,7 +307,7 @@ export async function runCliAgent(def: AgentDef, task: string, cwd: string, time
       args.unshift(...(full || customSettings || isScript ? ["--add-dir", cwd] : agyWorkspaceArgs(cwd, extraPaths, plan)));
     }
     const { env, secrets } = freshUserEnv();
-    const parser = new GenericParser(c.output, c.answerField, new AgyUsage(conversation, conversation ? sessionUsage(def.id, conversation) : undefined));
+    const parser = new GenericParser(c.output, c.answerField, new AgyUsage(conversation, conversation ? continuation?.checkpoint ?? sessionUsage(def.id, conversation) : undefined));
     const r = await runAgent({
       env,
       secrets,

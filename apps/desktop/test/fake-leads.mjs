@@ -28,10 +28,12 @@ export function spawn(command, args) {
   return child;
 }
 export const registrations = [];
+export const claudeHelp = { supported: true };
 export function execFileSync(_exe, args) {
   registrations.push({ action: args[1] });
 }
 export function execFile(_exe, args, _options, callback) {
+  if (args[0] === "--help") return callback(null, claudeHelp.supported ? "  --system-prompt-snapshot <on|off>" : "  --resume");
   registrations.push({ action: args[1], finish: callback });
 }
 export const locateClaude = () => "fake-claude";

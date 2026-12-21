@@ -380,6 +380,9 @@ for (const role of ["member","lead"])
     const result=role==="member"?await a.member():JSON.stringify(await a.runLead());
     assert.match(result,/操作完成/);
     assert.match(a.prompts[0],/Computer Use/);
+    assert.match(a.prompts[0], /"action":"observe"/);
+    assert.doesNotMatch(a.prompts[0], /"action":"click"/);
+    assert.match(a.prompts[1][0].text, /"action":"click"/);
     assert.equal(a.prompts[1][1].image_url.url,"data:image/jpeg;base64,/9j/2Q==");
     assert.deepEqual(operations,["observe","click","release"]);
   });

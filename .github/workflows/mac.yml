@@ -66,11 +66,11 @@ jobs:
       - name: Test Claude lead prompts, live steering and session cost accounting
         run: |
           node --test apps/desktop/test/claude-cost.test.mjs apps/desktop/test/claude-prompt.test.mjs apps/desktop/test/claude-steer.test.mjs
-          node --test --test-name-pattern='redirect|handoff of a queued follow-up|MCP guidance' apps/desktop/test/runs.test.mjs packages/bridge/test/mcp.test.mjs
+          node --test --test-name-pattern='redirect|handoff of a queued follow-up|MCP guidance|Codex lead reports|a native CLI member shares|Codex member resumes|desktop member sends|Codex keeps the desktop effort' apps/desktop/test/runs.test.mjs packages/bridge/test/mcp.test.mjs packages/bridge/test/cli-models.test.mjs
       - name: Test quota refresh, GLM pack selection and cancellation receipts
         run: |
           node --test apps/desktop/test/branding.test.mjs apps/desktop/test/glm.test.mjs apps/desktop/test/quota.test.mjs
-          node --test --test-name-pattern='GLM pack choice|a tool response on the final call|cancelling and immediately reassigning|a late cancel cannot consume' packages/bridge/test/api-models.test.mjs packages/bridge/test/mcp.test.mjs
+          node --test --test-name-pattern='Computer Use is offered|GLM pack choice|a tool response on the final call|cancelling and immediately reassigning|a late cancel cannot consume' packages/bridge/test/api-models.test.mjs packages/bridge/test/mcp.test.mjs
 
       # Preserve the designated requirement of existing releases.
       - name: Signing certificate

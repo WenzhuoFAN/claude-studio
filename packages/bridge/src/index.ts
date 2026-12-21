@@ -9,7 +9,7 @@ import { runApiMember } from "./apiWork.js";
 import { cliHealthy, isAgyAgent, memberOverrides, readAgents, runCliAgent, type AgentDef } from "./registry.js";
 import { ensureAgentLogin, readAuth } from "./auth.js";
 import { claimFiles, collabEnabled, postNote, projectStatus, readNotes, releaseFiles, takeUnread, waitForFiles } from "./collab.js";
-import { isolatedScope, delegationScope, preCancelled, type AgentResult } from "./runner.js";
+import { isolatedScope, delegationScope, preCancelled, type AgentResult, type WorkerContinuation } from "./runner.js";
 import { markBusy, markIdle, pickSession, saveSession } from "./sessions.js";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { quietAgyUpdater, useManagedPath } from "./locate.js";
@@ -157,6 +157,7 @@ function dispatch(agentId: string, a: Request, discuss = false) {
   });
 }
 
+const freshSession = z.boolean().optional().describe("Start a new session for unrelated work. Omit for follow-ups to retain context.");
 const taskFields = {
   agentId: z.string(),
   alternatives: z.array(z.string()).max(8).optional().describe("Other equally qualified, authorized members. The scheduler may select any of these."),
@@ -184,7 +185,7 @@ const taskFields = {
   timeoutSec: z.number().int().positive().max(3600).optional(),
   model: z.string().optional(),
   allowNetwork: z.boolean().optional(),
-  fresh: z.boolean().optional(),
+  fresh: freshSession,
 };
 const submission = z.object(taskFields);
 let recoveryError = "";
@@ -456,14 +457,11 @@ server.registerTool(
           "workspace-write only: allow network inside Codex's sandbox (e.g. for npm install). Default true (same reach as the lead); pass false to keep a task offline",
         ),
       model: z.string().optional().describe("Codex model slug. Omit to use the user's configured default"),
-      reasoningEffort: z.enum(["minimal", "low", "medium", "high", "xhigh", "max", "ultra"]).optional().describe("Codex reasoning effort. Omit for the default"),
+      reasoningEffort: z.enum(["minimal", "low", "medium", "high", "xhigh", "max", "ultra"]).optional().describe(
+        "Omit to use the configured Codex effort. Never guess a model's supported levels.",
+      ),
       timeoutSec: z.number().int().positive().max(3600).optional().describe("Kill after this many seconds (default 900)"),
-      fresh: z
-        .boolean()
-        .optional()
-        .describe(
-          "Start a new member session instead of continuing this member's previous one in this conversation (use when the task is unrelated to the previous one)",
-        ),
+      fresh: freshSession,
       images: z
         .array(z.string())
         .max(10)
@@ -477,7 +475,13 @@ server.registerTool(
         ),
     },
   },
-  (args) => dispatch("codex", { ...args, resumeId: args.resumeThreadId }),
+  (args) => {
+    // The desktop already resolved this model's effort from the user's choices.
+    // Keep explicit overrides for other models and standalone bridge callers.
+    const useConfigured = process.env.MAO_LEAD && process.env.MAO_CODEX_EFFORT &&
+      (!args.model || args.model === process.env.MAO_CODEX_MODEL);
+    return dispatch("codex", { ...args, reasoningEffort: useConfigured ? undefined : args.reasoningEffort, resumeId: args.resumeThreadId });
+  },
 );
 
 server.registerTool(
@@ -566,10 +570,10 @@ async function runMember(agentId: string, a: Request, asyncTask: boolean, assign
       if (path.sep === "\\") body = body.replaceAll(a.cwd.replaceAll("\\", "/"), () => stage.cwd.replaceAll("\\", "/"));
       const task =
         `[隔离任务] ${scope}${relative}${retry}只操作当前副本，使用相对路径。副本可能只含任务相关文件，缺少必需资料时报告缺失路径。没有 .git 和已安装的依赖。不要访问原目录，最终集成测试由组长执行。\n` + body;
-      r = await isolatedScope.run(true, () => runComputerWorker(agentId, { ...a, cwd, task }, false, (request, autoResume) =>
+      r = await isolatedScope.run(true, () => runComputerWorker(agentId, { ...a, cwd, task }, false, (request, autoResume, continuation) =>
         deepseek
           ? delegateToDeepseek({ task: request.task, cwd, timeoutSec: request.timeoutSec, model: request.model, readOnly: request.mode === "read-only" })
-          : runOther(agentId, def, request, autoResume)));
+          : runOther(agentId, def, request, autoResume, continuation)));
       if (typeof r === "string") throw new Error(r);
     } catch (err) {
       await discardStage(stage);
@@ -605,7 +609,7 @@ async function runMember(agentId: string, a: Request, asyncTask: boolean, assign
   if (key) markBusy(agentId);
   try {
     const r = await runComputerWorker(agentId, { ...a, resumeId: a.resumeId ?? autoResumeId }, !!autoResumeId,
-      (request, resume) => runOther(agentId, def, request, resume));
+      (request, resume, continuation) => runOther(agentId, def, request, resume, continuation));
     if (key && typeof r !== "string") saveSession(agentId, key, r);
     if (typeof r === "string") throw new Error(r);
     return { result: r };
@@ -614,15 +618,17 @@ async function runMember(agentId: string, a: Request, asyncTask: boolean, assign
   }
 }
 
-async function runOther(agentId: string, def: AgentDef | undefined, a: Parameters<typeof runMember>[1], autoResume: boolean): Promise<AgentResult | string> {
+async function runOther(agentId: string, def: AgentDef | undefined, a: Parameters<typeof runMember>[1], autoResume: boolean, continuation?: WorkerContinuation): Promise<AgentResult | string> {
   if (agentId === "codex" || def?.builtin === "codex")
     return delegateToCodex({
+      agentId,
       task: a.task,
       cwd: a.cwd,
       mode: a.mode ?? "workspace-write",
       model: a.model,
       timeoutSec: a.timeoutSec,
       resumeThreadId: a.resumeId,
+      continuation,
       autoResume,
       images: a.images,
       allowNetwork: a.allowNetwork,
@@ -636,6 +642,7 @@ async function runOther(agentId: string, def: AgentDef | undefined, a: Parameter
       timeoutSec: a.timeoutSec,
       model: a.model,
       resumeId: a.resumeId,
+      continuation,
       autoResume,
     });
   if (!def)
@@ -648,7 +655,7 @@ async function runOther(agentId: string, def: AgentDef | undefined, a: Parameter
   if (def.type === "cli") {
     const wait = await ensureAgentLogin(def.id, def.name, () => cliHealthy(def), Number(process.env.MAO_LOGIN_WAIT_SEC ?? 600));
     if (wait) return wait;
-    return runCliAgent(def, a.task, dir, t, a.model, a.resumeId, a.mode === "read-only", autoResume);
+    return runCliAgent(def, a.task, dir, t, a.model, a.resumeId, a.mode === "read-only", autoResume, continuation);
   }
   return `不支持的智能体类型：${def.type}`;
 }
@@ -670,12 +677,7 @@ server.registerTool(
         .describe("For all members: read-only for analysis or review, workspace-write to allow edits"),
       model: z.string().optional().describe("Optional model override (if the agent supports {model})"),
       timeoutSec: z.number().int().positive().max(3600).optional(),
-      fresh: z
-        .boolean()
-        .optional()
-        .describe(
-          "Start a new member session instead of continuing this member's previous one in this conversation (use when the task is unrelated to the previous one)",
-        ),
+      fresh: freshSession,
       resumeId: z
         .string()
         .optional()

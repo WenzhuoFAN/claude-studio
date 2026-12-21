@@ -518,10 +518,19 @@ export function fmtSec(sec: number): string {
   return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
 }
 
-export function turnUsageDetails({ tokens, cachedTokens, outputTokens, missingUsage }: Extract<RunEvent, { k: "result" }>) {
+export function turnUsageDetails({ tokens, cachedTokens, cacheCreationTokens, outputTokens, missingUsage }: Extract<RunEvent, { k: "result" }>) {
   if (tokens === undefined || !Number.isFinite(tokens)) return;
   const fmt = (n: number) => n.toLocaleString("zh-CN");
   const rows = [(missingUsage ? "已知用量 " : "本轮合计 ") + fmt(tokens) + " tokens"];
+  const valid = (n?: number): n is number => n !== undefined && Number.isSafeInteger(n) && n >= 0;
+  if (!missingUsage && valid(cachedTokens) && valid(cacheCreationTokens) && valid(outputTokens) &&
+    cachedTokens + cacheCreationTokens + outputTokens <= tokens) {
+    rows.push("缓存读取 " + fmt(cachedTokens), "缓存写入 " + fmt(cacheCreationTokens),
+      "其他输入 " + fmt(tokens - cachedTokens - cacheCreationTokens - outputTokens), "输出 " + fmt(outputTokens));
+    if (cachedTokens) rows.push("扣除已知缓存读取后 " + fmt(tokens - cachedTokens));
+    rows.push("合计包含各次请求的上下文，用量不等于实际扣费。");
+    return rows.join("\n");
+  }
   if (cachedTokens !== undefined && cachedTokens > 0 && cachedTokens <= tokens) {
     rows.push("其中缓存读取 " + fmt(cachedTokens), "扣除已知缓存读取后 " + fmt(tokens - cachedTokens));
   }
