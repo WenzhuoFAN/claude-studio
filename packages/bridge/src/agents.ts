@@ -7,6 +7,7 @@ import { codexLoggedIn, ensureCodexLogin, looksLikeAuthError } from "./auth.js";
 import { isolatedScope, LOG_DIR, runAgent, type AgentResult, type Parser, type Usage, type WorkerContinuation } from "./runner.js";
 import { addUsage, claudeUsage, CodexUsage, normalizeUsage, type UsageCheckpoint } from "./usage.js";
 import { codexContext } from "./codexContext.js";
+import { claudeAnswer } from "./claudeOutput.js";
 import { sessionUsage } from "./sessions.js";
 import { readAgents } from "./registry.js";
 import { classifyCommand, formatCommands, type CmdRecord } from "./cmdpolicy.js";
@@ -109,8 +110,10 @@ class ClaudeParser implements Parser {
   private errs: string[] = [];
   onEvent(ev: any) {
     if (ev?.type === "assistant" && !ev.parent_tool_use_id) {
-      const t = (ev.message?.content ?? []).filter((c: any) => c?.type === "text").map((c: any) => c.text).join("\n").trim();
-      if (t) this.last = t;
+      const blocks = ev.message?.content ?? [];
+      const t = blocks.filter((c: any) => c?.type === "text").map((c: any) => claudeAnswer(c.text)).join("\n").trim();
+      if (blocks.some((c: any) => c?.type === "tool_use")) this.last = "";
+      else if (t) this.last = t;
       const u = ev.message?.usage;
       if (u) this.context = (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.output_tokens ?? 0);
     } else if (ev?.type === "result") {
@@ -120,7 +123,7 @@ class ClaudeParser implements Parser {
       if (denied.length) this.errs.push(`被拒绝的操作（不在这个对话的权限里）：${denied.join("、")}`);
     }
   }
-  finalAnswer() { return this.result && !this.result.is_error ? String(this.result.result || this.last) : this.last; }
+  finalAnswer() { return this.result && !this.result.is_error ? claudeAnswer(this.result.result) || this.last : this.last; }
   usage(): Usage | undefined {
     return claudeUsage(this.result?.usage);
   }

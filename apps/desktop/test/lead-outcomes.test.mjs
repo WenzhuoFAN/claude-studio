@@ -302,3 +302,32 @@ test("新资源包立即参与分派，迟到的现金读数不能延长旧包�
   assert.equal(member.memberState(id, src).ok, false);
   member.clearLimit(id);
 });
+
+test("Claude budget-only frames cannot complete an empty turn or hide its measured usage", async () => {
+  const marker = "<budget:remaining_tokens>2900</budget:remaining_tokens>";
+  const scenarios = [
+    [marker, "", false],
+    ["", marker, false],
+    [marker, "有效答案", true],
+    ["有效答案", marker, true],
+    ["示例代码 " + marker, "", true],
+  ];
+  for (const [block, result, valid] of scenarios) {
+    const app = studio();
+    const m = await app.start("用一句话解释闭包", project, "p", opts);
+    const child = calls.at(-1);
+    child.line({ type: "assistant", message: { content: [{ type: "text", text: block }] } });
+    child.line({ type: "assistant", message: { content: [{ type: "thinking" }] } });
+    finish(child, { type: "result", subtype: "success", is_error: false, result,
+      usage: { input_tokens: 2, cache_creation_input_tokens: 10371, cache_read_input_tokens: 18938, output_tokens: 90 } });
+    const events = app.events(m.id);
+    assert.equal(app.meta(m.id).status, valid ? "done" : "failed");
+    assert.equal(events.find(e => e.k === "result").ok, valid);
+    assert.equal(app.meta(m.id).tokens.claude, 29401);
+    assert.equal(app.meta(m.id).cachedTokens.claude, 18938);
+    assert.equal(events.some(e => e.k === "text" && e.text === marker), false);
+    assert.equal(events.filter(e => e.k === "text").length, valid ? 1 : 0);
+    if (!valid) assert.ok(events.some(e => e.k === "stderr" && e.text.includes("答复")));
+    assert.equal(calls.at(-1), child);
+  }
+});

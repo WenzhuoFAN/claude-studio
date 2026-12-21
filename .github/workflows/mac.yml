@@ -66,7 +66,7 @@ jobs:
       - name: Test Claude lead prompts, live steering and session cost accounting
         run: |
           node --test apps/desktop/test/claude-cost.test.mjs apps/desktop/test/claude-prompt.test.mjs apps/desktop/test/claude-steer.test.mjs
-          node --test --test-name-pattern='redirect|handoff of a queued follow-up|MCP guidance|Codex lead reports|a native CLI member shares|Codex member resumes|desktop member sends|Codex keeps the desktop effort' apps/desktop/test/runs.test.mjs packages/bridge/test/mcp.test.mjs packages/bridge/test/cli-models.test.mjs
+          node --test --test-name-pattern='redirect|handoff of a queued follow-up|MCP guidance|Codex lead reports|a native CLI member shares|Codex member resumes|Claude budget-only|desktop member sends|Codex keeps the desktop effort' apps/desktop/test/runs.test.mjs packages/bridge/test/mcp.test.mjs packages/bridge/test/cli-models.test.mjs
       - name: Test quota refresh, GLM pack selection and cancellation receipts
         run: |
           node --test apps/desktop/test/branding.test.mjs apps/desktop/test/glm.test.mjs apps/desktop/test/quota.test.mjs

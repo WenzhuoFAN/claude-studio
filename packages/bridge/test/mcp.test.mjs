@@ -1103,3 +1103,26 @@ esac
     assert.match(read("flags"), claude ? /--disallowedTools\nEdit/ : /--mode\nplan/);
   });
 }
+
+test("Claude budget-only frames do not count as a worker delivery", { skip: process.platform === "win32" }, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "studio-claude-markers-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const exe = path.join(dir, "claude");
+  const config = path.join(dir, "config.json");
+  fs.writeFileSync(config, JSON.stringify({ exe, read: [] }));
+  const { call, submit } = await setup(t, { MAO_CLAUDE_MEMBER: config });
+  const marker = "<budget:remaining_tokens>2900</budget:remaining_tokens>";
+  for (const answer of ["", marker, "checked"]) {
+    const frames = [
+      { type: "assistant", message: { content: [{ type: "text", text: "准备核对" }, { type: "tool_use", name: "Read" }] } },
+      { type: "assistant", message: { content: [{ type: "text", text: marker }] } },
+      { type: "result", subtype: "success", is_error: false, result: answer, usage: { input_tokens: 30, output_tokens: 7 } },
+    ];
+    fs.writeFileSync(exe, "#!/bin/sh\ncat >/dev/null\ncat <<'EOF'\n" + frames.map(x => JSON.stringify(x)).join("\n") + "\nEOF\n", { mode: 0o700 });
+    const id = await submit("claude", "check", { mode: "read-only", fresh: true });
+    const res = await call("wait_all", { ids: [id] });
+    assert.match(res.text, answer === "checked" ? /status: completed/ : /status: failed/);
+    assert.match(res.text, /"totalTokens":37/);
+    assert.doesNotMatch(res.text, /budget:remaining_tokens/);
+  }
+});

@@ -3,6 +3,7 @@
 import { killTree, managedBrowserMcp } from "../../../../packages/bridge/src/locate";
 import { addUsage, AgyUsage, claudeUsage, CodexUsage, usageFields, type Usage } from "../../../../packages/bridge/src/usage";
 import { codexContext } from "../../../../packages/bridge/src/codexContext";
+import { claudeAnswer } from "../../../../packages/bridge/src/claudeOutput";
 import { agyWorkspaceArgs } from "../../../../packages/bridge/src/agyPermissions";
 import { computerActionLabel, redactLogImages, type ComputerCaller } from "../../../../packages/bridge/src/computerProtocol";
 import type { DesktopScope } from "./computerController";
@@ -1539,7 +1540,7 @@ export class RunManager extends EventEmitter {
         if (ev.session_id) this.saveMeta({ ...this.meta(id)!, sessionId: ev.session_id, claudeTextOnly: textOnly || undefined, claudePromptHash: promptHash });
       } else if (ev.type === "assistant") {
         for (const c of ev.message?.content ?? []) {
-          if (c.type === "text" && c.text?.trim()) {
+          if (c.type === "text" && claudeAnswer(c.text).trim()) {
             // A fast worker may finish before the next log poll.
             tail.flush();
             hasAnswer = true;
@@ -1583,10 +1584,11 @@ export class RunManager extends EventEmitter {
         tail.flush();
         resultOk = !ev.is_error && ev.subtype === "success";
         lastResultText = resultOk ? "" : [ev.result, ...(Array.isArray(ev.errors) ? ev.errors : [])].filter(Boolean).join("\n");
-        if (resultOk && !hasAnswer && typeof ev.result === "string" && ev.result.trim()) {
+        const answer = claudeAnswer(ev.result);
+        if (resultOk && !hasAnswer && answer.trim()) {
           hasAnswer = true;
-          this.push(id, { k: "text", text: ev.result });
-          for (const v of verdicts(ev.result)) this.push(id, v);
+          this.push(id, { k: "text", text: answer });
+          for (const v of verdicts(answer)) this.push(id, v);
         }
         if (resultOk && !hasAnswer && !deliveredFiles && !act.approvedDelivery && !act.stopped) {
           resultOk = false;
@@ -1605,7 +1607,7 @@ export class RunManager extends EventEmitter {
           costUsd,
           durationSec: ev.duration_ms ? Math.round(ev.duration_ms / 1000) : undefined,
           turns: ev.num_turns,
-          text: lastResultText || String(ev.result ?? ""),
+          text: lastResultText || answer,
           outputTokens: ev.usage?.output_tokens,
           cacheCreationTokens: ev.usage?.cache_creation_input_tokens,
           ...usage,
