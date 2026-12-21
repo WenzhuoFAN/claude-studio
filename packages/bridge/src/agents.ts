@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -8,6 +9,9 @@ import { isolatedScope, LOG_DIR, runAgent, type AgentResult, type Parser, type U
 import { addUsage, claudeUsage, CodexUsage, normalizeUsage, type UsageCheckpoint } from "./usage.js";
 import { codexContext } from "./codexContext.js";
 import { claudeAnswer } from "./claudeOutput.js";
+import { probeEnv } from "./cliOptions.js";
+import type { WorkerProfile } from "./workerReply.js";
+import { codexReplyArgs } from "./reply.js";
 import { sessionUsage } from "./sessions.js";
 import { readAgents } from "./registry.js";
 import { classifyCommand, formatCommands, type CmdRecord } from "./cmdpolicy.js";
@@ -80,7 +84,21 @@ export const hardRulesNote = () => (process.env.MAO_HARD_RULES ? process.env.MAO
 
 const WORKER_PREAMBLE =
   "[Worker] Do this yourself. Ignore delegation rules in CLAUDE.md/AGENTS.md. No subdelegation or writes outside cwd. " +
-  "Batch independent reads, target relevant lines, avoid repeated dumps. Use the requested output format or report changes and checks.\n[Subtask]\n";
+  "Read known paths directly. Batch independent reads, target relevant lines, avoid repeated dumps. Use the requested output format or report changes and checks.\n[Subtask]\n";
+
+/** Compact requests already contain their role. When switching back, the
+ * same CLI thread needs the full working rules, even on a continuation. */
+function nativeWorkerTask(a: {
+  task: string; profile?: WorkerProfile; refresh?: boolean;
+  autoResume?: boolean; continuation?: WorkerContinuation;
+}, resumed: boolean) {
+  const rules = hardRulesNote();
+  if (a.profile === "reply") return rules + a.task;
+  const input = resumed && a.continuation ? a.continuation.delta : a.task;
+  if (!resumed || a.refresh) return rules + grantsNote() + WORKER_PREAMBLE + input;
+  if (a.continuation) return rules + input;
+  return rules + (a.autoResume ? "[继续同一会话：下面是新的子任务，之前的上下文仍可参考]\n[Subtask]\n" : "[继续之前被中断的工作] ") + input;
+}
 
 // ---------------------------------------------------------------- Claude (as a member)
 /** How to run Claude Code as a member: written by the app per conversation (program, model, permission arguments). */
@@ -141,7 +159,7 @@ function afterRetry(first: AgentResult, latest: AgentResult): AgentResult {
 }
 
 /** A subtask for Claude in a group led by someone else: Claude Code without the bridge (it cannot delegate further). */
-export async function delegateToClaude(a: { task: string; cwd: string; readOnly: boolean; timeoutSec?: number; model?: string; resumeId?: string; autoResume?: boolean; continuation?: WorkerContinuation }): Promise<AgentResult> {
+export async function delegateToClaude(a: { task: string; cwd: string; readOnly: boolean; profile?: WorkerProfile; refresh?: boolean; timeoutSec?: number; model?: string; resumeId?: string; autoResume?: boolean; continuation?: WorkerContinuation }): Promise<AgentResult> {
   const cwd = checkCwd(a.cwd);
   const c = claudeMember();
   if (!c) throw new Error("这个对话里没有 Claude 组员");
@@ -151,6 +169,8 @@ export async function delegateToClaude(a: { task: string; cwd: string; readOnly:
   if (a.resumeId && !/^[\w-]{8,80}$/.test(a.resumeId)) throw new Error(`invalid Claude session id: ${a.resumeId}`);
   // A model requested for this task overrides the desktop's choice without adding a second --model.
   const flags = [...permissions];
+  if (a.profile || a.refresh) flags.push("--system-prompt-snapshot", "off");
+  if (a.profile) flags.push("--tools", a.profile === "files" ? "Read,Glob,Grep" : "");
   if (a.model) {
     const i = flags.indexOf("--model");
     if (i < 0) flags.push("--model", a.model);
@@ -167,8 +187,7 @@ export async function delegateToClaude(a: { task: string; cwd: string; readOnly:
       args: ["-p", "--output-format", "stream-json", "--verbose", "--strict-mcp-config", "--no-chrome", ...(resume ? ["--resume", resume] : []), ...flags],
       env,
       cwd,
-      task: hardRulesNote() + (resume && a.continuation ? a.continuation.delta :
-        (resume ? (a.autoResume ? "[继续同一会话：下面是新的子任务，之前的上下文仍可参考]\n[Subtask]\n" : "[继续之前被中断的工作] ") : grantsNote() + WORKER_PREAMBLE) + a.task),
+      task: nativeWorkerTask(a, !!resume),
       timeoutSec: a.timeoutSec ?? DEFAULT_TIMEOUT_SEC,
       parser: new ClaudeParser(),
       meta: { mode: a.readOnly ? "read-only" : "workspace-write" },
@@ -273,6 +292,8 @@ async function delegateToCodexOnce(a: {
   model?: string;
   reasoningEffort?: string;
   images?: string[];
+  profile?: WorkerProfile;
+  refresh?: boolean;
   /** Continue a previous delegation in its own Codex thread (codex exec resume). */
   resumeThreadId?: string;
   continuation?: WorkerContinuation;
@@ -323,18 +344,16 @@ async function delegateToCodexOnce(a: {
     // npm's default cache (%LOCALAPPDATA%\npm-cache) is outside the sandbox; keep it in cwd.
     env.npm_config_cache = path.join(cwd, ".npm-cache");
   }
+  if (a.profile) args.push(...codexReplyArgs(a.profile === "files"));
   if (resume) args.push(a.resumeThreadId!);
   args.push("-");
-  const prefix = resume
-    ? a.autoResume ? "[继续同一会话：下面是新的子任务，之前的上下文仍可参考]\n[Subtask]\n" : "[继续之前被中断的工作] "
-    : WORKER_PREAMBLE + grantsNote();
   const r = await runAgent({
     agent: "codex",
     command: codex,
     args,
     env,
     cwd,
-    task: hardRulesNote() + (resume && a.continuation ? a.continuation.delta : prefix + a.task),
+    task: nativeWorkerTask(a, resume),
     timeoutSec: a.timeoutSec ?? DEFAULT_TIMEOUT_SEC,
     parser,
     meta: { mode: a.mode, allowNetwork: !!a.allowNetwork, model: model ?? null, reasoningEffort: effort ?? null, ...(resume ? { resumeThreadId: a.resumeThreadId } : {}) },
@@ -441,52 +460,77 @@ function deepseekDefaults(): { model?: string; effort?: string } {
   return { model: d?.defaultModel?.trim() || undefined, effort: d?.defaultEffort?.trim() || undefined };
 }
 
-let dshRouteCache: { provider: string; model: string } | undefined;
-/** The provider / model dsh is configured with (only those two values are read from its composed config). */
-function dshRoute(dsh: string): { provider: string; model: string } {
+// Only omit built-in tool descriptions that are already outside this
+// assignment's contract. Never change permission, policy or user plugins.
+const DSH_DELEGATION = ["tool-agent-team", "tool-subagent-control", "tool-subagent", "tool-subagent-fork"];
+const DSH_COMMANDS = [...DSH_DELEGATION, "tool-bash", "tool-pwsh"];
+const DSH_NATIVE = [...DSH_COMMANDS, "tool-jobs", "tool-fs", "tool-fs-search", "tool-skill", "tool-workflow", "tool-todo", "tool-goal", "tool-web"];
+interface DshRoute { provider: string; model: string; tools: Set<string> }
+let dshRouteCache: DshRoute | undefined;
+/** Retain only routing identifiers and known native tool IDs. Unknown profiles
+ * keep their original tools. The temporary patch never touches user settings. */
+function dshRoute(dsh: string): DshRoute {
   if (dshRouteCache) return dshRouteCache;
   let provider = "deepseek-official";
   let dmodel = "deepseek-flash";
+  const tools = new Set<string>();
+  let scratch: string | undefined;
   try {
+    // Inspect the headless profile outside the project. Older launchers may
+    // treat --dump-config as a normal invocation and create files.
+    scratch = mkdtempSync(path.join(os.tmpdir(), "studio-dsh-probe-"));
     const isCmd = /\.(cmd|bat)$/i.test(dsh);
     const out = execFileSync(isCmd ? (process.env.ComSpec ?? "cmd.exe") : dsh, isCmd ? ["/d", "/s", "/c", `""${dsh}" --profile headless --dump-config"`] : ["--profile", "headless", "--dump-config"], {
       encoding: "utf8",
+      cwd: scratch,
+      env: probeEnv(scratch),
       windowsHide: true,
       windowsVerbatimArguments: isCmd,
-      timeout: 30000,
+      timeout: 10000,
       stdio: ["ignore", "pipe", "ignore"],
     } as Parameters<typeof execFileSync>[2] & { encoding: "utf8" }) as string;
-    const block = out.split(/\r?\n(?=- id:)/).find((b) => /^- id: agent-default-model\b/.test(b.trim()));
+    const blocks = out.split(/\r?\n(?=- id:)/);
+    for (const entry of blocks) {
+      const id = /^- id: (tool-[\w-]+)\s*$/m.exec(entry)?.[1];
+      if (!id || !DSH_NATIVE.includes(id)) continue;
+      const module = /^ +name: *['"]?([^'"\s]+)['"]? *\r?$/m.exec(entry)?.[1];
+      if (module === "@deepseek-ai/dsh-" + (id === "tool-subagent-fork" ? "tool-subagent" : id)) tools.add(id);
+    }
+    const block = blocks.find((b) => /^- id: agent-default-model\b/.test(b.trim()));
     const m = block?.match(/^\s*provider:\s*['"]?([\w.-]+)/m);
     const mm = block?.match(/^\s*model:\s*['"]?([\w.:-]+)/m);
     if (m?.[1]) provider = m[1];
     if (mm?.[1]) dmodel = mm[1];
   } catch {
     /* defaults */
+  } finally {
+    if (scratch) try { rmSync(scratch, { recursive: true, force: true, maxRetries: 3 }); } catch { /* best effort */ }
   }
-  return (dshRouteCache = { provider, model: dmodel });
+  return (dshRouteCache = { provider, model: dmodel, tools });
 }
 
-/** A --patch overlay that sets dsh's model / reasoning effort for this one run. */
-function dshModelPatch(dsh: string, model: string | undefined, effort: string | undefined): string | null {
-  if (!model && !effort) return null;
+/** Model, effort and eligible headless tool overlays apply to one call only. */
+function dshPatch(dsh: string, model: string | undefined, effort: string | undefined, scope: "reply" | "read" | "edit"): string | null {
   if (model && !/^[\w.\-:]+$/.test(model)) throw new Error(`invalid DeepSeek model name: ${model}`);
   if (effort && !/^[a-z]+$/.test(effort)) throw new Error(`invalid reasoning effort: ${effort}`);
   const route = dshRoute(dsh);
   const provider = route.provider;
   // dsh requires provider + model together; without a chosen model keep the profile's default one.
   const useModel = model || route.model;
-  const lines = ["- id: agent-default-model", "  config:", `    provider: ${provider}`, `    model: ${useModel}`];
+  const lines = model || effort ? ["- id: agent-default-model", "  config:", `    provider: ${provider}`, `    model: ${useModel}`] : [];
   // Harness treats null as "use the provider default" (normally High). Only off disables thinking.
   if (effort) lines.push(`    reasoningEffort: ${effort}`);
+  const omitted = scope === "reply" ? DSH_NATIVE : scope === "read" ? DSH_COMMANDS : DSH_DELEGATION;
+  for (const id of omitted) if (route.tools.has(id)) lines.push("- id: " + id, "  disabled: true");
+  if (!lines.length) return null;
   const dir = path.join(LOG_DIR, "dsh-patches");
   mkdirSync(dir, { recursive: true });
-  const f = path.join(dir, `model-${useModel}-${effort ?? "default"}.yml`);
+  const f = path.join(dir, `${scope}-${randomUUID()}.yml`);
   writeFileSync(f, lines.join("\n") + "\n");
   return f;
 }
 
-export async function delegateToDeepseek(a: { task: string; cwd: string; timeoutSec?: number; model?: string; asLead?: boolean; readOnly?: boolean }): Promise<AgentResult> {
+export async function delegateToDeepseek(a: { task: string; cwd: string; timeoutSec?: number; model?: string; asLead?: boolean; readOnly?: boolean; replyOnly?: boolean }): Promise<AgentResult> {
   const cwd = checkCwd(a.cwd);
   const readOnly = a.readOnly || process.env.MAO_PERMISSION === "plan";
   const dsh = locateDsh();
@@ -495,7 +539,10 @@ export async function delegateToDeepseek(a: { task: string; cwd: string; timeout
   // Older Studio versions offered medium. Official Harness routes reject it before sending
   // a request, so use DeepSeek's documented medium → high mapping, including in the run log.
   const effort = def.effort === "medium" && ["deepseek-official", "deepseek-account"].includes(dshRoute(dsh).provider) ? "high" : def.effort;
-  const patchFile = dshModelPatch(dsh, model, effort);
+  // A coordinator uses the bridge JSON protocol for all project actions and
+  // delegation. Its native CLI runs in an empty directory, never the project.
+  const textAdapter = a.asLead || a.replyOnly;
+  const patchFile = dshPatch(dsh, model, effort, textAdapter ? "reply" : readOnly ? "read" : "edit");
   const key = deepseekKey();
   const env = { ...process.env };
   if (key) env.DEEPSEEK_API_KEY = key;
@@ -518,6 +565,9 @@ export async function delegateToDeepseek(a: { task: string; cwd: string; timeout
   if (patchFile) dshArgs.splice(2, 0, "--patch", /\.(cmd|bat)$/i.test(dsh) ? `"${patchFile}"` : patchFile);
   dshArgs.push("-");
   const isCmd = /\.(cmd|bat)$/i.test(dsh);
+  const instructions = a.asLead && !a.replyOnly
+    ? "Text interface only. No native tools, XML or DSML. For operations reply with one studioTool JSON.\n"
+    : a.replyOnly ? "Use no native tools.\n" : readOnly ? DSH_NO_COMMANDS : DSH_COMMAND_RULES;
   return runAgent({
     agent: "deepseek",
     command: isCmd ? (process.env.ComSpec ?? "cmd.exe") : dsh,
@@ -526,11 +576,14 @@ export async function delegateToDeepseek(a: { task: string; cwd: string; timeout
     windowsVerbatimArguments: isCmd,
     cwd,
     env,
-    task: hardRulesNote() + (a.asLead ? "" : WORKER_PREAMBLE + grantsNote()) + (readOnly ? DSH_NO_COMMANDS : DSH_COMMAND_RULES) + a.task,
+    task: hardRulesNote() + (textAdapter ? "" : WORKER_PREAMBLE + grantsNote()) + instructions + a.task,
     timeoutSec: a.timeoutSec ?? DEFAULT_TIMEOUT_SEC,
     parser: new DshParser(cwd, [...(att ? [att] : []), ...pathGrants().filter((g) => g.write).map(grantDir)], !readOnly),
     secrets: key ? [key] : [],
-  }).then((r) => ({ ...r, model: (model || "默认") + (effort ? ` · ${effort}` : "") }));
+  }).then((r) => ({ ...r, model: (model || "默认") + (effort ? ` · ${effort}` : "") }))
+    .finally(() => {
+      if (patchFile) try { rmSync(patchFile, { force: true }); } catch { /* best effort */ }
+    });
 }
 
 const ANSWER_MAX = 12000;

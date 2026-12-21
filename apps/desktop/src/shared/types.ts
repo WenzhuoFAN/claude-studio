@@ -151,6 +151,7 @@ export type RunEventBody =
   | { k: "notice"; text: string; warn?: boolean; quotaHandoff?: boolean }
   /** Claude costUsd is the increase since its previous known reading. Legacy events may contain session totals. */
   | { k: "result"; who?: string; ok: boolean; costUsd?: number; durationSec?: number; turns?: number; text: string;
+      replyMode?: "auto" | "explicit" | "normal" | "restored";
       claudeMode?: "auto" | "explicit" | "normal" | "restored";
       outputTokens?: number; tokens?: number; cachedTokens?: number; cacheCreationTokens?: number; missingUsage?: number }
   | { k: "exit"; code: number | null; stopped: boolean; /** stopped for 打断并改向 (the conversation continues) */ redirect?: boolean };
@@ -326,6 +327,8 @@ export interface RunMeta {
   sessionId?: string;
   /** The Claude transcript has only had text-only turns so far. */
   claudeTextOnly?: boolean;
+  /** Non-Claude lead that has only received brief replies in this conversation. */
+  replyLead?: string;
   /** Fingerprint of the original Studio rules recorded by Claude Code. */
   claudePromptHash?: string;
   /** sessions of non-Claude leads (Codex thread id / Antigravity conversation id), by lead */

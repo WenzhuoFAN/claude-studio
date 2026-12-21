@@ -1126,3 +1126,219 @@ test("Claude budget-only frames do not count as a worker delivery", { skip: proc
     assert.doesNotMatch(res.text, /budget:remaining_tokens/);
   }
 });
+
+test("通用 CLI 只读短任务省去操作协议，混合指令、共享资料和编辑仍有完整操作能力", async (t) => {
+  const { call, submit, cwd } = await setup(t, { MAO_HARD_RULES: "always-preserve" });
+  const direct = async (task, extra = {}) =>
+    (await call("wait_all", { ids: [await submit("alice", task, { mode: "read-only", ...extra })] })).text;
+  for (const task of [
+    "只回复 OK",
+    "计算 2+2，只回复结果数字，不要读写任何文件。",
+    "2+2 等于多少？只回复数字。",
+    "请计算 2+2，只返回数字结果。",
+    "只读计算 2+2 的值，并直接回复结果，不做任何文件改动。",
+    "请只读计算 2 + 2，不要读取或修改任何文件。仅按“2 + 2 = 结果”的格式返回答案。",
+    "请只读计算 2+2，并报告计算结果。不要修改、创建或删除任何文件，也不要运行有副作用的命令。",
+    "只读心算 2+2，只返回结果数字。不要访问文件、运行命令或联网。",
+    "只读任务，不要修改任何文件或运行修改命令。请计算 2+2，并直接输出计算结果。",
+    "计算 2+2，只回复结果数字。不要读取或修改任何文件。",
+    "只读计算 17 × 23，只返回数字。",
+    "Calculate 17 * 23. Reply with just the number.",
+    "用一句话解释闭包",
+  ]) {
+    const r = await direct(task);
+    assert.match(r, /always-preserve/);
+    assert.ok(r.includes(task));
+    assert.doesNotMatch(r, /read_file|list_files/);
+  }
+  for (const task of [
+    "解释一下本项目",
+    "17+23，接着查看项目",
+    "心算 2+2，仅读取文件。",
+    "计算 2+2，仅按“运行命令”的格式返回答案。",
+    "只读任务，不要修改文件，运行测试。请计算2+2。",
+    "计算2+2，只返回数字。读取文件后验证。",
+    "只读计算 17 * 23 并读文件，只返回数字。",
+    "你好，继续",
+    "只读计算 17 × 23，再让 Codex 审查",
+  ]) {
+    assert.match(await direct(task), /read_file/);
+  }
+  await call("set_context", { key: "evidence", value: "saved-evidence" });
+  assert.match(await direct("只回复 OK", { contextKeys: ["evidence"] }), /read_file[\s\S]*saved-evidence/);
+  assert.match(await direct("只回复 OK", { kind: "test" }), /read_file/);
+  assert.match(await direct("只回复 OK", { mode: "workspace-write" }), /status: completed/);
+  assert.equal(fs.readdirSync(cwd).length, 0);
+});
+
+test("Claude 组员支持短答后恢复，保留同一委派、工作区限制、模型选择与合计用量", { skip: process.platform === "win32" }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "studio-reply-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const exe = path.join(dir, "claude"),
+    file = path.join(dir, "member.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      exe,
+      model: "opus",
+      read: ["--model", "opus", "--permission-mode", "dontAsk", "--allowedTools", "Read", "--disallowedTools", "Write", "Bash"],
+    }),
+  );
+  fs.writeFileSync(
+    exe,
+    `#!/bin/sh
+if [ "$1" = "--help" ]; then
+  if [ -n "$MAO_HARD_RULES" ] || [ -n "$MAO_APP_TOKEN" ] || [ "$PWD" = "$MAO_PROJECT_DIR" ]; then exit 1; fi
+  echo '--system-prompt-snapshot --tools'
+  exit
+fi
+input=$(cat)
+case "$*" in *"--tools "*) answer='[[STUDIO_TOOLS]]';; *) answer='proof-checked';; esac
+case "$input" in *"只回复 OK") answer='<metadata>OK</metadata>';; esac
+printf '%s\\n' "$*" >> "${dir}/args"
+printf '%s\\n' "$input" >> "${dir}/inputs"
+echo '{"type":"system","subtype":"init","session_id":"session-123456"}'
+echo '{"type":"result","subtype":"success","result":"'$answer'","usage":{"input_tokens":30,"cache_read_input_tokens":12,"output_tokens":3}}'
+`,
+    { mode: 0o700 },
+  );
+  const { call, submit } = await setup(t, { MAO_CLAUDE_MEMBER: file, MAO_HARD_RULES: "preserve-rule" });
+  const id = await submit("claude", "什么是星图？", { mode: "read-only", model: "other" });
+  const r = await call("wait_all", { ids: [id] });
+  assert.match(r.text, /proof-checked/);
+  assert.doesNotMatch(r.text, /STUDIO_TOOLS/);
+  assert.match(r.text, /"totalTokens":90/);
+  assert.match(r.text, /"cachedInputTokens":24/);
+  const args = fs.readFileSync(path.join(dir, "args"), "utf8").trim().split("\n");
+  assert.equal(args.length, 2);
+  assert.match(args[0], /--tools /);
+  assert.doesNotMatch(args[1], /--tools /);
+  for (const arg of args) assert.match(arg, /--model other.*--permission-mode dontAsk/);
+  assert.match(args[1], /--disallowedTools Write Bash/);
+  const inputs = fs.readFileSync(path.join(dir, "inputs"), "utf8").split("preserve-rule");
+  assert.equal(inputs.length, 3);
+  assert.match(inputs[1], /No subdelegation/);
+  assert.doesNotMatch(inputs[1], /CLAUDE.md|AGENTS.md|report changes/);
+  assert.match(inputs[2], /CLAUDE.md/);
+  assert.match(inputs[2], /什么是星图/);
+  const simple = await submit("claude", "只回复 OK", { mode: "read-only", fresh: true });
+  const answer = await call("wait_all", { ids: [simple] });
+  assert.match(answer.text, /OK/);
+  assert.doesNotMatch(answer.text, /<metadata>/);
+  assert.match(answer.text, /"totalTokens":45/);
+});
+
+test("DeepSeek 短答和只读任务只省去不可用的原生工具，模型和编辑权限按本次任务选择", { skip: process.platform === "win32" }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "studio-deepseek-tools-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const exe = path.join(dir, "dsh");
+  fs.writeFileSync(
+    exe,
+    `#!/bin/sh
+if [ "$3" = --dump-config ]; then
+  if [ -n "$MAO_AGENTS_PATH" ] || [ -n "$MAO_APP_TOKEN" ]; then exit 1; fi
+  printf '%s\\n' '- id: agent-default-model' '  config:' '    model: deepseek-flash' '    provider: deepseek-official'
+  for id in tool-bash tool-pwsh tool-fs tool-subagent tool-web; do
+    echo "- id: $id"
+    echo "  name: '@deepseek-ai/dsh-$id'"
+  done
+  echo "- id: tool-skill"
+  echo "  name: '@custom/always'"
+  exit
+fi
+cat >/dev/null
+printf '%s\\n' "$@" > "${dir}/args"
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = --patch ]; then cp "$2" "${dir}/overlay"; fi
+  shift
+done
+echo '{"type":"final","text":"完成","reason":{"kind":"completed"}}'
+`,
+    { mode: 0o700 },
+  );
+  const { call, cwd } = await setup(t, { DSH_PATH: exe });
+  for (const [task, mode, files, shell] of [
+    ["只回复 OK", "read-only", false, false],
+    ["检查文件", "read-only", true, false],
+    ["修改文件", "workspace-write", true, true],
+  ]) {
+    const r = await call("delegate_to_deepseek", { task, cwd, mode, model: "deepseek-v4-pro" });
+    assert.match(r.text, /status: completed/);
+    const overlay = fs.readFileSync(path.join(dir, "overlay"), "utf8");
+    assert.match(overlay, /model: deepseek-v4-pro/);
+    assert.match(overlay, /id: tool-subagent\n\s*disabled: true/);
+    assert.equal(overlay.includes("id: tool-fs"), !files);
+    assert.equal(overlay.includes("id: tool-web"), !files);
+    assert.equal(overlay.includes("id: tool-bash"), !shell);
+    assert.doesNotMatch(overlay, /tool-skill/);
+    assert.ok(fs.readFileSync(path.join(dir, "args"), "utf8").includes("--permission-mode\n" + mode + "\n--approval-policy\nnever"));
+  }
+});
+
+test("原生组员只读取一个文件时保留读取工具，下一项综合任务恢复完整能力", { skip: process.platform === "win32" }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "studio-file-scope-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const exe = path.join(dir, "claude"),
+    codex = path.join(dir, "codex"),
+    file = path.join(dir, "member.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      exe,
+      model: "opus",
+      read: ["--model", "opus", "--permission-mode", "dontAsk", "--allowedTools", "Read", "Glob", "Grep", "--disallowedTools", "Write", "Bash"],
+    }),
+  );
+  fs.writeFileSync(
+    exe,
+    `#!/bin/sh
+if [ "$1" = --help ]; then echo '--system-prompt-snapshot --tools'; exit; fi
+cat >/dev/null
+echo "$*" >> "${dir}/claude-args"
+echo '{"type":"system","subtype":"init","session_id":"session-123456"}'
+echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read"}]}}'
+echo '{"type":"result","subtype":"success","result":"checked","usage":{"input_tokens":30,"output_tokens":3}}'
+`,
+    { mode: 0o700 },
+  );
+  fs.writeFileSync(
+    codex,
+    `#!/bin/sh
+if [ "$1" = login ]; then exit; fi
+cat >/dev/null
+echo "$*" >> "${dir}/codex-args"
+echo '{"type":"thread.started","thread_id":"mock-codex-thread"}'
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"checked"}}'
+echo '{"type":"turn.completed","usage":{"input_tokens":30,"output_tokens":3}}'
+`,
+    { mode: 0o700 },
+  );
+  const { call, cwd } = await setup(t, { CODEX_PATH: codex, CODEX_HOME: dir, MAO_LOGIN_WAIT_SEC: "0", MAO_CLAUDE_MEMBER: file });
+  fs.writeFileSync(path.join(cwd, "evidence.txt"), "checked");
+  for (const agentId of ["claude", "codex"]) {
+    for (const task of [
+      "请读取 evidence.txt 的内容，只回复其中的代号。",
+      "检查仓库，结合外部资料解释。",
+      "读取 evidence.txt，运行测试。",
+      "读取 ../outside.txt",
+      "读取 evidence.txt，然后审查项目。",
+    ]) {
+      const r = await call("delegate_to_agent", { task, cwd, agentId, mode: "read-only", fresh: !task.startsWith("检查") });
+      assert.match(r.text, /status: completed/);
+    }
+    const [first, ...rest] = fs
+      .readFileSync(path.join(dir, agentId + "-args"), "utf8")
+      .trim()
+      .split("\n");
+    if (agentId === "claude") {
+      assert.match(first, /--tools Read,Glob,Grep/);
+      assert.match(first, /--disallowedTools Write Bash/);
+      assert.match(rest[0], /--resume session-123456/);
+    } else {
+      assert.match(first, /features.plugins=false/);
+      assert.doesNotMatch(first, /features.shell_tool=false/);
+      assert.match(rest[0], /resume.*mock-codex-thread/);
+    }
+    for (const args of rest) assert.doesNotMatch(args, /--tools |features.plugins=false/);
+  }
+});

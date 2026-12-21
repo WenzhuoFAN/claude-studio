@@ -133,7 +133,7 @@ GLM 任务结束后会立即刷新余额与资源包，并在 15 秒后复查一
 | 智谱 GLM 余额和资源包 | 智谱控制台的 `query-customer-account-report` 和 [我的资源包](https://bigmodel.cn/finance/resourcepack)（`tokenAccounts/list/my`） | 分别显示现金余额、通用 tokens 和当前模型的专属 tokens。点资源包数量可查看各模型和按次资源的余量与到期日期（北京时间）。两项查询独立，失败时保留另一项的读数。控制台接口可能变动。 |
 | Kimi 余额 | [国内站](https://platform.kimi.com/docs/api/balance)和[国际站](https://platform.kimi.ai/docs/api/balance)的 `available_balance` | 国内站显示 CNY，国际站显示 USD。 |
 | OpenRouter 余额 | [账户积分接口](https://openrouter.ai/docs/api/api-reference/credits/get-credits) | 仅在现有 Key 有查询权限时可用。 |
-| 每个对话的用量 | 每次请求先换算为总量，再按成员累加。Gemini 同一会话按新增量计算，历史只校正可用步骤用量核实的重复累计。 | 缓存读取已包含在总量中。鼠标悬停在「本轮完成」上可查看本轮用量、已知缓存读取和输出。用量缺失时显示已知部分，调度统计不会把未上报的请求计为零成本。 |
+| 每个对话的用量 | 每次请求先换算为总量，再按成员累加。Gemini 同一会话按新增量计算，v2.3.5 起在可核对时补入单独上报的缓存读取。历史只校正可用步骤用量核实的重复累计。 | 缓存读取已包含在总量中。鼠标悬停在「本轮完成」上可查看本轮用量、已知缓存读取和输出。用量缺失时显示已知部分，调度统计不会把未上报的请求计为零成本。 |
 
 除 Claude 外，工作室在启动、相应智能体完成任务后和每 10 分钟刷新读数，窗口切回前台或分派任务前也可按需补查。API 读数可复用一分钟。Gemini 的后台读取开关也影响自动刷新，分派时只参考 15 分钟内的有效读数。
 

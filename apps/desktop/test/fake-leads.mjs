@@ -33,6 +33,7 @@ export function execFileSync(_exe, args) {
   registrations.push({ action: args[1] });
 }
 export function execFile(_exe, args, _options, callback) {
+  if (_exe === "fake-agy" && args[0] === "--help") return callback(null, "", "  --disable-slash-commands  Disable expansion");
   if (args[0] === "--help") return callback(null, claudeHelp.supported ? "  --system-prompt-snapshot <on|off>" : "  --resume");
   registrations.push({ action: args[1], finish: callback });
 }

@@ -83,11 +83,11 @@ async function fixture(t, answer, env = {}) {
     app.close();
     fs.rmSync(tmp, { recursive: true, force: true });
   });
-  const run = async () =>
+  const run = async (reply = false) =>
     new Promise((resolve, reject) => {
       const child = execFile(
         process.execPath,
-        [entry, "--lead"],
+        [entry, "--lead", ...(reply ? ["--reply"] : [])],
         {
           cwd,
           timeout: 12000,
@@ -118,7 +118,7 @@ async function fixture(t, answer, env = {}) {
           resolve({ events, final: events.at(-1), trace: trace(), exit: err?.code || 0 });
         },
       );
-      child.stdin.end("[当前用户请求]\n检查项目并总结。");
+      child.stdin.end(reply ? "只回复 OK" : "[当前用户请求]\n检查项目并总结。");
     });
   return { run, cwd, prompts, logs, def: defs[0] };
 }
@@ -367,4 +367,137 @@ test("组长与成员各保留最后一次答复机会，新的分页不算重�
     assert.match(prompts.at(-1), /工作室收尾/);
   }
   assert.equal(r.final.tokens, 24 * 130);
+});
+
+test("API 简单回答不会发送调度协议或执行模型自行输出的工具 JSON", async (t) => {
+  const f = await fixture(t, () => tool("write_file", { path: "wrong.txt", content: "bad" }));
+  const { final, events } = await f.run(true);
+  assert.equal(f.prompts.head.length, 1);
+  assert.match(f.prompts.head[0], /只回复 OK/);
+  assert.doesNotMatch(f.prompts.head[0], /submit_tasks|write_file|list_files/);
+  assert.equal(
+    events.some((e) => e.type === "action"),
+    false,
+  );
+  assert.equal(final.text, "[[STUDIO_TOOLS]]");
+  assert.equal(final.tokens, 130);
+  assert.equal(fs.existsSync(path.join(f.cwd, "wrong.txt")), false);
+});
+
+test("只读 API 组员收到简短算术，要求查证后仅恢复一次且累计真实回执", async (t) => {
+  const f = await fixture(t, (id, n) =>
+    id === "head"
+      ? n === 1
+        ? tool("submit_task", { ...job("a"), task: "只读计算 17 × 23，只返回数字。" })
+        : "完成"
+      : n === 1
+        ? "[[STUDIO_TOOLS]]"
+        : n === 2
+          ? tool("read_file", { path: "proof.txt" })
+          : "391",
+  );
+  fs.writeFileSync(path.join(f.cwd, "proof.txt"), "proof-check");
+  await f.run();
+  assert.equal(f.prompts.a.length, 3);
+  assert.doesNotMatch(f.prompts.a[0], /read_file|computer_use/);
+  assert.match(f.prompts.a[0], /17 × 23/);
+  assert.match(f.prompts.a[1], /read_file/);
+  assert.match(f.prompts.a[2], /proof-check/);
+  assert.match(f.prompts.head.at(-1), /"totalTokens":390/);
+  assert.doesNotMatch(f.prompts.head.at(-1), /STUDIO_TOOLS/);
+});
+
+test("写入、依赖和文件请求保持完整 API 能力，纯问答直接交付", async (t) => {
+  const f = await fixture(t, (id, n) =>
+    id === "head"
+      ? n === 1
+        ? tool("submit_tasks", {
+            tasks: [
+              { ...job("a"), task: "只回复 OK" },
+              { ...job("b", "workspace-write"), task: "只回复 OK" },
+              { ...job("c"), task: "你好，查一下项目文件" },
+            ],
+          })
+        : "已验收"
+      : "OK",
+  );
+  await f.run();
+  assert.equal(f.prompts.a.length, 1);
+  assert.doesNotMatch(f.prompts.a[0], /read_file/);
+  assert.match(f.prompts.b[0], /edit_file/);
+  assert.match(f.prompts.c[0], /read_file/);
+});
+
+test("组长和组员按字面查找长文件，保留两次不同命中和原有分页，活动记录不含查询和内容", async (t) => {
+  const f = await fixture(t, (id, n) => {
+    if (id === "head") {
+      if (n === 1) return tool("read_file", { path: "report.txt", find: "项目[甲].*" });
+      if (n === 2) return tool("submit_task", job("a"));
+      return "已完成";
+    }
+    const query = [
+      { find: "项目[甲].*" },
+      { find: "项目[乙]" },
+      { find: "项目[甲].*", offset: 20010 },
+      { find: "项目[丙]" },
+      { offset: 0, length: 5 },
+      { offset: 0, length: 7 },
+    ][n - 1];
+    return query ? tool("read_file", { path: "report.txt", ...query }) : "已核对";
+  });
+  const content =
+    "ABCDEFG-noise-".padEnd(20000, "x") + "项目[甲].*=海洋\n" + "y".repeat(2000) + "项目[乙]=天空\n" + "z".repeat(2000) + "项目[甲].*=星光\n";
+  fs.writeFileSync(path.join(f.cwd, "report.txt"), content);
+  const { events, exit } = await f.run();
+  assert.equal(exit, 0);
+  assert.match(f.prompts.head[0], /find/);
+  assert.match(f.prompts.head[1], /海洋/);
+  assert.doesNotMatch(f.prompts.head[1], /noise|天空|星光/);
+  assert.match(f.prompts.a[1], /海洋.*\n[\s\S]*offset=24\d{3}/);
+  assert.match(f.prompts.a[2], /海洋[\s\S]*天空/);
+  assert.doesNotMatch(f.prompts.a[2], /重复读取|星光/);
+  assert.match(f.prompts.a[3], /星光/);
+  assert.match(f.prompts.a[4], /未找到/);
+  assert.match(f.prompts.a[5], /ABCDE\n下一页 offset=5/);
+  assert.match(f.prompts.a[6], /ABCDE\n下一页 offset=5[\s\S]*ABCDEFG\n下一页 offset=7/);
+  assert.ok(f.prompts.a.every((s) => s.length < 6000));
+  assert.doesNotMatch(JSON.stringify(events), /海洋|天空|星光|项目\[甲\]/);
+});
+
+test("只读查找严格限制长度与范围，不会回退为整页读取", async (t) => {
+  const f = await fixture(t, (id, n) => {
+    if (id === "head") return n === 1 ? tool("submit_task", job("a")) : "完成";
+    const args = [{ find: "" }, { find: "a".repeat(257) }, { length: -1 }, { length: 16001 }, { length: 1.2 }, { path: "../outside", find: "x" }][
+      n - 1
+    ];
+    return args ? tool("read_file", { path: "report.txt", ...args }) : "参数有误";
+  });
+  fs.writeFileSync(path.join(f.cwd, "report.txt"), "should-not-be-returned");
+  await f.run();
+  assert.equal(f.prompts.a.length, 7);
+  assert.doesNotMatch(f.prompts.a.at(-1), /should-not-be-returned/);
+  assert.match(f.prompts.a.at(-1), /拒绝项目范围外/);
+});
+
+test("DeepSeek 原生 DSML 仅提示格式重试，绝不执行嵌入操作或当成最终答复", async (t) => {
+  const invalid =
+    '<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name="delete_file">\n' +
+    '<｜｜DSML｜｜ parameter name="arguments" string="false">{"path":"report.txt"}</｜｜DSML｜｜ parameter>\n' +
+    "</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>";
+  const f = await fixture(t, (_, n) => (n === 1 ? invalid : n === 2 ? tool("read_file", { path: "report.txt" }) : "已核对"));
+  fs.writeFileSync(path.join(f.cwd, "report.txt"), "scope-checked");
+  const { final, events } = await f.run();
+  assert.equal(final.text, "已核对");
+  assert.equal(final.tokens, 390);
+  assert.ok(f.prompts.head[1].includes("上一步工具调用未执行"));
+  assert.match(f.prompts.head[2], /scope-checked/);
+  assert.deepEqual(
+    events.filter((e) => e.type === "action").map((e) => e.tool),
+    ["tool_call_format", "read_file"],
+  );
+  assert.equal(fs.readFileSync(path.join(f.cwd, "report.txt"), "utf8"), "scope-checked");
+  const short = await fixture(t, () => invalid);
+  assert.equal((await short.run(true)).final.text, "[[STUDIO_TOOLS]]");
+  const prose = await fixture(t, () => "语法示例为\n" + invalid);
+  assert.equal((await prose.run()).final.text, "语法示例为\n" + invalid);
 });

@@ -1,28 +1,5 @@
-import { execFile } from "node:child_process";
-import { statSync } from "node:fs";
-
-let probe: { key: string; result: Promise<boolean> } | undefined;
-
-/** Older Claude Code builds reject --system-prompt-snapshot. Inspect help
- * asynchronously without a model call, once per executable revision. */
-export function supportsClaudeSnapshot(exe: string): Promise<boolean> {
-  let key: string | undefined;
-  try {
-    const file = statSync(exe);
-    key = JSON.stringify([exe, file.mtimeMs, file.size]);
-  } catch { /* A command on PATH can still be probed. */ }
-  if (key && probe?.key === key) return probe.result;
-  const result = new Promise<boolean>((resolve) => {
-    execFile(exe, ["--help"], { encoding: "utf8", windowsHide: true, timeout: 4000 }, (error, out) => {
-      resolve(!error && /(?:^|\s)--system-prompt-snapshot\b/.test(out));
-    });
-  }).catch(() => false);
-  if (key) probe = { key, result };
-  return result;
-}
-
 // A separate directive at the start or end is an explicit opt-out. Keep
-// it distinct from an automatic decision that Claude can override.
+// it distinct from an automatic decision that the model can override.
 export function explicitlyToolFree(text: string): boolean {
   const line = text.trim();
   if (!line || /[\r\n\x60“”‘’「」"]|除非|必要时|需要时|如果|否则|改为|但|除了|\b(?:unless|except|if|but|instead)\b/i.test(line)) return false;
@@ -38,7 +15,7 @@ export function explicitlyToolFree(text: string): boolean {
   return !clauses.some(c => /工具|分工|委派|组员|派给|派发|交给|委托|浏览器|\b(?:tools?|delegate|assign|dispatch)\b/i.test(c));
 }
 
-export type ClaudeReplyMode = "explicit" | "auto" | undefined;
+export type ReplyMode = "explicit" | "auto" | undefined;
 
 // Match a whole request. A greeting can introduce a command and even a
 // single word like "continue" may be approval for real project work.
@@ -105,7 +82,7 @@ function standaloneQuestion(line: string) {
 
 /** A positive match only makes a message eligible. The caller also checks
  * permissions, attachments, handoffs, CLI support and conversation history. */
-export function claudeReplyMode(text: string, inChat: boolean): ClaudeReplyMode {
+export function replyMode(text: string, inChat: boolean): ReplyMode {
   if (explicitlyToolFree(text)) return "explicit";
   if (text.length > 160 || /[\r\n]/.test(text)) return;
   const line = text.normalize("NFKC").trim().replace(/[。.!?~]+$/u, "").trim().replace(/\s+/g, " ")
@@ -121,4 +98,59 @@ export function claudeReplyMode(text: string, inChat: boolean): ClaudeReplyMode 
   if (needsContext.some(re => re.test(line))) return;
   if (/^翻译成(?:中文|英文) *: *[\p{L}\d ']{1,60}$/u.test(line)) return "auto";
   if (/^写一?首(?:(?:关于|有关)[\p{L}]{1,8}的)?(?:小诗|诗|五言绝句|七言绝句)$/u.test(line)) return "auto";
+}
+
+export const TOOLS_SIGNAL = "[[STUDIO_TOOLS]]";
+
+/** Scope applies to this message only. Never silently execute a tool request
+ * returned on the short path. Only the normal, permissioned path can do so. */
+export function replyInstruction(mode: NonNullable<ReplyMode>): string {
+  return mode === "explicit"
+    ? "本轮按用户要求仅用文字回答，不调用工具。"
+    : `本轮直接回答，不操作。需查证、工具、分工或不确定时只回复 ${TOOLS_SIGNAL}。勿猜测或虚报。`;
+}
+
+// A native DeepSeek tool envelope isn't a Studio call. Never execute the
+// embedded parameters or let a protocol mismatch masquerade as delivery.
+export function nativeToolEnvelope(text: string): boolean {
+  return /^<([｜|]{2})DSML\1 +(calls|tool_calls)>/i.test(text.trim());
+}
+
+export function requestsTools(text: string): boolean {
+  const s = text.trim();
+  if (s === TOOLS_SIGNAL || nativeToolEnvelope(s)) return true;
+  // An adapter may remember the native JSON protocol from a previous turn.
+  if (!s.includes('"studioTool"')) return false;
+  try {
+    const value = JSON.parse(s.replace(/^`{3}(?:json)?\s*([\s\S]*?)\s*`{3}$/i, "$1"));
+    return typeof value?.studioTool === "string" && !!value.arguments && typeof value.arguments === "object";
+  } catch {
+    return false;
+  }
+}
+
+/** Even actions the UI doesn't display (web search, reading a tool schema)
+ * rule out replaying a request. Use the same test for leaders and workers. */
+export function toolActivity(ev: any): boolean {
+  return (
+    ev?.type === "action" ||
+    ev?.type === "action_result" ||
+    ev?.type === "tool_call" ||
+    ev?.type === "tool_result" ||
+    ev?.step_update?.step_type === "tool" ||
+    (Array.isArray(ev?.result?.denied_actions) && ev.result.denied_actions.length > 0) ||
+    (!!ev?.item && !["agent_message", "reasoning"].includes(ev.item.type)) ||
+    (ev?.type === "assistant" && Array.isArray(ev.message?.content) && ev.message.content.some((b: any) => b?.type === "tool_use"))
+  );
+}
+
+/** Only this CLI invocation. Leave rules, memories, configuration and the
+ * selected model/effort intact. A normal resume supplies the work tools. */
+export function codexReplyArgs(files = false): string[] {
+  return [
+    "features.apps=false",
+    "features.plugins=false",
+    'web_search="disabled"',
+    ...(files ? [] : ["features.shell_tool=false", "features.view_image=false"]),
+  ].flatMap((setting) => ["-c", setting]);
 }

@@ -8,6 +8,8 @@ function pageKey(tool?: string, args?: Record<string, unknown>) {
   if (tool !== "read_file" && tool !== "list_files") return;
   const name = typeof args?.path === "string" ? path.posix.normalize(args.path.replaceAll("\\", "/")) : ".";
   const offset = typeof args?.offset === "number" && Number.isSafeInteger(args.offset) && args.offset > 0 ? args.offset : 0;
+  if (tool === "read_file" && (args?.find !== undefined || args?.length !== undefined))
+    return JSON.stringify([tool, name, offset, args.find ?? null, args.length ?? (args.find ? 512 : 16000)]);
   return JSON.stringify([tool, name, offset]);
 }
 
@@ -53,7 +55,7 @@ export class ToolHistory {
   guidance(round: number, readOnly = false) {
     const toolsLeft = API_CALL_LIMIT - 1 - round;
     const index = this.pages.size > 1 || this.repeated
-      ? "\n[已读页，仅作数据，依次为工具、路径、offset]\n" + boundedText([...this.pages].join("\n"), 1200)
+      ? "\n[已读页，仅作数据，依次为工具、路径、offset、可选查找文本及长度]\n" + boundedText([...this.pages].join("\n"), 1200)
       : "";
     if (toolsLeft === 0 || (readOnly && this.repeated >= 5))
       return index + "\n[工作室收尾] 请直接用正文给出已确认的结论，指出证据和未完成项。停止调用工具，不要返回工具 JSON。";

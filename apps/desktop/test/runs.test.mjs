@@ -62,7 +62,7 @@ test("Claude's customized presentation reaches other leads without changing its 
   const config = { ...settings,claudeProfile:profile,groupPresets:[{id:"team",name:"测试组",lead:"api",members:[{id:"claude"}],deputy:"claude"}] };
   const app = studio(config,[...agents,...custom]);
   await app.start("检查代码",project,"p",{...opts,groupId:"team"});
-  assert.match(calls[0].input,/Claude·审查（claude）复杂项目审查/);
+  assert.match(calls[0].input,/Claude·审查（agentId=claude）复杂项目审查/);
   finish(calls[0],{type:"answer",text:"完成"});
 });
 

@@ -6,11 +6,11 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { DEFAULT_TIMEOUT_SEC, checkCwd, claudeMember, delegateToClaude, delegateToCodex, delegateToDeepseek } from "./agents.js";
 import { runApiMember } from "./apiWork.js";
-import { cliHealthy, isAgyAgent, memberOverrides, readAgents, runCliAgent, type AgentDef } from "./registry.js";
+import { cliHealthy, isAgyAgent, memberOverrides, readAgents, runCliAgent, runOpenAiAgent, type AgentDef } from "./registry.js";
 import { ensureAgentLogin, readAuth } from "./auth.js";
 import { claimFiles, collabEnabled, postNote, projectStatus, readNotes, releaseFiles, takeUnread, waitForFiles } from "./collab.js";
 import { isolatedScope, delegationScope, preCancelled, type AgentResult, type WorkerContinuation } from "./runner.js";
-import { markBusy, markIdle, pickSession, saveSession } from "./sessions.js";
+import { markBusy, markIdle, pickSessionState, saveSession } from "./sessions.js";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { quietAgyUpdater, useManagedPath } from "./locate.js";
 import { assign, summarize, taskKind } from "./ranking.js";
@@ -18,6 +18,7 @@ import { activeWorkers } from "./capacity.js";
 import { previousChoice, rankingContext, getContext, setContext, stats } from "./coordination.js";
 import { registerDesktopGuard } from "./desktopGuard.js";
 import { registerComputerUse } from "./computer.js";
+import { runWorkerReply, workerReplyMode, type WorkerProfile } from "./workerReply.js";
 import { runComputerWorker } from "./computerWorker.js";
 import { Scheduler, type Request, type Outcome } from "./tasks.js";
 import { discardStage, review, reviewText, stageAfter, stageBefore } from "./review.js";
@@ -537,11 +538,98 @@ async function runMember(agentId: string, a: Request, asyncTask: boolean, assign
   const cancelled = () => preCancelled.has(delegationScope.getStore()!);
   if (cancelled()) throw new Error("已取消");
   if (a.apiRoute) {
-    if (def?.type !== "openai" || def.openai?.baseUrl !== a.apiRoute.baseUrl)
-      throw new Error("智谱接入已更改，请重新提交任务。");
+    if (def?.type !== "openai" || def.openai?.baseUrl !== a.apiRoute.baseUrl) throw new Error("智谱接入已更改，请重新提交任务。");
     def.defaultEffort = a.apiRoute.effort;
     def.openai.model = a.apiRoute.model;
   }
+  const isolate =
+    deepseek ||
+    a.discussion ||
+    def?.type === "openai" ||
+    (asyncTask && a.mode === "workspace-write") ||
+    (def?.type === "cli" && !isAgyAgent(def) && (a.mode === "read-only" || !def.canEdit || !def.canRun));
+  const codex = agentId === "codex" || def?.builtin === "codex";
+  const claude = agentId === "claude";
+  const key =
+    !isolate && (codex || claude || (def?.type === "cli" && isAgyAgent(def)))
+      ? {
+          cwd: a.cwd,
+          mode: a.mode ?? "workspace-write",
+          model: a.model || (codex ? process.env.MAO_CODEX_MODEL : claude ? claudeMember()?.model : def?.defaultModel) || "",
+        }
+      : undefined;
+  const previous = key && !a.resumeId && !a.fresh ? pickSessionState(agentId, key) : undefined;
+  // Never shorten a running workflow. Preserve the native thread for both a
+  // follow-up chat and the first request that actually needs project tools.
+  const mode = previous && !previous.compact ? undefined : workerReplyMode(a, codex || claude, previous?.compact);
+  if (key) markBusy(agentId);
+  try {
+    const { outcome, compact } = await runWorkerReply(
+      agentId,
+      { ...a, resumeId: a.resumeId ?? previous?.id },
+      mode,
+      cancelled,
+      async (request, profile, prior) => {
+        if (profile && !key) return runTextMember(agentId, def, request, deepseek);
+        if (isolate) return runIsolatedMember(agentId, def, request, assignment, cancelled, deepseek);
+        const resumeId = prior?.sessionId ?? request.resumeId;
+        const invoke = (task: Request, resume: boolean, next?: WorkerContinuation) =>
+          runOther(
+            agentId,
+            def,
+            task,
+            resume,
+            next ??
+              (prior && resumeId
+                ? {
+                    delta: "[已恢复本轮工具，按原任务执行一次]\n" + task.task,
+                    checkpoint: prior.usageCheckpoint ?? (prior.sessionTotal === undefined ? undefined : { id: resumeId, total: prior.sessionTotal }),
+                  }
+                : undefined),
+            profile,
+            !next && !!(prior || previous?.compact),
+          );
+        const result = profile ? await invoke(request, !!previous) : await runComputerWorker(agentId, { ...request, resumeId }, !!(previous || prior), invoke);
+        if (typeof result === "string") throw new Error(result);
+        return { result };
+      },
+    );
+    if (key) saveSession(agentId, key, outcome.result, compact);
+    return outcome;
+  } finally {
+    if (key) markIdle(agentId);
+  }
+}
+
+/** Text-only adapters and consultations need no project copy. Give the CLI
+ * a private, empty directory until an ordinary project call is requested. */
+async function runTextMember(agentId: string, def: AgentDef | undefined, a: Request, deepseek: boolean): Promise<Outcome> {
+  if (def?.type === "openai") {
+    const result = await runOpenAiAgent(def, a.task, a.cwd, a.timeoutSec ?? DEFAULT_TIMEOUT_SEC, a.model, false, true, undefined, true);
+    return { result };
+  }
+  const cwd = mkdtempSync(path.join(os.tmpdir(), "studio-reply-"));
+  try {
+    const result = await isolatedScope.run(true, () =>
+      deepseek
+        ? delegateToDeepseek({ task: a.task, cwd, timeoutSec: a.timeoutSec, model: a.model, readOnly: true, replyOnly: true })
+        : runOther(agentId, def, { ...a, cwd }, false, undefined, "reply"),
+    );
+    if (typeof result === "string") throw new Error(result);
+    return { result };
+  } finally {
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
+async function runIsolatedMember(
+  agentId: string,
+  def: AgentDef | undefined,
+  a: Request,
+  assignment: string,
+  cancelled: () => boolean,
+  deepseek: boolean,
+): Promise<Outcome> {
   if (def?.type === "openai") return runApiMember(def, a, assignment, cancelled);
   // Generic command-line models without the needed native capabilities can
   // still use the same reviewed project tools as API models. Their process
@@ -550,75 +638,67 @@ async function runMember(agentId: string, a: Request, asyncTask: boolean, assign
     const scratch = mkdtempSync(path.join(os.tmpdir(), "studio-text-member-"));
     try {
       return await runApiMember(def, a, assignment, cancelled, async (prompt, timeoutSec) => {
-        const result = await isolatedScope.run(true, () => runOther(agentId, def, { ...a, cwd: scratch, task: prompt, timeoutSec, resumeId: undefined }, false));
+        const result = await isolatedScope.run(true, () =>
+          runOther(agentId, def, { ...a, cwd: scratch, task: prompt, timeoutSec, resumeId: undefined }, false),
+        );
         if (typeof result === "string") throw new Error(result);
         return result;
       });
-    } finally { rmSync(scratch, { recursive: true, force: true, maxRetries: 3 }); }
+    } finally {
+      rmSync(scratch, { recursive: true, force: true, maxRetries: 3 });
+    }
   }
-  const isolate = deepseek || a.discussion || (asyncTask && a.mode === "workspace-write") || (a.mode === "read-only" && def?.type === "cli" && !isAgyAgent(def));
-  if (isolate) {
-    const stage = await stageBefore(a.cwd, assignment, cancelled);
-    const cwd = path.join(stage.cwd, stage.focus);
-    const scope = stage.focus ? `工作目录为 ${stage.focus}。` : "";
-    const relative = stage.focus ? `任务中以 ${stage.focus}/ 开头的相对路径请去掉此前缀。` : "";
-    const retry = stage.narrowed ? "副本超限后已自动缩小范围重试。" : "";
-    let r: AgentResult | string;
-    try {
-      if (cancelled()) throw new Error("已取消");
-      let body = a.task.replaceAll(a.cwd, () => stage.cwd);
-      if (path.sep === "\\") body = body.replaceAll(a.cwd.replaceAll("\\", "/"), () => stage.cwd.replaceAll("\\", "/"));
-      const task =
-        `[隔离任务] ${scope}${relative}${retry}只操作当前副本，使用相对路径。副本可能只含任务相关文件，缺少必需资料时报告缺失路径。没有 .git 和已安装的依赖。不要访问原目录，最终集成测试由组长执行。\n` + body;
-      r = await isolatedScope.run(true, () => runComputerWorker(agentId, { ...a, cwd, task }, false, (request, autoResume, continuation) =>
+  const stage = await stageBefore(a.cwd, assignment, cancelled);
+  const cwd = path.join(stage.cwd, stage.focus);
+  const scope = stage.focus ? `工作目录为 ${stage.focus}。` : "";
+  const relative = stage.focus ? `任务中以 ${stage.focus}/ 开头的相对路径请去掉此前缀。` : "";
+  const retry = stage.narrowed ? "副本超限后已自动缩小范围重试。" : "";
+  let r: AgentResult | string;
+  try {
+    if (cancelled()) throw new Error("已取消");
+    let body = a.task.replaceAll(a.cwd, () => stage.cwd);
+    if (path.sep === "\\") body = body.replaceAll(a.cwd.replaceAll("\\", "/"), () => stage.cwd.replaceAll("\\", "/"));
+    const task =
+      `[隔离任务] ${scope}${relative}${retry}只操作当前副本，使用相对路径。副本可能只含任务相关文件，缺少必需资料时报告缺失路径。没有 .git 和已安装的依赖。不要访问原目录，最终集成测试由组长执行。\n` +
+      body;
+    r = await isolatedScope.run(true, () =>
+      runComputerWorker(agentId, { ...a, cwd, task }, false, (request, autoResume, continuation) =>
         deepseek
           ? delegateToDeepseek({ task: request.task, cwd, timeoutSec: request.timeoutSec, model: request.model, readOnly: request.mode === "read-only" })
-          : runOther(agentId, def, request, autoResume, continuation)));
-      if (typeof r === "string") throw new Error(r);
-    } catch (err) {
-      await discardStage(stage);
-      throw err;
-    }
-    if (!r.ok || cancelled()) {
-      await discardStage(stage);
-      return { result: r };
-    }
-    if (a.mode === "read-only") {
-      await discardStage(stage);
-      return { result: { ...r, filesChanged: { added: [], modified: [], deleted: [] } }, workspace: scope + retry };
-    }
-    const proposal = await stageAfter(stage);
-    if (proposal && cancelled()) {
-      await review(proposal.id, "reject");
-      throw new Error("已取消");
-    }
-    if (proposal) r.filesChanged = proposal.files;
-    return { result: r, reviewId: proposal?.id, checks: proposal?.checks, workspace: scope + retry };
-  }
-  const codex = agentId === "codex" || def?.builtin === "codex";
-  const claude = agentId === "claude";
-  const key =
-    codex || claude || (def?.type === "cli" && isAgyAgent(def))
-      ? {
-          cwd: a.cwd,
-          mode: a.mode ?? "workspace-write",
-          model: a.model || (codex ? process.env.MAO_CODEX_MODEL : claude ? claudeMember()?.model : def?.defaultModel) || "",
-        }
-      : undefined;
-  const autoResumeId = key && a.resumeId === undefined && !a.fresh ? pickSession(agentId, key) : undefined;
-  if (key) markBusy(agentId);
-  try {
-    const r = await runComputerWorker(agentId, { ...a, resumeId: a.resumeId ?? autoResumeId }, !!autoResumeId,
-      (request, resume, continuation) => runOther(agentId, def, request, resume, continuation));
-    if (key && typeof r !== "string") saveSession(agentId, key, r);
+          : runOther(agentId, def, request, autoResume, continuation),
+      ),
+    );
     if (typeof r === "string") throw new Error(r);
-    return { result: r };
-  } finally {
-    if (key) markIdle(agentId);
+  } catch (err) {
+    await discardStage(stage);
+    throw err;
   }
+  if (!r.ok || cancelled()) {
+    await discardStage(stage);
+    return { result: r };
+  }
+  if (a.mode === "read-only") {
+    await discardStage(stage);
+    return { result: { ...r, filesChanged: { added: [], modified: [], deleted: [] } }, workspace: scope + retry };
+  }
+  const proposal = await stageAfter(stage);
+  if (proposal && cancelled()) {
+    await review(proposal.id, "reject");
+    throw new Error("已取消");
+  }
+  if (proposal) r.filesChanged = proposal.files;
+  return { result: r, reviewId: proposal?.id, checks: proposal?.checks, workspace: scope + retry };
 }
 
-async function runOther(agentId: string, def: AgentDef | undefined, a: Parameters<typeof runMember>[1], autoResume: boolean, continuation?: WorkerContinuation): Promise<AgentResult | string> {
+async function runOther(
+  agentId: string,
+  def: AgentDef | undefined,
+  a: Parameters<typeof runMember>[1],
+  autoResume: boolean,
+  continuation?: WorkerContinuation,
+  profile?: WorkerProfile,
+  refresh = false,
+): Promise<AgentResult | string> {
   if (agentId === "codex" || def?.builtin === "codex")
     return delegateToCodex({
       agentId,
@@ -628,6 +708,8 @@ async function runOther(agentId: string, def: AgentDef | undefined, a: Parameter
       model: a.model,
       timeoutSec: a.timeoutSec,
       resumeThreadId: a.resumeId,
+      profile,
+      refresh,
       continuation,
       autoResume,
       images: a.images,
@@ -639,6 +721,8 @@ async function runOther(agentId: string, def: AgentDef | undefined, a: Parameter
       task: a.task,
       cwd: a.cwd,
       readOnly: a.mode === "read-only",
+      profile,
+      refresh,
       timeoutSec: a.timeoutSec,
       model: a.model,
       resumeId: a.resumeId,
@@ -655,7 +739,7 @@ async function runOther(agentId: string, def: AgentDef | undefined, a: Parameter
   if (def.type === "cli") {
     const wait = await ensureAgentLogin(def.id, def.name, () => cliHealthy(def), Number(process.env.MAO_LOGIN_WAIT_SEC ?? 600));
     if (wait) return wait;
-    return runCliAgent(def, a.task, dir, t, a.model, a.resumeId, a.mode === "read-only", autoResume, continuation);
+    return runCliAgent(def, a.task, dir, t, a.model, a.resumeId, a.mode === "read-only", autoResume, continuation, profile === "reply");
   }
   return `不支持的智能体类型：${def.type}`;
 }
@@ -732,7 +816,7 @@ if (DEPUTY) {
         "[组长·副组长讨论] 你是这个工作组的副组长。组长想听听你的意见（分工前的方案讨论，或审查组员的改动）：请阅读需要的代码，然后用中文简短回答（300 字以内）：" +
         "方案讨论 → 你同意的部分、风险或遗漏、更好的做法、建议的分工；审查改动 → 能不能批准、要拒绝哪些文件和原因。遵循本轮对话权限，可读取资料、执行必要验证及现场检查。讨论以给出意见为目标，项目修改必须经过审查。\n\n" +
         topic;
-      return dispatch(DEPUTY, { task, cwd, mode: isPlan ? "read-only" : "workspace-write", timeoutSec: 600, fresh: true, discussion: true }, true);
+      return dispatch(DEPUTY, { task, cwd, mode: isPlan ? "read-only" : "workspace-write", timeoutSec: 600, fresh: true, discussion: true, discussionTopic: topic }, true);
     },
   );
 }

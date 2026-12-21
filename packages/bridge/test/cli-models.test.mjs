@@ -20,7 +20,8 @@ printf '%s\\n' "$@" > "$HOME/args"
 case "$0" in
   */codex) echo '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}'
          echo '{"type":"turn.completed"}' ;;
-  */dsh) echo '{"type":"final","text":"ok","reason":{"kind":"completed"}}' ;;
+  */dsh) if [ "$3" = "--patch" ]; then cp "$4" "$HOME/patch"; fi
+         echo '{"type":"final","text":"ok","reason":{"kind":"completed"}}' ;;
   */claude) echo '{"type":"result","subtype":"success","result":"ok"}' ;;
   *) echo 'ok' ;;
 esac
@@ -91,7 +92,9 @@ async function launch(t, overrides = {}, provider = "deepseek-official", extraEn
     const argv = fs.readFileSync(path.join(root, "args"), "utf8").trim().split("\n");
     const values = (flag) => argv.filter((_, i) => argv[i - 1] === flag);
     if (agentId === "deepseek") {
-      const patch = fs.readFileSync(values("--patch")[0], "utf8");
+      assert.equal(values("--patch").length, 1);
+      assert.equal(fs.existsSync(values("--patch")[0]), false, "temporary profile removed after execution");
+      const patch = fs.readFileSync(path.join(root,"patch"), "utf8");
       return [patch.match(/model: (.*)/)[1], patch.match(/reasoningEffort: (.*)/)[1]];
     }
     if (agentId === "codex") return [...values("-m"), ...values("-c").flatMap((v) => v.match(/^model_reasoning_effort="(.*)"$/)?.slice(1) ?? [])];

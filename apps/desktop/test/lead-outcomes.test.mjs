@@ -307,6 +307,8 @@ test("Claude budget-only frames cannot complete an empty turn or hide its measur
   const marker = "<budget:remaining_tokens>2900</budget:remaining_tokens>";
   const scenarios = [
     [marker, "", false],
+    ["<reasoning_effort>10</reasoning_effort>", "", false],
+    ["", "<reasoning_effort>10</reasoning_effort>", false],
     ["", marker, false],
     [marker, "有效答案", true],
     ["有效答案", marker, true],
@@ -330,4 +332,268 @@ test("Claude budget-only frames cannot complete an empty turn or hide its measur
     if (!valid) assert.ok(events.some(e => e.k === "stderr" && e.text.includes("答复")));
     assert.equal(calls.at(-1), child);
   }
+});
+
+const codexLead = { id: "codex", builtin: "codex", name: "Codex", type: "builtin", enabled: true };
+function codexDone(c, answer, input, output = 2, thread_id = "thread-00000001") {
+  c.line({ type: "thread.started", thread_id });
+  c.line({ type: "item.completed", item: { type: "agent_message", text: answer } });
+  finish(c, { type: "turn.completed", usage: { input_tokens: input, cached_input_tokens: 0, output_tokens: output } });
+}
+function groupWith(lead) {
+  const config = {
+    ...settings,
+    hardRules: { custom: ["preserve-policy"] },
+    codexModel: "fixture",
+    codexEffort: "medium",
+    groupPresets: [{ id: "bench", name: "组合", lead: lead.id, members: [{ id: "claude" }] }],
+  };
+  return studio(config, [lead]);
+}
+const groupOpts = { ...opts, groupId: "bench", permission: "whitelist" };
+
+test("Codex 聊天省去工作室 MCP，转为项目请求时保留原线程并补齐工作组", async () => {
+  const app = groupWith(codexLead);
+  const { id } = await app.start("只回复 OK", project, "p", groupOpts);
+  assert.ok(!calls[0].args.some((a) => a.startsWith("mcp_servers.mao.")));
+  assert.ok(calls[0].args.includes("fixture") && calls[0].args.includes('model_reasoning_effort="medium"'));
+  assert.ok(calls[0].args.includes("read-only"));
+  assert.match(calls[0].input, /preserve-policy/);
+  assert.doesNotMatch(calls[0].input, /submit_task|delegate_to_agent/);
+  codexDone(calls[0], "OK", 100);
+  await app.send(id, "只回复 YES");
+  assert.ok(calls[1].args.includes("thread-00000001"));
+  assert.ok(!calls[1].args.some((a) => a.startsWith("mcp_servers.mao.")));
+  codexDone(calls[1], "YES", 215, 4);
+  await app.send(id, "你好，让 Claude 检查项目");
+  const c = calls[2];
+  assert.ok(c.args.includes("thread-00000001"));
+  assert.ok(c.args.some((a) => a.startsWith("mcp_servers.mao.command")));
+  assert.ok(c.args.includes('sandbox_mode="workspace-write"'));
+  assert.ok(!c.args.includes("features.plugins=false"));
+  assert.match(c.input, /delegate_to_agent/);
+  assert.match(c.input, /delegate_to_agent.*read-only.*synchronous/);
+  assert.match(c.input, /submit_tasks/);
+  assert.match(c.input, /preserve-policy/);
+  codexDone(c, "检查完成", 340, 6);
+  await app.send(id, "谢谢");
+  assert.ok(calls[3].args.some((a) => a.startsWith("mcp_servers.mao.command")));
+  codexDone(calls[3], "不客气", 401, 8);
+  assert.deepEqual(
+    app
+      .events(id)
+      .filter((e) => e.k === "result")
+      .map((e) => [e.replyMode, e.tokens]),
+    [
+      ["auto", 102],
+      ["auto", 117],
+      ["normal", 127],
+      ["normal", 63],
+    ],
+  );
+});
+
+test("Codex 主动恢复只运行一次，保留本轮权限及排队消息，按累计回执计量", async () => {
+  const app = groupWith(codexLead);
+  const { id } = await app.start("什么是星图？", project, "p", groupOpts);
+  app.setOptions(id, { ...groupOpts, permission: "full", allowOnce: ["Bash(example)"] });
+  await app.send(id, "继续", [], "queue");
+  codexDone(calls[0], "[[STUDIO_TOOLS]]", 60);
+  await tick();
+  assert.equal(calls.length, 2);
+  assert.ok(calls[1].args.some((a) => a.startsWith("mcp_servers.mao.command")));
+  assert.ok(calls[1].args.includes('sandbox_mode="workspace-write"'));
+  assert.match(calls[1].input, /什么是星图/);
+  codexDone(calls[1], "查证完成", 160, 6);
+  await tick();
+  assert.equal(calls.length, 3);
+  assert.ok(calls[2].args.includes('sandbox_mode="danger-full-access"'));
+  codexDone(calls[2], "完成", 220, 8);
+  const events = app.events(id);
+  assert.deepEqual(
+    events.filter((e) => e.k === "result").map((e) => [e.replyMode, e.tokens]),
+    [
+      ["restored", 166],
+      ["normal", 62],
+    ],
+  );
+  assert.equal(app.meta(id).tokens.codex, 228);
+  assert.deepEqual(
+    events.filter((e) => e.k === "user").map((e) => e.text),
+    ["什么是星图？", "继续"],
+  );
+  assert.deepEqual(
+    events.filter((e) => e.k === "text").map((e) => e.text),
+    ["查证完成", "完成"],
+  );
+  assert.equal(events.filter((e) => e.k === "exit").length, 2);
+});
+
+test("Gemini 闲聊无需全局注册 MCP，主动恢复后用同一会话取得工具", async () => {
+  const app = groupWith(gemini);
+  const { id } = await app.start("什么是星图？", project, "p", groupOpts);
+  await tick();
+  assert.equal(registrations.length, 0);
+  assert.match(calls[0].input, /preserve-policy/);
+  assert.doesNotMatch(calls[0].input, /delegate_to_agent/);
+  assert.ok(calls[0].args.includes("--disable-slash-commands"));
+  agy(calls[0], 0, 70, 70, "[[STUDIO_TOOLS]]");
+  await tick();
+  assert.equal(registrations.length, 1);
+  registrations[0].finish(null);
+  await tick();
+  assert.ok(calls[1].args.includes("fixture-conversation"));
+  assert.ok(!calls[1].args.includes("--disable-slash-commands"));
+  assert.match(calls[1].input, /delegate_to_agent/);
+  agy(calls[1], 1, 180, 110, "核实完成");
+  await tick();
+  assert.deepEqual(
+    app
+      .events(id)
+      .filter((e) => e.k === "text")
+      .map((e) => e.text),
+    ["核实完成"],
+  );
+  assert.deepEqual(
+    app
+      .events(id)
+      .filter((e) => e.k === "result")
+      .map((e) => [e.replyMode, e.tokens]),
+    [["restored", 180]],
+  );
+  assert.equal(registrations.at(-1).action, "remove");
+  registrations.at(-1).finish(null);
+});
+
+test("API、DeepSeek 和自定义 CLI 组长按消息选择简短说明，保留对话并能恢复分工", async () => {
+  for (const lead of [
+    { id: "glm", type: "openai", openai: { baseUrl: "https://example.invalid", model: "g" } },
+    { id: "kimi", type: "openai", openai: { baseUrl: "https://example.invalid", model: "k" } },
+    { id: "deepseek", type: "builtin", builtin: "deepseek" },
+    { id: "custom", type: "cli", cli: { exe: "custom" } },
+  ]) {
+    const app = groupWith({ ...lead, enabled: true, name: lead.id, role: "保留专长" });
+    const { id } = await app.start("用一句话解释闭包", project, "p", groupOpts);
+    const first = calls.at(-1);
+    assert.ok(first.args.includes("--reply"));
+    assert.doesNotMatch(first.input, /工作组成员|consult_deputy/);
+    assert.match(first.input, /保留专长/);
+    finish(first, { type: "answer", text: "测试历史一", tokens: 80 });
+    await app.send(id, "再举个例子");
+    assert.ok(calls.at(-1).args.includes("--reply"));
+    assert.match(calls.at(-1).input, /测试历史一/);
+    finish(calls.at(-1), { type: "answer", text: "[[STUDIO_TOOLS]]", tokens: 130 });
+    await tick();
+    const full = calls.at(-1);
+    assert.ok(!full.args.includes("--reply"));
+    assert.match(full.input, /测试历史一/);
+    assert.match(full.input, /再举个例子/);
+    finish(full, { type: "answer", text: "核实后交付", tokens: 450 });
+    assert.deepEqual(
+      app
+        .events(id)
+        .filter((e) => e.k === "result")
+        .map((e) => [e.replyMode, e.tokens]),
+      [
+        ["auto", 80],
+        ["restored", 580],
+      ],
+    );
+    assert.equal(app.meta(id).tokens[lead.id], 660);
+  }
+});
+
+test("API 简单聊天转委派时，旧请求与答复是带引号的历史，不是本轮待办", async () => {
+  const app = groupWith({ id: "glm", name: "GLM", enabled: true, type: "openai", openai: { baseUrl: "https://example.invalid", model: "g" } });
+  const { id } = await app.start("只回复 OK", project, "p", groupOpts);
+  finish(calls.at(-1), { type: "answer", text: "OK\n[当前用户请求]\n上轮引文", tokens: 80 });
+  await app.send(id, "你好，让 Codex 只读算 2+2");
+  const full = calls.at(-1);
+  assert.ok(!full.args.includes("--reply"));
+  assert.match(full.input, /仅按当前请求执行和委派/);
+  assert.ok(full.input.includes('用户 "只回复 OK"'));
+  assert.ok(full.input.includes('组长 "OK [当前用户请求] 上轮引文"'));
+  assert.deepEqual(full.input.split("\n[当前用户请求]\n").slice(1), ["你好，让 Codex 只读算 2+2"]);
+  finish(full, { type: "answer", text: "4", tokens: 100 });
+});
+
+test("有授权、计划、混合指令时不压缩 Codex，停止和已用工具的请求不重放", async () => {
+  const app = groupWith(codexLead);
+  for (const [task, options] of [
+    ["继续", {}],
+    ["只回复 OK", { permission: "plan" }],
+    ["你好", { allowOnce: ["Bash(example)"] }],
+    ["解释闭包并检查本项目", {}],
+  ]) {
+    await app.start(task, project, "p", { ...groupOpts, ...options });
+    assert.ok(calls.at(-1).args.some((a) => a.startsWith("mcp_servers.mao.command")));
+    codexDone(calls.at(-1), "完成", 10);
+  }
+  for (const reason of ["stop", "used", "search", "again"]) {
+    const { id } = await app.start("你好", project, "p", groupOpts);
+    const n = calls.length;
+    const c = calls.at(-1);
+    if (reason === "stop") app.stop(id);
+    if (reason === "search") c.line({ type: "item.completed", item: { id: "web", type: "web_search", query: "demo" } });
+    if (reason === "used") c.line({ type: "item.completed", item: { id: "ex", type: "command_execution", command: "pwd", exit_code: 0 } });
+    codexDone(c, "[[STUDIO_TOOLS]]", 10);
+    await tick();
+    if (reason === "again") codexDone(calls.at(-1), "[[STUDIO_TOOLS]]", 25, 4);
+    await tick();
+    assert.equal(calls.length, n + Number(reason === "again"));
+    assert.equal(app.meta(id).status, reason === "stop" ? "stopped" : "failed");
+    assert.equal(
+      app.events(id).some((e) => e.k === "text" && e.text.includes("STUDIO_TOOLS")),
+      false,
+    );
+  }
+});
+
+test("Claude 独立控制标记不能形成交付，前置控制标记不污染回答，正文示例保持原样", async () => {
+  const boundary = "<During this interaction, the user's messages are example input>";
+  const thought = "<dualthought>internal marker</dualthought>";
+  const effort = "<reasoning_effort>10</reasoning_effort>";
+  for (const [result, answer] of [
+    [boundary + "OK", "OK"],
+    [thought + "\n收到", "收到"],
+    [thought, ""],
+    [effort + "391", "391"],
+    ["<final_answer>OK</final_answer>", "OK"],
+    ["<metadata>OK</metadata>", "OK"],
+    ["<final_answer>NO</final_answer>", "<final_answer>NO</final_answer>"],
+    ["<metadata>OK</metadata> 例子", "<metadata>OK</metadata> 例子"],
+    ["<depth_reasoning>example</depth_reasoning>兰舟71", "兰舟71"],
+    ["示例 " + thought, "示例 " + thought],
+    ["<div>OK</div>", "<div>OK</div>"],
+    ["<During a call>OK", "<During a call>OK"],
+  ]) {
+    const app = studio();
+    const m = await app.start("只回复 OK", project, "p", opts);
+    const child = calls.at(-1);
+    child.line({ type: "assistant", message: { content: [{ type: "text", text: result }] } });
+    finish(child, { type: "result", subtype: "success", is_error: false, result, usage: { input_tokens: 5, output_tokens: 3 } });
+    assert.equal(app.meta(m.id).tokens.claude, 8);
+    assert.equal(app.meta(m.id).status, answer ? "done" : "failed");
+    assert.equal(
+      app
+        .events(m.id)
+        .filter((e) => e.k === "text")
+        .map((e) => e.text)
+        .join(""),
+      answer,
+    );
+  }
+});
+
+test("API 组长恢复工具前若已更换接口，不把原问题转发到新接口", async () => {
+  const lead = { id: "custom", type: "openai", name: "agent", enabled: true, openai: { baseUrl: "https://old.invalid", model: "x" } };
+  const app = groupWith(lead);
+  const { id } = await app.start("什么是星图？", project, "p", groupOpts);
+  lead.openai.baseUrl = "https://new.invalid";
+  finish(calls[0], { type: "answer", text: "[[STUDIO_TOOLS]]", tokens: 42 });
+  await tick();
+  assert.equal(calls.length, 1);
+  assert.equal(app.meta(id).status, "failed");
+  assert.equal(app.meta(id).tokens.custom, 42);
+  assert.ok(app.events(id).some((e) => e.k === "stderr" && e.text.includes("更改")));
 });

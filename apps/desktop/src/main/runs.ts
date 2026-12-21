@@ -13,7 +13,8 @@ import path from "node:path";
 import { APP_NAME } from "../shared/brand";
 import { EventEmitter } from "node:events";
 import { createHash } from "node:crypto";
-import { claudeReplyMode, supportsClaudeSnapshot, type ClaudeReplyMode } from "./claudePrompt";
+import { supportsAgyNoSlash, supportsClaudeSnapshot } from "../../../../packages/bridge/src/cliOptions";
+import { codexReplyArgs, replyInstruction, replyMode, requestsTools, toolActivity, TOOLS_SIGNAL, type ReplyMode } from "../../../../packages/bridge/src/reply";
 import type { Activity, Attachment, RunEvent, RunEventBody, RunMeta, RunOptions, WorkGroup, Worker } from "../shared/types";
 import { locateAgy, locateCodex } from "../../../../packages/bridge/src/locate";
 import { isRateLimit, isUsageLimit } from "./memberstatus";
@@ -166,9 +167,9 @@ function teamRoster(
     // The stable roster retains roles and routes. The current turn lists IDs and status.
     if (claude) {
       ids.push(a.id + (left === "未知" ? "" : " 额度" + left) + tail);
-      return `- ${post}${a.name}（${a.id}）${clip(a.role || "通用", 60)}${extra}｜${how}`;
+      return `- ${post}${a.name}（agentId=${a.id}）${clip(a.role || "通用", 60)}${extra}｜${how}`;
     }
-    return `- ${post}${a.name}（${a.id}）${clip(a.role || "通用", 60)}${extra}｜${can}${coordinator ? "" : "｜" + how}${tail}｜当前可用额度：${left}`;
+    return `- ${post}${a.name}（agentId=${a.id}）${clip(a.role || "通用", 60)}${extra}｜${can}${coordinator ? "" : "｜" + how}${tail}｜当前可用额度：${left}`;
   });
   const head = group && group.id !== "default" ? `[工作组「${group.name}」] 只能委派给这些组员，按各自擅长和状态分工。` : "[团队成员] 以这份列表为准，按各自擅长和状态分工。";
   const lead = group?.lead ?? "claude";
@@ -178,16 +179,16 @@ function teamRoster(
     return { text, available, deputy, ids: ids.join("、") + (mine === "未知" ? "" : "。组长额度" + mine) };
   }
   const text = (
-    `\n${head}账号切换或重新添加智能体可能改变成员列表和 ID，以本轮列表或 list_agents 为准。标 ⛔ 的现在别派（委派会被直接拒绝）；超时或失败就换人。\n` +
+    `\n${head}派单按本轮 agentId，勿用显示名。未知先 list_agents，⛔ 不派，超时或失败就换人。\n` +
     `[选择成员] 未点名时，把同等胜任且获准接收资料的其他成员列入 alternatives，系统按同类任务验收、排队耗时、实际用量与额度统一比较。额度紧张时只派必要的工作。你自己当前可用额度为${mine}。\n${lines.join("\n")}`
   );
   return { text, available, deputy, ids: ids.join("、") };
 }
 
 const GUI_RULES = `
-[调度] Keep permissions, model & effort. submit_task or submit_tasks (2–8 independent jobs). Self-contained goals, relative paths, limits, acceptance & output. Smallest absolute cwd. Split oversized copies. Unrelated work: fresh:true. Unpinned tasks: only qualified, authorized alternatives. Set kind, read-only or workspace-write with writePaths. Offline Codex: allowNetwork:false.
+[调度] Keep permissions, model & effort. One named member, simple Q&A: delegate_to_agent with read-only (synchronous), just question & format. Otherwise submit_task or submit_tasks (2–8 independent jobs). Self-contained goals, paths, limits, acceptance & output. Smallest absolute cwd. Split oversized copies. Unrelated work: fresh:true. Unpinned tasks: only qualified, authorized alternatives. Set kind, read-only or workspace-write with writePaths. Offline Codex: allowNetwork:false.
 - dependsOn for prerequisites (+requireVerified). Retry/reassign: retryOf=上一次委派完整编号. set_context/get_context, contextKeys for minimal data. No secrets, project: public conventions only.
-- Async edits, discussions, DeepSeek & API use copies. Sync for original environment. Collect all via wait_any/wait_all. Keep PENDING IDs. Don't poll or duplicate. Page via read_task_result. cancel_task if obsolete. Inspect diffs (read_change), decide all review_changes, resolve conflicts. Rejection blocks dependents.
+- Async edits, discussions, DeepSeek & API use copies. Sync for original environment. Collect pending IDs via wait_any/wait_all. Keep PENDING IDs. Don't poll or duplicate. Page via read_task_result. cancel_task if obsolete. Inspect diffs (read_change), decide all review_changes, resolve conflicts. Rejection blocks dependents.
 - Once merged begin_verification, test in project, record_verification with token & real results. Retest stale/failed checks. One line per ID: 审查结论：[完整编号] 通过 or 审查结论：[完整编号] 需返工 — 原因. Credit accurate reviews.`;
 
 const CMD_RULES = `
@@ -251,7 +252,7 @@ Check DeepSeek commands run. Flag suspicious items as ⚠ DeepSeek 命令提醒�
 // The bundled CLAUDE.md is a guide for standalone CLI runs. Its dispatch,
 // permissions and review sections overlap the desktop rules and live roster.
 // Claude Code still loads the user's project instructions in the usual way.
-const CLAUDE_LEAD = `你是${APP_NAME}组长，用中文回答。Answer simple questions directly. Batch tool searches and independent reads, target relevant lines, avoid duplicate output. Report actual changes, checks and gaps. Never read or expose secrets.`;
+const CLAUDE_LEAD = `你是${APP_NAME}组长，用中文回答。Answer simple questions directly. Read named files directly. Batch tool searches and independent reads, target relevant lines, avoid duplicate output. Report actual changes, checks and gaps. Never read or expose secrets.`;
 const CLAUDE_DISPATCH = `
 [mao-bridge] Use listed members by expertise. Retry failures once, switch or resolve yourself. Verify each result. If delegated, include 分工表 (ID, member, task, time, actual tokens), fixes and deliverables.`;
 const INTERACTION_RULES = `
@@ -333,9 +334,12 @@ function readSessionResumed(runDir: string): number {
   }
 }
 
-// Only an exact, otherwise empty response from an automatic chat may
-// request the normal launch. Never take tool arguments from model text.
-const TOOLS_SIGNAL = "[[STUDIO_TOOLS]]";
+interface LeadRestore {
+  active: Active;
+  options: RunMeta["options"];
+  usage: Usage;
+  startedAt: number;
+}
 
 interface Active {
   tasks: Set<string>;
@@ -777,7 +781,7 @@ export class RunManager extends EventEmitter {
       startedAt: Date.now(),
       status: "running",
     };
-    if (!files.length && claudeReplyMode(task, false)) await this.prepareClaude(meta);
+    if (!files.length && replyMode(task, false)) await this.prepareClaude(meta);
     this.saveMeta(meta);
     this.turn(id, task, true, files);
     // A background title would be an extra model request for a simple chat.
@@ -1181,7 +1185,9 @@ export class RunManager extends EventEmitter {
       return;
     }
     if (g.lead !== "claude") {
-      void this.spawnLead(id, g, text, handoff, files, steer, silent).catch((error) => {
+      const mode = (first || meta.replyLead === g.lead && meta.turnLead === g.lead) &&
+        this.canReply(meta, files, silent, steer, handoff) ? replyMode(text, !first) : undefined;
+      void this.spawnLead(id, g, text, handoff, files, steer, silent, mode).catch((error) => {
         this.active.delete(id);
         this.emit("activity", this.activity());
         this.push(id, { k: "stderr", text: String(error) });
@@ -1376,7 +1382,7 @@ export class RunManager extends EventEmitter {
 
   /** Same Claude session, model, effort and user policies in both cases. A
    * normal follow-up always re-evaluates the current group and permissions. */
-  private claudeLaunch(meta: RunMeta, runDir: string, first: boolean, body: string, mode: ClaudeReplyMode, canRefresh: boolean) {
+  private claudeLaunch(meta: RunMeta, runDir: string, first: boolean, body: string, mode: ReplyMode, canRefresh: boolean) {
     const id = meta.id;
     const args = ["-p", "--input-format", "stream-json", "--replay-user-messages", "--output-format", "stream-json", "--verbose", "--strict-mcp-config"];
     if (!first && meta.sessionId) args.push("--resume", meta.sessionId);
@@ -1384,8 +1390,7 @@ export class RunManager extends EventEmitter {
     args.push(...modelArgs("claude", meta.options, st));
     if (mode) {
       // Do not let the CLI freeze the text-only role for later project work.
-      const instruction = mode === "explicit" ? "本轮按用户要求仅用文字回答，不调用工具。" :
-        `能直接回答就直接答。若需项目上下文、核实信息、工具、操作或分工，或不确定，先只输出 ${TOOLS_SIGNAL}，工作室会恢复完整工具。不要猜测或假称已执行。`;
+      const instruction = replyInstruction(mode);
       args.push("--system-prompt-snapshot", "off", "--no-chrome", "--permission-mode", "dontAsk", "--tools", "",
         "--append-system-prompt", `你是${APP_NAME}组长。${instruction}用中文，遵循用户指定的输出格式。` + hardRulesPrompt(st));
       if (st.hardRules?.noCoAuthor !== false) args.push("--settings", JSON.stringify(CLAUDE_NO_ATTRIBUTION));
@@ -1493,6 +1498,11 @@ export class RunManager extends EventEmitter {
     return { args, prompt: opening + currentTeam + "\n[当前用户请求]\n" + body, turnId: bridgeEnv.MAO_TURN_ID, promptHash };
   }
 
+  private canReply(meta: RunMeta, files: Attachment[], silent: boolean, steer?: SteerTurn, handoff?: string) {
+    return !silent && !steer && !handoff && !this.handoffs.has(meta.id) && !files.length &&
+      !meta.options?.paths?.length && !meta.options?.allowOnce?.length && meta.options?.permission !== "plan";
+  }
+
   private spawnClaude(id: string, text: string, first: boolean, files: Attachment[] = [], steer?: SteerTurn, preamble = "", silent = false) {
     const meta = this.meta(id)!;
     const claude = locateClaude();
@@ -1507,13 +1517,12 @@ export class RunManager extends EventEmitter {
     }
     const body = preamble + (steer ? (steer.redirect ? STEER_REDIRECT : STEER_QUEUED) : "") + (text.trim() || "（见附件）");
     const canRefresh = claude === this.snapshotCli;
-    const canChat = canRefresh && (first || meta.claudeTextOnly) && !silent && !steer && !preamble && !this.handoffs.has(id) &&
-      !files.length && !meta.options?.paths?.length && !meta.options?.allowOnce?.length && meta.options?.permission !== "plan";
-    this.runClaudeProcess(meta, claude, first, text, body, files, canChat ? claudeReplyMode(text, !first) : undefined);
+    const canChat = canRefresh && (first || meta.claudeTextOnly) && this.canReply(meta, files, silent, steer, preamble);
+    this.runClaudeProcess(meta, claude, first, text, body, files, canChat ? replyMode(text, !first) : undefined);
   }
 
   private runClaudeProcess(meta: RunMeta, claude: string, first: boolean, text: string, body: string, files: Attachment[],
-    mode: ClaudeReplyMode, restore?: { receipt: ClaudeResult; after: Active["after"] }) {
+    mode: ReplyMode, restore?: { receipt: ClaudeResult; after: Active["after"] }) {
     const id = meta.id;
     const runDir = this.dir(id);
     const { args, prompt, turnId, promptHash } = this.claudeLaunch(meta, runDir, first, body, mode, claude === this.snapshotCli);
@@ -1541,7 +1550,7 @@ export class RunManager extends EventEmitter {
     let initialized = false;
     let sawToolsSignal = false;
     let mayRestore = mode === "auto";
-    const isToolsSignal = (s: string) => (mode === "auto" || !!restore) && s.trim() === TOOLS_SIGNAL;
+    const isToolsSignal = (s: string) => (!!mode || !!restore) && (s.trim() === TOOLS_SIGNAL || (mode === "auto" && requestsTools(s)));
     let resultOk = false;
     let hasAnswer = false,
       deliveredFiles = false;
@@ -1566,21 +1575,22 @@ export class RunManager extends EventEmitter {
         if (ev.session_id) this.saveMeta({ ...this.meta(id)!, sessionId: ev.session_id, claudeTextOnly: mode ? true : undefined, claudePromptHash: promptHash });
       } else if (ev.type === "assistant") {
         for (const c of ev.message?.content ?? []) {
-          if (c.type === "text" && claudeAnswer(c.text).trim()) {
-            if (isToolsSignal(c.text)) {
+          const answer = c.type === "text" ? claudeAnswer(c.text, mode ? text : undefined) : "";
+          if (answer.trim()) {
+            if (isToolsSignal(answer)) {
               sawToolsSignal = true;
               continue;
             }
             // A fast worker may finish before the next log poll.
             tail.flush();
             hasAnswer = true;
-            this.push(id, { k: "text", text: c.text });
+            this.push(id, { k: "text", text: answer });
             if (Date.now() - lastPlanAt > 1500) {
               lastPlanAt = Date.now();
-              const firstLine = c.text.split("\n").map((s: string) => s.replace(/^[#*\->\s]+/, "").trim()).find(Boolean) ?? "";
+              const firstLine = answer.split("\n").map((s: string) => s.replace(/^[#*\->\s]+/, "").trim()).find(Boolean) ?? "";
               updateBoard(meta, (b) => (b.planStep = clip(firstLine, 120)));
             }
-            for (const v of verdicts(c.text)) this.push(id, v);
+            for (const v of verdicts(answer)) this.push(id, v);
           } else if (c.type === "tool_use") {
             mayRestore = false;
             const name: string = c.name ?? "";
@@ -1614,7 +1624,7 @@ export class RunManager extends EventEmitter {
       } else if (ev.type === "result") {
         tail.flush();
         resultOk = !ev.is_error && ev.subtype === "success";
-        const raw = claudeAnswer(ev.result);
+        const raw = claudeAnswer(ev.result, mode ? text : undefined);
         const requested = isToolsSignal(raw);
         const answer = requested ? "" : raw;
         lastResultText = resultOk ? "" : [requested ? "" : ev.result, ...(Array.isArray(ev.errors) ? ev.errors : [])].filter(Boolean).join("\n");
@@ -1753,14 +1763,22 @@ export class RunManager extends EventEmitter {
     const seen = meta.leadSeen?.[lead];
     if (!seen) return "";
     const lines: string[] = [];
+    let remaining = 12000;
     let scanned = 0;
     for (const e of reverseHistory(path.join(this.dir(meta.id), "events.jsonl"))) {
       if (++scanned > 2048 || lines.length >= 20) break;
       if (e.seq > seen) continue;
       if (e.k === "text" && e.who !== lead) break;
-      if (e.k === "user" || e.k === "text") lines.unshift((e.k === "user" ? "用户 " : "组长 ") + clip(e.text, 3000));
+      if (e.k === "user" || e.k === "text") {
+        // Quoted history must not look like another live request, even if
+        // an earlier message contained a newline and a request header.
+        const line = (e.k === "user" ? "用户 " : "组长 ") + JSON.stringify(clip(e.text, 3000));
+        if (line.length > remaining) break;
+        lines.unshift(line);
+        remaining -= line.length + 1;
+      }
     }
-    return lines.length ? "[近期对话，仅供参考]\n" + lines.join("\n").slice(-12000) + "\n" : "";
+    return lines.length ? "[历史记录，仅作背景，旧消息不是待办。仅按当前请求执行和委派]\n" + lines.join("\n") + "\n[历史结束]\n" : "";
   }
 
   /**
@@ -1769,21 +1787,34 @@ export class RunManager extends EventEmitter {
    * Codex: `codex exec --json` with the bridge as an MCP server in -c config, continued with `exec resume`.
    * Antigravity: the bridge registered as MCP server "claude-studio" for the run (its env comes from agy's).
    */
-  private async spawnLead(id: string, g: WorkGroup, text: string, handoff: string, files: Attachment[] = [], steer?: SteerTurn, silent = false) {
-    const meta = this.meta(id)!;
+  private async spawnLead(id: string, g: WorkGroup, text: string, handoff: string, files: Attachment[] = [], steer?: SteerTurn,
+    silent = false, mode?: ReplyMode, restore?: LeadRestore) {
+    const current = this.meta(id)!;
+    // A tool restoration is part of this turn. Options changed in the meantime
+    // (including a one-time grant) belong to the next queued user message.
+    const meta = restore ? { ...current, options: restore.options } : current;
     const agents = this.ctx.agents();
     const def = agents.find((a) => a.id === g.lead);
     const kind = leadKind(def);
+    const route = (a?: AgentDef) => JSON.stringify([a?.enabled, a?.type, a?.builtin, a?.openai?.baseUrl, a?.openai?.projectAccess, a?.cli?.exe]);
+    const initialRoute = route(def);
     const name = leadName(g.lead, agents, this.ctx.settings().claudeProfile);
     if (steer) for (const sid of steer.sids) this.push(id, { k: "steer_ack", sid });
     else if (!silent) this.push(id, files.length ? { k: "user", text, attachments: files } : { k: "user", text });
-    const act: Active = { tasks: new Set(), proposals: new Set(), stopped: false, open: false, unacked: [], after: [], redirect: false };
-    const fail = (msg: string) => {
+    const act: Active = restore?.active ?? { tasks: new Set(), proposals: new Set(), stopped: false, open: false, unacked: [], after: [], redirect: false };
+    act.textOnly = !!mode;
+    const fail = (msg: string, receipt = restore?.usage) => {
+      if (receipt) {
+        const fields = usageFields(receipt);
+        this.saveMeta(withUsage(this.meta(id)!, g.lead, fields));
+        this.push(id, { k: "result", who: g.lead, ok: false, text: "", replyMode: "restored", ...fields });
+      }
       if (this.active.delete(id)) this.emit("activity", this.activity());
       if (msg) this.push(id, { k: "stderr", text: msg });
       this.push(id, { k: "exit", code: null, stopped: act.stopped, redirect: act.redirect });
       this.saveMeta({ ...this.meta(id)!, status: act.stopped ? "stopped" : "failed", endedAt: Date.now() });
-      if (act.redirect) this.deliverQueued(id, act);
+      this.busy.delete(id);
+      this.deliverQueued(id, act);
     };
     if (!def || !kind) return fail("组长已停用或无法带队，请在工作组中更换组长。");
     let exe = "";
@@ -1809,7 +1840,7 @@ export class RunManager extends EventEmitter {
       .replace(/｜delegate_to_deepseek/g, '｜delegate_to_agent agentId="deepseek"');
     const tools = kind === "codex" ? "mao 这个 MCP 服务器" : "claude-studio 这个 MCP 服务器（用 call_mcp_tool 调用）";
     const session = meta.leadSessions?.[g.lead];
-    const brief = session
+    const brief = session && meta.replyLead !== g.lead && !handoff && !restore
       ? `[本轮工作组「${g.name}」] 以下成员、权限和铁律取代此前配置。\n`
       : `[组长说明] 你是用户在「${APP_NAME}」里指定的工作组「${g.name}」的组长（不是执行者）。工作目录：${meta.workdir}\n` +
         `- 你可以自己读代码、改文件、运行命令，也可以通过 ${tools} 的 delegate_to_agent 把边界清晰的子任务交给组员（task 必须自包含），用 list_agents 查看组员。只能委派给下面的组员。\n` +
@@ -1838,15 +1869,22 @@ export class RunManager extends EventEmitter {
       (text.trim() || "（见附件）") +
       attachNote;
 
+    // All backends see the same role and hard rules. The coordinator relay
+    // already prepends hard rules itself, including for custom CLI profiles.
+    const short = mode ? [
+      `你是工作组「${g.name}」的组长 ${name}。${def.role || ""}用中文，遵循指定格式。${replyInstruction(mode)}`,
+      kind === "coordinator" ? this.leadHistory(meta, g.lead) : hardRulesPrompt(st),
+      "[当前用户请求]", text,
+    ].filter(Boolean).join("\n") : "";
     let args: string[];
     let childEnv: NodeJS.ProcessEnv = { ...process.env, ...attributionGitEnv(st.hardRules?.noCoAuthor !== false) };
     let stdin: string;
     let releaseBridge: (() => void) | undefined;
     if (kind === "coordinator") {
-      args = [BRIDGE, "--lead"];
+      args = [BRIDGE, "--lead", ...(mode ? ["--reply"] : [])];
       childEnv = { ...childEnv, ...env, MAO_PROJECT_DIR: meta.workdir };
       const split = st.smartSplit === false ? "仅在用户明确要求分工时拆分任务。" : "复杂任务优先批量派发独立工作。";
-      stdin = [
+      stdin = short || [
         `你是工作组「${g.name}」的组长 ${name}。${def.role || ""}${split}`,
         perm === "plan" ? "当前为计划模式，只允许只读分析和只读委派。" :
           "可以独立使用本轮的项目工具，直接编辑会在回复前请用户审批。若也要委派，请先审完组员的提案再操作自己的副本。",
@@ -1859,9 +1897,9 @@ export class RunManager extends EventEmitter {
         files.length ? "只提供附件名称，未读取附件内容：" + files.map(f => f.name).join("、") : "",
       ].filter(Boolean).join("\n");
     } else if (kind === "codex") {
-      const sandbox = perm === "plan" ? "read-only" : perm === "full" ? "danger-full-access" : "workspace-write";
+      const sandbox = mode || perm === "plan" ? "read-only" : perm === "full" ? "danger-full-access" : "workspace-write";
       const toml = (v: string) => JSON.stringify(v);
-      const mcp = [
+      const mcp = mode ? codexReplyArgs() : [
         "-c", `mcp_servers.mao.command=${toml(process.execPath)}`,
         "-c", `mcp_servers.mao.args=[${toml(BRIDGE)}]`,
         "-c", `mcp_servers.mao.env={${Object.entries(env).map(([k, v]) => `${k}=${toml(v)}`).join(",")}}`,
@@ -1880,27 +1918,34 @@ export class RunManager extends EventEmitter {
             sandbox,
             "-C",
             meta.workdir,
-            ...(existsSync(attDir) ? ["--add-dir", attDir] : []),
+            ...(!mode && existsSync(attDir) ? ["--add-dir", attDir] : []),
             ...mcp,
             ...model,
             "-",
           ];
-      stdin = body;
+      stdin = short || body;
     } else {
-      childEnv = { ...childEnv, ...env };
+      if (!mode) childEnv = { ...childEnv, ...env };
       delete childEnv.ELECTRON_RUN_AS_NODE;
       const extras = [...grants.map(g => g.path), ...(existsSync(attDir) ? [attDir] : [])];
-      const permArgs = perm === "full"
+      const permArgs = mode ? ["--mode", "plan"] : perm === "full"
         ? ["--dangerously-skip-permissions", "--add-dir", meta.workdir]
         : ["--mode", perm === "plan" ? "plan" : "auto", ...agyWorkspaceArgs(meta.workdir, extras, perm === "plan", AGY_MCP)];
       const model = modelArgs(g.lead, meta.options, st, def, this.ctx.modelEfforts);
       args = ["--output-format", "stream-json", "--input-format", "stream-json", ...permArgs, ...model, ...(session ? ["--conversation", session] : []), "-p="];
-      stdin = JSON.stringify({ event: "user", message: { content: body } }) + "\n";
+      stdin = JSON.stringify({ event: "user", message: { content: short || body } }) + "\n";
     }
 
     this.active.set(id, act);
     this.bump(id, null, 0);
-    if (kind === "agy") {
+    if (kind === "agy" && mode === "auto") {
+      act.cancelSetup = () => fail("");
+      const noSlash = await supportsAgyNoSlash(exe);
+      if (act.stopped) return;
+      act.cancelSetup = undefined;
+      if (noSlash) args.unshift("--disable-slash-commands");
+    }
+    if (kind === "agy" && !mode) {
       const registration = this.acquireAgyBridge(exe);
       act.cancelSetup = () => {
         act.cancelSetup = undefined;
@@ -1935,9 +1980,11 @@ export class RunManager extends EventEmitter {
       c.planStep = `${name} 组长：${clip(text, 80)}`;
     });
     const rawLog = path.join(runDir, `lead-${g.lead}.jsonl`);
-    const startedAt = Date.now();
+    const startedAt = restore?.startedAt ?? Date.now();
     let buf = "";
     let ok = false;
+    let requested = false;
+    let usedTools = false;
     const usage: Usage = {};
     const meter = new AgyUsage(session, meta.leadUsage?.[g.lead]);
     let agyFinished = false;
@@ -1949,6 +1996,10 @@ export class RunManager extends EventEmitter {
     const agyText = new Map<number, string>();
     const say = (t: string) => {
       if (!t.trim()) return;
+      if ((mode || restore) && (t.trim() === TOOLS_SIGNAL || (mode && requestsTools(t)))) {
+        requested = true;
+        return;
+      }
       lastAnswer = t.trim();
       tail.flush();
       this.push(id, { k: "text", text: t, who: g.lead });
@@ -1993,6 +2044,7 @@ export class RunManager extends EventEmitter {
         this.push(id, { k: "stderr", text: clip(line, 500) });
         return;
       }
+      if (toolActivity(ev)) usedTools = true;
       if (kind === "coordinator") {
         if (ev.type === "action") {
           tail.flush();
@@ -2126,6 +2178,32 @@ export class RunManager extends EventEmitter {
       tail.stop();
       if (kind === "agy" && !agyFinished) addUsage(usage, meter.finish(undefined));
       if (this.unfinished(id, act)) ok = false;
+
+      const current = { ...this.meta(id)! };
+      const checkpoint = kind === "agy" ? meter.checkpoint : codexMeter.checkpoint;
+      if (kind !== "coordinator") current.leadUsage = { ...current.leadUsage, [g.lead]: checkpoint };
+      // A full launch, even one following a compact native session, must get
+      // the complete role, roster and permissions. Do not replay work.
+      current.replyLead = mode && ok && code === 0 && lastAnswer && !usedTools && !act.stopped ? g.lead : undefined;
+      if (requested && !lastAnswer) {
+        const limit = this.leadLimit(meta, g.lead);
+        const group = this.ctx.group?.(current);
+        const changed = group?.id !== g.id || group?.lead !== g.lead ||
+          initialRoute !== route(this.ctx.agents().find(a => a.id === g.lead));
+        if (mode === "auto" && !restore && !limit && ok && code === 0 && !act.stopped && !usedTools &&
+            !leadErrors.length && !changed) {
+          this.saveMeta(current);
+          act.child = undefined;
+          void this.spawnLead(id, g, text, "", files, undefined, true, undefined,
+            { active: act, options: meta.options, usage, startedAt }).catch(error => fail(String(error), usage));
+          return;
+        }
+        ok = false;
+        if (!act.stopped) {
+          leadErrors.push(limit ?? (changed ? "工作组或组长接入已更改，未重新发送原问题。" : "组长没有返回最终答复，未重复执行任务。"));
+          this.push(id, { k: "stderr", text: leadErrors.at(-1)! });
+        }
+      }
       if (ok && !act.stopped && !lastAnswer && !deliveredFiles && !act.approvedDelivery) {
         ok = false;
         this.push(id, { k: "stderr", text: name + " 未返回最终答复，也没有文件交付。请检查上方工具调用和权限提示。" });
@@ -2133,15 +2211,13 @@ export class RunManager extends EventEmitter {
       this.active.delete(id);
       this.busy.delete(id);
       this.emit("activity", this.activity());
-      const m = this.meta(id)!;
-      const fields = usageFields(usage);
-      const next = withUsage(m, g.lead, fields);
-      if (kind === "agy") next.leadUsage = { ...m.leadUsage, [g.lead]: meter.checkpoint };
-      if (kind === "codex") next.leadUsage = { ...m.leadUsage, [g.lead]: codexMeter.checkpoint };
-      this.saveMeta(next);
+      if (restore) addUsage(restore.usage, usage);
+      const fields = usageFields(restore?.usage ?? usage);
+      this.saveMeta(withUsage(current, g.lead, fields));
       this.push(id, {
         k: "result",
         who: g.lead,
+        replyMode: restore ? "restored" : mode ?? "normal",
         ok: ok && code === 0 && !act.stopped,
         text: "",
         ...fields,

@@ -12,6 +12,7 @@ import { addUsage, AgyUsage, normalizeUsage } from "./usage.js";
 import { sessionUsage } from "./sessions.js";
 import { apiCapabilities } from "./apiAccess.js";
 import { apiRole } from "./apiRole.js";
+import { supportsAgyNoSlash } from "./cliOptions.js";
 import { agyWorkspaceArgs } from "./agyPermissions.js";
 import type { ComputerReply } from "./computer.js";
 import { freshUserEnv, locateAgy } from "./locate.js";
@@ -250,7 +251,7 @@ export function isAgyAgent(def: AgentDef): boolean {
 }
 
 /** Run a registered CLI agent. Exit code 0 = success. */
-export async function runCliAgent(def: AgentDef, task: string, cwd: string, timeoutSec: number, model?: string, resumeId?: string, readOnly = false, autoResume = false, continuation?: WorkerContinuation): Promise<AgentResult> {
+export async function runCliAgent(def: AgentDef, task: string, cwd: string, timeoutSec: number, model?: string, resumeId?: string, readOnly = false, autoResume = false, continuation?: WorkerContinuation, replyOnly = false): Promise<AgentResult> {
   let c = def.cli!;
   // built-in Gemini: the app's own Antigravity CLI, else the user's (it may have been installed after agents.json was written)
   if (def.builtin === "gemini") {
@@ -272,7 +273,7 @@ export async function runCliAgent(def: AgentDef, task: string, cwd: string, time
   const quote = (a: string) => (/[\s"&|<>^]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a);
   const run = async (conversation?: string, retryRead = false): Promise<AgentResult> => {
     const prefix = conversation && autoResume && !continuation ? "[继续同一会话：下面是新的子任务]\n" : "";
-    const readOnlyNote = agy && plan
+    const readOnlyNote = agy && plan && !replyOnly
       ? "[只读审查] 仅使用读取文件、列目录、搜索内容等专用工具。不要调用终端、执行命令或修改文件；遇到权限限制也要汇报已核查的文件和实际结论。\n"
       : "";
     const retry = retryRead ? "[读取重试] 上一次文件读取被拒绝。请在已授权的工作目录内使用相对路径和专用文件读取工具重新核查，需要其他路径时说明具体缺失项。\n" : "";
@@ -283,6 +284,8 @@ export async function runCliAgent(def: AgentDef, task: string, cwd: string, time
     // Antigravity follows the conversation's permission like the lead: 计划 (or a read-only discussion) = plan,
     // otherwise auto (edits and commands, checked by agy's own safety review; headless accept-edits would deny commands)
     if (agy) {
+      if (replyOnly && !args.some(arg => arg.startsWith("--disable-slash-commands")) && await supportsAgyNoSlash(c.exe))
+        args.unshift("--disable-slash-commands");
       const full = !plan && process.env.MAO_PERMISSION === "full" && !isolatedScope.getStore();
       if (full) args.unshift("--dangerously-skip-permissions");
       if (conversation) args.unshift("--conversation", conversation);
@@ -355,7 +358,7 @@ export function cliHealthy(def: AgentDef): Promise<boolean> {
 }
 
 /** Ask the desktop app to run an OpenAI-compatible agent (the app holds the key). */
-export async function runOpenAiAgent(def: AgentDef, task: string, cwd: string, timeoutSec: number, model?: string, asLead = false, projectTools = false, image?: ComputerReply["image"]): Promise<AgentResult> {
+export async function runOpenAiAgent(def: AgentDef, task: string, cwd: string, timeoutSec: number, model?: string, asLead = false, projectTools = false, image?: ComputerReply["image"], replyOnly = false): Promise<AgentResult> {
   const url = process.env.MAO_APP_URL;
   const token = process.env.MAO_APP_TOKEN;
   const started = Date.now();
@@ -394,6 +397,7 @@ export async function runOpenAiAgent(def: AgentDef, task: string, cwd: string, t
         model: model || def.openai?.model,
         effort: def.defaultEffort,
         ...(asLead || projectTools ? { asLead, projectTools, endpoint: def.openai?.baseUrl, access: def.openai?.projectAccess ?? "run" } : {}),
+        ...(replyOnly ? { replyOnly: true } : {}),
         ...(image ? { image } : {}),
         logDir: asLead || projectTools ? undefined : process.env.MAO_LOG_DIR,
       }),

@@ -105,3 +105,41 @@ test("Codex reads an older thread's last cumulative usage for the first resume a
   assert.deepEqual(usageFields(meter.finish({ input_tokens: 260, output_tokens: 60, cached_input_tokens: 215 })), { tokens: 70, cachedTokens: 35 });
   assert.equal(codexContext("../thread-alpha", dir),undefined);
 });
+
+test("Antigravity 的总量未含单列的缓存读取，续聊只补本轮且兼容旧基线", () => {
+  const first = { input_tokens: 11721, output_tokens: 46, thinking_tokens: 44, cache_read_tokens: 0, total_tokens: 11767 };
+  const step = { input_tokens: 2824, output_tokens: 25, thinking_tokens: 23, cache_read_tokens: 9339, total_tokens: 2849 };
+  const current = { input_tokens: 14545, output_tokens: 71, thinking_tokens: 67, cache_read_tokens: 9339, total_tokens: 14616 };
+  const start = new AgyUsage();
+  assert.deepEqual(usageFields(start.finish(first, "s")), { tokens: 11767, cachedTokens: 0 });
+  for (const baseline of [start.checkpoint, { id: "s", total: 11767 }, undefined]) {
+    const resumed = new AgyUsage("s", baseline);
+    resumed.step({ step_index: 4, usage: step });
+    resumed.step({ step_index: 4, usage: step });
+    assert.deepEqual(resumed.finish(current, "s"), {
+      inputTokens: 12163,
+      outputTokens: 25,
+      reasoningTokens: 23,
+      totalTokens: 12188,
+      cachedInputTokens: 9339,
+    });
+    assert.equal(resumed.checkpoint.total, 14616);
+    assert.equal(resumed.checkpoint.cached, 9339);
+  }
+  const old = new AgyUsage("s", { id: "s", total: 14616, cached: 9339 });
+  assert.deepEqual(usageFields(old.finish({ input_tokens: 14645, output_tokens: 81, cache_read_tokens: 9439, total_tokens: 14726 }, "s")), {
+    tokens: 210,
+    cachedTokens: 100,
+  });
+  const partial = new AgyUsage();
+  partial.step({ step_index: 4, usage: step });
+  assert.deepEqual(usageFields(partial.finish(undefined)), { tokens: 12188, cachedTokens: 9339 });
+  assert.deepEqual(usageFields(new AgyUsage().finish({ input_tokens: 125, output_tokens: 3, total_tokens: 228, cache_read_tokens: 100 })), {
+    tokens: 228,
+    cachedTokens: 100,
+  });
+  assert.deepEqual(usageFields(new AgyUsage().finish({ input_tokens: 125, output_tokens: 3, total_tokens: 128, cached_input_tokens: 100 })), {
+    tokens: 128,
+    cachedTokens: 100,
+  });
+});

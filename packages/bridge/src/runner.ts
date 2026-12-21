@@ -9,6 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { killTree } from "./locate.js";
 import { diffSnapshots, snapshot, type FileChanges } from "./snapshot.js";
+import { toolActivity } from "./reply.js";
 import { redactLogImages } from "./computerProtocol.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -54,6 +55,8 @@ export interface AgentResult {
   sessionTotal?: number;
   usageCheckpoint?: UsageCheckpoint;
   resumed?: boolean;
+  /** A compact reply must never replay an action already attempted by the native CLI. */
+  usedTools?: boolean;
   exitCode: number | null;
   errors: string[];
   stderrTail: string;
@@ -142,6 +145,7 @@ export async function runAgent(spec: RunSpec): Promise<AgentResult> {
   const before = spec.meta?.mode === "read-only" || isolatedScope.getStore() ? undefined : await snapshot(spec.cwd);
   let stderr = "";
   let buf = "";
+  let usedTools = false;
   let timedOut = false;
   let aborted = "";
   let cancelled = "";
@@ -196,6 +200,7 @@ export async function runAgent(spec: RunSpec): Promise<AgentResult> {
           const id = ev?.thread_id ?? ev?.conversation_id ?? ev?.init?.conversation_id ?? ev?.step_update?.conversation_id ?? ev?.result?.conversation_id ?? (spec.agent === "claude" ? ev?.session_id : undefined);
           if (typeof id === "string" && /^[\w-]{8,80}$/.test(id)) sessionId = id;
         }
+        if (toolActivity(ev)) usedTools = true;
         spec.parser.onEvent(ev);
         const d = spec.parser.drain?.();
         if (d) {
@@ -258,6 +263,7 @@ export async function runAgent(spec: RunSpec): Promise<AgentResult> {
 
   const usage = spec.parser.usage();
   const result: AgentResult = {
+    ...(usedTools ? { usedTools: true } : {}),
     agent: spec.agent,
     ok: status === "completed",
     status,

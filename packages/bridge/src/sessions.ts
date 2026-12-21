@@ -10,6 +10,7 @@ interface SessionKey {
 
 interface MemberSession extends SessionKey {
   id: string;
+  compact?: boolean;
   sessionTotal?: number;
   usageCheckpoint?: AgentResult["usageCheckpoint"];
   /** prompt size of the session's last model call; 0 = unknown */
@@ -58,6 +59,10 @@ export function sessionUsage(agentId: string, id: string) {
 }
 
 export function pickSession(agentId: string, key: SessionKey): string | undefined {
+  return pickSessionState(agentId, key)?.id;
+}
+
+export function pickSessionState(agentId: string, key: SessionKey): MemberSession | undefined {
   if (busy.has(agentId)) return undefined;
   const session = readStore().sessions[agentId];
   if (
@@ -65,7 +70,7 @@ export function pickSession(agentId: string, key: SessionKey): string | undefine
     session.contextTokens < Math.min(MAX_CONTEXT, session.contextWindow ? session.contextWindow * 0.7 : Infinity) &&
     (session.resumes ?? 0) < MAX_RESUMES &&
     typeof session.id === "string" && /^[\w-]{8,80}$/.test(session.id)
-  ) return session.id;
+  ) return session;
   return undefined;
 }
 
@@ -81,7 +86,7 @@ export function markIdle(agentId: string): void {
   else busy.delete(agentId);
 }
 
-export function saveSession(agentId: string, key: SessionKey, result: AgentResult): void {
+export function saveSession(agentId: string, key: SessionKey, result: AgentResult, compact = false): void {
   const tmp = `${file}.${process.pid}.tmp`;
   try {
     const store = readStore();
@@ -100,6 +105,7 @@ export function saveSession(agentId: string, key: SessionKey, result: AgentResul
         store.sessions[agentId] = {
           ...key,
           id: result.sessionId,
+          ...(compact ? { compact: true } : {}),
           sessionTotal: result.sessionTotal,
           usageCheckpoint: result.usageCheckpoint,
           cwd: path.resolve(key.cwd),

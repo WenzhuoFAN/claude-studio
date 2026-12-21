@@ -175,7 +175,7 @@ test("simple chat needs neither a manual directive nor a title model, even after
 });
 
 test("local chat recognition requires a complete, self-contained intent", async () => {
-  const { claudeReplyMode } = await import("../src/main/claudePrompt.ts");
+  const { replyMode: claudeReplyMode } = await import("../../../packages/bridge/src/reply.ts");
   for (const text of [
     "你好", "您好！", "在吗？", "你好，在吗？", "早上好呀", "嗨👋", "谢谢你！", "晚安", "你是谁？", "聊聊天吧",
     "你好，你叫什么名字？", "你还在吗？", "嗨，你好呀", "你好，最近怎么样？", "跟我聊聊天吧", "Hello, how are you?",
@@ -219,7 +219,7 @@ test("local chat recognition requires a complete, self-contained intent", async 
 });
 
 test("joining a chat with another instruction preserves tools in either order", async () => {
-  const { claudeReplyMode } = await import("../src/main/claudePrompt.ts");
+  const { replyMode: claudeReplyMode } = await import("../../../packages/bridge/src/reply.ts");
   for (const chat of ["你好", "请用一句话解释闭包", "翻译成中文：hello", "What is recursion", "Why is the sky blue"]) {
     for (const task of ["继续", "读取草稿", "发给同事", "安排小王处理", "重启", "continue", "email Alice", "call a colleague", "retry"]) {
       for (const join of ["，", "。", "\n", "并", "再", "之后", "接着", " and ", " then ", " also "]) {

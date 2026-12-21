@@ -44,6 +44,8 @@ export interface Request {
   /** A coordination turn may use the conversation's permissions, but any
    * project edits belong to a reviewed copy. */
   discussion?: boolean;
+  /** Original topic before the internal consultation instructions. */
+  discussionTopic?: string;
 }
 export interface Outcome {
   result: AgentResult;

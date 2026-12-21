@@ -23,6 +23,9 @@ test("Claude explains the automatic tool choice without inventing a mode for old
   assert.match(turnUsageDetails({ ...turn, claudeMode: "restored" }), /恢复工具.*合并/);
   assert.match(turnUsageDetails({ ...turn, claudeMode: "normal" }), /工作组.*权限/);
   assert.doesNotMatch(turnUsageDetails(turn), /工具|工作组/);
+  assert.match(turnUsageDetails({ ...turn, replyMode: "auto" }), /自动.*省去工作室/);
+  assert.match(turnUsageDetails({ ...turn, replyMode: "restored" }), /恢复工具.*合并/);
+  assert.doesNotMatch(turnUsageDetails({ ...turn, replyMode: "auto" }), /未加载工具/);
   assert.match(turnUsageDetails({ k: "result", missingUsage: 1, claudeMode: "auto" }), /未加载工具/);
 });
 

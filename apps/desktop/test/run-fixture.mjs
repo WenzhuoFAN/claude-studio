@@ -25,6 +25,7 @@ const compiled = await transformWithOxc(fs.readFileSync(runs, "utf8"), "runs.ts"
 const hook = registerHooks({
   resolve(id, context, next) {
     const parent = context.parentURL;
+    if (id === "node:child_process" && parent?.endsWith("/bridge/src/cliOptions.ts")) return { url: fake, shortCircuit: true };
     if (parent?.startsWith(main.href)) {
       if (id === "./paths") return { url: paths, shortCircuit: true };
       if (id === "./secretstore") return { url: moduleText("export const decryptSecret=()=>null, encryptSecret=()=>null"), shortCircuit: true };

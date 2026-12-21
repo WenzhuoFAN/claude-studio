@@ -518,13 +518,14 @@ export function fmtSec(sec: number): string {
   return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
 }
 
-export function turnUsageDetails({ tokens, cachedTokens, cacheCreationTokens, outputTokens, missingUsage, claudeMode }: Extract<RunEvent, { k: "result" }>) {
-  const mode = claudeMode && {
-    auto: "自动识别为文字问答，未加载工具。",
-    explicit: "按你的要求，未加载工具。",
+export function turnUsageDetails({ tokens, cachedTokens, cacheCreationTokens, outputTokens, missingUsage, claudeMode, replyMode }: Extract<RunEvent, { k: "result" }>) {
+  const choice = replyMode ?? claudeMode;
+  const mode = choice && {
+    auto: replyMode ? "自动识别为文字问答，省去工作室的工具说明。" : "自动识别为文字问答，未加载工具。",
+    explicit: replyMode ? "按你的要求使用文字回答，省去工作室的工具说明。" : "按你的要求，未加载工具。",
     normal: "工具按当前工作组和权限配置。",
     restored: "组长已恢复工具，两个阶段的用量合并显示。",
-  }[claudeMode];
+  }[choice];
   if (tokens === undefined || !Number.isFinite(tokens)) return mode;
   const fmt = (n: number) => n.toLocaleString("zh-CN");
   const rows = [(missingUsage ? "已知用量 " : "本轮合计 ") + fmt(tokens) + " tokens"];

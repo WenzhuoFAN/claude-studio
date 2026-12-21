@@ -125,9 +125,37 @@ export class CodexUsage {
   }
 }
 
+/** AGY 1.6 stream-json reports uncached input + output as total_tokens
+ * and lists cache_read_tokens separately. Keep the provider counter for
+ * deltas against previous Studio versions. Only add a reconciled breakdown. */
+function agyReading(raw: any) {
+  const usage = normalizeUsage(raw);
+  const total = usage?.totalTokens;
+  if (!usage || total === undefined) return;
+  const input = usage.inputTokens,
+    output = usage.outputTokens;
+  const cached = count(raw?.cache_read_tokens);
+  const thinking = count(raw?.thinking_tokens);
+  if (thinking !== undefined && output !== undefined && thinking <= output) usage.reasoningTokens = thinking;
+  if (
+    input !== undefined &&
+    output !== undefined &&
+    cached !== undefined &&
+    usage.cachedInputTokens === undefined &&
+    (total === input + output || total === input + output + cached) &&
+    Number.isSafeInteger(input + output + cached)
+  ) {
+    usage.inputTokens = input + cached;
+    usage.cachedInputTokens = cached;
+    usage.totalTokens = input + output + cached;
+    if (total === input + output) return { total, cached, usage };
+  }
+  return { total, usage };
+}
+
 /** Antigravity returns cumulative session usage, with repeated per-step snapshots while streaming. */
 export class AgyUsage {
-  private steps = new Map<number, Usage>();
+  private steps = new Map<number, NonNullable<ReturnType<typeof agyReading>>>();
   private resumed?: string;
   private previous?: UsageCheckpoint;
   checkpoint?: UsageCheckpoint;
@@ -138,25 +166,35 @@ export class AgyUsage {
   }
 
   step(s: any): void {
-    const usage = normalizeUsage(s?.usage);
-    if (usage && Number.isSafeInteger(s.step_index)) this.steps.set(s.step_index, usage);
+    const reading = agyReading(s?.usage);
+    if (reading && Number.isSafeInteger(s.step_index)) this.steps.set(s.step_index, reading);
   }
 
   finish(raw: unknown, session?: string): Usage | undefined {
     const id = session || this.resumed;
-    const all = normalizeUsage(raw);
-    const total = all?.totalTokens;
-    this.checkpoint = id && total !== undefined ? { id, total } : undefined;
+    const all = agyReading(raw);
+    this.checkpoint = id && all ? { id, total: all.total, ...(all.cached === undefined ? {} : { cached: all.cached }) } : undefined;
     const stepSum: Usage = {};
-    for (const u of this.steps.values()) addUsage(stepSum, u);
-    const steps = stepSum.totalTokens;
-    if (total === undefined) return steps === undefined ? undefined : stepSum;
-    if (!this.resumed || id !== this.resumed) return all;
-    const baseline = this.previous?.id === id ? count(this.previous?.total) : undefined;
-    if (baseline === undefined) return steps === undefined ? undefined : stepSum;
-    if (total < baseline) return all; // counter reset
-    const delta = total - baseline;
-    // Only attach a breakdown that reconciles to the current turn.
-    return steps === delta ? stepSum : { totalTokens: delta };
+    let steps = 0;
+    for (const reading of this.steps.values()) {
+      steps += reading.total;
+      addUsage(stepSum, reading.usage);
+    }
+    if (!all) return this.steps.size ? stepSum : undefined;
+    if (!this.resumed || id !== this.resumed) return all.usage;
+    const prior = this.previous?.id === id ? this.previous : undefined;
+    const baseline = count(prior?.total);
+    if (baseline === undefined) return this.steps.size ? stepSum : undefined;
+    if (all.total < baseline) return all.usage; // counter reset
+    const delta = all.total - baseline;
+    if (this.steps.size && steps === delta) return stepSum;
+    // Without complete steps only subtract matching session counters. A
+    // missing cache baseline must never attach the entire session's cache.
+    const previousCache = count(prior?.cached);
+    if (previousCache !== undefined && all.cached !== undefined && all.cached >= previousCache) {
+      const cached = all.cached - previousCache;
+      return { totalTokens: delta + cached, cachedInputTokens: cached };
+    }
+    return { totalTokens: delta };
   }
 }
