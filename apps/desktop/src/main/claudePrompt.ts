@@ -63,6 +63,8 @@ function literalReply(line: string) {
 
 // Deliberately bounded, basic arithmetic only. Never evaluate the input.
 function simpleMath(line: string) {
+  // A bare date may refer to a schedule or an earlier conversation.
+  if (/^(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{4})$/.test(line)) return false;
   const expr = line
     .replace(/^(?:算一下|计算|直接告诉我|告诉我|what is |what's |calculate ) */i, "")
     .replace(/ *(?:等于|是|=)? *(?:几|多少|什么)?(?:呢)?$/, "")
@@ -75,21 +77,25 @@ function simpleMath(line: string) {
 // Questions about state, tools, other agents, or a change to be made need
 // the real roster and permissions. Also exclude references to earlier work.
 const needsContext = [
+  // A second clause can ask for anything, including a specific colleague
+  // or a project-specific command we have never seen. Keep single terms
+  // such as 并发, 并行 and 后端 eligible for ordinary definitions.
+  /接着|接下来|再|并(?!行|发(?:$|性|控制|编程|和|与|是|有|的))|后(?!端|台|缀|序)|\b(?:and|or|also|plus|then)\b/i,
   /我|你|这|那|本地|本机|上面|之前|刚才|刚刚|上次|上一步|下一步|现在|当前|最新|最近|实时|今天|今日|昨天|明天/,
   /时间|天气|价格|股价|新闻|版本|额度|余额|状态|进度|工具|权限|项目|工程|仓库|分支|工作区|代码|日志|报错|错误|失败|异常/,
   /问题|文件|文档|附件|目录|路径|电脑|浏览器|设置|配置|命令|脚本|任务|计划|结果|输出|工作组|组长|组员|成员|团队/,
   /委派|委托|分工|派给|交给|调用|审查|审批|授权|查|搜索|联网|测试|运行|执行|打开|修改|创建|修复|提交|推送|部署|发布/,
-  /安装|删除|发送|保存|打包|启动|占用|继续|然后|并且|并让|顺便|再帮|不用/,
+  /安装|删除|发送|发给|读取|写入|保存|打包|启动|占用|继续|顺便|不用/,
   /\b(?:codex|claude|gemini|deepseek|this|that|these|it|my|our|your|here|above|last|current|latest|now|today|recent|time|weather|price|news)\b/i,
   /\b(?:balance|quota|status|release|version|tools?|team|agents?|project|repo(?:sitory)?|branch|code|logs?|errors?|files?|folder|config|settings|readme|plan|change)\b/i,
-  /\b(?:delegate|assign|review|search (?:for|online|the)|check|test|run|fix|commit|push|deploy|build|install|open|write|send|delete|then|happening)\b/i,
+  /\b(?:delegate|assign|review|search (?:for|online|the)|check|test|run|fix|commit|push|deploy|build|install|open|write|send|delete|happening|continue|resume|proceed)\b/i,
 ];
 
 function standaloneQuestion(line: string) {
   const q = line
     .replace(/^(?:用(?:一句话|简单的?语言|通俗易懂的?语言|通俗的话|大白话)|(?:简单|简要|通俗)地?) */, "")
     .replace(/^(?:你知道|告诉我|说一下) */, "")
-    .replace(/, *(?:请)?(?:再)?举个例子$/, "");
+    .replace(/, *请?(?:再|并)?举一?个例子$/, "");
   if (!/^[\p{L}\p{N} +\-]{2,80}$/u.test(q) || needsContext.some(re => re.test(q))) return false;
   if (/^解释(?:一下|下)?(?:原因|细节|含义)?$/.test(q)) return false;
   return /^(?:什么是|什么叫|解释|介绍一下|如何理解|怎么理解|what (?:is|are) |why (?:is|are|do|does) |explain |define ).+$/i.test(q) ||
@@ -113,6 +119,6 @@ export function claudeReplyMode(text: string, inChat: boolean): ClaudeReplyMode 
   if (/^把[「“"][\p{L}\d '!,。]{1,60}[」”"]翻译?成(?:中文|英文)$/u.test(line)) return "auto";
   if (standaloneQuestion(line)) return "auto";
   if (needsContext.some(re => re.test(line))) return;
-  if (/^翻译成(?:中文|英文) *: *[\p{L}\d '!,。]{1,60}$/u.test(line)) return "auto";
+  if (/^翻译成(?:中文|英文) *: *[\p{L}\d ']{1,60}$/u.test(line)) return "auto";
   if (/^写一?首(?:(?:关于|有关)[\p{L}]{1,8}的)?(?:小诗|诗|五言绝句|七言绝句)$/u.test(line)) return "auto";
 }

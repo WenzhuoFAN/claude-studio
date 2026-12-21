@@ -186,6 +186,7 @@ test("local chat recognition requires a complete, self-contained intent", async 
     "什么是闭包？", "用一句话解释闭包", "请用通俗易懂的语言解释一下什么是闭包？", "解释一下递归和迭代的区别",
     "光合作用是什么意思？", "为什么天空是蓝色的？", "TCP 和 UDP 有什么区别？", "What is recursion?", "Explain binary search.",
     "请简单地解释一下什么是光合作用？", "闭包是什么，举个例子", "用通俗的话说一下什么是API", "你知道为什么天空是蓝色的吗？",
+    "什么是并发？", "解释并行计算", "什么是后端开发", "解释一下闭包，并举一个例子", "什么是前后端分离",
     "讲个笑话", "写一首关于春天的诗", "把“早上好”翻译成英文", "翻译成中文：Good morning", "Tell me a joke!",
     "可以讲个笑话吗？", "给我讲个故事", "讲一个睡前故事", "请帮我写一首有关月亮的小诗", "把“Good morning!”翻成中文",
   ]) assert.equal(claudeReplyMode(text, false), "auto", text);
@@ -202,6 +203,8 @@ test("local chat recognition requires a complete, self-contained intent", async 
     "为什么打包不成功", "为什么启动不了", "为什么还没完成", "为什么没生效", "为什么不能用了", "为什么 CPU 占用太高",
     "为什么服务挂了", "为什么一直卡住", "解释一下 CI 结果", "解释一下下一步计划", "解释一下刚刚的输出",
     "解释一下并让小明处理", "写一首关于项目的诗", "翻译成中文：Hello, 然后提交", "翻译成中文：README",
+    "翻译成中文：Hello, email Alice", "解释闭包后发给同事", "解释一下闭包并发给小王", "What is recursion and continue?",
+    "2026-12-21", "12/21/2026", "什么是接下来的安排", "解释启动失败的原因然后再试一次",
     "你好，今天天气怎么样？", "你好，跟我聊聊项目进度", "你好，1+1算完发给组员", "请告诉我1+1，再查项目",
     "请用一句话解释 src/index.ts", "解释一下最新版本", "解释一下我的设置", "解释一下附件", "解释一下文件内容",
     "只回复项目状态", "请只回答剩余额度", "只回OK并查状态", "查查1+1", "打开浏览器", "不分工", "不用工具吗？",
@@ -213,6 +216,18 @@ test("local chat recognition requires a complete, self-contained intent", async 
   ]) assert.equal(claudeReplyMode(text, true), undefined, text);
   for (const text of ["不用工具，解释闭包", "谢谢，不要调用任何工具", "No tools, say hi"])
     assert.equal(claudeReplyMode(text, false), "explicit", text);
+});
+
+test("joining a chat with another instruction preserves tools in either order", async () => {
+  const { claudeReplyMode } = await import("../src/main/claudePrompt.ts");
+  for (const chat of ["你好", "请用一句话解释闭包", "翻译成中文：hello", "What is recursion", "Why is the sky blue"]) {
+    for (const task of ["继续", "读取草稿", "发给同事", "安排小王处理", "重启", "continue", "email Alice", "call a colleague", "retry"]) {
+      for (const join of ["，", "。", "\n", "并", "再", "之后", "接着", " and ", " then ", " also "]) {
+        for (const request of [chat + join + task, task + join + chat])
+          assert.equal(claudeReplyMode(request, true), undefined, request);
+      }
+    }
+  }
 });
 
 test("Claude workers retain permissions without shell guidance in read-only mode", async () => {
