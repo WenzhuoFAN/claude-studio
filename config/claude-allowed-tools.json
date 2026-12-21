@@ -7,6 +7,7 @@
     "mcp__mao-bridge__list_tasks",
     "mcp__mao-bridge__task_stats",
     "mcp__mao-bridge__computer_use",
+    "mcp__mao-bridge__begin_verification",
     "mcp__mao-bridge__record_verification",
     "mcp__mao-bridge__cancel_task",
     "mcp__mao-bridge__set_context",

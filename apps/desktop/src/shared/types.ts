@@ -147,7 +147,8 @@ export type RunEventBody =
   | { k: "worker_tokens"; id: string; tokens: number }
   | { k: "stderr"; text: string }
   /** Something the app did by itself (e.g. switched the work group because the lead ran out of quota). */
-  | { k: "notice"; text: string; warn?: boolean }
+  | { k: "notice"; text: string; warn?: boolean; quotaHandoff?: boolean }
+  /** Claude costUsd is the increase since its previous known reading. Legacy events may contain session totals. */
   | { k: "result"; who?: string; ok: boolean; costUsd?: number; durationSec?: number; turns?: number; text: string; outputTokens?: number; tokens?: number; cachedTokens?: number; missingUsage?: number }
   | { k: "exit"; code: number | null; stopped: boolean; /** stopped for 打断并改向 (the conversation continues) */ redirect?: boolean };
 
@@ -303,8 +304,10 @@ export interface RunMeta {
   status: RunStatus;
   /** Current or most recent actual lead. The group selection may already refer to the next turn. */
   turnLead?: string;
-  /** Claude's API-equivalent cost as reported by claude -p. Not money spent on a subscription; kept for reference only. */
+  /** Known Claude lead API-equivalent estimates, including any legacy entries. Does not measure subscription charges. */
   costUsd?: number;
+  /** Last raw total_cost_usd for differencing, scoped to the Claude lead session. */
+  claudeCost?: { sessionId: string; totalUsd?: number };
   /** tokens used in this conversation, per agent */
   tokens?: Record<string, number>;
   cachedTokens?: Record<string, number>;

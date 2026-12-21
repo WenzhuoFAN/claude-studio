@@ -732,3 +732,24 @@ test("启动前改派只授权实际成员，继承原任务只读限制，验�
   assert.ok(!rows.find((x) => x.id === "d1234567890123456"));
   assert.ok(!JSON.stringify(rows).includes("缺少验证"));
 });
+
+test("stopping again while redirecting cancels the pending relaunch", async () => {
+  const app = studio();
+  const m = await app.start("首个任务", project, "p", opts);
+  await app.steer(m.id, "换个方向", [], "redirect");
+  app.stop(m.id);
+  calls[0].close();
+  assert.equal(app.meta(m.id).status, "stopped");
+  assert.equal(calls.length, 1);
+});
+
+test("a redirect without a later stop still delivers the new request once", async () => {
+  const app = studio();
+  const m = await app.start("首个任务", project, "p", opts);
+  await app.steer(m.id, "换个方向", [], "redirect");
+  calls[0].close();
+  assert.equal(calls.length, 2);
+  assert.match(calls[1].input, /换个方向/);
+  finish(calls[1]);
+  assert.equal(app.meta(m.id).status, "done");
+});

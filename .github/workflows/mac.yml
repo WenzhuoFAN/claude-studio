@@ -63,6 +63,10 @@ jobs:
           npm --prefix packages/bridge run build
           node --test packages/bridge/test/ranking.test.mjs packages/bridge/test/usage.test.mjs packages/bridge/test/coordination.test.mjs apps/desktop/test/dispatch.test.mjs apps/desktop/test/usage-history.test.mjs packages/bridge/test/assignments.test.mjs packages/bridge/test/lead-results.test.mjs apps/desktop/test/profile-quota.test.mjs apps/desktop/test/profile-upgrade.test.mjs apps/desktop/test/lead-outcomes.test.mjs
 
+      - name: Test Claude lead prompts, live steering and session cost accounting
+        run: |
+          node --test apps/desktop/test/claude-cost.test.mjs apps/desktop/test/claude-prompt.test.mjs apps/desktop/test/claude-steer.test.mjs
+          node --test --test-name-pattern='redirect|handoff of a queued follow-up|MCP guidance' apps/desktop/test/runs.test.mjs packages/bridge/test/mcp.test.mjs
       - name: Test quota refresh, GLM pack selection and cancellation receipts
         run: |
           node --test apps/desktop/test/branding.test.mjs apps/desktop/test/glm.test.mjs apps/desktop/test/quota.test.mjs

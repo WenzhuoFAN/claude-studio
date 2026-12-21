@@ -684,6 +684,17 @@ function sharedBoard(t) {
   return path.join(dir, "board.json");
 }
 
+test("MCP guidance does not require board calls on every independent read-only turn", async (t) => {
+  const { client } = await setup(t, { MAO_BOARD_PATH: sharedBoard(t), MAO_CONVERSATION_ID: "lead" });
+  const { tools } = await client.listTools();
+  const guidance = Object.fromEntries(tools.map(({ name, description }) => [name, description]));
+  for (const name of ["project_status", "release_files"]) {
+    assert.doesNotMatch(guidance[name], /\balways\b|\b(?:every|each) (?:run|turn)\b/i, name);
+  }
+  assert.match(guidance.project_status, /read.only/i);
+  assert.match(guidance.release_files, /\b(?:if|only|when)\b.*\bclaims?\b/i);
+});
+
 test("wait_for_files claims the full set immediately or times out without partial ownership", async (t) => {
   const board = sharedBoard(t);
   const one = await setup(t, { MAO_BOARD_PATH: board, MAO_CONVERSATION_ID: "one" });

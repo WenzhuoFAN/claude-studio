@@ -741,7 +741,7 @@ if (collabEnabled()) {
     {
       title: "Project status",
       description:
-        "Show the other conversations working in this same project folder right now: their goal, progress, and which files they have claimed; plus recent notes and priority decisions. Call it at the start of every run.",
+        "Check active conversations, progress, file claims, recent notes and decisions before coordinating, editing or delegating. Skip for standalone Q&A and independent read-only work.",
       inputSchema: {},
     },
     () => guard(async () => text(projectStatus() + (await takeUnread()))),
@@ -764,7 +764,7 @@ if (collabEnabled()) {
     "release_files",
     {
       title: "Release files",
-      description: "Release claimed files when you are done with them (omit paths to release everything). Always release at the end of a run.",
+      description: "Release files when finished, only if this conversation holds claims. Omit paths to release all its claims.",
       inputSchema: { paths: z.array(z.string()).optional() },
     },
     ({ paths }) => guard(async () => text((await releaseFiles(paths)) + (await takeUnread()))),

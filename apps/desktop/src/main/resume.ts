@@ -111,7 +111,8 @@ const taskText = (t: string) => {
 const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n) + "…" : s);
 
 /** The checkpoint message for an interrupted conversation. */
-export function resumeMessage(meta: RunMeta, events: RunEvent[], head = "[中断后继续] 上一轮在中途被中断了（应用被关闭、崩溃或电脑重启），现在接着做。中断时的情况："): string {
+export function resumeMessage(meta: RunMeta, events: RunEvent[], { quotaHandoff = false } = {}): string {
+  const head = quotaHandoff ? "前任组长停下时的情况：" : "[中断后继续] 上一轮在中途被中断了（应用被关闭、崩溃或电脑重启），现在接着做。中断时的情况：";
   const runDir = path.join(RUNS, meta.id);
   // start of the turn that was cut off: the last user message (or steering) before the end
   const lastUser = [...events].reverse().find((e) => e.k === "user") as any;
@@ -126,7 +127,8 @@ export function resumeMessage(meta: RunMeta, events: RunEvent[], head = "[中断
   const changed = changedSince(meta.workdir, turnStart);
   const L: string[] = [head];
   if (step && !/^(已完成|已停止|已失败)$/.test(step)) L.push(`- 进行到的步骤：${step}`);
-  if (lastUser?.text) L.push(`- 当时在处理的消息：${clip(String(lastUser.text).replace(/\s+/g, " "), 200)}`);
+  // Quota handoffs already include the pending user messages verbatim.
+  if (!quotaHandoff && lastUser?.text) L.push(`- 当时在处理的消息：${clip(String(lastUser.text).replace(/\s+/g, " "), 200)}`);
   if (cuts.length) {
     L.push("- 被打断的委派（它们没有返回结果）：");
     for (const c of cuts) {

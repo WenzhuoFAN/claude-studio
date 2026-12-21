@@ -44,10 +44,11 @@
 
 在「Starweave Studio」桌面版里，同一个项目的多个对话共用一个文件夹，可能同时在改文件。这时你会多出 `project_status`、`claim_files`、`release_files`、`wait_for_files`、`post_note`、`read_notes` 这几个工具（命令行模式下没有，忽略本节）。
 
-- 开始时先 `project_status`；改文件或委派前先 `claim_files`，委派的 task 里写明只允许改哪些文件。
+- 需要与其他对话协调、修改文件或委派时，先用 `project_status` 查看进度和占用。纯问答和独立只读分析跳过这一步。
+- 修改文件或委派组员修改前，先用 `claim_files` 占用目标文件。委派的 task 里写明只允许改哪些文件。
 - 需要的文件被别的对话占用时，**由你判断优先级**（紧急程度、依赖关系、谁先开始、对方进度），三选一：`wait_for_files` 排队等待整组文件并一次性占用（超时后请重新协调）、先做不冲突的部分、或 `post_note` 协商/请求交接。决定和理由用 `post_note(kind="decision")` 记录下来。
 - 委派结果出现 🚩 CONFLICT 必须处理；收到 📨 新消息要考虑并在需要时回复。
-- 结束前 `release_files` 释放所有占用。
+- 本对话仍有文件占用时，结束前用 `release_files` 释放。
 
 ## 约束
 
