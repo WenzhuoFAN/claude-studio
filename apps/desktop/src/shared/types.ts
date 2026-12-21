@@ -150,7 +150,9 @@ export type RunEventBody =
   /** Something the app did by itself (e.g. switched the work group because the lead ran out of quota). */
   | { k: "notice"; text: string; warn?: boolean; quotaHandoff?: boolean }
   /** Claude costUsd is the increase since its previous known reading. Legacy events may contain session totals. */
-  | { k: "result"; who?: string; ok: boolean; costUsd?: number; durationSec?: number; turns?: number; text: string; outputTokens?: number; tokens?: number; cachedTokens?: number; cacheCreationTokens?: number; missingUsage?: number }
+  | { k: "result"; who?: string; ok: boolean; costUsd?: number; durationSec?: number; turns?: number; text: string;
+      claudeMode?: "auto" | "explicit" | "normal" | "restored";
+      outputTokens?: number; tokens?: number; cachedTokens?: number; cacheCreationTokens?: number; missingUsage?: number }
   | { k: "exit"; code: number | null; stopped: boolean; /** stopped for 打断并改向 (the conversation continues) */ redirect?: boolean };
 
 export type RunEvent = RunEventBody & { seq: number; t: number /* epoch ms */ };
@@ -322,7 +324,7 @@ export interface RunMeta {
   /** delegations in this conversation that continued a member's earlier session (from sessions.json) */
   sessionResumed?: number;
   sessionId?: string;
-  /** The Claude transcript has only had explicit text-only turns so far. */
+  /** The Claude transcript has only had text-only turns so far. */
   claudeTextOnly?: boolean;
   /** Fingerprint of the original Studio rules recorded by Claude Code. */
   claudePromptHash?: string;

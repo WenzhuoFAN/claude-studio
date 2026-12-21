@@ -13,7 +13,7 @@ import path from "node:path";
 import { APP_NAME } from "../shared/brand";
 import { EventEmitter } from "node:events";
 import { createHash } from "node:crypto";
-import { explicitlyToolFree, supportsClaudeSnapshot } from "./claudePrompt";
+import { claudeReplyMode, supportsClaudeSnapshot, type ClaudeReplyMode } from "./claudePrompt";
 import type { Activity, Attachment, RunEvent, RunEventBody, RunMeta, RunOptions, WorkGroup, Worker } from "../shared/types";
 import { locateAgy, locateCodex } from "../../../../packages/bridge/src/locate";
 import { isRateLimit, isUsageLimit } from "./memberstatus";
@@ -29,7 +29,7 @@ import { adopt, runAttachDir } from "./attachments";
 import { claudeRule, cleanGrants, grantsPrompt } from "./grants";
 import { ALLOWED_TOOLS, BRIDGE, DATA, RUNS, boardPath, locateClaude } from "./paths";
 import { correctEvents, legacyGeminiCorrections } from "./usageHistory";
-import { claudeCostMeter } from "./claudeCost";
+import { claudeCostMeter, combineClaudeResults, type ClaudeResult } from "./claudeCost";
 import { edgeEvent, readHistoryPage, reverseHistory } from "./history";
 import { WorkerTail } from "./workers";
 import { updateObservation } from "../../../../packages/bridge/src/outcomes";
@@ -332,6 +332,10 @@ function readSessionResumed(runDir: string): number {
     return 0;
   }
 }
+
+// Only an exact, otherwise empty response from an automatic chat may
+// request the normal launch. Never take tool arguments from model text.
+const TOOLS_SIGNAL = "[[STUDIO_TOOLS]]";
 
 interface Active {
   tasks: Set<string>;
@@ -773,10 +777,12 @@ export class RunManager extends EventEmitter {
       startedAt: Date.now(),
       status: "running",
     };
-    if (!files.length && explicitlyToolFree(task)) await this.prepareClaude(meta);
+    if (!files.length && claudeReplyMode(task, false)) await this.prepareClaude(meta);
     this.saveMeta(meta);
     this.turn(id, task, true, files);
-    if (task) this.makeTitle(id).catch(() => {});
+    // A background title would be an extra model request for a simple chat.
+    if (this.active.get(id)?.textOnly) this.saveMeta({ ...this.meta(id)!, titleBy: "auto" });
+    else if (task) this.makeTitle(id).catch(() => {});
     return this.meta(id)!;
   }
 
@@ -1152,20 +1158,26 @@ export class RunManager extends EventEmitter {
     return { env, team };
   }
 
+  private leadLimit(meta: RunMeta, lead: string) {
+    const choice = meta.options?.agentModels?.[lead];
+    const state = this.ctx.memberState?.(lead, choice?.model, choice?.effort);
+    return state && !state.ok && (isUsageLimit(state.note) || isRateLimit(state.note)) ? state.note : undefined;
+  }
+
   /** One turn of a conversation, by the lead of its work group. */
   private turn(id: string, text: string, first: boolean, files: Attachment[] = [], steer?: SteerTurn, silent = false) {
     const meta = this.meta(id)!;
     const g = this.ctx.group?.(meta) ?? { id: "default", name: "默认", lead: "claude", members: [] };
     const handoff = first || meta.turnLead === g.lead ? "" : this.handoff(id, g.lead, silent);
     if (meta.turnLead !== g.lead) this.saveMeta({ ...meta, turnLead: g.lead });
-    const state = this.ctx.memberState?.(g.lead, meta.options?.agentModels?.[g.lead]?.model, meta.options?.agentModels?.[g.lead]?.effort);
-    if (state && !state.ok && (isUsageLimit(state.note) || isRateLimit(state.note))) {
+    const limit = this.leadLimit(meta, g.lead);
+    if (limit) {
       if (steer) for (const sid of steer.sids) this.push(id, { k: "steer_ack", sid });
       else if (!silent) this.push(id, { k: "user", text, ...(files.length ? { attachments: files } : {}) });
-      this.push(id, { k: "stderr", text: `组长当前不可用，未发起模型请求。\n${state.note}` });
+      this.push(id, { k: "stderr", text: `组长当前不可用，未发起模型请求。\n${limit}` });
       this.push(id, { k: "exit", code: null, stopped: false });
       this.saveMeta({ ...this.meta(id)!, status: "failed", endedAt: Date.now() });
-      if (!isRateLimit(state.note)) this.switchGroup(id, g.lead, state.note, []);
+      if (!isRateLimit(limit)) this.switchGroup(id, g.lead, limit, []);
       return;
     }
     if (g.lead !== "claude") {
@@ -1364,16 +1376,18 @@ export class RunManager extends EventEmitter {
 
   /** Same Claude session, model, effort and user policies in both cases. A
    * normal follow-up always re-evaluates the current group and permissions. */
-  private claudeLaunch(meta: RunMeta, runDir: string, first: boolean, body: string, textOnly: boolean, canRefresh: boolean) {
+  private claudeLaunch(meta: RunMeta, runDir: string, first: boolean, body: string, mode: ClaudeReplyMode, canRefresh: boolean) {
     const id = meta.id;
     const args = ["-p", "--input-format", "stream-json", "--replay-user-messages", "--output-format", "stream-json", "--verbose", "--strict-mcp-config"];
     if (!first && meta.sessionId) args.push("--resume", meta.sessionId);
     const st = this.ctx.settings();
     args.push(...modelArgs("claude", meta.options, st));
-    if (textOnly) {
+    if (mode) {
       // Do not let the CLI freeze the text-only role for later project work.
+      const instruction = mode === "explicit" ? "本轮按用户要求仅用文字回答，不调用工具。" :
+        `能直接回答就直接答。若需项目上下文、核实信息、工具、操作或分工，或不确定，先只输出 ${TOOLS_SIGNAL}，工作室会恢复完整工具。不要猜测或假称已执行。`;
       args.push("--system-prompt-snapshot", "off", "--no-chrome", "--permission-mode", "dontAsk", "--tools", "",
-        "--append-system-prompt", `你是${APP_NAME}组长。本轮按用户要求仅用文字回答，不调用工具。用中文，遵循用户指定的输出格式。` + hardRulesPrompt(st));
+        "--append-system-prompt", `你是${APP_NAME}组长。${instruction}用中文，遵循用户指定的输出格式。` + hardRulesPrompt(st));
       if (st.hardRules?.noCoAuthor !== false) args.push("--settings", JSON.stringify(CLAUDE_NO_ATTRIBUTION));
       return { args, prompt: body, turnId: newId(), promptHash: undefined };
     }
@@ -1491,13 +1505,18 @@ export class RunManager extends EventEmitter {
       this.saveMeta({ ...this.meta(id)!, status: "failed", endedAt: Date.now() });
       return;
     }
-    const runDir = this.dir(id);
     const body = preamble + (steer ? (steer.redirect ? STEER_REDIRECT : STEER_QUEUED) : "") + (text.trim() || "（见附件）");
     const canRefresh = claude === this.snapshotCli;
-    const textOnly = canRefresh && (first || !!meta.claudeTextOnly) && !silent && !steer && !preamble && !this.handoffs.has(id) &&
-      !files.length && !meta.options?.paths?.length && !meta.options?.allowOnce?.length && meta.options?.permission !== "plan" &&
-      explicitlyToolFree(text);
-    const { args, prompt, turnId, promptHash } = this.claudeLaunch(meta, runDir, first, body, textOnly, canRefresh);
+    const canChat = canRefresh && (first || meta.claudeTextOnly) && !silent && !steer && !preamble && !this.handoffs.has(id) &&
+      !files.length && !meta.options?.paths?.length && !meta.options?.allowOnce?.length && meta.options?.permission !== "plan";
+    this.runClaudeProcess(meta, claude, first, text, body, files, canChat ? claudeReplyMode(text, !first) : undefined);
+  }
+
+  private runClaudeProcess(meta: RunMeta, claude: string, first: boolean, text: string, body: string, files: Attachment[],
+    mode: ClaudeReplyMode, restore?: { receipt: ClaudeResult; after: Active["after"] }) {
+    const id = meta.id;
+    const runDir = this.dir(id);
+    const { args, prompt, turnId, promptHash } = this.claudeLaunch(meta, runDir, first, body, mode, claude === this.snapshotCli);
 
     const child = spawn(claude, args, {
       cwd: meta.workdir,
@@ -1505,7 +1524,8 @@ export class RunManager extends EventEmitter {
       windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],
     });
-    const act: Active = { tasks: new Set(), proposals: new Set(), child, stopped: false, open: true, textOnly, unacked: [null], after: [], redirect: false };
+    const act: Active = { tasks: new Set(), proposals: new Set(), child, stopped: false, open: true, textOnly: !!mode,
+      unacked: [null], after: restore?.after ?? [], redirect: false };
     this.active.set(id, act);
     this.bump(id, null, 0);
     updateBoard(meta, (c) => {
@@ -1517,6 +1537,11 @@ export class RunManager extends EventEmitter {
     const rawLog = path.join(runDir, "claude.jsonl");
     const readCost = claudeCostMeter(rawLog, first ? undefined : meta.sessionId, meta.claudeCost);
     const tail = this.watchTasks(meta, act, turnId);
+    let pending = restore?.receipt;
+    let initialized = false;
+    let sawToolsSignal = false;
+    let mayRestore = mode === "auto";
+    const isToolsSignal = (s: string) => (mode === "auto" || !!restore) && s.trim() === TOOLS_SIGNAL;
     let resultOk = false;
     let hasAnswer = false,
       deliveredFiles = false;
@@ -1535,12 +1560,17 @@ export class RunManager extends EventEmitter {
         return;
       }
       if (ev.type === "system" && ev.subtype === "init") {
+        initialized = true;
         const mcp = (ev.mcp_servers ?? []).map((s: any) => `${s.name}=${s.status}`).join(", ");
         this.push(id, { k: "init", model: ev.model ?? "", mcp, sessionId: ev.session_id ?? "" });
-        if (ev.session_id) this.saveMeta({ ...this.meta(id)!, sessionId: ev.session_id, claudeTextOnly: textOnly || undefined, claudePromptHash: promptHash });
+        if (ev.session_id) this.saveMeta({ ...this.meta(id)!, sessionId: ev.session_id, claudeTextOnly: mode ? true : undefined, claudePromptHash: promptHash });
       } else if (ev.type === "assistant") {
         for (const c of ev.message?.content ?? []) {
           if (c.type === "text" && claudeAnswer(c.text).trim()) {
+            if (isToolsSignal(c.text)) {
+              sawToolsSignal = true;
+              continue;
+            }
             // A fast worker may finish before the next log poll.
             tail.flush();
             hasAnswer = true;
@@ -1552,6 +1582,7 @@ export class RunManager extends EventEmitter {
             }
             for (const v of verdicts(c.text)) this.push(id, v);
           } else if (c.type === "tool_use") {
+            mayRestore = false;
             const name: string = c.name ?? "";
             hasAnswer = false;
             if (c.id && ["Edit", "Write", "MultiEdit", "NotebookEdit"].includes(name)) edits.add(c.id);
@@ -1583,14 +1614,18 @@ export class RunManager extends EventEmitter {
       } else if (ev.type === "result") {
         tail.flush();
         resultOk = !ev.is_error && ev.subtype === "success";
-        lastResultText = resultOk ? "" : [ev.result, ...(Array.isArray(ev.errors) ? ev.errors : [])].filter(Boolean).join("\n");
-        const answer = claudeAnswer(ev.result);
+        const raw = claudeAnswer(ev.result);
+        const requested = isToolsSignal(raw);
+        const answer = requested ? "" : raw;
+        lastResultText = resultOk ? "" : [requested ? "" : ev.result, ...(Array.isArray(ev.errors) ? ev.errors : [])].filter(Boolean).join("\n");
+        const wantsTools = mayRestore && resultOk && !hasAnswer && !answer.trim() && (sawToolsSignal || requested);
+        mayRestore = false;
         if (resultOk && !hasAnswer && answer.trim()) {
           hasAnswer = true;
           this.push(id, { k: "text", text: answer });
           for (const v of verdicts(answer)) this.push(id, v);
         }
-        if (resultOk && !hasAnswer && !deliveredFiles && !act.approvedDelivery && !act.stopped) {
+        if (resultOk && !wantsTools && !hasAnswer && !deliveredFiles && !act.approvedDelivery && !act.stopped) {
           resultOk = false;
           lastResultText = "Claude 未返回最终答复，也没有文件交付。请检查上方工具调用和权限提示。";
           this.push(id, { k: "stderr", text: lastResultText });
@@ -1601,8 +1636,9 @@ export class RunManager extends EventEmitter {
         edits.clear();
         const usage = usageFields(claudeUsage(ev.usage));
         const { costUsd, claudeCost } = readCost(ev, this.meta(id)?.sessionId);
-        this.push(id, {
+        const receipt: ClaudeResult = {
           k: "result",
+          claudeMode: restore && pending ? "restored" : mode ?? "normal",
           ok: resultOk && !this.pendingWork(act),
           costUsd,
           durationSec: ev.duration_ms ? Math.round(ev.duration_ms / 1000) : undefined,
@@ -1611,10 +1647,17 @@ export class RunManager extends EventEmitter {
           outputTokens: ev.usage?.output_tokens,
           cacheCreationTokens: ev.usage?.cache_creation_input_tokens,
           ...usage,
-        });
+        };
         const next = withUsage(this.meta(id)!, "claude", usage);
         if (costUsd !== undefined) next.costUsd = (next.costUsd ?? 0) + costUsd;
         this.saveMeta({ ...next, claudeCost });
+        if (wantsTools) {
+          pending = receipt;
+          closeStdin();
+          return;
+        }
+        this.push(id, pending ? combineClaudeResults(pending, receipt) : receipt);
+        pending = undefined;
         // Turn over. Nothing unread on stdin → close it so claude exits. Otherwise claude starts
         // another turn with the unread message (its echo cancels the fallback below).
         if (!act.unacked.length) closeStdin();
@@ -1649,6 +1692,35 @@ export class RunManager extends EventEmitter {
     child.on("close", (code) => {
       lines.end();
       tail.stop();
+      clearTimeout(closeTimer);
+      // Resume only after the previous process has released the transcript.
+      // The original request is already in the UI. Keep queued messages for
+      // their own turn, and never replay work after a stop, error or tool use.
+      if (pending) {
+        const limit = !restore && !act.stopped ? this.leadLimit(meta, "claude") : undefined;
+        if (!restore && !limit && code === 0 && resultOk && !act.stopped && !act.inputFailed && !this.pendingWork(act) &&
+            (this.ctx.group?.(meta)?.lead ?? "claude") === "claude") {
+          try {
+            // Options set during a turn (especially allowOnce) are for the
+            // next user message. Only the transcript and meters advanced.
+            const current = { ...this.meta(id)!, options: meta.options };
+            this.runClaudeProcess(current, claude, !current.sessionId, text,
+              "[工作室已恢复完整工具，请按原请求处理一次]\n" + body, files, undefined, { receipt: pending, after: act.after });
+            return;
+          } catch (err) {
+            this.push(id, { k: "stderr", text: "恢复 Claude 工具失败 " + String(err) });
+          }
+        }
+        resultOk = false;
+        lastResultText = act.stopped ? "已停止" : limit ?? "Claude 未能恢复工具或返回最终答复。";
+        if (restore && initialized) {
+          // The second process started but left no usage frame. Keep the
+          // first measurement as a lower bound, including in history.
+          this.saveMeta(withUsage(this.meta(id)!, "claude", { missingUsage: 1 }));
+          pending = { ...pending, claudeMode: "restored", missingUsage: (pending.missingUsage ?? 0) + 1 };
+        }
+        this.push(id, { ...pending, ok: false, text: lastResultText });
+      }
       this.active.delete(id);
       this.busy.delete(id);
       this.emit("activity", this.activity());
@@ -1669,7 +1741,6 @@ export class RunManager extends EventEmitter {
       });
       // Steering messages that did not get into this process: deliver them as the next turn
       // (unless the user stopped the task outright).
-      clearTimeout(closeTimer);
       if (outOfQuota) return void this.switchGroup(id, "claude", reason, act.after.splice(0));
       this.deliverQueued(id, act);
     });

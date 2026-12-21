@@ -23,6 +23,7 @@ else if (program === "coordinator" || (program === "dsh" && process.argv.include
   console.log(program === "dsh" ? JSON.stringify({type:"final",text:result,reason:{kind:"completed"}}) : result);
 }
 else if (program === "claude" && verb === "auth") console.log('{"loggedIn":true}');
+else if (program === "claude" && verb === "--help") console.log("  --system-prompt-snapshot <on|off>");
 else if (program === "codex" && (verb === "login" || verb === "app-server")) process.exitCode = 0;
 else if (program === "codex" && verb === "exec") {
   const args = process.argv;
@@ -43,6 +44,16 @@ else if (program === "codex" && verb === "exec") {
   // Like codex exec resume, include the first read in the retry's thread counters.
   const n = args.includes("resume") ? 2 : 1;
   console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: n * 60, cached_input_tokens: n * 40, output_tokens: n * 20 } }));
+} else if (program === "claude" && verb === "-p" && process.argv.includes("--tools")) {
+  const request = JSON.parse(await new Promise(r => createInterface({ input: process.stdin }).once("line", r)));
+  const system = process.argv[process.argv.indexOf("--append-system-prompt") + 1];
+  assert.equal(request.message.content.at(-1).text, "什么是星图？");
+  assert.equal(process.argv[process.argv.indexOf("--tools") + 1], "");
+  assert.ok(!process.argv.includes("--mcp-config"));
+  assert.ok(system.includes("回答前需委派验证") && system.includes("[[STUDIO_TOOLS]]"));
+  console.log(JSON.stringify({ type: "system", subtype: "init", session_id: "chat-session" }));
+  console.log(JSON.stringify({ ...request, isReplay: true }));
+  console.log(JSON.stringify({ type: "result", subtype: "success", result: "[[STUDIO_TOOLS]]", usage: { input_tokens: 15, output_tokens: 5 } }));
 } else if (program === "claude" && verb === "-p") {
   const require = createRequire(new URL("../../../packages/bridge/package.json", import.meta.url));
   const { Client } = require("@modelcontextprotocol/sdk/client/index.js");
@@ -54,6 +65,10 @@ else if (program === "codex" && verb === "exec") {
     const request = JSON.parse(await new Promise((r) => createInterface({ input: process.stdin }).once("line", r)));
     line({ ...request, isReplay: true });
     const args = process.argv;
+    if (request.message.content.at(-1).text.endsWith("什么是星图？")) {
+      assert.equal(args[args.indexOf("--resume") + 1], "chat-session");
+      line({ type: "system", subtype: "init", session_id: "chat-session" });
+    }
     assert.ok(args.includes("sonnet") && args.includes("high"));
     assert.ok(args.find((a) => a.includes("[按需拆分]")));
     assert.ok(args.some(a => a.includes("retryOf") && a.includes("上一次委派") && a.includes("dependsOn")));

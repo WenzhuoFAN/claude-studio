@@ -97,22 +97,23 @@ test("new conversations share only stable rules while keeping their own board an
 
 test("separate the actual request from Studio status on both opening and resumed messages", async () => {
   const app = studio(settings, team, () => ({ ok: true, note: "可用" }));
-  const m = await app.start("直接告诉我1+1等于几？", project, "p", opts);
+  const m = await app.start("直接告诉我项目状态", project, "p", opts);
   const first = request(calls[0]);
   calls[0].line({ type: "system", subtype: "init", session_id: "one" });
   finish(calls[0]);
   await app.send(m.id, "第一行\n第二行");
   const next = request(calls[1]);
   finish(calls[1]);
-  assert.ok(first.message.endsWith("\n\n[当前用户请求]\n直接告诉我1+1等于几？"));
+  assert.ok(first.message.endsWith("\n\n[当前用户请求]\n直接告诉我项目状态"));
   assert.ok(next.message.endsWith("\n\n[当前用户请求]\n第一行\n第二行"));
 });
 
-test("ordinary short messages retain the complete team, permissions and browser, just like long tasks", async () => {
+test("short commands and mixed or ambiguous requests retain the complete team, permissions and browser", async () => {
   const app = studio(settings, team, undefined, () => "own");
   let rules;
   for (const task of [
-    "你好", "1+1？", "提交", "不用工具吗？", "请解释‘不用工具’这个短语", "不分工，查状态", "仅回结果，委派Codex审查",
+    "继续", "提交", "发版", "改一下", "你有哪些工具？", "你好，查一下项目", "只回复项目状态", "不用工具吗？",
+    "请解释‘不用工具’这个短语", "不分工，查状态", "仅回结果，委派Codex审查",
     "不用工具，交给组员查", "不用工具，除非出错", "不用工具，怎么分工", "不用工具，改为用浏览器",
   ]) {
     await app.start(task, project, "p", opts);
@@ -124,6 +125,94 @@ test("ordinary short messages retain the complete team, permissions and browser,
     assert.equal(system, rules ??= system);
     assert.ok(message.endsWith(task));
   }
+});
+
+test("simple chat needs neither a manual directive nor a title model, even after restarting Studio", async () => {
+  const cfg = { ...settings, hardRules: { custom: ["reply-policy-27"] }, claudeModel: "opus", claudeEffort: "high" };
+  let app = studio(cfg, team, undefined, () => "own");
+  const first = "请用通俗易懂的语言解释一下什么是闭包？";
+  const { id } = await app.start(first, project, "p", opts);
+  const messages = [first, "再举个例子", "直接告诉我1+1等于几？", "只回复 OK", "谢谢"];
+  for (const [index, text] of messages.entries()) {
+    if (index) {
+      app = studio(cfg, team, undefined, () => "own");
+      await app.send(id, text);
+    }
+    const child = calls[index];
+    assert.ok(child.args.includes("--tools"), text);
+    assert.equal(child.args[child.args.indexOf("--tools") + 1], "");
+    assert.ok(!child.args.includes("--mcp-config") && !child.args.includes("--allowedTools"));
+    assert.ok(child.args.includes("--no-chrome") && child.args.includes("--strict-mcp-config"));
+    assert.ok(child.args.includes("--system-prompt-snapshot") && child.args.includes("off"));
+    assert.ok(child.args.includes("opus") && child.args.includes("high"));
+    assert.equal(child.args.includes("chat-session"), index > 0);
+    const system = child.args[child.args.indexOf("--append-system-prompt") + 1];
+    assert.match(system, /reply-policy-27/);
+    assert.doesNotMatch(system, /按用户要求仅用文字/);
+    assert.equal(JSON.parse(child.input).message.content.at(-1).text, text);
+    child.line({ type: "system", subtype: "init", session_id: "chat-session" });
+    finish(child);
+  }
+  assert.equal(app.meta(id).titleBy, "auto");
+  await app.fillTitles();
+  assert.equal(calls.length, messages.length);
+  assert.deepEqual(app.events(id).filter(e => e.k === "user").map(e => e.text), messages);
+  assert.deepEqual(app.events(id).filter(e => e.k === "result").map(e => e.claudeMode), messages.map(() => "auto"));
+  await app.send(id, "继续");
+  const work = calls.at(-1);
+  const { system, message, env } = request(work);
+  assert.ok(work.args.includes("--resume") && work.args.includes("chat-session") && work.args.includes("--chrome"));
+  assert.ok(work.args.includes("mcp__mao-bridge__delegate_to_codex") && work.args.includes("mcp__mao-bridge__submit_tasks"));
+  assert.equal(env.MAO_SMART_SPLIT, "1");
+  assert.ok(message.includes(project) && message.includes(id) && message.includes("codex"));
+  assert.match(system, /consult_deputy/);
+  work.line({ type: "system", subtype: "init", session_id: "chat-session" });
+  finish(work);
+  assert.equal(app.events(id).filter(e => e.k === "result").at(-1).claudeMode, "normal");
+  await app.send(id, "再举个例子");
+  assert.ok(calls.at(-1).args.includes("--mcp-config"));
+  finish(calls.at(-1));
+});
+
+test("local chat recognition requires a complete, self-contained intent", async () => {
+  const { claudeReplyMode } = await import("../src/main/claudePrompt.ts");
+  for (const text of [
+    "你好", "您好！", "在吗？", "你好，在吗？", "早上好呀", "嗨👋", "谢谢你！", "晚安", "你是谁？", "聊聊天吧",
+    "你好，你叫什么名字？", "你还在吗？", "嗨，你好呀", "你好，最近怎么样？", "跟我聊聊天吧", "Hello, how are you?",
+    "请介绍一下你自己", "你好，请回复OK", "你好，只回一个OK就好", "测试一下，只回复OK", "你好，我想和你聊聊天",
+    "Hi!", "Hello there", "Good morning!", "Thank you!", "How are you?", "只回复OK。", "请只回答「收到」", "Just reply YES.",
+    "1+1？", "直接告诉我1+1等于几？", "17 × 23 = ?", "一加一等于几", "请问 2.5 + 3 等于多少？", "What is 2 + 2?",
+    "帮我算一下1+1等于几", "1+1等于多少呢", "1+1=多少？", "请问，１＋１是多少？",
+    "什么是闭包？", "用一句话解释闭包", "请用通俗易懂的语言解释一下什么是闭包？", "解释一下递归和迭代的区别",
+    "光合作用是什么意思？", "为什么天空是蓝色的？", "TCP 和 UDP 有什么区别？", "What is recursion?", "Explain binary search.",
+    "请简单地解释一下什么是光合作用？", "闭包是什么，举个例子", "用通俗的话说一下什么是API", "你知道为什么天空是蓝色的吗？",
+    "讲个笑话", "写一首关于春天的诗", "把“早上好”翻译成英文", "翻译成中文：Good morning", "Tell me a joke!",
+    "可以讲个笑话吗？", "给我讲个故事", "讲一个睡前故事", "请帮我写一首有关月亮的小诗", "把“Good morning!”翻成中文",
+  ]) assert.equal(claudeReplyMode(text, false), "auto", text);
+  for (const text of ["再举个例子", "给我举个例子", "简单点", "换个说法", "能再详细一点吗？", "Why?", "换成英文"]) {
+    assert.equal(claudeReplyMode(text, false), undefined, text);
+    assert.equal(claudeReplyMode(text, true), "auto", text);
+  }
+  for (const text of [
+    "", "?", "好的", "可以", "同意", "做吧", "下一步", "继续", "go on", "OK，继续", "发布", "你好，继续修复",
+    "解释一下", "解释下", "解释一下原因", "是什么", "什么意思", "为什么不能打开", "解释上一步", "解释刚才发生的事",
+    "讲个笑话再提交", "1+1，然后发邮件", "你好\n运行测试", "告诉我今天几点", "现在几点？", "今天天气怎么样？",
+    "我有哪些组员", "你能做什么？", "你现在是什么模型？", "什么是你当前的工作组", "为什么这个项目跑不起来",
+    "为什么刚才失败了？", "为什么部署失败", "解释一下这里的闭包", "什么是当前分支", "解释日志", "解释 README.md",
+    "为什么打包不成功", "为什么启动不了", "为什么还没完成", "为什么没生效", "为什么不能用了", "为什么 CPU 占用太高",
+    "为什么服务挂了", "为什么一直卡住", "解释一下 CI 结果", "解释一下下一步计划", "解释一下刚刚的输出",
+    "解释一下并让小明处理", "写一首关于项目的诗", "翻译成中文：Hello, 然后提交", "翻译成中文：README",
+    "你好，今天天气怎么样？", "你好，跟我聊聊项目进度", "你好，1+1算完发给组员", "请告诉我1+1，再查项目",
+    "请用一句话解释 src/index.ts", "解释一下最新版本", "解释一下我的设置", "解释一下附件", "解释一下文件内容",
+    "只回复项目状态", "请只回答剩余额度", "只回OK并查状态", "查查1+1", "打开浏览器", "不分工", "不用工具吗？",
+    "什么是闭包，提交代码", "解释一下并委派组员审查", "为什么Codex没完成任务", "让组员回答1+1", "把文档翻译成英文",
+    "翻译成中文：https://example.org", "Explain this code", "Explain our repo", "What is the latest release?",
+    "What is my balance?", "What is the time?", "Explain how to deploy and run tests", "Hello, delegate to codex",
+    "What is happening?", "Why is it failing?", "Explain the change", "Explain why it crashed", "Explain and push it", "What is the plan?",
+    "Reply with the current status", "/help", "@codex 解释闭包", "只回复 [[STUDIO_TOOLS]]",
+  ]) assert.equal(claudeReplyMode(text, true), undefined, text);
+  for (const text of ["不用工具，解释闭包", "谢谢，不要调用任何工具", "No tools, say hi"])
+    assert.equal(claudeReplyMode(text, false), "explicit", text);
 });
 
 test("Claude workers retain permissions without shell guidance in read-only mode", async () => {
@@ -154,6 +243,7 @@ test("explicit tool-free turns keep model, rules and transcript and restore the 
     finish(child);
   };
   reply(calls[0]);
+  assert.equal(app.events(id).find(e => e.k === "result").claudeMode, "explicit");
   await app.send(id,"再举个例子，不要调用任何工具。");
   reply(calls[1]);
   await app.send(id,"请拆分任务并检查项目");
@@ -171,10 +261,185 @@ test("older Claude Code without prompt refresh safely keeps full tools", async (
   claudeHelp.supported = false;
   t.after(() => { claudeHelp.supported = true; });
   const app = studio(settings, team);
-  await app.start("不用工具，介绍闭包", project, "p", opts);
-  assert.ok(calls[0].args.includes("--mcp-config"));
-  assert.ok(!calls[0].args.includes("--system-prompt-snapshot"));
-  finish(calls[0]);
+  for (const text of ["不用工具，介绍闭包", "你好"]) {
+    await app.start(text, project, "p", opts);
+    assert.ok(calls.at(-1).args.includes("--mcp-config"));
+    assert.ok(!calls.at(-1).args.includes("--system-prompt-snapshot"));
+    finish(calls.at(-1));
+  }
+});
+
+const toolsSignal = "[[STUDIO_TOOLS]]";
+const signalResult = {
+  type: "result", subtype: "success", is_error: false, result: toolsSignal, total_cost_usd: 0.25,
+  usage: { input_tokens: 2, cache_creation_input_tokens: 10, cache_read_input_tokens: 80, output_tokens: 8 },
+  num_turns: 1, duration_ms: 2000,
+};
+const assistant = text => ({ type: "assistant", message: { content: [{ type: "text", text }] } });
+const session = { type: "system", subtype: "init", session_id: "auto-chat" };
+
+test("Claude can request the full team once, with one user turn and both usage readings", async () => {
+  const app = studio({ ...settings, claudeModel: "opus", claudeEffort: "high" }, team, undefined, () => "own");
+  const { id } = await app.start("什么是星图？", project, "p", opts);
+  const chat = calls[0];
+  assert.ok(chat.args.includes("--tools"));
+  assert.ok(chat.args[chat.args.indexOf("--append-system-prompt") + 1].includes(toolsSignal));
+  chat.line(session);
+  chat.line(assistant(toolsSignal));
+  chat.line(signalResult);
+  assert.equal(calls.length, 1, "wait for Claude to close before resuming its session");
+  assert.equal(app.events(id).some(e => e.k === "result" || e.k === "exit" || e.k === "text"), false);
+  chat.close();
+  assert.equal(app.isRunning(id), true);
+  assert.equal(app.meta(id).tokens.claude, 100);
+  assert.equal(calls.length, 2);
+  const full = calls[1];
+  const { system, message, env } = request(full);
+  assert.ok(full.args.includes("--resume") && full.args.includes("auto-chat") && full.args.includes("--chrome"));
+  assert.ok(full.args.includes("opus") && full.args.includes("high"));
+  assert.ok(full.args.includes("mcp__mao-bridge__delegate_to_codex") && full.args.includes("mcp__mao-bridge__review_changes"));
+  assert.ok(!full.args.includes("--tools") && !system.includes(toolsSignal));
+  assert.equal(env.MAO_SMART_SPLIT, "1");
+  assert.equal(env.MAO_PERMISSION, "whitelist");
+  assert.ok(message.includes(id) && message.includes(project) && message.includes("codex") && message.endsWith("什么是星图？"));
+  full.line(session);
+  full.line(assistant("已核实"));
+  finish(full, { ...signalResult, total_cost_usd: 1, result: "已核实", num_turns: 2, duration_ms: 3000,
+    usage: { input_tokens: 1, cache_creation_input_tokens: 50, cache_read_input_tokens: 140, output_tokens: 9 } });
+  const events = app.events(id);
+  assert.equal(calls.length, 2);
+  assert.equal(app.meta(id).status, "done");
+  assert.equal(app.meta(id).tokens.claude, 300);
+  assert.equal(app.meta(id).cachedTokens.claude, 220);
+  assert.equal(app.meta(id).costUsd, 1);
+  assert.ok(!JSON.stringify(events).includes(toolsSignal));
+  assert.deepEqual(events.filter(e => e.k === "user").map(e => e.text), ["什么是星图？"]);
+  assert.deepEqual(events.filter(e => e.k === "text").map(e => e.text), ["已核实"]);
+  assert.equal(events.filter(e => e.k === "exit").length, 1);
+  const results = events.filter(e => e.k === "result");
+  assert.equal(results.length, 1);
+  assert.equal(results[0].claudeMode, "restored");
+  const { tokens, cachedTokens, cacheCreationTokens, outputTokens, turns, durationSec, costUsd, ok } = results[0];
+  assert.deepEqual([tokens, cachedTokens, cacheCreationTokens, outputTokens, turns, durationSec, costUsd, ok], [300, 220, 60, 17, 3, 5, 1, true]);
+});
+
+test("live messages survive a tool request and the original question is never dispatched twice", async () => {
+  const app = studio();
+  const { id } = await app.start("你好", project, "p", opts);
+  const chat = calls[0];
+  chat.line(session);
+  await app.steer(id, "委派组员审查", [], "steer");
+  assert.doesNotMatch(chat.input, /委派组员/);
+  finish(chat, signalResult);
+  const work = calls[1];
+  assert.ok(request(work).message.endsWith("你好"));
+  work.line(session);
+  finish(work);
+  assert.equal(calls.length, 3);
+  assert.equal(request(calls[2]).message.split("委派组员审查").length, 2);
+  finish(calls[2]);
+  const events = app.events(id);
+  assert.equal(events.filter(e => e.k === "steer_ack").length, 1);
+  assert.equal(events.filter(e => e.k === "user").length, 2);
+  assert.equal(events.filter(e => e.k === "result").length, 2);
+});
+
+test("restoration keeps this turn's model and access, leaving next-message permissions untouched", async () => {
+  const app = studio();
+  const { id } = await app.start("你好", project, "p", { ...opts, claudeModel: "opus", permission: "whitelist" });
+  calls[0].line(session);
+  app.setOptions(id, { ...opts, claudeModel: "sonnet", permission: "auto", allowOnce: ["Bash(example)"] });
+  finish(calls[0], signalResult);
+  const work = calls[1];
+  assert.ok(work.args.includes("opus") && !work.args.includes("Bash(example)"));
+  assert.equal(request(work).env.MAO_PERMISSION, "whitelist");
+  assert.deepEqual(app.meta(id).options.allowOnce, ["Bash(example)"]);
+  work.line(session);
+  finish(work);
+  await app.send(id, "继续");
+  assert.ok(calls[2].args.includes("sonnet") && calls[2].args.includes("Bash(example)"));
+  assert.equal(request(calls[2]).env.MAO_PERMISSION, "auto");
+  assert.equal(app.meta(id).options.allowOnce, undefined);
+  finish(calls[2]);
+});
+
+test("an intervening Claude quota limit prevents a second request and hands the original task off once", async () => {
+  let blocked = false;
+  const app = studio(settings, team, name => name === "claude" && blocked
+    ? { ok: false, note: "quota exceeded" } : { ok: true, note: "" });
+  const { id } = await app.start("什么是星图？", project, "p", opts);
+  calls[0].line(session);
+  blocked = true;
+  finish(calls[0], signalResult);
+  const next = calls[1];
+  assert.equal(next.command, "fake-codex");
+  assert.equal(next.input.split("什么是星图？").length, 2);
+  assert.ok(!next.input.includes(toolsSignal));
+  next.line({ type: "item.completed", item: { type: "agent_message", text: "已接手" } });
+  finish(next, { type: "turn.completed" });
+  assert.equal(app.meta(id).tokens.claude, 100);
+  assert.equal(app.events(id).filter(e => e.k === "user").length, 1);
+});
+
+test("missing usage on one leg stays unknown and a late result does not re-add the first leg", async () => {
+  const app = studio();
+  const { id } = await app.start("你好", project, "p", opts);
+  calls[0].line(session);
+  calls[0].line(assistant(toolsSignal));
+  finish(calls[0], { ...signalResult, result: "", usage: undefined });
+  const work = calls[1];
+  work.line(session);
+  work.line({ ...signalResult, result: "已核实", total_cost_usd: 1 });
+  finish(work, { ...signalResult, result: "收到补充", total_cost_usd: 1.5 });
+  const receipts = app.events(id).filter(e => e.k === "result");
+  assert.deepEqual(receipts.map(e => [e.claudeMode, e.tokens, e.costUsd, e.missingUsage]),
+    [["restored", 100, 1, 1], ["normal", 100, 0.5, undefined]]);
+  assert.equal(app.meta(id).tokens.claude, 200);
+  assert.equal(app.meta(id).missingUsage.claude, 1);
+  assert.equal(app.meta(id).costUsd, 1.5);
+});
+
+test("an interrupted tool-enabled process cannot make the chat-only reading look complete", async () => {
+  const app = studio();
+  const { id } = await app.start("你好", project, "p", opts);
+  calls[0].line(session);
+  finish(calls[0], signalResult);
+  calls[1].line(session);
+  calls[1].close(1);
+  const receipts = app.events(id).filter(e => e.k === "result");
+  assert.equal(calls.length, 2);
+  assert.equal(receipts.length, 1);
+  assert.equal(receipts[0].ok, false);
+  assert.equal(receipts[0].claudeMode, "restored");
+  assert.equal(receipts[0].tokens, 100);
+  assert.equal(receipts[0].missingUsage, 1);
+  assert.equal(app.meta(id).missingUsage.claude, 1);
+  assert.equal(app.meta(id).status, "failed");
+});
+
+test("a control message is neither a fallback loop nor permission to retry failures, stopped or explicit answers", async () => {
+  for (const mode of ["stop", "crash", "error", "explicit", "example", "answered", "repeat"]) {
+    const app = studio();
+    const before = calls.length;
+    const { id } = await app.start(mode === "explicit" ? "不用工具，解释闭包" : "你好", project, "p", opts);
+    const c = calls.at(-1);
+    c.line(session);
+    if (mode === "answered") c.line(assistant("早上好！"));
+    c.line({ ...signalResult, result: mode === "example" ? "示例 " + toolsSignal : toolsSignal, is_error: mode === "error" });
+    if (mode === "stop") app.stop(id);
+    c.close(mode === "crash" ? 1 : 0);
+    if (mode === "repeat") {
+      assert.equal(calls.length, before + 2);
+      finish(calls.at(-1), signalResult);
+    }
+    assert.equal(calls.length - before, mode === "repeat" ? 2 : 1, mode);
+    assert.equal(app.isRunning(id), false);
+    assert.equal(app.meta(id).tokens.claude, mode === "repeat" ? 200 : 100);
+    if (["crash", "error", "repeat"].includes(mode)) assert.equal(app.meta(id).status, "failed");
+    if (mode === "stop") assert.equal(app.meta(id).status, "stopped");
+    if (mode === "example") assert.equal(app.events(id).find(e => e.k === "text").text, "示例 " + toolsSignal);
+    if (mode === "answered") assert.equal(app.events(id).find(e => e.k === "text").text, "早上好！");
+  }
 });
 
 test("native argv preserves the empty Claude tools list, including on Windows", async () => {
@@ -227,14 +492,21 @@ test("a live change of task during a tool-free answer reaches a capable process 
 
 test("attachments, permission approvals and established workflows keep the normal tool set", async () => {
   const app = studio(settings, team);
-  const attachments = (await stageBlob("test.txt","text/plain",Buffer.from("sample"))).files;
   const q = "摘要，不用工具";
-  await app.start(q, project, "p", opts, attachments);
-  assert.ok(calls.at(-1).args.includes("--mcp-config"));
-  finish(calls.at(-1));
-  await app.start(q, project, "p", {...opts,allowOnce:["Bash(example)"]});
-  assert.ok(calls.at(-1).args.includes("Bash(example)"));
-  finish(calls.at(-1));
+  for (const text of [q, "你好"]) {
+    const attachments = (await stageBlob("test.txt","text/plain",Buffer.from("sample"))).files;
+    await app.start(text, project, "p", opts, attachments);
+    assert.ok(calls.at(-1).args.includes("--mcp-config"));
+    finish(calls.at(-1));
+    await app.start(text, project, "p", {...opts,allowOnce:["Bash(example)"]});
+    assert.ok(calls.at(-1).args.includes("Bash(example)"));
+    finish(calls.at(-1));
+    for (const options of [{ permission: "plan" }, { paths: [{ path: project, write: false }] }]) {
+      await app.start(text, project, "p", { ...opts, ...options });
+      assert.ok(calls.at(-1).args.includes("--mcp-config"));
+      finish(calls.at(-1));
+    }
+  }
   const m = await app.start("核查项目",project,"p",opts);
   calls.at(-1).line({type:"system",subtype:"init",session_id:"work-session"});
   finish(calls.at(-1));

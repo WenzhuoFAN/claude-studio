@@ -16,6 +16,16 @@ test("Claude usage shows the input breakdown, leaving incomplete and older resul
   assert.equal(turnUsageDetails({ k: "result", missingUsage: 1 }), undefined);
 });
 
+test("Claude explains the automatic tool choice without inventing a mode for old receipts", () => {
+  const turn = { k: "result", tokens: 100, cachedTokens: 90, cacheCreationTokens: 3, outputTokens: 4 };
+  assert.match(turnUsageDetails({ ...turn, claudeMode: "auto" }), /自动.*文字.*未加载工具/);
+  assert.match(turnUsageDetails({ ...turn, claudeMode: "explicit" }), /按.*要求.*未加载工具/);
+  assert.match(turnUsageDetails({ ...turn, claudeMode: "restored" }), /恢复工具.*合并/);
+  assert.match(turnUsageDetails({ ...turn, claudeMode: "normal" }), /工作组.*权限/);
+  assert.doesNotMatch(turnUsageDetails(turn), /工具|工作组/);
+  assert.match(turnUsageDetails({ k: "result", missingUsage: 1, claudeMode: "auto" }), /未加载工具/);
+});
+
 const request = (id, extra) => ({ k: "delegate", who: "codex", id, queued: true, task: "Fix billing", ...extra });
 const result = (id, extra) => ({ k: "delegate_result", id, ok: true, files: [], ...extra });
 const verdict = (id, pass) => ({ k: "verdict", id, pass, text: "review " + id });

@@ -21,8 +21,8 @@ export function supportsClaudeSnapshot(exe: string): Promise<boolean> {
   return result;
 }
 
-// Opt in only on an unambiguous, separate directive at the start or end.
-// Length, task difficulty and "don't delegate" alone must never hide tools.
+// A separate directive at the start or end is an explicit opt-out. Keep
+// it distinct from an automatic decision that Claude can override.
 export function explicitlyToolFree(text: string): boolean {
   const line = text.trim();
   if (!line || /[\r\n\x60“”‘’「」"]|除非|必要时|需要时|如果|否则|改为|但|除了|\b(?:unless|except|if|but|instead)\b/i.test(line)) return false;
@@ -36,4 +36,83 @@ export function explicitlyToolFree(text: string): boolean {
   else if (directive(clauses[clauses.length - 1])) clauses.pop();
   else return false;
   return !clauses.some(c => /工具|分工|委派|组员|派给|派发|交给|委托|浏览器|\b(?:tools?|delegate|assign|dispatch)\b/i.test(c));
+}
+
+export type ClaudeReplyMode = "explicit" | "auto" | undefined;
+
+// Match a whole request. A greeting can introduce a command and even a
+// single word like "continue" may be approval for real project work.
+const smallTalk = [
+  /^(?:你好|您好|哈[喽啰]|嗨|嘿|早|早上好|上午好|中午好|下午好|晚上好|晚安|再见|拜拜|谢谢你?|多谢|辛苦了)(?:呀|啊|啦|哦|哈|哇)?$/,
+  /^(?:(?:你)?还?在吗|在不在|你好吗|最近(?:过得)?怎么样|你是谁|你叫什么(?:名字)?|介绍一下你自己)$/,
+  /^(?:(?:我想)?(?:跟我|和我|跟你|和你|随便)?聊聊天?吧?|陪我聊(?:聊|天)(?:吧|吗)?)$/,
+  /^(?:hi|hello(?: there)?|hey|good (?:morning|afternoon|evening|night)|how are you|who are you|thanks|thank you|bye)$/i,
+];
+const chatFollowup = [
+  /^(?:再)?(?:举(?:一|两)?个例子|举例说明|举个例|换个(?:说法|例子)|展开讲讲|为什么)(?:吗|呢|吧)?$/,
+  /^(?:再)?(?:说得?)?(?:简单|详细|通俗|简短)一?点(?:吗|呢|吧)?$/,
+  /^(?:换成(?:中文|英文)|用(?:中文|英文)再说一遍|why|(?:one more|another) example|say that again|simpler)$/i,
+];
+
+function literalReply(line: string) {
+  const reply = line
+    .replace(/^(?:测试一下, *)?(?:(?:只|仅)(?:需|要)?)?(?:回答|回复|回|输出|说)(?:一个)? *:? */, "")
+    .replace(/^(?:please )?(?:just |only )?(?:reply|respond|say)(?: with)? +/i, "");
+  return reply !== line && /^(?:ok|yes|no|hi|hello|pong|收到|好的|你好|明白|是|否|\d{1,8}|[「“"][\p{L}\d ]{1,24}[」”"])(?:就好|即可)?$/iu.test(reply);
+}
+
+// Deliberately bounded, basic arithmetic only. Never evaluate the input.
+function simpleMath(line: string) {
+  const expr = line
+    .replace(/^(?:算一下|计算|直接告诉我|告诉我|what is |what's |calculate ) */i, "")
+    .replace(/ *(?:等于|是|=)? *(?:几|多少|什么)?(?:呢)?$/, "")
+    .replace(/ /g, "");
+  const operands = expr.split(/乘以?|除以?|[加减+*/×÷−-]/);
+  return operands.length >= 2 && operands.length <= 4 &&
+    operands.every(n => /^(?:\d{1,6}(?:\.\d{1,4})?|[一二三四五六七八九十百零两]{1,4})$/.test(n));
+}
+
+// Questions about state, tools, other agents, or a change to be made need
+// the real roster and permissions. Also exclude references to earlier work.
+const needsContext = [
+  /我|你|这|那|本地|本机|上面|之前|刚才|刚刚|上次|上一步|下一步|现在|当前|最新|最近|实时|今天|今日|昨天|明天/,
+  /时间|天气|价格|股价|新闻|版本|额度|余额|状态|进度|工具|权限|项目|工程|仓库|分支|工作区|代码|日志|报错|错误|失败|异常/,
+  /问题|文件|文档|附件|目录|路径|电脑|浏览器|设置|配置|命令|脚本|任务|计划|结果|输出|工作组|组长|组员|成员|团队/,
+  /委派|委托|分工|派给|交给|调用|审查|审批|授权|查|搜索|联网|测试|运行|执行|打开|修改|创建|修复|提交|推送|部署|发布/,
+  /安装|删除|发送|保存|打包|启动|占用|继续|然后|并且|并让|顺便|再帮|不用/,
+  /\b(?:codex|claude|gemini|deepseek|this|that|these|it|my|our|your|here|above|last|current|latest|now|today|recent|time|weather|price|news)\b/i,
+  /\b(?:balance|quota|status|release|version|tools?|team|agents?|project|repo(?:sitory)?|branch|code|logs?|errors?|files?|folder|config|settings|readme|plan|change)\b/i,
+  /\b(?:delegate|assign|review|search (?:for|online|the)|check|test|run|fix|commit|push|deploy|build|install|open|write|send|delete|then|happening)\b/i,
+];
+
+function standaloneQuestion(line: string) {
+  const q = line
+    .replace(/^(?:用(?:一句话|简单的?语言|通俗易懂的?语言|通俗的话|大白话)|(?:简单|简要|通俗)地?) */, "")
+    .replace(/^(?:你知道|告诉我|说一下) */, "")
+    .replace(/, *(?:请)?(?:再)?举个例子$/, "");
+  if (!/^[\p{L}\p{N} +\-]{2,80}$/u.test(q) || needsContext.some(re => re.test(q))) return false;
+  if (/^解释(?:一下|下)?(?:原因|细节|含义)?$/.test(q)) return false;
+  return /^(?:什么是|什么叫|解释|介绍一下|如何理解|怎么理解|what (?:is|are) |why (?:is|are|do|does) |explain |define ).+$/i.test(q) ||
+    /^为什么.+(?:会|是|能).+$/.test(q) && !/不|没/.test(q) ||
+    /^.+(?:是什么|是什么意思|怎么理解|有什么区别|有何区别|有什么不同|的区别|的含义)$/.test(q);
+}
+
+/** A positive match only makes a message eligible. The caller also checks
+ * permissions, attachments, handoffs, CLI support and conversation history. */
+export function claudeReplyMode(text: string, inChat: boolean): ClaudeReplyMode {
+  if (explicitlyToolFree(text)) return "explicit";
+  if (text.length > 160 || /[\r\n]/.test(text)) return;
+  const line = text.normalize("NFKC").trim().replace(/[。.!?~]+$/u, "").trim().replace(/\s+/g, " ")
+    .replace(/^(?:你好|您好|哈[喽啰]|嗨|hi|hello|hey)[,!]+ */i, "")
+    .replace(/^(?:请问|请你?|麻烦你?|可以|能否|能) *,? *(?:帮我|给我)? *|^(?:帮我|给我) */, "");
+  if (!line) return;
+  if (smallTalk.some(re => re.test(line.replace(/ *(?:👋|😊|🙂)$/, "")))) return "auto";
+  if (inChat && chatFollowup.some(re => re.test(line))) return "auto";
+  if (literalReply(line) || simpleMath(line)) return "auto";
+  if (/^(?:讲一?个(?:笑话|睡前故事|故事)|说个笑话|tell me a joke)(?:吗|吧)?$/i.test(line)) return "auto";
+  if (/^把[「“"][\p{L}\d '!,。]{1,60}[」”"]翻译?成(?:中文|英文)$/u.test(line)) return "auto";
+  if (standaloneQuestion(line)) return "auto";
+  if (needsContext.some(re => re.test(line))) return;
+  if (/^翻译成(?:中文|英文) *: *[\p{L}\d '!,。]{1,60}$/u.test(line)) return "auto";
+  if (/^写一?首(?:(?:关于|有关)[\p{L}]{1,8}的)?(?:小诗|诗|五言绝句|七言绝句)$/u.test(line)) return "auto";
 }

@@ -67,12 +67,19 @@ function desktopFixture(t) {
   return { dir, profile, project, launch };
 }
 
-test(
-  "desktop dispatches a staged edit, reviews it, verifies it and runs the dependent task before exit",
+for (const restore of [false, true]) test(
+  restore ? "automatic chat can restore the full bridge for a project-specific question and collect all work once"
+    : "desktop dispatches a staged edit, reviews it, verifies it and runs the dependent task before exit",
   { skip: process.platform !== "darwin" },
   async (t) => {
     const { profile, project, launch } = desktopFixture(t);
-    await launch({ MAO_AUTOQUIT: "1", MAO_AUTORUN_WORKDIR: project, MAO_AUTORUN_TASK: "验证多人协作" });
+    const task = restore ? "什么是星图？" : "验证多人协作";
+    if (restore) {
+      const file = path.join(profile, "data/settings.json");
+      const hardRules = { custom: ["星图指项目中的样例，回答前需委派验证。"] };
+      fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), hardRules }));
+    }
+    await launch({ MAO_AUTOQUIT: "1", MAO_AUTORUN_WORKDIR: project, MAO_AUTORUN_TASK: task });
     const logs = path.join(profile, "runs");
     const run = path.join(logs, fs.readdirSync(logs)[0]);
     const read = (name) => fs.readFileSync(path.join(run, name), "utf8");
@@ -89,10 +96,14 @@ test(
         .map((e) => e.text)
         .join("\n"),
     );
-    assert.deepEqual(meta.tokens, { claude: 90, codex: 240 });
+    assert.deepEqual(meta.tokens, { claude: restore ? 110 : 90, codex: 240 });
     assert.equal(meta.cachedTokens.codex, 120);
     assert.equal(JSON.parse(fs.readFileSync(path.join(project, "fixture.json"), "utf8")).result, "回归测试");
     const ofKind = (k) => events.filter((e) => e.k === k);
+    assert.deepEqual(ofKind("user").map(e => e.text), [task]);
+    assert.deepEqual(ofKind("result").map(e => e.tokens), [meta.tokens.claude]);
+    assert.equal(ofKind("exit").length, 1);
+    assert.ok(!read("events.jsonl").includes("[[STUDIO_TOOLS]]"));
     assert.equal(ofKind("delegate_result").filter((e) => e.ok).length, 3);
     assert.deepEqual(ofKind("delegate_result").map(e => [e.tokens, e.cachedTokens]), [[80, 40], [80, 40], [80, 40]]);
     assert.equal(ofKind("verification").filter((e) => e.passed && e.command === "JSON.parse").length, 2);

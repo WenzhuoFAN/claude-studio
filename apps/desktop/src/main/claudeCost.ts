@@ -1,5 +1,22 @@
-import type { RunMeta } from "../shared/types";
+import type { RunEventBody, RunMeta } from "../shared/types";
 import { reverseLines } from "./history";
+
+export type ClaudeResult = Extract<RunEventBody, { k: "result" }>;
+
+/** When Claude asks for tools, both processes belong to one user turn. The
+ * meta counters already receive each delta once. Merge only the UI receipt. */
+export function combineClaudeResults(first: ClaudeResult, last: ClaudeResult): ClaudeResult {
+  const result = { ...last };
+  for (const key of ["tokens", "cachedTokens", "missingUsage", "costUsd", "durationSec", "turns"] as const) {
+    if (first[key] !== undefined) result[key] = first[key] + (last[key] ?? 0);
+  }
+  // Don't attribute an unknown part of the breakdown to uncached input.
+  for (const key of ["cacheCreationTokens", "outputTokens"] as const) {
+    result[key] = first[key] !== undefined && last[key] !== undefined ? first[key] + last[key] : undefined;
+  }
+  if (first.cachedTokens === undefined || last.cachedTokens === undefined) result.cacheCreationTokens = undefined;
+  return result;
+}
 
 const valid = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
 const fields = [
