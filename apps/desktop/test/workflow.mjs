@@ -67,6 +67,22 @@ function desktopFixture(t) {
   return { dir, profile, project, launch };
 }
 
+test("desktop queries Claude Code for versioned aliases and the applied default without starting a chat",
+  { skip: process.platform !== "darwin" }, async t => {
+    const { dir, profile, launch } = desktopFixture(t);
+    const script = path.join(dir, "check-models.js");
+    fs.writeFileSync(script, `(async () => {
+      const labels = await window.mao.claudeModelLabels();
+      await window.mao.stageBlob("labels.json", "application/json", new TextEncoder().encode(JSON.stringify(labels)));
+      console.log("__QUIT__");
+    })()`);
+    await launch({ MAO_UI_SCRIPT: script });
+    const staging = path.join(profile, "attachments", "_staging");
+    const report = fs.readdirSync(staging, { recursive: true }).find(f => f.endsWith("labels.json"));
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(staging, report))), { sonnet: "Sonnet 5.6", default: "Opus 5.5" });
+    assert.deepEqual(fs.readdirSync(path.join(profile, "runs")), []);
+  });
+
 for (const restore of [false, true]) test(
   restore ? "automatic chat can restore the full bridge for a project-specific question and collect all work once"
     : "desktop dispatches a staged edit, reviews it, verifies it and runs the dependent task before exit",

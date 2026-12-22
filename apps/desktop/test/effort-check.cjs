@@ -19,6 +19,7 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
   const agents = await window.mao.listAgents();
   const original = await window.mao.getSettings();
   const models = window.mao.agentModels;
+  const claudeLabels = window.mao.claudeModelLabels;
   const save = window.mao.setAgentDefaults;
   let roster = [
     ...agents,
@@ -45,7 +46,16 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     window.agentsChanged(roster);
     await wait();
     one(".side-settings").click(); await wait();
+    check(row("Claude").querySelector(".agent-brief").textContent.includes("Sonnet 5.5"),"Missing version on Claude settings card");
     await open("Claude");
+    const claude = row("Claude").querySelector(".mpick select");
+    check(claude.selectedOptions[0].text==="Sonnet 5.5" && claude.options[0].text.includes("Haiku 5.3"),"Studio and CLI defaults must be distinct");
+    check(claude.querySelector('option[value="fable"]').text==="Fable 5.2","Missing Fable version");
+    await change(claude,"opus");
+    check(window.savedPatch.claudeModel==="opus" && claude.selectedOptions[0].text==="Opus 5.6","Stored a versioned label instead of an alias");
+    window.mao.claudeModelLabels = async () => ({opus:"Opus 5.7",sonnet:"Sonnet 5.5"});
+    one(".agent-heading .agent-action").click(); await wait();
+    check(claude.selectedOptions[0].text==="Opus 5.7" && claude.querySelector('option[value="haiku"]').text==="Haiku","Recheck did not refresh versions or fell back to a guessed version");
     check(picker("Claude").matches('[role="radiogroup"]') && labels("Claude")==="Low/Medium/High/XHigh/Max","Claude Code effort names");
     await open("Codex");
     check(picker("Codex").querySelector('input[value=xhigh]')?.labels[0].offsetWidth > 0, "Official levels must be visible before opening a menu");
@@ -79,6 +89,12 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     check(picker("Gemini").disabled && !labels("Gemini"),"Orchestrator has a fixed reasoning budget");
     one(".settings-head .back").click(); await wait();
     window.choose("b"); await wait();
+    one('.optchips [data-agent="claude"]').click(); await wait();
+    const conversationModel = one(".optpop.agent select");
+    check(conversationModel.selectedOptions[0].text.includes("Opus 5.7"),"Conversation missed refreshed settings default");
+    await change(conversationModel,"sonnet");
+    check(window.lastOptions.claudeModel==="sonnet" && conversationModel.selectedOptions[0].text==="Sonnet 5.5","Conversation override lost its alias or version");
+    one(".model-default").click(); await wait();
     one('.optchips [data-agent="codex"]').click(); await wait();
     const fields = one(".optpop.agent").querySelectorAll("select");
     check(fields[1].selectedOptions[0].text.includes("Extra high") && fields[1].title.includes("xhigh"),"Default in the composer did not follow settings");
@@ -89,8 +105,9 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
   } finally {
     one(".settings-head .back")?.click();
     window.mao.agentModels = models;
+    window.mao.claudeModelLabels = claudeLabels;
     window.mao.setAgentDefaults = save;
-    await window.mao.saveSettings({codexModel:original.codexModel,codexEffort:original.codexEffort});
+    await window.mao.saveSettings({claudeModel:original.claudeModel,codexModel:original.codexModel,codexEffort:original.codexEffort});
     window.agentsChanged(agents);
     window.choose("a");
     await wait();

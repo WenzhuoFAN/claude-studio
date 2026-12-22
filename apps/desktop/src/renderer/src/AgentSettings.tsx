@@ -1,8 +1,9 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useContext, useEffect, useId, useRef, useState } from "react";
 import type { AgentDef, AgentModelList, AgentTestResult, Quota, Settings, SetupInfo, SetupTool } from "../../shared/types";
 import { isApiBuiltin, needsApiKey } from "../../shared/apiBuiltins";
 import { providerFor } from "../../shared/providers";
 import { modelChoice } from "../../shared/models";
+import { ClaudeModels, claudeModelName } from "./claudeModels";
 import { AgentDefaults } from "./AgentDefaults";
 import { ApiAgentBalance } from "./ApiAgentBalance";
 import { AgentEditor } from "./AgentEditor";
@@ -64,7 +65,12 @@ function AgentCard({ agent, info, open, onToggle, onRecheck, settings, saveSetti
     : agent.builtin === "gemini" ? "Antigravity" : isApiBuiltin(agent) ? "内置 API" : api ? "API" : "命令行";
   const role = (agent ? agent.role : claude.role) || "未填写职责";
   const { model, modelOk } = modelChoice(id, undefined, settings, agent);
-  const brief = !modelOk ? "固定模型" : !model ? "默认" : id === "claude" && /^[a-z]+$/.test(model) ? model[0].toUpperCase() + model.slice(1) : model;
+  const { labels, refresh: refreshClaude } = useContext(ClaudeModels);
+  const brief = !modelOk ? "固定模型" : id !== "claude" ? model || "默认"
+    : model ? claudeModelName(model, labels) : labels.default ? "默认（" + labels.default + "）" : "默认";
+  useEffect(() => {
+    if (id === "claude" && open) refreshClaude();
+  }, [id, open, refreshClaude]);
   const panel = useId();
   const [seen, setSeen] = useState(open);
   // Login and installation can complete without reopening settings.
@@ -270,10 +276,11 @@ function BrowserSettings({ info, open, onToggle, onRecheck }: Connection) {
 
 export function AgentSettings({ agents, initialAgent, ...props }: Props) {
   const { info, busy, error, recheck } = useAgentSetup();
+  const { refresh: refreshClaude } = useContext(ClaudeModels);
   const [refresh, setRefresh] = useState(0);
   const recheckAll = () => {
     setRefresh(v => v + 1);
-    void recheck();
+    void recheck().then(() => refreshClaude(true));
     const ids = agents.filter(a => a.type === "openai" && a.enabled && a.openai?.hasKey).map(a => a.id);
     if (ids.length) void window.mao.refreshQuota(ids).catch(() => {});
   };

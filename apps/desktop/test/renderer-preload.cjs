@@ -37,6 +37,8 @@ const data = {
   listProjects: [{ id: "project", name: "演示项目", folder: "/demo", allowRules: ["Bash(example:*)"] }],
 
   listAgents: agents,
+  status: { claude: "claude", codex: "codex", dsh: "dsh", deepseekKey: true, bridgeBuilt: true, root: "/demo" },
+  claudeModelLabels: { default: "Haiku 5.3", opus: "Opus 5.6", sonnet: "Sonnet 5.5", fable: "Fable 5.2", haiku: "Haiku 5.3" },
   codexModels: [
     {slug:"gpt-test", name:"gpt-test", defaultEffort:"medium", efforts:["low","medium","high","xhigh","max","ultra"]},
     {slug:"gpt-lite", name:"gpt-lite", defaultEffort:"low", efforts:["low","high"]},

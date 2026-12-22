@@ -44,6 +44,14 @@ else if (program === "codex" && verb === "exec") {
   // Like codex exec resume, include the first read in the retry's thread counters.
   const n = args.includes("resume") ? 2 : 1;
   console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: n * 60, cached_input_tokens: n * 40, output_tokens: n * 20 } }));
+} else if (program === "claude" && verb === "-p" && process.argv.includes("--no-session-persistence") && process.argv.includes("--input-format")) {
+  const requests = fs.readFileSync(0, "utf8").trim().split("\n").map(line => JSON.parse(line));
+  assert.deepEqual(requests.map(r => [r.type, r.request.subtype]), [["control_request", "initialize"], ["control_request", "get_settings"]]);
+  const models = [{ value: "sonnet", resolvedModel: "claude-sonnet-5-6" }];
+  for (const { request_id, request } of requests) {
+    const response = request.subtype === "initialize" ? { models } : { applied: { model: "claude-opus-5-5" } };
+    console.log(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id, response } }));
+  }
 } else if (program === "claude" && verb === "-p" && process.argv.includes("--tools")) {
   const request = JSON.parse(await new Promise(r => createInterface({ input: process.stdin }).once("line", r)));
   const system = process.argv[process.argv.indexOf("--append-system-prompt") + 1];

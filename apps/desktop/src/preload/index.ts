@@ -114,6 +114,7 @@ const api: MaoApi = {
   stopRun: (id) => ipcRenderer.invoke("stopRun", id),
   openPath: (p) => ipcRenderer.invoke("openPath", p),
   openRunLogs: (id) => ipcRenderer.invoke("openRunLogs", id),
+  claudeModelLabels: () => ipcRenderer.invoke("claudeModelLabels"),
   codexModels: () => ipcRenderer.invoke("codexModels"),
   buildBridge: () => ipcRenderer.invoke("buildBridge"),
   onEvent: (cb) => on("runEvent", cb),

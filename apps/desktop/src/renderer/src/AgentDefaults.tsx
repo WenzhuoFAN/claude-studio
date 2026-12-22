@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import type { AgentDef, AgentModelList, Settings } from "../../shared/types";
-import { catalogEfforts, modelChoice } from "../../shared/models";
+import { CLAUDE_MODELS, catalogEfforts, modelChoice } from "../../shared/models";
+import { ClaudeModels, claudeModelName } from "./claudeModels";
 import { balanceProvider, providerFor } from "../../shared/providers";
 import { glmEfforts } from "../../shared/glm";
 import { EffortPicker, agentEfforts, claudeEfforts, codexEfforts, useCodexModels } from "./EffortPicker";
@@ -8,10 +9,8 @@ import { cleanError } from "./display";
 import { Help } from "./Help";
 import { WorkspaceIcon } from "./WorkspaceIcon";
 
-const CLAUDE_MODEL_LIST = ["opus", "sonnet", "fable", "haiku"];
-
 /** A model choice: 默认 / known models / 自定义 (free text). */
-function ModelPicker(props: { value: string; options: { value: string; label?: string }[]; onChange: (v: string) => void; allowDefault?: boolean; disabled?: boolean; title?: string }) {
+function ModelPicker(props: { value: string; options: { value: string; label?: string }[]; onChange: (v: string) => void; allowDefault?: boolean; defaultLabel?: string; disabled?: boolean; title?: string }) {
   const { value, options, onChange, allowDefault = true } = props;
   const known = options.some((o) => o.value === value) || (!value && allowDefault);
   const [custom, setCustom] = useState(!known);
@@ -40,7 +39,7 @@ function ModelPicker(props: { value: string; options: { value: string; label?: s
           }
         }}
       >
-        {allowDefault && <option value="">默认（由该智能体决定）</option>}
+        {allowDefault && <option value="">默认（{props.defaultLabel || "由该智能体决定"}）</option>}
         {options.map((o) => (
           <option key={o.value} value={o.value}>
             {o.label ?? o.value}
@@ -75,6 +74,7 @@ export function AgentDefaults({ agent, apiCatalog, settings, saveSettings, retry
   const id = agent?.id ?? "claude";
   const api = agent?.type === "openai";
   const codex = useCodexModels(id === "codex");
+  const { labels } = useContext(ClaudeModels);
   const [cliList, setList] = useState<AgentModelList>();
   const list = api ? apiCatalog : cliList;
   const [message, setMessage] = useState<{ ok: boolean; text: string }>();
@@ -95,7 +95,7 @@ export function AgentDefaults({ agent, apiCatalog, settings, saveSettings, retry
   const choices = (backup ?? list?.models ?? []).map(value =>
     bigModel && value.toLowerCase() === model.toLowerCase() ? model : value);
   const options = id === "claude"
-    ? CLAUDE_MODEL_LIST.map(m => ({ value: m, label: m[0].toUpperCase() + m.slice(1) }))
+    ? CLAUDE_MODELS.map(m => ({ value: m, label: claudeModelName(m, labels) }))
     : id === "codex"
       ? codex.map(m => ({ value: m.slug, label: m.name }))
       : [...new Set([...choices, ...(api && model ? [model] : [])])].map(value => ({ value }));
@@ -124,6 +124,7 @@ export function AgentDefaults({ agent, apiCatalog, settings, saveSettings, retry
       <div className="agent-line">
         <span className="agent-label"><WorkspaceIcon name="cube" />默认模型</span>
         <ModelPicker value={model} options={options} disabled={!modelOk} allowDefault={!api}
+          defaultLabel={id === "claude" ? labels.default : undefined}
           title={!modelOk ? "命令行参数模板中缺少 {model}，请在编辑资料与接入中修改" : undefined}
           onChange={changeModel} />
       </div>

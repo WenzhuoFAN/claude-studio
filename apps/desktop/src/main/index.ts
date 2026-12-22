@@ -8,6 +8,7 @@ import { clearAccountLimits, clearLimit, clearRecoveredBalance, earliestBack, me
 import { glmEfforts, glmPackModel, glmRoutes } from "../shared/glm";
 import { catalogEfforts, validateModelOptions } from "../shared/models";
 import { agyCatalog, fetchApiModels, listedEfforts } from "./modelCatalog";
+import { readClaudeModelLabels } from "./claudeModels";
 import { ApiChecks } from "./apiChecks";
 import { needsApiKey } from "../shared/apiBuiltins";
 import { allGroups, resolveGroup } from "../shared/groups";
@@ -682,6 +683,10 @@ function registerIpc() {
   ipcMain.handle("openRunLogs", (_e, id: string) => {
     const d = runs.runDir(id);
     if (existsSync(d)) shell.openPath(d);
+  });
+  ipcMain.handle("claudeModelLabels", () => {
+    const exe = safe(locateClaude);
+    return exe && !profileIsGuest() ? readClaudeModelLabels(exe) : {};
   });
   ipcMain.handle("codexModels", () => codexModels());
   ipcMain.handle("buildBridge", () => buildBridge());

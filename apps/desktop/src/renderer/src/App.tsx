@@ -1,10 +1,11 @@
-import { Component, Fragment, memo, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Component, Fragment, memo, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { marked } from "marked";
 import DOMPurify from "dompurify";
 import { PERMISSIONS } from "../../shared/types";
 import { APP_NAME } from "../../shared/brand";
-import { DEFAULT_OPTS, catalogEfforts, modelChoice, savedModelOptions, setModelChoice } from "../../shared/models";
+import { CLAUDE_MODELS, DEFAULT_OPTS, catalogEfforts, modelChoice, savedModelOptions, setModelChoice } from "../../shared/models";
+import { ClaudeModels, claudeModelName, useClaudeModels } from "./claudeModels";
 import { glmEfforts, glmModelLabel, glmPackModel, glmPackPriority, nextGlmChange } from "../../shared/glm";
 import { providerFor } from "../../shared/providers";
 import { shown } from "./privacy";
@@ -1661,9 +1662,6 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
 }
 
 // ------------------------------------------------------------------ options
-const CLAUDE_MODELS = ["opus", "sonnet", "fable", "haiku"];
-const CLAUDE_MODEL_TEXT: Record<string, string> = { opus: "Opus", sonnet: "Sonnet", fable: "Fable", haiku: "Haiku" };
-
 function loadOpts(key = "runOptions"): RunOptions {
   try {
     return savedModelOptions(JSON.parse(localStorage.getItem(key) ?? "{}"));
@@ -1695,6 +1693,10 @@ function OptionsChips({
   const ref = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState<null | string>(null);
   const [lists, setLists] = useState<Record<string, AgentModelList>>({});
+  const { labels, refresh } = useContext(ClaudeModels);
+  useEffect(() => {
+    if (open === "agent:claude") refresh();
+  }, [open, refresh]);
   useEffect(() => {
     if (!open) return;
     const h = (e: MouseEvent) => {
@@ -1756,8 +1758,8 @@ function OptionsChips({
   };
   const agentName = (id: string) => (id === "claude" ? who(id).name : id === "codex" ? "ChatGPT" : (other(id)?.name ?? id));
   const modelName = (id: string, value: string) => {
+    if (id === "claude") return claudeModelName(value, labels);
     if (!value) return "由工具决定";
-    if (id === "claude") return CLAUDE_MODEL_TEXT[value] ?? value;
     if (id === "codex") return models.find((m) => m.slug === value)?.name ?? value;
     return value;
   };
@@ -1767,7 +1769,13 @@ function OptionsChips({
     const parts = [v.route ? "自动 · " + glmModelLabel(v.route) : v.modelOk ? modelName(id, v.model) : "", v.effortOk ? level : ""];
     return parts.filter(Boolean).join(" · ") || "由工具决定";
   };
-  const agentShort = (id: string) => (choice(id).custom ? describe(id) : agentName(id));
+  const agentShort = (id: string) => {
+    const v = choice(id);
+    if (v.custom) return describe(id);
+    const key = v.model || "default";
+    const version = id === "claude" && Object.hasOwn(labels, key) && labels[key];
+    return version ? agentName(id) + " · " + version : agentName(id);
+  };
   const agentChip = (id: string) => {
     const custom = choice(id).custom;
     const label = agentName(id) + (id === group.lead ? "（组长）" : "") + " · " + (custom ? "" : "默认 · ") + describe(id);
@@ -2162,6 +2170,8 @@ function AppInner() {
   const [actionsOpen, setActionsOpen] = useState<boolean | string>(false);
   const [actionFocus, setActionFocus] = useState<ActionItem>();
   const actionAccount = account.mode + ":" + account.user?.id + ":" + account.profileEpoch;
+  const claudeModels = useClaudeModels(accountLoaded && account.mode !== "guest" && env
+    ? JSON.stringify([actionAccount, env.claude, auth?.claude?.state]) : "");
   const actions = useActions(projects, actionAccount);
   const permissionTrigger = useRef<HTMLButtonElement | null>(null);
   const [presets, setPresets] = useState<GroupPresets | null>(null);
@@ -2877,7 +2887,7 @@ function AppInner() {
     </div>
   );
   return (
-    <>
+    <ClaudeModels.Provider value={claudeModels}>
       {!accountLoaded ? <div className="account-landing" aria-label="正在加载账号" /> : account.mode === "guest" ? (
         <div className="account-landing" inert={!!showSettings}>
           <button className="btn account-settings-link" onClick={() => setShowSettings(true)}><WorkspaceIcon name="settings" /> 设置</button>
@@ -2906,7 +2916,7 @@ function AppInner() {
           }}
         />
       )}
-    </>
+    </ClaudeModels.Provider>
   );
 
 }

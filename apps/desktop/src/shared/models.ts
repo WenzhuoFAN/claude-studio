@@ -6,6 +6,7 @@ type Choice = { model?: string; effort?: string };
 type Defaults = Partial<Pick<Settings, "claudeModel" | "claudeEffort" | "codexModel" | "codexEffort">>;
 export type ModelEfforts = (id: string, model: string) => string[] | undefined;
 export const DEFAULT_OPTS: RunOptions = { codexModel: "", codexEffort: "" };
+export const CLAUDE_MODELS = ["opus", "sonnet", "fable", "haiku"];
 
 /** Unknown support is distinct from a fixed budget. The live catalog takes precedence. */
 export function catalogEfforts(id: string, model: string, codexModels?: CodexModel[] | null, catalog?: AgentModelList) {

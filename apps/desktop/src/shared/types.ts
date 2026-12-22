@@ -602,6 +602,7 @@ export interface MaoApi {
   stopRun(runId: string): Promise<void>;
   openPath(p: string): Promise<void>;
   openRunLogs(runId: string): Promise<void>;
+  claudeModelLabels(): Promise<Record<string, string>>;
   codexModels(): Promise<CodexModel[]>;
   buildBridge(): Promise<{ ok: boolean; output: string }>;
   onEvent(cb: (runId: string, ev: RunEvent) => void): () => void;

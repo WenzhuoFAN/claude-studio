@@ -58,8 +58,13 @@ app
     check(draft().offsetHeight<expanded && !!document.querySelector(".composer-expand"),"Manual height leaked into another conversation");
     check(!document.querySelector('[aria-label="拆分任务"]'),"Split toggle still visible");
     const selectAgent=async id=>{document.querySelector('.optchips [data-agent="'+id+'"]').click();await wait()};
-    for(const [id,model,effort] of [["claude","Sonnet","High"],["codex","gpt-test","Medium"],["gemini","flash","Medium"]]){
+    for(const [id,model,effort] of [["claude","Sonnet 5.5","High"],["codex","gpt-test","Medium"],["gemini","flash","Medium"]]){
       await selectAgent(id);
+      if(id==="claude"){
+        const selected=document.querySelector(".optpop.agent select").selectedOptions[0];
+        check(selected.value==="opus" && selected.text==="Opus 5.6","Conversation selection lost the resolved Claude version");
+        check(document.querySelector('.optchips [data-agent="claude"]').title.includes("Opus 5.6"),"Claude chip missing version");
+      }
       const reset=document.querySelector(".optpop .model-default");
       check(reset?.getAttribute("aria-pressed")==="false","Missing default action for "+id);
       reset.click(); await wait();
