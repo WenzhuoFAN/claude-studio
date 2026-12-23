@@ -74,6 +74,9 @@ jobs:
           node --test apps/desktop/test/branding.test.mjs apps/desktop/test/glm.test.mjs apps/desktop/test/quota.test.mjs
           node --test --test-name-pattern='Computer Use is offered|GLM pack choice|a tool response on the final call|cancelling and immediately reassigning|a late cancel cannot consume' packages/bridge/test/api-models.test.mjs packages/bridge/test/mcp.test.mjs
 
+      - name: Test the Mac updater and permission checks
+        run: node --test apps/desktop/test/mac-update.test.mjs apps/desktop/test/mac-permissions.test.mjs
+
       # Preserve the designated requirement of existing releases.
       - name: Signing certificate
         env:

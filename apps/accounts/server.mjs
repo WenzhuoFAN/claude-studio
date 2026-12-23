@@ -335,10 +335,15 @@ export function createAccountServer(config, test = {}) {
       }
       if (route === "POST /v1/auth/google/start") {
         if (!google) throw new HttpError(503, "Google 登录未配置");
+        // The browser must hand its proof to the device that started the login.
+        // Without a loopback port a stranger could start one and collect the victim's session.
+        const { port } = await jsonBody(req);
+        if (!Number.isInteger(port) || port < 1024 || port > 65535)
+          throw new HttpError(426, "请先在「设置 → 关于与更新」更新工作室，或使用邮箱验证码登录");
         rate("google-ip", ip, 10 * MINUTE, 20);
         prune(googleChallenges);
         const id = token(), pollSecret = token();
-        googleChallenges.set(id, { pollHash: digest(pollSecret), state: token(), nonce: token(), verifier: token(), expires: Date.now() + 10 * MINUTE, status: "pending" });
+        googleChallenges.set(id, { port, pollHash: digest(pollSecret), state: token(), nonce: token(), verifier: token(), expires: Date.now() + 10 * MINUTE, status: "pending" });
         return respond(res, 200, { challenge: id, pollSecret, url: origin.origin + "/auth/google/start?challenge=" + id });
       }
       if (route === "GET /auth/google/start") {
@@ -374,15 +379,18 @@ export function createAccountServer(config, test = {}) {
           const claims = ticket.getPayload();
           if (!same(claims?.nonce, pending.nonce)) throw new Error("Invalid nonce");
           pending.userId = googleUser(claims).id;
+          const proof = token();
+          pending.proofHash = digest(proof);
           pending.status = "done";
-          return page(res, 200, "Google 登录成功", "<p>已完成验证，可以关闭此页面并回到工作室继续。</p>");
+          res.writeHead(302, { Location: `http://127.0.0.1:${pending.port}/google?` + new URLSearchParams({ challenge: id, proof }) });
+          return res.end();
         } catch {
           pending.status = "error";
           return page(res, 400, "Google 登录未完成", "<p>请回到工作室重试。</p>");
         }
       }
       if (route === "POST /v1/auth/google/poll") {
-        const { challenge, pollSecret } = await jsonBody(req);
+        const { challenge, pollSecret, proof } = await jsonBody(req);
         const pending = googleChallenges.get(challenge);
         if (!pending || pending.expires <= Date.now() || typeof pollSecret !== "string" || !same(pending.pollHash, digest(pollSecret)))
           throw new HttpError(401, "登录请求已失效，请重新登录");
@@ -390,7 +398,8 @@ export function createAccountServer(config, test = {}) {
           googleChallenges.delete(challenge);
           throw new HttpError(401, "Google 登录未完成");
         }
-        if (pending.status !== "done") return respond(res, 202, { pending: true });
+        if (pending.status !== "done" || proof === undefined) return respond(res, 202, { pending: true });
+        if (typeof proof !== "string" || !same(pending.proofHash, digest(proof))) throw new HttpError(401, "登录凭证无效，请重新登录");
         googleChallenges.delete(challenge);
         return respond(res, 200, newSession(byId(pending.userId)));
       }

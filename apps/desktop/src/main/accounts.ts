@@ -8,6 +8,7 @@ import type { Settings } from "../shared/types";
 import { DATA } from "./paths";
 import { profileDirectory, selectProfile, writePrivateJson } from "./profileStorage";
 import { decryptSecret, encryptSecret } from "./secretstore";
+import { listenForGoogleProof } from "./googleLoopback";
 import { BUILTINS } from "./agents";
 import { DEFAULT_SETTINGS } from "./settings";
 import {
@@ -229,17 +230,24 @@ export class Accounts extends EventEmitter {
 
   async loginGoogle(importLegacy: boolean): Promise<AccountStatus> {
     return this.signIn(async signal => {
-      const g = await request("/v1/auth/google/start", "POST", {}, undefined, signal);
-      if (!tokenPattern.test(g.challenge) || !tokenPattern.test(g.pollSecret) || g.url !== origin() + "/auth/google/start?challenge=" + g.challenge)
-        throw new Error("Google 登录地址无效");
-      await shell.openExternal(g.url);
-      const end = Date.now() + 10 * 60_000;
-      while (Date.now() < end) {
-        await delay(1800, signal);
-        const result = await request("/v1/auth/google/poll", "POST", { challenge: g.challenge, pollSecret: g.pollSecret }, undefined, signal);
-        if (!result.pending) return checkedLogin(result);
+      const local = await listenForGoogleProof();
+      try {
+        const g = await request("/v1/auth/google/start", "POST", { port: local.port }, undefined, signal);
+        if (!tokenPattern.test(g.challenge) || !tokenPattern.test(g.pollSecret) || g.url !== origin() + "/auth/google/start?challenge=" + g.challenge)
+          throw new Error("Google 登录地址无效");
+        local.expect(g.challenge);
+        await shell.openExternal(g.url);
+        const end = Date.now() + 10 * 60_000;
+        while (Date.now() < end) {
+          await delay(1800, signal);
+          const proof = local.proof();
+          const result = await request("/v1/auth/google/poll", "POST", { challenge: g.challenge, pollSecret: g.pollSecret, ...(proof ? { proof } : {}) }, undefined, signal);
+          if (!result.pending) return checkedLogin(result);
+        }
+        throw new Error("Google 登录已超时，请重新登录");
+      } finally {
+        local.close();
       }
-      throw new Error("Google 登录已超时，请重新登录");
     }, importLegacy);
   }
 

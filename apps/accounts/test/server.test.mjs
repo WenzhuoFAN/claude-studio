@@ -6,7 +6,9 @@ import path from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { once } from "node:events";
+import { OAuth2Client } from "google-auth-library";
 import { createAccountServer } from "../server.mjs";
+import { listenForGoogleProof } from "../../desktop/src/main/googleLoopback.ts";
 
 test("verified accounts, per-account encrypted profiles, optimistic updates, and revocation", async t => {
   const dir = mkdtempSync(path.join(tmpdir(), "studio-account-test-"));
@@ -112,7 +114,9 @@ test("Google browser challenge requires cookie, random state and independent pol
   t.after(async () => { server.close(); await once(server,"close"); });
   const base = "http://127.0.0.1:" + server.address().port;
   const post = (url, body) => fetch(base+url, {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
-  const challenge = await (await post("/v1/auth/google/start",{})).json();
+  // Older desktops and anyone omitting the return address are refused.
+  for (const port of [undefined, "4000", 80, 70000, 4000.5]) assert.equal((await post("/v1/auth/google/start",{port})).status,426);
+  const challenge = await (await post("/v1/auth/google/start",{port:45678})).json();
   assert.equal(new URL(challenge.url).origin, "https://studio.example");
   const browser = await fetch(base + new URL(challenge.url).pathname + new URL(challenge.url).search, { redirect:"manual" });
   assert.equal(browser.status,302);
@@ -124,6 +128,60 @@ test("Google browser challenge requires cookie, random state and independent pol
   assert.equal((await fetch(base + "/auth/google/callback?state=" + loc.searchParams.get("state"))).status,400);
   assert.equal((await post("/v1/auth/google/poll",{challenge:challenge.challenge,pollSecret:"wrong"})).status,401);
   assert.equal((await post("/v1/auth/google/poll",{challenge:challenge.challenge,pollSecret:challenge.pollSecret})).status,202);
+});
+
+test("a Google session needs the proof that only the device with the browser receives", async t => {
+  let nonce;
+  t.mock.method(OAuth2Client.prototype, "getToken", async () => ({ tokens: { id_token: "fixture" } }));
+  t.mock.method(OAuth2Client.prototype, "verifyIdToken", async () => ({
+    getPayload: () => ({ sub: "victim", email: "victim@gmail.com", email_verified: true, name: "Victim", nonce }),
+  }));
+  const server = createAccountServer({ origin: "https://studio.example", database: ":memory:", encryptionKey: randomBytes(32).toString("hex"), googleClientId: "fixture", googleClientSecret: "fixture" });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const local = await listenForGoogleProof();
+  t.after(async () => { local.close(); server.close(); await once(server, "close"); });
+  const base = "http://127.0.0.1:" + server.address().port;
+  const post = async (route, body) => {
+    const r = await fetch(base + route, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    return { status: r.status, body: await r.json() };
+  };
+  // Complete the Google part in the browser, stop before following the return redirect.
+  async function browserLogin(port) {
+    const { body: g } = await post("/v1/auth/google/start", { port });
+    const start = await fetch(base + "/auth/google/start?challenge=" + g.challenge, { redirect: "manual" });
+    const google = new URL(start.headers.get("location"));
+    nonce = google.searchParams.get("nonce");
+    const back = await fetch(base + "/auth/google/callback?code=fixture&state=" + google.searchParams.get("state"), {
+      redirect: "manual", headers: { Cookie: start.headers.get("set-cookie").split(";")[0] },
+    });
+    assert.equal(back.status, 302);
+    return { poll: { challenge: g.challenge, pollSecret: g.pollSecret }, back: back.headers.get("location") };
+  }
+
+  // A stranger started this login and has the poll secret, but the victim's browser has the proof.
+  const phished = await browserLogin(local.port);
+  assert.equal((await post("/v1/auth/google/poll", phished.poll)).status, 202);
+  for (const proof of ["x".repeat(43), "", null, 1]) {
+    const guess = await post("/v1/auth/google/poll", { ...phished.poll, proof });
+    assert.equal(guess.status, 401);
+    assert.equal(guess.body.token, undefined);
+  }
+  // The victim's own app is waiting for another login and ignores this return.
+  local.expect("a".repeat(43));
+  assert.equal((await fetch(phished.back)).status, 404);
+  assert.equal(local.proof(), "");
+
+  const own = await browserLogin(local.port);
+  local.expect(own.poll.challenge);
+  assert.equal(new URL(own.back).hostname, "127.0.0.1");
+  assert.equal((await fetch(own.back.replace(/proof=.*/, "proof=bad"))).status, 404);
+  assert.equal((await fetch(own.back)).status, 200);
+  const done = await post("/v1/auth/google/poll", { ...own.poll, proof: local.proof() });
+  assert.equal(done.status, 200);
+  assert.equal(done.body.user.email, "victim@gmail.com");
+  assert.equal((await fetch(base + "/v1/profile", { headers: { Authorization: "Bearer " + done.body.token } })).status, 200);
+  assert.equal((await post("/v1/auth/google/poll", { ...own.poll, proof: local.proof() })).status, 401);
 });
 
 test("login mail uses the studio name and keeps the configured sender address", async t => {

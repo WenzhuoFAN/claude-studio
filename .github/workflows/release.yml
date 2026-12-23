@@ -43,6 +43,13 @@ jobs:
         run: |
           npm ci --prefix apps/accounts --no-audit --no-fund
           npm test --prefix apps/accounts
+      # The Windows and Mac jobs run selected files on the real systems. Every test file runs here.
+      - name: All bridge and desktop tests
+        run: |
+          npm ci --prefix packages/bridge --no-audit --no-fund
+          npm ci --prefix apps/desktop --no-audit --no-fund
+          npm test --prefix packages/bridge
+          npm test --prefix apps/desktop
     env:
       GH_TOKEN: ${{ github.token }}
 

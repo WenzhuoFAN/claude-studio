@@ -29,7 +29,7 @@ node apps/accounts/server.mjs /absolute/private/config.json
 
 生成加密密钥时使用安全随机数，例如 `openssl rand -hex 32`，保存在权限为 600 的配置文件中。保留此密钥与数据库的安全备份。更换加密密钥会导致当前资料无法解密。
 
-Google Auth Platform 使用 Web 应用客户端，授权回调为 `<origin>/auth/google/callback`。应用只请求 `openid email profile`。在发信服务验证独立域名后，创建仅具有该域名发送权限的 Resend API Key。服务器仅监听 127.0.0.1，由独立 Cloudflare Tunnel 或受控反向代理提供公开 HTTPS。请保持域名与桌面应用的账户服务地址一致。
+Google Auth Platform 使用 Web 应用客户端，授权回调为 `<origin>/auth/google/callback`。应用只请求 `openid email profile`。验证完成后，浏览器会跳转到发起登录的电脑（`http://127.0.0.1:<随机端口>/google`）交付一次性凭证，此本地地址无需在 Google 登记。未提供端口的旧版桌面应用会收到 426，需先更新或改用邮箱验证码。在发信服务验证独立域名后，创建仅具有该域名发送权限的 Resend API Key。服务器仅监听 127.0.0.1，由独立 Cloudflare Tunnel 或受控反向代理提供公开 HTTPS。请保持域名与桌面应用的账户服务地址一致。
 
 在 macOS 上可使用两个独立 LaunchAgent，分别运行本服务和 Cloudflare Tunnel，配置 RunAtLoad、KeepAlive，并将日志保存在权限受限的目录。本机需处于联网运行状态。正式服务地址为 https://studio.usesynthos.com，`/health` 返回运行状态以及两种登录方式是否已配置。
 
