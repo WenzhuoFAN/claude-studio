@@ -1,5 +1,35 @@
 import type { AgentModelList } from "../shared/types";
 
+export function dshProfileCommand(exe: string, windows = process.platform === "win32") {
+  const args = ["--profile", "headless", "--dump-config"];
+  if (windows && /\.(cmd|bat)$/i.test(exe)) {
+    // cmd /s strips the outer quotes. Keep the inner pair around the executable.
+    return { file: process.env.ComSpec || "cmd.exe", args: ["/d", "/s", "/c", '""' + exe + '" ' + args.join(" ") + '"'], windowsVerbatimArguments: true };
+  }
+  return { file: exe, args, windowsVerbatimArguments: false };
+}
+
+/** Keep only routing identifiers from the headless profile, never provider credentials. */
+export function dshProfile(output: string) {
+  const block = output.split(/\r?\n(?=- id:)/).find(b => /^- id: agent-default-model\b/.test(b.trim()));
+  const provider = block?.match(/^\s*provider:\s*['"]?([\w.-]+)['"]?\s*$/m)?.[1];
+  const model = block?.match(/^\s*model:\s*['"]?([\w.:-]+)['"]?\s*$/m)?.[1];
+  return provider && model ? { provider, model } : undefined;
+}
+
+export async function deepseekCatalog(profile: ReturnType<typeof dshProfile>, key?: string, query = fetchApiModels): Promise<AgentModelList> {
+  const defaultModel = profile?.model;
+  const models = [...new Set([...(defaultModel ? [defaultModel] : []), "deepseek-flash", "deepseek-v4-pro"])];
+  if (!profile) return { models, error: "未能读取 DeepSeek Harness 配置，请检查程序路径" };
+  if (profile.provider !== "deepseek-official") return { models: [profile.model], defaultModel, notice: "自定义通道仅显示本机默认模型，也可手动填写" };
+  if (!key) return { models, defaultModel, notice: "已读取本机配置，设置 DeepSeek API Key 后可查询官方模型列表" };
+  const list = await query("https://api.deepseek.com", key);
+  // dsh's model override accepts identifiers, not arbitrary API display names.
+  const valid = list.models.filter(id => /^[\w.:-]+$/.test(id));
+  if (!valid.length) return { models, defaultModel, issue: list.issue, error: list.error || "官方接口未返回可用模型" };
+  return { ...list, models: valid, defaultModel };
+}
+
 // "agy models" lists separate IDs for each effort and can list High before Low.
 const AGY_LEVELS = ["none", "low", "medium", "high", "xhigh", "max"];
 export function agyCatalog(ids: string[]): AgentModelList {

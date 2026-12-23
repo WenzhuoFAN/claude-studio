@@ -24,6 +24,12 @@ else if (program === "coordinator" || (program === "dsh" && process.argv.include
 }
 else if (program === "claude" && verb === "auth") console.log('{"loggedIn":true}');
 else if (program === "claude" && verb === "--help") console.log("  --system-prompt-snapshot <on|off>");
+else if ((program === "codex" && verb === "debug" && process.argv[3] === "models") || (program === "agy" && verb === "models")) {
+  const marker = path.join(process.env.HOME, program + "-catalog");
+  const version = fs.existsSync(marker) ? "new" : "old";
+  fs.writeFileSync(marker, "read");
+  console.log(program === "agy" ? "gemini-" + version + "-high" : JSON.stringify([{slug:"codex-" + version,visibility:"list"}]));
+}
 else if (program === "codex" && (verb === "login" || verb === "app-server")) process.exitCode = 0;
 else if (program === "codex" && verb === "exec") {
   const args = process.argv;
@@ -49,7 +55,9 @@ else if (program === "codex" && verb === "exec") {
   assert.deepEqual(requests.map(r => [r.type, r.request.subtype]), [["control_request", "initialize"], ["control_request", "get_settings"]]);
   const models = [{ value: "sonnet", resolvedModel: "claude-sonnet-5-6" }];
   for (const { request_id, request } of requests) {
-    const response = request.subtype === "initialize" ? { models } : { applied: { model: "claude-opus-5-5" } };
+    // Disabling the CLI's model configuration can hide the account's actual default.
+    const model = process.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC || process.env.DISABLE_TELEMETRY ? "claude-opus-5-6" : "claude-opus-5-5";
+    const response = request.subtype === "initialize" ? { models } : { applied: { model } };
     console.log(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id, response } }));
   }
 } else if (program === "claude" && verb === "-p" && process.argv.includes("--tools")) {

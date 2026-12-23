@@ -3,7 +3,7 @@ import type { AgentDef, AgentModelList, AgentTestResult, Quota, Settings, SetupI
 import { isApiBuiltin, needsApiKey } from "../../shared/apiBuiltins";
 import { providerFor } from "../../shared/providers";
 import { modelChoice } from "../../shared/models";
-import { ClaudeModels, claudeModelName } from "./claudeModels";
+import { ModelCatalogs, claudeModelName } from "./modelCatalogs";
 import { AgentDefaults } from "./AgentDefaults";
 import { ApiAgentBalance } from "./ApiAgentBalance";
 import { AgentEditor } from "./AgentEditor";
@@ -65,12 +65,10 @@ function AgentCard({ agent, info, open, onToggle, onRecheck, settings, saveSetti
     : agent.builtin === "gemini" ? "Antigravity" : isApiBuiltin(agent) ? "内置 API" : api ? "API" : "命令行";
   const role = (agent ? agent.role : claude.role) || "未填写职责";
   const { model, modelOk } = modelChoice(id, undefined, settings, agent);
-  const { labels, refresh: refreshClaude } = useContext(ClaudeModels);
+  const { entries, refresh: readModels } = useContext(ModelCatalogs);
+  const labels = entries.claude?.labels ?? {};
   const brief = !modelOk ? "固定模型" : id !== "claude" ? model || "默认"
     : model ? claudeModelName(model, labels) : labels.default ? "默认（" + labels.default + "）" : "默认";
-  useEffect(() => {
-    if (id === "claude" && open) refreshClaude();
-  }, [id, open, refreshClaude]);
   const panel = useId();
   const [seen, setSeen] = useState(open);
   // Login and installation can complete without reopening settings.
@@ -78,41 +76,29 @@ function AgentCard({ agent, info, open, onToggle, onRecheck, settings, saveSetti
   const lastConnection = useRef(connection);
   const [editing, setEditing] = useState(false);
   const [pathOpen, setPathOpen] = useState(false);
-  const [catalogVersion, setCatalogVersion] = useState(0);
-  const [apiList, setApiList] = useState<AgentModelList>();
-  const revision = api ? refresh + catalogVersion : 0;
-  const lastRevision = useRef(revision);
+  const apiList = api ? entries[id]?.list : undefined;
   const [test, setTest] = useState<AgentTestResult | "running">();
   const testVersion = useRef(0);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
     if (!open) return;
-    if (seen && tool && lastConnection.current !== connection && (id === "codex" || id === "gemini")) {
-      setCatalogVersion(v => v + 1);
+    if (!api && modelOk) {
+      const changed = seen && !!tool && lastConnection.current !== connection && (id === "codex" || id === "gemini");
+      readModels(id, changed, !seen && id !== "claude");
     }
     setSeen(true);
     lastConnection.current = connection;
-  }, [open, connection, id, seen, tool]);
+  }, [open, connection, id, seen, tool, api, modelOk, readModels]);
   useEffect(() => {
     ++testVersion.current;
     setTest(undefined);
-  }, [model, agent?.defaultEffort, agent?.openai, agent?.cli?.exe, catalogVersion, revision]);
+  }, [model, agent?.defaultEffort, agent?.openai, agent?.cli?.exe, refresh]);
 
-  // A refreshed roster can carry a different saved key without changing hasKey.
-  // Ignore results from a prior configuration, even if its request finishes last.
+  // Saving a replacement key does not necessarily change the endpoint or hasKey.
   useEffect(() => {
-    setApiList(undefined);
-    if (!api || !agent.enabled || missingKey) return;
-    let active = true;
-    const fresh = lastRevision.current !== revision;
-    lastRevision.current = revision;
-    window.mao.agentModels(id, fresh).then(
-      list => { if (active) setApiList(list); },
-      e => { if (active) setApiList({ models: [], check: { state: "offline" }, error: cleanError(e) }); },
-    );
-    return () => { active = false; };
-  }, [agent, api, id, missingKey, revision]);
+    if (api && agent.enabled && !missingKey) readModels(id, false, true);
+  }, [agent, api, id, missingKey, readModels]);
 
   const status: Phase = missingKey ? { label: "缺少 Key", cls: "warn" }
     : agent?.enabled === false ? { label: "已停用", cls: "off" }
@@ -200,12 +186,13 @@ function AgentCard({ agent, info, open, onToggle, onRecheck, settings, saveSetti
               <KeyBox name={name} stored={!!agent.openai?.hasKey} keyUrl={providerFor(endpoint)?.keyUrl} onSave={async key => {
                 await window.mao.saveAgent(agent, key || null);
                 setTest(undefined);
-                setCatalogVersion(v => v + 1);
+                readModels(id, true);
               }} />
             )}
             {api && <ApiAgentBalance agent={agent} quota={quota} />}
-            <AgentDefaults key={catalogVersion} agent={agent} apiCatalog={apiList} settings={settings} saveSettings={saveSettings}
-              retry={() => setCatalogVersion(v => v + 1)} />
+            <AgentDefaults agent={agent} settings={settings} saveSettings={saveSettings}
+              installing={tool && info?.jobs[tool.id === "gemini" ? "agy" : tool.id]?.running}
+              onRefresh={() => { ++testVersion.current; setTest(undefined); readModels(id, true); }} />
             {agent?.builtin === "deepseek" && (
               <>
                 <div className="agent-line">
@@ -276,11 +263,13 @@ function BrowserSettings({ info, open, onToggle, onRecheck }: Connection) {
 
 export function AgentSettings({ agents, initialAgent, ...props }: Props) {
   const { info, busy, error, recheck } = useAgentSetup();
-  const { refresh: refreshClaude } = useContext(ClaudeModels);
+  const { refresh: readModels } = useContext(ModelCatalogs);
   const [refresh, setRefresh] = useState(0);
   const recheckAll = () => {
     setRefresh(v => v + 1);
-    void recheck().then(() => refreshClaude(true));
+    void recheck();
+    readModels("claude", true);
+    for (const a of agents) if (a.enabled && !needsApiKey(a)) readModels(a.id, true);
     const ids = agents.filter(a => a.type === "openai" && a.enabled && a.openai?.hasKey).map(a => a.id);
     if (ids.length) void window.mao.refreshQuota(ids).catch(() => {});
   };

@@ -7,7 +7,7 @@ import { resumeMessage } from "./resume";
 import { clearAccountLimits, clearLimit, clearRecoveredBalance, earliestBack, memberState, noteDelegationError, noteDelegationOk, quotaLeft, delegationStatus, type StatusSources } from "./memberstatus";
 import { glmEfforts, glmPackModel, glmRoutes } from "../shared/glm";
 import { catalogEfforts, validateModelOptions } from "../shared/models";
-import { agyCatalog, fetchApiModels, listedEfforts } from "./modelCatalog";
+import { agyCatalog, deepseekCatalog, dshProfile, dshProfileCommand, fetchApiModels, listedEfforts } from "./modelCatalog";
 import { readClaudeModelLabels } from "./claudeModels";
 import { ApiChecks } from "./apiChecks";
 import { needsApiKey } from "../shared/apiBuiltins";
@@ -19,8 +19,8 @@ import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { readBoard } from "../../../../packages/bridge/src/board";
 import path from "node:path";
 import { redactText } from "../shared/redact";
-import { agyCachedLogin, agyModels, agyStatus, isAntigravity, openAgyLogin, forgetAgyStatus, updateAgyIfDue } from "./antigravity";
-import { deepseekKey, freshUserEnv, locateAgy, locateCodex, locateDsh, killTree, loginShellEnv, quietAgyUpdater, useManagedPath } from "../../../../packages/bridge/src/locate";
+import { agyCachedLogin, agyLoggingIn, agyModels, agyStatus, isAntigravity, openAgyLogin, forgetAgyStatus, updateAgyIfDue } from "./antigravity";
+import { deepseekKey, freshUserEnv, locateAgy, locateCodex, locateDsh, killTree, loginShellEnv, managedClaude, managedCodex, quietAgyUpdater, resetLocateCache, useManagedPath } from "../../../../packages/bridge/src/locate";
 import { applyKeys, keyEvents, keyInfo, setKey } from "./apikeys";
 import { ToolInstaller } from "./tools";
 import { browserMode, forgetVersions, setupInfo } from "./setup";
@@ -37,7 +37,7 @@ loginShellEnv();
 // use electron.exe and must not share its pinned icon or relaunch command.
 const appId = app.isPackaged ? windowsAppId : windowsAppId + ".dev";
 if (process.platform === "win32") app.setAppUserModelId(appId);
-import { APP_NAME, BRIDGE, DATA, DEFAULT_WORKDIR, PACKAGED, ROOT, RUNS, USER_DIR, boardPath, locateClaude, migrateRepoData } from "./paths";
+import { APP_NAME, BRIDGE, DATA, DEFAULT_WORKDIR, PACKAGED, ROOT, RUNS, USER_DIR, boardPath, locateClaude, migrateRepoData, resetClaudeCache } from "./paths";
 import { takeOverOldKeys } from "./secretstore";
 import { RunManager } from "./runs";
 import { ProjectStore } from "./projects";
@@ -112,6 +112,7 @@ const pushSetup = () => {
 const envChangedAll = () => {
   refreshAgentPaths();
   forgetVersions();
+  resetModelCaches();
   auth.recheckInstalled();
   win?.webContents.send("envChanged");
   pushSetup();
@@ -222,10 +223,15 @@ const memberCatalogs = new WeakMap<object, AgentModelList>();
 async function agentModels(id: string, fresh = false): Promise<AgentModelList> {
   const a = agents.get(id);
   if (!a) return { models: [] };
-  if (a.builtin === "deepseek") return { models: ["deepseek-flash", "deepseek-v4-pro"] };
+  if (a.builtin === "deepseek") {
+    if (fresh) resetLocateCache();
+    const key = a.enabled && !profileIsGuest() && process.env.MAO_DEMO_MODE !== "1" ? safe(deepseekKey) : undefined;
+    const profile = await readDshProfile(fresh);
+    return deepseekCatalog(profile, key ?? undefined);
+  }
   if (isAntigravity(a)) {
-    const s = await agyModels();
-    return s?.ok ? agyCatalog(s.models) : { models: [], error: "Antigravity 还没登录" };
+    const s = await agyModels(fresh);
+    return s?.ok ? agyCatalog(s.models) : { models: [], error: s ? "无法读取 Antigravity 模型，请检查网络和登录状态" : "未找到 Antigravity CLI" };
   }
   if (a.type === "openai" && a.openai?.baseUrl && a.enabled && !needsApiKey(a) && !profileIsGuest() && process.env.MAO_DEMO_MODE !== "1") {
     return apiChecks().check(a, agents.keyForEndpoint(id, a.openai.baseUrl), fresh);
@@ -260,20 +266,52 @@ function otherPresets(): { key: string; label: string; note: string; def: AgentD
   ];
 }
 
+let dshDefault: string | undefined;
+let dshProbe: { exe: string; at: number; read: Promise<ReturnType<typeof dshProfile>> } | undefined;
+
+async function readDshProfile(fresh = false) {
+  const exe = safe(locateDsh);
+  if (!exe) return;
+  if (!fresh && dshProbe?.exe === exe && Date.now() - dshProbe.at < 60_000) return dshProbe.read;
+  const scratch = mkdtempSync(path.join(os.tmpdir(), "studio-dsh-probe-"));
+  const { file, args, windowsVerbatimArguments } = dshProfileCommand(exe);
+  const options = { cwd: scratch, windowsHide: true, timeout: 10_000, windowsVerbatimArguments };
+  const read = new Promise<ReturnType<typeof dshProfile>>(resolve => {
+    execFile(file, args, options, (err, out) => resolve(err ? undefined : dshProfile(out))).stdin?.end();
+  }).finally(() => {
+    try { rmSync(scratch, { recursive: true, force: true }); } catch { /* best effort */ }
+  });
+  dshProbe = { exe, read, at: Date.now() };
+  const result = await read;
+  if (dshProbe?.read === read) dshDefault = result?.model;
+  return result;
+}
+
 let modelsCache: CodexModel[] | null = null;
+let codexCheckedAt = 0;
+let pendingCodex: Promise<CodexModel[]> | undefined;
+function resetModelCaches() {
+  modelsCache = null;
+  pendingCodex = undefined;
+  dshProbe = undefined;
+  dshDefault = undefined;
+  forgetAgyStatus();
+}
 
 /** Codex's own model catalog (`codex debug models`), visible models only. */
-function codexModels(): Promise<CodexModel[]> {
-  if (modelsCache) return Promise.resolve(modelsCache);
+function codexModels(fresh = false): Promise<CodexModel[]> {
+  if (pendingCodex) return pendingCodex;
+  if (!fresh && modelsCache && Date.now() - codexCheckedAt < 300_000) return Promise.resolve(modelsCache);
+  if (fresh) resetLocateCache();
   const codex = safe(locateCodex);
   if (!codex) return Promise.resolve([]);
-  return new Promise((resolve) => {
+  const request = new Promise<CodexModel[]>((resolve) => {
     execFile(codex, ["debug", "models"], { windowsHide: true, maxBuffer: 32 * 1024 * 1024, timeout: 30000 }, (err, stdout) => {
       if (err) return resolve([]);
       try {
         const j = JSON.parse(stdout);
         const list: any[] = Array.isArray(j) ? j : (j.models ?? []);
-        modelsCache = list
+        const visible = list
           .filter((m) => m.visibility === "list")
           .map((m) => ({
             slug: String(m.slug),
@@ -282,12 +320,22 @@ function codexModels(): Promise<CodexModel[]> {
             defaultEffort: String(m.default_reasoning_level ?? ""),
             efforts: listedEfforts(m.supported_reasoning_levels),
           }));
-        resolve(modelsCache);
+        resolve(visible);
       } catch {
         resolve([]);
       }
     });
+  }).then(list => {
+    if (pendingCodex === request) {
+      pendingCodex = undefined;
+      if (list.length) {
+        modelsCache = list;
+        codexCheckedAt = Date.now();
+      } else codexCheckedAt = 0;
+    }
+    return list;
   });
+  return pendingCodex = request;
 }
 
 /** npm install (if needed) + npm run build in packages/bridge. */
@@ -405,6 +453,7 @@ function registerIpc() {
   ipcMain.handle("status", (_e, fresh?: boolean) => {
     if (fresh) {
       refreshAgentPaths();
+      forgetVersions();
       auth.recheckInstalled();
       forgetAgyStatus(); // 「重新检测」 asks agy again even within the (long, on Windows) cache time
     }
@@ -490,6 +539,14 @@ function registerIpc() {
   });
   ipcMain.handle("installTool", async (_e, id: string) => {
     if (!["claude", "codex", "agy", "browser", "node"].includes(id)) throw new Error("这个程序不能自动安装");
+    if (id === "claude" || id === "codex") {
+      refreshAgentPaths();
+      const exe = id === "claude" ? locateClaude() : safe(locateCodex);
+      const managed = id === "claude" ? managedClaude() : managedCodex();
+      if (exe && exe !== managed) throw new Error("外部程序请在原安装位置更新");
+      if (runs.activity()[id] > 0 || auth.info[id].state === "logging_in") throw new Error("智能体正在工作或登录，请稍后再更新");
+    }
+    if (id === "agy" && (runs.activity().gemini > 0 || agyLoggingIn())) throw new Error("Gemini 正在工作或登录，请稍后再更新");
     const ok = await installer.install(id as any);
     envChangedAll();
     return ok;
@@ -537,7 +594,7 @@ function registerIpc() {
     if (s && "geminiBackground" in s) (geminiBackground() ? quota.refreshGemini() : quota.forgetGemini());
     if (JSON.stringify(next.agentPaths ?? {}) !== before) {
       applyAgentPaths(next);
-      modelsCache = null;
+      resetModelCaches();
       auth.recheckInstalled();
       pushSetup();
       win?.webContents.send("envChanged");
@@ -599,17 +656,7 @@ function registerIpc() {
     projects.setPermission(id, p as Permission);
   });
   // what Codex uses when the app passes no model / effort: its own config.toml (no secrets in these two keys)
-  // DeepSeek's configured model, read once in the background (dsh --dump-config; only that value is kept)
-  let dshDefault: string | undefined;
-  try {
-    const dsh = locateDsh();
-    execFile(dsh, ["--profile", "headless", "--dump-config"], { windowsHide: true, timeout: 30000, shell: /\.(cmd|bat)$/i.test(dsh) }, (_err, out) => {
-      const block = String(out ?? "").split(/\r?\n(?=- id:)/).find((b) => /^- id: agent-default-model\b/.test(b.trim()));
-      dshDefault = block?.match(/^\s*model:\s*['"]?([\w.:-]+)/m)?.[1] ?? (out ? "deepseek-flash" : undefined);
-    });
-  } catch {
-    /* no dsh */
-  }
+  void readDshProfile().catch(() => {});
   ipcMain.handle("toolDefaults", () => {
     const out: { codex?: { model?: string; effort?: string }; deepseek?: { model?: string } } = {};
     try {
@@ -684,11 +731,12 @@ function registerIpc() {
     const d = runs.runDir(id);
     if (existsSync(d)) shell.openPath(d);
   });
-  ipcMain.handle("claudeModelLabels", () => {
+  ipcMain.handle("claudeModelLabels", (_e, fresh?: boolean) => {
+    if (fresh) resetClaudeCache();
     const exe = safe(locateClaude);
     return exe && !profileIsGuest() ? readClaudeModelLabels(exe) : {};
   });
-  ipcMain.handle("codexModels", () => codexModels());
+  ipcMain.handle("codexModels", (_e, fresh?: boolean) => codexModels(!!fresh));
   ipcMain.handle("buildBridge", () => buildBridge());
   ipcMain.handle("sendMessage", (_e, id: string, text: string, attachments?: Attachment[]) => { accounts.requireWorkspace(); return runs.send(id, text, attachments); });
   ipcMain.handle("steerRun", (_e, id: string, text: string, attachments: Attachment[] | undefined, mode: string) => {
@@ -1106,7 +1154,7 @@ app.whenReady().then(async () => {
       applyAgentPaths(loadSettings());
       quota.forgetDeepseek();
       agents.loadProfile();
-      modelsCache = null;
+      resetModelCaches();
       if (accounts.status().mode === "guest") auth.suspend();
       else if (ownerChanged) void auth.checkAll(false);
       else auth.recheckInstalled();

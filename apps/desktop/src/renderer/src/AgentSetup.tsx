@@ -1,5 +1,6 @@
 // Installation and login controls shared by the agent cards and browser.
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
+import { ModelCatalogs } from "./modelCatalogs";
 import type { MaoApi, SetupInfo, SetupTool } from "../../shared/types";
 import { cleanError } from "./display";
 import { WorkspaceIcon } from "./WorkspaceIcon";
@@ -203,6 +204,8 @@ export function SetupControls({ t, jobs, onRecheck }: { t: SetupTool; jobs: Setu
   const job = jobs[tool];
   const m = META[t.id];
   const ph = phase(t, jobs);
+  const { refresh, entries } = useContext(ModelCatalogs);
+  const [updating, setUpdating] = useState(false);
   const [showLog, setShowLog] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const act = async (f: () => Promise<unknown>) => {
@@ -216,6 +219,20 @@ export function SetupControls({ t, jobs, onRecheck }: { t: SetupTool; jobs: Setu
   const installable = t.id !== "dsh";
   const login = t.id === "claude" || t.id === "codex";
   const authState = t.auth?.state;
+  const program = isAgy ? "Antigravity CLI" : t.id === "codex" ? "Codex CLI" : m.name;
+  const updateButton = t.managed && !t.agy?.loggingIn && authState !== "logging_in" && (
+    <button className="btn small" type="button" disabled={updating || entries[t.id]?.loading}
+      title={"更新工作室内安装的 " + program + "，保留账号和设置，然后重新读取模型"}
+      onClick={() => act(async () => {
+        setUpdating(true);
+        try {
+          if (await mao.installTool(tool)) {
+            onRecheck();
+            refresh(t.id, true);
+          }
+        } finally { setUpdating(false); }
+      })}>{updating ? "更新中…" : "更新 " + program}</button>
+  );
   return (
     <>
       {t.id === "browser" && <BrowserModeSwitch t={t} onRecheck={onRecheck} />}
@@ -228,7 +245,7 @@ export function SetupControls({ t, jobs, onRecheck }: { t: SetupTool; jobs: Setu
           </span>
           <div className="agent-connection">
             <span className="sc-path" title={[t.managed ? "由应用安装" : "", t.path].filter(Boolean).join(" · ")}>
-              {isAgy ? "Antigravity CLI" : t.id === "dsh" ? "DeepSeek Harness" : t.id === "codex" ? "Codex CLI" : t.id === "browser" ? "Chromium" : m.name}
+              {t.id === "dsh" ? "DeepSeek Harness" : t.id === "browser" ? "Chromium" : program}
               {t.version && <span className="sc-version">v{t.version.replace(/^(?:codex-cli )?v?/i, "")}</span>}
             </span>
             {job?.running ? (
@@ -265,6 +282,7 @@ export function SetupControls({ t, jobs, onRecheck }: { t: SetupTool; jobs: Setu
               <BrowserOpts />
             ) : isAgy ? (
               <div className="row sc-actions">
+                {updateButton}
                 {!t.agy?.loggedIn ? (
                   <>
                     <button className="btn small primary" onClick={() => act(() => mao.agyLogin())}>
@@ -294,6 +312,7 @@ export function SetupControls({ t, jobs, onRecheck }: { t: SetupTool; jobs: Setu
               </div>
             ) : login ? (
               <div className="row sc-actions">
+                {updateButton}
                 {authState === "logging_in" || authState === "needed" || authState === "simulated" ? (
                   <>
                     <span className="small muted">已打开浏览器，请在网页里完成登录</span>

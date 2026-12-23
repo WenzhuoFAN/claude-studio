@@ -73,12 +73,12 @@ export async function agyStatus(recheckFailure = false): Promise<{ ok: boolean }
 }
 
 /** The model picker needs a list from `agy models` for the current account. */
-export async function agyModels(): Promise<AgyModels | null> {
+export async function agyModels(fresh = false): Promise<AgyModels | null> {
   const exe = locateAgy();
   if (!exe) return null;
   const state = agyChecks(exe);
-  if (state.models && Date.now() - state.models.at < MODELS_TTL) return state.models.result;
-  if (!state.checkingModels && !state.checkingUsage && state.login && !state.login.ok && Date.now() - state.login.at < LOGIN_FAILURE_TTL) {
+  if (!fresh && state.models && Date.now() - state.models.at < MODELS_TTL) return state.models.result;
+  if (!fresh && !state.checkingModels && !state.checkingUsage && state.login && !state.login.ok && Date.now() - state.login.at < LOGIN_FAILURE_TTL) {
     return { ok: false, models: [] };
   }
   const result = await checkAgyModels(state);

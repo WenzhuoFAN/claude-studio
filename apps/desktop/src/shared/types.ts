@@ -259,6 +259,8 @@ export interface CodexModel {
 
 export interface AgentModelList {
   models: string[];
+  defaultModel?: string;
+  notice?: string;
   /** A missing key means unknown. An empty list means the model has a fixed budget. */
   efforts?: Record<string, string[]>;
   error?: string;
@@ -602,8 +604,8 @@ export interface MaoApi {
   stopRun(runId: string): Promise<void>;
   openPath(p: string): Promise<void>;
   openRunLogs(runId: string): Promise<void>;
-  claudeModelLabels(): Promise<Record<string, string>>;
-  codexModels(): Promise<CodexModel[]>;
+  claudeModelLabels(fresh?: boolean): Promise<Record<string, string>>;
+  codexModels(fresh?: boolean): Promise<CodexModel[]>;
   buildBridge(): Promise<{ ok: boolean; output: string }>;
   onEvent(cb: (runId: string, ev: RunEvent) => void): () => void;
   onRunsChanged(cb: (runs: RunMeta[]) => void): () => void;

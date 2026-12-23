@@ -5,7 +5,7 @@ import DOMPurify from "dompurify";
 import { PERMISSIONS } from "../../shared/types";
 import { APP_NAME } from "../../shared/brand";
 import { CLAUDE_MODELS, DEFAULT_OPTS, catalogEfforts, modelChoice, savedModelOptions, setModelChoice } from "../../shared/models";
-import { ClaudeModels, claudeModelName, useClaudeModels } from "./claudeModels";
+import { ModelCatalogs, claudeModelName, toolDefault, useModelCatalogs } from "./modelCatalogs";
 import { glmEfforts, glmModelLabel, glmPackModel, glmPackPriority, nextGlmChange } from "../../shared/glm";
 import { providerFor } from "../../shared/providers";
 import { shown } from "./privacy";
@@ -17,13 +17,11 @@ import type {
   WorkGroup,
   Activity,
   AgentDef,
-  AgentModelList,
   Attachment,
   AuthInfo,
   Settings,
   StageResult,
   Board,
-  CodexModel,
   EnvStatus,
   MaoApi,
   PathGrant,
@@ -47,7 +45,7 @@ import { WorkspaceIcon } from "./WorkspaceIcon";
 import { shortToolName, TOOL_LABEL, summarizeToolGroup } from "./toolActivity";
 import { useUpdateStatus } from "./useUpdateStatus";
 import { ComposerInput } from "./ComposerInput";
-import { EffortPicker, agentEfforts, claudeEfforts, codexEfforts, effortName, useCodexModels } from "./EffortPicker";
+import { EffortPicker, agentEfforts, claudeEfforts, codexEfforts, effortName } from "./EffortPicker";
 import {
   ACT_ICON,
   AGENT_ORDER,
@@ -1675,7 +1673,6 @@ function OptionsChips({
   quota,
   opts,
   setOpts,
-  models,
   midway,
   agents,
   group,
@@ -1685,18 +1682,15 @@ function OptionsChips({
   quota: Quota;
   opts: RunOptions;
   setOpts: (o: RunOptions) => void;
-  models: CodexModel[];
   midway?: boolean;
   agents: AgentDef[];
   group: WorkGroup;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState<null | string>(null);
-  const [lists, setLists] = useState<Record<string, AgentModelList>>({});
-  const { labels, refresh } = useContext(ClaudeModels);
-  useEffect(() => {
-    if (open === "agent:claude") refresh();
-  }, [open, refresh]);
+  const { entries, refresh } = useContext(ModelCatalogs);
+  const labels = entries.claude?.labels ?? {};
+  const models = entries.codex?.codex ?? [];
   useEffect(() => {
     if (!open) return;
     const h = (e: MouseEvent) => {
@@ -1741,15 +1735,11 @@ function OptionsChips({
   useEffect(() => {
     if (!open?.startsWith("agent:")) return;
     const id = open.slice(6);
-    if (id === "claude" || id === "codex" || lists[id] || !modelChoice(id, opts, settings, other(id)).modelOk) return;
-    mao.agentModels(id).then(
-      (r) => setLists((x) => ({ ...x, [id]: r })),
-      () => setLists((x) => ({ ...x, [id]: { models: [] } })),
-    );
-  }, [open]);
+    if (modelChoice(id, opts, settings, other(id)).modelOk) refresh(id);
+  }, [open, refresh]);
   useQuotaExpiry(Math.min(...Object.values(quota.apiBalances ?? {}).map(q => nextGlmChange(q))));
   const listedLevels = (id: string, model: string) =>
-    catalogEfforts(id, model, models, lists[id]) ?? glmEfforts(other(id)?.openai?.baseUrl, model);
+    catalogEfforts(id, model, models, entries[id]?.list) ?? glmEfforts(other(id)?.openai?.baseUrl, model);
   const choice = (id: string) => {
     const agent = other(id);
     const v = modelChoice(id, opts, settings, agent, listedLevels);
@@ -1759,7 +1749,7 @@ function OptionsChips({
   const agentName = (id: string) => (id === "claude" ? who(id).name : id === "codex" ? "ChatGPT" : (other(id)?.name ?? id));
   const modelName = (id: string, value: string) => {
     if (id === "claude") return claudeModelName(value, labels);
-    if (!value) return "由工具决定";
+    if (!value) return toolDefault(entries[id]) || "由工具决定";
     if (id === "codex") return models.find((m) => m.slug === value)?.name ?? value;
     return value;
   };
@@ -1798,7 +1788,7 @@ function OptionsChips({
   const agentPop = (id: string) => {
     const a = other(id);
     const v = choice(id);
-    const source = id === "claude" ? CLAUDE_MODELS : id === "codex" ? models.map((m) => m.slug) : lists[id]?.models;
+    const source = id === "claude" ? CLAUDE_MODELS : id === "codex" ? models.map((m) => m.slug) : entries[id]?.list?.models ?? (entries[id]?.loading ? undefined : []);
     const auto = glmPackPriority(a?.openai);
     const optionsFor = (model: string) => {
       const nextLevels = id === "claude" ? claudeEfforts(model || v.defaultModel) : listedLevels(id, model || v.defaultModel);
@@ -1813,7 +1803,7 @@ function OptionsChips({
     const values = [...(fallback ?? source ?? []), preview, v.defaultModel, v.customModel].filter((m): m is string => !!m);
     const list = [...new Map(values.map(m => [auto ? m.toLowerCase() : m, m])).values()];
     const levels = (model: string) =>
-      id === "claude" ? claudeEfforts(model) : id === "codex" ? codexEfforts(model, models) : agentEfforts(a, model, lists[id]);
+      id === "claude" ? claudeEfforts(model) : id === "codex" ? codexEfforts(model, models) : agentEfforts(a, model, entries[id]?.list);
     return (
       <div className="pop-group">
         <div className="model-head">
@@ -2157,7 +2147,6 @@ function AppInner() {
   const navigation = useRef(0);
   const [opts, setOptsState] = useState<RunOptions>(loadOpts);
   const [modelSettings, setModelSettings] = useState<Partial<Settings>>({});
-  const models = useCodexModels();
   const [modal, setModal] = useState<ReactNode>(null);
   const [activity, setActivity] = useState<Activity>({ claude: 0, codex: 0, deepseek: 0 });
   const [quota, setQuota] = useState<Quota>({});
@@ -2170,8 +2159,7 @@ function AppInner() {
   const [actionsOpen, setActionsOpen] = useState<boolean | string>(false);
   const [actionFocus, setActionFocus] = useState<ActionItem>();
   const actionAccount = account.mode + ":" + account.user?.id + ":" + account.profileEpoch;
-  const claudeModels = useClaudeModels(accountLoaded && account.mode !== "guest" && env
-    ? JSON.stringify([actionAccount, env.claude, auth?.claude?.state]) : "");
+  const modelCatalogs = useModelCatalogs(accountLoaded && account.mode !== "guest" ? actionAccount : "", agents, env, auth);
   const actions = useActions(projects, actionAccount);
   const permissionTrigger = useRef<HTMLButtonElement | null>(null);
   const [presets, setPresets] = useState<GroupPresets | null>(null);
@@ -2840,7 +2828,6 @@ function AppInner() {
                 settings={modelSettings}
                 opts={shownOpts}
                 setOpts={changeOpts}
-                models={models}
                 midway={!isNew}
                 agents={agents}
                 group={resolveGroup(presets, (meta ? meta.options?.groupId : newGroupId(presets)) || undefined, agents)}
@@ -2887,7 +2874,7 @@ function AppInner() {
     </div>
   );
   return (
-    <ClaudeModels.Provider value={claudeModels}>
+    <ModelCatalogs.Provider value={modelCatalogs}>
       {!accountLoaded ? <div className="account-landing" aria-label="正在加载账号" /> : account.mode === "guest" ? (
         <div className="account-landing" inert={!!showSettings}>
           <button className="btn account-settings-link" onClick={() => setShowSettings(true)}><WorkspaceIcon name="settings" /> 设置</button>
@@ -2916,7 +2903,7 @@ function AppInner() {
           }}
         />
       )}
-    </ClaudeModels.Provider>
+    </ModelCatalogs.Provider>
   );
 
 }

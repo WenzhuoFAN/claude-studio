@@ -44,7 +44,7 @@ jobs:
         run: |
           node --test packages/bridge/test/reply.test.mjs
           node --test --test-name-pattern='Codex 聊天|组长恢复工具前|主动恢复|Gemini 闲聊|自定义 CLI 组长|停止和已用|独立控制标记|API 简单|只读 API 组员|纯问答|字面查找|只读查找|原生 DSML|通用 CLI 只读' apps/desktop/test/lead-outcomes.test.mjs packages/bridge/test/lead-results.test.mjs packages/bridge/test/mcp.test.mjs
-          node --test apps/desktop/test/claude-cost.test.mjs apps/desktop/test/claude-models.test.mjs apps/desktop/test/claude-prompt.test.mjs apps/desktop/test/claude-steer.test.mjs
+          node --test apps/desktop/test/claude-cost.test.mjs apps/desktop/test/claude-models.test.mjs apps/desktop/test/models.test.mjs apps/desktop/test/claude-prompt.test.mjs apps/desktop/test/claude-steer.test.mjs
           node --test --test-name-pattern='redirect|handoff of a queued follow-up|MCP guidance|Codex lead reports|a native CLI member shares|Claude budget-only' apps/desktop/test/lead-outcomes.test.mjs apps/desktop/test/runs.test.mjs packages/bridge/test/mcp.test.mjs
       - name: Test quota refresh and GLM pack selection
         run: node --test apps/desktop/test/branding.test.mjs apps/desktop/test/glm.test.mjs apps/desktop/test/quota.test.mjs

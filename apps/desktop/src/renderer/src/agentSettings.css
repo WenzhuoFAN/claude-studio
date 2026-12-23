@@ -99,6 +99,9 @@
 .agent-line select:enabled:hover { border-color: #656b7a; cursor: pointer; }
 .mpick { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .mpick select { flex: 1; }
+.mpick .agent-action { white-space: nowrap; }
+.model-feedback { margin-top: -7px; }
+.model-feedback > span { grid-column: -2 / -1; }
 .mpick input { flex: 1 0 100%; }
 .agent-line .effort-options { background: var(--agent-field); border-color: #424851; }
 .agent-line .effort-options span { font-size: 12.5px; }

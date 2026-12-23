@@ -83,6 +83,25 @@ test("desktop queries Claude Code for versioned aliases and the applied default 
     assert.deepEqual(fs.readdirSync(path.join(profile, "runs")), []);
   });
 
+test("manual catalog checks bypass the Codex and Gemini caches without starting a chat",
+  { skip: process.platform !== "darwin" }, async t => {
+    const { dir, profile, launch } = desktopFixture(t);
+    const script = path.join(dir, "refresh-models.js");
+    fs.writeFileSync(script, `(async () => {
+      const read = async fresh => [(await window.mao.codexModels(fresh))[0]?.slug, (await window.mao.agentModels("gemini",fresh)).models[0]];
+      const results = [await read(false), await read(false), await read(true), await read(false),
+        (await window.mao.agentModels("deepseek", true)).defaultModel];
+      await window.mao.stageBlob("catalogs.json", "application/json", new TextEncoder().encode(JSON.stringify(results)));
+      console.log("__QUIT__");
+    })()`);
+    await launch({ MAO_UI_SCRIPT: script });
+    const staging = path.join(profile, "attachments", "_staging");
+    const report = fs.readdirSync(staging, { recursive: true }).find(f => f.endsWith("catalogs.json"));
+    const old = ["codex-old", "gemini-old"], updated = ["codex-new", "gemini-new"];
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(staging, report))), [old,old,updated,updated,"test"]);
+    assert.deepEqual(fs.readdirSync(path.join(profile, "runs")), []);
+  });
+
 for (const restore of [false, true]) test(
   restore ? "automatic chat can restore the full bridge for a project-specific question and collect all work once"
     : "desktop dispatches a staged edit, reviews it, verifies it and runs the dependent task before exit",

@@ -27,13 +27,18 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     {id:"gemini",path:"/demo/agy",managed:true,agy:{loggedIn:true},version:"1.5"},
     {id:"browser",path:null,chrome:{mode:"own",host:true,extension:true}}
   ]};
-  const saved = [], probes = [], tested = [], catalogs = [], balances = [];
+  const saved = [], probes = [], tested = [], catalogs = [], balances = [], installs = [];
   let kimiStatus = "listed";
   const saveSettings = api.saveSettings;
   const initialSettings = await api.getSettings();
   let finishProbe;
   let push;
   const mocks = {
+    installTool: async id => {
+      installs.push(id);
+      setup.tools.find(t=>t.id===(id==="agy"?"gemini":id)).version=id==="claude"?"2.1.356":"9.0";
+      return true;
+    },
     agentModels: async (id, fresh) => {
       if (!["glm","kimi-old","missing"].includes(id)) return original.agentModels(id);
       catalogs.push([id, fresh]);
@@ -104,6 +109,7 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     check(one(".agent-status",kimi).innerText==="就绪" && one(".agent-badge",kimi).innerText.includes("内置"),"Built-in Kimi needs automatic readiness under the original id");
     check(one(".agent-status",card("missing")).innerText.includes("Key")&&!catalogs.some(([id])=>id==="missing"),"Unconfigured built-ins should request a key without probing");
     await toggle("missing");
+    check(button("刷新模型",card("missing"))?.disabled,"Do not fetch models for an unconfigured API");
     check(button("设置 Key",card("missing")) && one(".agent-enable input",card("missing")).disabled,"Missing key should not permit dispatch");
     check(all(".mpick option",card("missing")).filter(o=>o.value.toLowerCase()==="glm-5.4").length===1,"Legacy GLM casing duplicated the model");
     await click(button("编辑资料与接入",card("missing")));
@@ -123,6 +129,9 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     check(!button("删除",kimi) && button("刷新余额",kimi) && button("更换 Key",kimi) && button("测试连接",kimi),"Built-in API connection or balance controls missing");
     await click(button("刷新余额",kimi));
     check(balances.at(-1)?.join()==="kimi-old","Balance refresh leaked to another agent");
+    const count=catalogs.length;
+    await click(button("刷新模型",kimi));
+    check(catalogs.length===count+1 && catalogs.at(-1).join()==="kimi-old,true" && !tested.length,"Kimi refresh should only query its own model list");
     kimiStatus = "auth";
     await click(button("重新检测",one(".agent-heading")));
     check(catalogs.some(([id,f])=>id==="kimi-old"&&f) && one(".agent-status",kimi).classList.contains("warn") && !tested.length,"Recheck must refresh the catalog without paying for a generation");
@@ -196,7 +205,12 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     check(one(".ae-fields input",local) && local.innerText.includes("参数模板") && !one(".provider-picker",local),"CLI setup not available");
     one(".ae-fields input",local).dispatchEvent(new KeyboardEvent("keydown",{bubbles:true,key:"Escape"})); await wait();
     check(!one(".agent-editor") && one(".settings"),"Escape should only close the editor");
+    await toggle("gemini");
+    await click(button("更新 Antigravity CLI",card("gemini")));
+    check(installs.join()==="agy" && one(".sc-version",card("gemini")).innerText.includes("9.0"),"Update the correct Gemini tool");
     await toggle("codex");
+    await click(button("更新 Codex CLI",card("codex")));
+    check(installs.join()==="agy,codex" && one(".sc-version",card("codex")).innerText.includes("9.0"),"Update only the selected managed program");
     await click(button("编辑资料",card("codex")));
     const profile=one(".agent-editor",card("codex"));
     check(!one(".api-fields",profile) && !one(".seg",profile),"Cannot replace a built-in connection");
@@ -210,6 +224,13 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     check(card("codex").innerText.includes("新名字") && button("重新登录",card("codex")),"Renaming broke setup mapping");
     await toggle("claude");
     check(!one(".agent-enable",card("claude")) && button("编辑资料",card("claude")),"Claude must have an editable profile");
+    check(button("更新 Claude Code",card("claude")),"Missing update for the managed Claude Code installation");
+    await click(button("刷新模型",card("claude")));
+    check(setup.tools[0].version==="2.1" && installs.join()==="agy,codex","Checking models must not install software");
+    await click(button("更新 Claude Code",card("claude")));
+    check(installs.join()==="agy,codex,claude" && one(".sc-version",card("claude")).textContent.includes("2.1.356"),"Installed Claude Code version did not refresh");
+    push({...setup,tools:setup.tools.map(t=>t.id==="claude"?{...t,managed:false}:t)}); await wait();
+    check(!button("更新 Claude Code",card("claude")) && button("刷新模型",card("claude")),"Custom CLI can refresh but must not be updated by Studio");
     await click(button("编辑资料",card("claude")));
     const claude=one(".agent-editor",card("claude"));
     check(!one(".api-fields",claude) && !one(".seg",claude) && one(".ae-circle .default-provider-avatar",claude),"Claude profile lost its native connection or default logo");

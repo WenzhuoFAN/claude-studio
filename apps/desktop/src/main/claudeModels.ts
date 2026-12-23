@@ -50,7 +50,8 @@ export function readClaudeModelLabels(exe: string): Promise<Record<string, strin
   return new Promise((resolve) => {
     const child = execFile(exe, args, {
       cwd: tmpdir(), timeout: 10_000, maxBuffer: 4 << 20, windowsHide: true,
-      env: { ...process.env, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" },
+      // Keep the same model configuration as a real run. Block updates during a lookup.
+      env: { ...process.env, DISABLE_AUTOUPDATER: "1" },
     }, (_err, stdout) => resolve(claudeModelLabels(stdout)));
     // An older CLI may exit before reading stdin.
     child.stdin?.on("error", () => {});

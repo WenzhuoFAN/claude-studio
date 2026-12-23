@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useId } from "react";
 import { isAgyAgent } from "../../shared/groups";
 import { catalogEfforts } from "../../shared/models";
 import { glmEfforts } from "../../shared/glm";
@@ -13,23 +13,6 @@ const DEEPSEEK = ["off", "low", "high", "max"];
 export function claudeEfforts(model: string) {
   // Pinned 4.6 models accept Max but do not have an XHigh tier.
   return /^(?:claude-)?(?:opus|sonnet)-4[.-]6(?:$|-|\[)/i.test(model) ? [...COMMON, "max"] : CLAUDE;
-}
-
-export function useCodexModels(enabled = true) {
-  const [models, setModels] = useState<CodexModel[]>([]);
-  useEffect(() => {
-    if (!enabled) return;
-    let current = true;
-    Promise.all([window.mao.codexModels(), window.mao.toolDefaults().catch(() => undefined)]).then(
-      ([list, defaults]) => {
-        const configured = defaults?.codex?.model;
-        if (current) setModels(list.map((m) => m.slug === configured ? { ...m, configured: true } : m));
-      },
-      () => { if (current) setModels([]); },
-    );
-    return () => { current = false; };
-  }, [enabled]);
-  return models;
 }
 
 export function codexEfforts(model: string, models: CodexModel[]) {

@@ -1,16 +1,17 @@
-import { useContext, useEffect, useState } from "react";
-import type { AgentDef, AgentModelList, Settings } from "../../shared/types";
+import { useContext, useEffect, useState, type ReactNode } from "react";
+import type { AgentDef, Settings } from "../../shared/types";
 import { CLAUDE_MODELS, catalogEfforts, modelChoice } from "../../shared/models";
-import { ClaudeModels, claudeModelName } from "./claudeModels";
+import { ModelCatalogs, claudeModelName, supportsCatalog, toolDefault } from "./modelCatalogs";
+import { needsApiKey } from "../../shared/apiBuiltins";
 import { balanceProvider, providerFor } from "../../shared/providers";
 import { glmEfforts } from "../../shared/glm";
-import { EffortPicker, agentEfforts, claudeEfforts, codexEfforts, useCodexModels } from "./EffortPicker";
+import { EffortPicker, agentEfforts, claudeEfforts, codexEfforts } from "./EffortPicker";
 import { cleanError } from "./display";
 import { Help } from "./Help";
 import { WorkspaceIcon } from "./WorkspaceIcon";
 
 /** A model choice: 默认 / known models / 自定义 (free text). */
-function ModelPicker(props: { value: string; options: { value: string; label?: string }[]; onChange: (v: string) => void; allowDefault?: boolean; defaultLabel?: string; disabled?: boolean; title?: string }) {
+function ModelPicker(props: { value: string; options: { value: string; label?: string }[]; onChange: (v: string) => void; allowDefault?: boolean; defaultLabel?: string; disabled?: boolean; title?: string; children?: ReactNode }) {
   const { value, options, onChange, allowDefault = true } = props;
   const known = options.some((o) => o.value === value) || (!value && allowDefault);
   const [custom, setCustom] = useState(!known);
@@ -47,6 +48,7 @@ function ModelPicker(props: { value: string; options: { value: string; label?: s
         ))}
         <option value="__custom">自定义…</option>
       </select>
+      {props.children}
       {custom && !props.disabled && (
         <input
           aria-label="自定义模型名称"
@@ -63,31 +65,20 @@ function ModelPicker(props: { value: string; options: { value: string; label?: s
 
 type Props = {
   agent?: AgentDef;
-  apiCatalog?: AgentModelList;
   settings: Settings;
-  retry: () => void;
+  onRefresh: () => void;
+  installing?: boolean;
   saveSettings: (p: Partial<Settings>) => Promise<void>;
 };
 
-/** API cards share the readiness probe. Only start a CLI when the card opens. */
-export function AgentDefaults({ agent, apiCatalog, settings, saveSettings, retry }: Props) {
+/** The default picker and composer use the same catalog without changing saved model IDs. */
+export function AgentDefaults({ agent, settings, saveSettings, onRefresh, installing }: Props) {
   const id = agent?.id ?? "claude";
   const api = agent?.type === "openai";
-  const codex = useCodexModels(id === "codex");
-  const { labels } = useContext(ClaudeModels);
-  const [cliList, setList] = useState<AgentModelList>();
-  const list = api ? apiCatalog : cliList;
+  const { entries } = useContext(ModelCatalogs);
+  const { labels = {}, codex = [], list, loading, feedback, failed } = entries[id] ?? {};
   const [message, setMessage] = useState<{ ok: boolean; text: string }>();
-  useEffect(() => {
-    if (api || id === "claude" || id === "codex") return;
-    let current = true;
-    setList(undefined);
-    window.mao.agentModels(id).catch(error => ({ models: [], error: cleanError(error) })).then(result => {
-      if (current) setList(result);
-    });
-    return () => { current = false; };
-  }, [id, api, agent?.cli?.exe]);
-
+  const unavailable = needsApiKey(agent) ? "请先设置 API Key" : agent?.enabled === false ? "请先启用智能体" : "";
   const { modelOk, effortOk, model, effort } = modelChoice(id, undefined, settings, agent);
   const bigModel = api && balanceProvider(agent.openai?.baseUrl) === "zhipu";
   const backup = api && !list?.models.length ? providerFor(agent.openai?.baseUrl)?.models : undefined;
@@ -124,10 +115,25 @@ export function AgentDefaults({ agent, apiCatalog, settings, saveSettings, retry
       <div className="agent-line">
         <span className="agent-label"><WorkspaceIcon name="cube" />默认模型</span>
         <ModelPicker value={model} options={options} disabled={!modelOk} allowDefault={!api}
-          defaultLabel={id === "claude" ? labels.default : undefined}
+          defaultLabel={toolDefault(entries[id])}
           title={!modelOk ? "命令行参数模板中缺少 {model}，请在编辑资料与接入中修改" : undefined}
-          onChange={changeModel} />
+          onChange={changeModel}>
+          {supportsCatalog(agent) && modelOk && (
+            <button className="agent-action" type="button" disabled={loading || installing || !!unavailable} aria-busy={loading}
+              title={unavailable || "重新读取可用模型，不安装程序或发送对话"} onClick={onRefresh}>
+              <WorkspaceIcon name="refresh" size={15} />{loading ? "刷新中…" : "刷新模型"}
+            </button>
+          )}
+        </ModelPicker>
       </div>
+      {feedback && !installing && !unavailable && (
+        <div className="agent-line model-feedback">
+          <span role="status" className={failed ? "small bad-text" : "small muted"}>
+            {feedback}{failed && list?.error && feedback !== list.error ? " · " + list.error : ""}
+            {failed && backup?.length && " · 已列出常用模型，也可自定义"}
+          </span>
+        </div>
+      )}
       <div className="agent-line">
         <span className="agent-label">
           <WorkspaceIcon name="mind" />{id === "codex" ? "推理强度" : "思考强度"}
@@ -148,12 +154,7 @@ export function AgentDefaults({ agent, apiCatalog, settings, saveSettings, retry
           </label>
         </div>
       )}
-      {list?.error && (
-        <span className="small muted" title={list.error}>
-          {list.error} · {backup?.length ? "已列出常用模型，也可自定义" : "可自定义模型"}{" "}
-          <button className="linkbtn" onClick={retry}>重试</button>
-        </span>
-      )}
+      {modelOk && !supportsCatalog(agent) && <span className="small muted">该命令行工具未提供模型列表，请通过「自定义」填写型号。</span>}
       {message && <span className={message.ok ? "small ok-text" : "small bad-text"} role={message.ok ? "status" : "alert"}>{message.text}</span>}
     </>
   );

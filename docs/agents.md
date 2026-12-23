@@ -91,6 +91,15 @@ API 智能体可在隔离副本中列目录、读写文件、运行受限测试�
 
 委派使用 `agy --output-format stream-json --input-format stream-json`，通过标准输入传入任务。模型和强度由所选配置决定。计划或只读任务用 `--mode plan`，普通任务用 `--mode auto`，完全权限另受对话授权及隔离范围限制。
 
+## 刷新可用模型
+
+在「设置 → 智能体」展开卡片，点击默认模型旁的「刷新模型」，即可跳过工作室的缓存。页面顶部的「重新检测」会一起检查已启用的智能体。设置与对话共用查询结果，刷新不发送聊天消息，也不会修改已选型号或强度。网络故障时会保留上次读取的列表并提示。API 认证失败时会清除旧列表，已保存的选择仍然保留。
+
+- Claude 按工作室实际调用的 Claude Code 显示版本。「默认」采用工具的配置，可能与明确选择 Opus 或 Sonnet 不同。独立的 Claude 桌面客户端和工作室可以各自安装不同版本的 Claude Code。
+- ChatGPT 和 Gemini 分别从 Codex CLI 和 Antigravity CLI 读取可用模型。工作室安装的 Claude Code、Codex CLI 和 Antigravity CLI 可以单独点「更新」升级，完成后会再读一次模型。外部安装的工具请在原位置升级。
+- DeepSeek 读取本机 Harness 的配置。使用官方通道并设置了 Key 时还会查询[官方模型列表](https://api-docs.deepseek.com/api/list-models/)。自定义通道只读取本机默认型号。
+- Kimi、GLM 和其他 OpenAI 兼容接口向各自的服务查询 `/models`。接口没有提供列表时可以手动填写。普通自定义命令行程序没有统一的模型查询命令，参数模板支持 `{model}` 时可选择「自定义…」输入型号。
+
 ## 按对话选择模型和强度
 
 1. 打开「设置 → 智能体」，点开要调整的智能体。模型可从列表选择，也可选「自定义…」填写。OpenAI 兼容接口需要指定模型。选好默认模型后，点击下方的强度名称。高亮项是当前选择，悬停可查看实际传入的参数。用键盘时，按 Tab 聚焦档位，再用方向键切换。
@@ -103,7 +112,7 @@ API 智能体可在隔离副本中列目录、读写文件、运行受限测试�
 
 - [Claude Code](https://code.claude.com/docs/en/model-config#adjust-effort-level) 的 `XHigh` 和 [Codex](https://github.com/openai/codex/blob/main/codex-rs/tui/src/chatwidget/model_popups.rs) 的 `Extra high` 都传入 `xhigh`。Codex 读取本机的模型列表。选择默认模型时优先按命令行配置中的型号显示。
 - [Gemini（Antigravity CLI）](https://antigravity.google/docs/cli/commands/effort/) 按型号列出可选档位。Orchestrator 等强度不可调的模型显示「固定」。
-- [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/llm/llm-deepseek/README.zh.md) 提供 `deepseek-flash` 和 `deepseek-v4-pro`。`Off` 表示关闭思考，「默认」表示交给工具决定。旧设置里的 `medium` 在官方通道按 [DeepSeek 的兼容规则](https://api-docs.deepseek.com/guides/thinking_mode/) 以 `High` 执行，自定义通道保留原值。
+- [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/llm/llm-deepseek/README.zh.md) 的 `Off` 表示关闭思考，「默认」表示交给工具决定。旧设置里的 `medium` 在官方通道按 [DeepSeek 的兼容规则](https://api-docs.deepseek.com/guides/thinking_mode/) 以 `High` 执行，自定义通道保留原值。
 - OpenAI 兼容接口优先使用 `/models` 声明的档位，按原值发送 `reasoning_effort`。接口未声明时显示通用档位。
 
 设置中的默认模型和强度会立即保存，使用「默认」的对话从下一轮生效。已有对话会保留曾经单独选择的值，包括旧版本复制到对话的默认值。点「默认」恢复跟随。新建对话会记住在新版新对话输入框中做过的选择。
