@@ -105,7 +105,8 @@ export type RunEventBody =
   | { k: "delegate_detached"; id: string; bg: string }
   | { k: "init"; model: string; mcp: string; sessionId: string }
   /** who: the lead that wrote it, omitted for Claude */
-  | { k: "text"; text: string; who?: string }
+  /** suggestions: replies the lead proposes for the user (shared/suggestions.ts) */
+  | { k: "text"; text: string; who?: string; suggestions?: string[] }
   | { k: "tool"; id: string; name: string; summary: string; /** short purpose supplied by the agent */ description?: string; /** full command (Bash / PowerShell) */ cmd?: string; /** This record was received at the start of the call. Older records may describe completed calls. */ started?: boolean }
   | { k: "tool_result"; id: string; isError: boolean; preview: string; /** Display fields if they changed after the start event. */ tool?: { name: string; summary: string; cmd?: string; description?: string } }
   | { k: "delegate"; id: string; who: Worker; task: string; mode?: string; accessMode?: "read-only" | "workspace-write"; queued?:boolean;expectsReceipt?:boolean;selection?:string;blocking?:boolean; dependsOn?:string[]; requireVerified?:boolean; parentId?:string; recoveryOf?: string }

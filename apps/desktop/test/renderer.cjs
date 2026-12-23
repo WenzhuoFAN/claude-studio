@@ -91,6 +91,7 @@ app
   })()`);
     await require("./layout-check.cjs")(win);
     await require("./composer-check.cjs")(win);
+    await require("./suggestions-check.cjs")(win);
     await require("./editing-check.cjs")(win);
     await require("./compact-check.cjs")(win);
     await require("./status-check.cjs")(win);

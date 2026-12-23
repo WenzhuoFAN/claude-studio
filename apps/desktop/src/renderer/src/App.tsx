@@ -45,6 +45,7 @@ import { WorkspaceIcon } from "./WorkspaceIcon";
 import { shortToolName, TOOL_LABEL, summarizeToolGroup } from "./toolActivity";
 import { useUpdateStatus } from "./useUpdateStatus";
 import { ComposerInput } from "./ComposerInput";
+import { latestSuggestions } from "../../shared/suggestions";
 import { EffortPicker, agentEfforts, claudeEfforts, codexEfforts, effortName } from "./EffortPicker";
 import {
   ACT_ICON,
@@ -2142,6 +2143,8 @@ function AppInner() {
       return n;
     });
   const [dragOver, setDragOver] = useState(false);
+  /** 建议指令 hidden with Esc: "run:seq" of the reply they belong to */
+  const [hiddenSuggestions, setHiddenSuggestions] = useState("");
   const [error, setError] = useState<string | null>(null);
   const busy = !!current.sending || !!current.staging;
   const navigation = useRef(0);
@@ -2572,6 +2575,11 @@ function AppInner() {
     const l = resolveGroup(presets, (meta ? meta.options?.groupId : newGroupId(presets)) || undefined, agents).lead;
     return l === "claude" ? ` ${who(l).name} ` : ` ${agents.find((a) => a.id === l)?.name ?? l}（组长）`;
   })() : "组长";
+  // Offered only while the box is empty or holds an unedited suggestion, so Tab can never replace the user's own words.
+  const suggested = useMemo(() => (running ? undefined : latestSuggestions(events)), [events, running]);
+  const suggestionKey = meta && suggested ? meta.id + ":" + suggested.seq : "";
+  const suggestions =
+    suggested && project && !busy && suggestionKey !== hiddenSuggestions && (!draft || suggested.items.includes(draft)) ? suggested.items : [];
   const placeholder = !project
     ? "先在上面选一个项目，或新建一个"
     : isNew
@@ -2582,7 +2590,9 @@ function AppInner() {
           : delivery === "redirect"
             ? "发送后立即停止本轮，按新要求继续"
             : "补充需求，组长做完当前这一步后接收"
-        : `继续对${leadNow}说（会接着这个对话的上下文）`;
+        : suggestions.length
+          ? `按 Tab 填入：${shown(suggestions[0])}`
+          : `继续对${leadNow}说（会接着这个对话的上下文）`;
 
   // Draft text, selection and height change on every keystroke. Reuse the
   // surrounding panes until their own inputs change, including avatar updates.
@@ -2791,6 +2801,31 @@ function AppInner() {
               </div>
             )}
             {att.length > 0 && <Attachments list={att} onRemove={(a) => setAtt((l) => l.filter((x) => x.path !== a.path))} />}
+            {suggestions.length > 0 && (
+              <div className="suggestions" role="group" aria-label="建议指令">
+                <span className="suggestions-hint">
+                  <kbd>Tab</kbd> {suggestions.includes(draft) && suggestions.length > 1 ? "换一条" : "填入"}
+                </span>
+                {suggestions.map((s) => (
+                  <button
+                    key={s}
+                    type="button"
+                    className="suggestion"
+                    aria-pressed={s === draft}
+                    title={s + "\n点击填入输入框，修改后再发送"}
+                    onClick={() => {
+                      setDraft(s);
+                      document.querySelector<HTMLTextAreaElement>("#composer-message")?.focus();
+                    }}
+                  >
+                    {s}
+                  </button>
+                ))}
+                <button type="button" className="suggestions-close" title="收起建议（Esc）" aria-label="收起建议" onClick={() => setHiddenSuggestions(suggestionKey)}>
+                  ×
+                </button>
+              </div>
+            )}
           </div>
           <ComposerInput
             key={draftKey}
@@ -2807,6 +2842,16 @@ function AppInner() {
               addFiles(files);
             }}
             onKeyDown={(e) => {
+              const plain = !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && !e.nativeEvent.isComposing && e.keyCode !== 229;
+              if (plain && suggestions.length && (e.key === "Tab" || e.key === "Escape")) {
+                // Tab: the first suggestion, then the next one. With nothing left to offer it moves the focus as usual.
+                const next = suggestions[(suggestions.indexOf(draft) + 1) % suggestions.length];
+                if (e.key === "Escape") setHiddenSuggestions(suggestionKey);
+                else if (next === draft) return;
+                else setDraft(next);
+                e.preventDefault();
+                return;
+              }
               // Enter sends (mid-task: straight into the running task); Shift+Enter = new line; not while an input method is composing
               if (e.key === "Enter" && !e.shiftKey && !e.altKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                 e.preventDefault();

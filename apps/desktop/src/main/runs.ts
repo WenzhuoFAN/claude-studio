@@ -40,6 +40,7 @@ import type { AgentDef } from "../../../../packages/bridge/src/registry";
 import type { Settings } from "../shared/types";
 import { codexEnvironment, memberEnvironment, modelArgs, type ModelEfforts } from "../shared/models";
 import { hardRulesPrompt } from "../shared/hardrules";
+import { splitSuggestions, SUGGEST_RULES } from "../shared/suggestions";
 import { CLAUDE_NO_ATTRIBUTION, attributionGitEnv } from "./attribution";
 
 function withUsage(meta: RunMeta, who: string, delta: { tokens?: number; cachedTokens?: number; missingUsage?: number }) {
@@ -711,6 +712,9 @@ export class RunManager extends EventEmitter {
   }
 
   private push(id: string, body: RunEventBody) {
+    // Before anything stores or reads the reply: history, handoffs and question detection never see the block.
+    if (body.k === "text") body = { ...body, ...splitSuggestions(body.text) };
+    else if (body.k === "result") body = { ...body, text: splitSuggestions(body.text).text };
     if (!this.seqs.has(id)) {
       this.seqs.set(id, edgeEvent(path.join(this.dir(id), "events.jsonl"), "last")?.seq ?? 0);
       // Separate any incomplete tail from the first record after a restart.
@@ -1470,7 +1474,7 @@ export class RunManager extends EventEmitter {
     if (browser || ownChrome || bridgeEnv.MAO_COMPUTER_USE) sys += INTERACTION_RULES;
     if (member("codex") && (bridgeEnv.MAO_CODEX_MODEL || bridgeEnv.MAO_CODEX_EFFORT))
       sys += `\n[Codex 设置] 用户已为 Codex 选定模型 ${bridgeEnv.MAO_CODEX_MODEL || "默认"}、推理强度 ${bridgeEnv.MAO_CODEX_EFFORT || "默认"}；调用 delegate_to_codex 时不要传 model / reasoningEffort 参数。`;
-    sys += "\n" + ATTACH_RULES;
+    sys += "\n" + ATTACH_RULES + SUGGEST_RULES;
     sys += hardRulesPrompt(st);
     if (isOwnSource(meta.workdir)) sys += "\n" + SELF_RULES;
     sys += team.text;
@@ -1850,7 +1854,7 @@ export class RunManager extends EventEmitter {
         `- 和用户沟通用中文。不要读取或打印密钥文件。`;
     const liveRules =
       `- 权限：${perm === "full" ? "完全权限" : perm === "plan" ? "计划模式：只分析、给出计划，不改任何文件" : perm === "auto" ? "自动" : "白名单（不能随意运行命令，被拒绝时说明需要什么并结束本轮）"}。${grantsPrompt(grants) ? "\n" + grantsPrompt(grants) : ""}\n` +
-      MAC_RULES + (env.MAO_COMPUTER_USE ? DESKTOP_RULES + INTERACTION_RULES : "") + hardRulesPrompt(st) +
+      MAC_RULES + (env.MAO_COMPUTER_USE ? DESKTOP_RULES + INTERACTION_RULES : "") + SUGGEST_RULES + hardRulesPrompt(st) +
       (isOwnSource(meta.workdir) ? SELF_RULES : "") +
       teamRules(team.deputy ? leadName(team.deputy, agents, st.claudeProfile) : undefined, perm !== "plan" && g.members.some((m) => m.id === "deepseek"))
         .replace(/consult_deputy/g, `${tools} 的 consult_deputy`)
@@ -1891,6 +1895,7 @@ export class RunManager extends EventEmitter {
         team.text || "本轮没有可委派的组员。",
         team.deputy ? "需要讨论时用 consult_deputy 咨询副组长。" : "",
         isOwnSource(meta.workdir) ? SELF_RULES : "",
+        SUGGEST_RULES.trim(),
         this.leadHistory(meta, g.lead), handoff,
         steer ? (steer.redirect ? STEER_REDIRECT : STEER_QUEUED) : "",
         "[当前用户请求]", text,

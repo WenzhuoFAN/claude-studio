@@ -81,4 +81,4 @@ function finish(c, result = success) {
   c.close();
 }
 
-export { main, calls, registrations, stageBlob, studio, settings, opts, project, agents, fail, finish };
+export { main, success, calls, registrations, stageBlob, studio, settings, opts, project, agents, fail, finish };
