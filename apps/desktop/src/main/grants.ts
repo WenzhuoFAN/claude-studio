@@ -115,7 +115,7 @@ export function grantsPrompt(list: PathGrant[]): string {
   return (
     "\n[用户附加的路径] 用户把下面这些文件 / 文件夹交给了本对话（原地访问，没有复制）：\n" +
     list.map((g) => `- ${g.path}（${g.kind === "dir" ? "文件夹" : "文件"}，${g.write ? "可修改" : "只读"}）`).join("\n") +
-    "\n- 你可以直接用 Read / Glob / Grep 读取它们；标为「只读」的不许修改、删除、移动（Edit/Write 已被禁止，也不要用命令行改）。「可修改」的才可以改。\n" +
+    "\n- 你可以直接读取和搜索它们；标为「只读」的不许修改、删除、移动（Edit/Write 已被禁止，也不要用命令行改）。「可修改」的才可以改。\n" +
     "- Codex、DeepSeek、Gemini 也能读到这些路径（「可修改」的也能写）：委派时在 task 里写明需要的绝对路径和只读要求。API 类智能体的副本不挂载附加路径。Codex 和 DeepSeek 的只读由沙箱强制；Gemini 等其他命令行智能体只靠提示，所以不要把涉及只读路径的修改类任务交给它们。"
   );
 }

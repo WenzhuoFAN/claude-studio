@@ -43,6 +43,7 @@
     "Bash(tail *)",
     "Bash(head *)",
     "Bash(grep *)",
+    "Bash(find *)",
     "Bash(wc *)",
     "PowerShell(npm *)",
     "PowerShell(npx *)",

@@ -4,12 +4,13 @@ import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 
 export const calls = [];
-export function spawn(command, args) {
+export function spawn(command, args, options) {
   const stdout = new PassThrough();
   const stdin = new PassThrough();
   const child = Object.assign(new EventEmitter(), {
     command,
     args,
+    env: options?.env,
     stdin,
     stdout,
     stderr: new PassThrough(),

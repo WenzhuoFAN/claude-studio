@@ -1,7 +1,7 @@
 // Project-coordination tools. Active only when the launcher passes MAO_BOARD_PATH,
 // MAO_PROJECT_DIR and MAO_CONVERSATION_ID (the desktop app does; the CLI does not).
 import path from "node:path";
-import { findConflicts, normPath, overlaps, readBoard, unreadNotes, updateBoardAsync, type Board, type Note } from "./board.js";
+import { addNote, findConflicts, normPath, outside, overlaps, readBoard, unreadNotes, updateBoardAsync, type Board, type Conflict, type Note } from "./board.js";
 import type { FileChanges } from "./snapshot.js";
 import { leaseConflicts } from "./capacity.js";
 
@@ -13,11 +13,6 @@ export const COLLAB = {
 export const collabEnabled = () => !!(COLLAB.board && COLLAB.projectDir && COLLAB.me);
 
 const title = (b: Board, id: string) => (id === "app" ? "系统" : (b.conversations[id]?.title ?? id));
-
-function nextAt(b: Board) {
-  const last = b.notes[b.notes.length - 1]?.at ?? 0;
-  return Math.max(Date.now(), last + 1);
-}
 
 function fmtNotes(b: Board, notes: Note[]): string {
   return notes.map((n) => `- [${n.kind === "decision" ? "优先级决定" : "留言"}] 来自「${title(b, n.from)}」(${n.from}) → ${n.to === "all" ? "所有对话" : n.to === COLLAB.me ? "你" : n.to}: ${n.text}`).join("\n");
@@ -59,26 +54,42 @@ function writers(board: Board, paths: string[]) {
   return [...findConflicts(board, COLLAB.me, paths), ...leaseConflicts(COLLAB.projectDir, COLLAB.me, paths)];
 }
 
-export function claimFiles(paths: string[], reason: string): Promise<string> {
+/** Claim what is free. */
+function claim(b: Board, paths: string[], reason: string) {
+  const me = ensureMe(b);
+  const conflicts = writers(b, paths);
+  const blocked = new Set(conflicts.map((c) => c.path));
+  const granted = paths.filter((p) => !blocked.has(p));
+  addClaims(me, granted, reason);
+  return { granted, conflicts };
+}
+
+const conflictText = (conflicts: Conflict[]) =>
+  [
+    `⚠ 冲突（这些文件已被其他对话占用，未授予）：`,
+    ...conflicts.map((c) => `  - ${c.path} ← 对话 ${c.heldBy}「${c.title}」占用了 ${c.claim}（${c.reason}）`),
+    "请你作为组长判断优先级（紧急程度、依赖关系、谁先开始、对方进度），然后选一种：" +
+      "1) wait_for_files 排队等对方释放；2) 先做不冲突的部分；3) post_note 和对方协商/请求交接。" +
+      "无论选哪种，都要用 post_note(kind=\"decision\") 记录你的决定和理由。",
+  ].join("\n");
+
+export async function claimFiles(paths: string[], reason: string): Promise<string> {
   const norm = [...new Set(paths.map((p) => normPath(p, COLLAB.projectDir)).filter(Boolean))];
-  return updateBoardAsync(COLLAB.board, (b) => {
-    const me = ensureMe(b);
-    const conflicts = writers(b, norm);
-    const blocked = new Set(conflicts.map((c) => c.path));
-    const granted = norm.filter((p) => !blocked.has(p));
-    addClaims(me, granted, reason);
-    const out = [`已占用：${granted.length ? granted.join(", ") : "（无）"}`];
-    if (conflicts.length) {
-      out.push(`⚠ 冲突（这些文件已被其他对话占用，未授予）：`);
-      for (const c of conflicts) out.push(`  - ${c.path} ← 对话 ${c.heldBy}「${c.title}」占用了 ${c.claim}（${c.reason}）`);
-      out.push(
-        "请你作为组长判断优先级（紧急程度、依赖关系、谁先开始、对方进度），然后选一种：" +
-          "1) wait_for_files 排队等对方释放；2) 先做不冲突的部分；3) post_note 和对方协商/请求交接。" +
-          "无论选哪种，都要用 post_note(kind=\"decision\") 记录你的决定和理由。",
-      );
-    }
-    return out.join("\n");
-  });
+  const { granted, conflicts } = await updateBoardAsync(COLLAB.board, (b) => claim(b, norm, reason));
+  return `已占用：${granted.length ? granted.join(", ") : "（无）"}` + (conflicts.length ? "\n" + conflictText(conflicts) : "");
+}
+
+const refused = new Set<string>(); // one bridge per turn
+
+/** Claude's edit hook claims each file on the way in, so the lead spends no request on it. A file another
+ * conversation holds is refused once, with the reason. The lead sets the priority, so its next try passes. */
+export async function claimEdit(file: string): Promise<string> {
+  const p = file && normPath(path.resolve(COLLAB.projectDir, file), COLLAB.projectDir);
+  if (outside(p) || readBoard(COLLAB.board).conversations[COLLAB.me]?.claims.some((c) => overlaps(c.path, p))) return "";
+  const { conflicts } = await updateBoardAsync(COLLAB.board, (b) => claim(b, [p], "正在修改"));
+  if (!conflicts.length || refused.has(p)) return "";
+  refused.add(p);
+  return conflictText(conflicts) + "\n这次修改没有写入。如果决定由本对话先改，记录决定后重新提交即可。";
 }
 
 export function releaseFiles(paths?: string[]): Promise<string> {
@@ -100,7 +111,7 @@ export function postNote(to: string, text: string, kind: "note" | "decision"): P
   return updateBoardAsync(COLLAB.board, (b) => {
     ensureMe(b);
     if (to !== "all" && !b.conversations[to]) return `没有对话 ${to}。用 project_status 查看对话编号，或者用 "all"。`;
-    b.notes.push({ id: Math.random().toString(36).slice(2, 10), from: COLLAB.me, to, kind, text, at: nextAt(b) });
+    addNote(b, COLLAB.me, to, kind, text);
     return `已发送${kind === "decision" ? "（优先级决定）" : ""}给 ${to === "all" ? "所有对话" : `「${title(b, to)}」`}。`;
   });
 }
@@ -171,18 +182,13 @@ export function delegationConflicts(fc: FileChanges, cwd = COLLAB.projectDir): s
   if (!collabEnabled()) return "";
   const changed = [...fc.added, ...fc.modified, ...fc.deleted].map((p) => normPath(path.resolve(cwd, p), COLLAB.projectDir));
   if (!changed.length) return "";
-  const b = readBoard(COLLAB.board);
-  const conflicts = findConflicts(b, COLLAB.me, changed);
-  const mine = b.conversations[COLLAB.me]?.claims ?? [];
-  const unclaimed = changed.filter((p) => !mine.some((c) => overlaps(c.path, p)));
-  const out: string[] = [];
-  if (conflicts.length) {
-    out.push(`\n\n🚩 CONFLICT：这次委派改动了其他对话占用的文件：`);
-    for (const c of conflicts) out.push(`  - ${c.path} ← 对话 ${c.heldBy}「${c.title}」（${c.reason}）`);
-    out.push("你必须处理：检查改动是否会和对方冲突，必要时撤销/合并，并用 post_note 通知对方，记录你的决定。");
-  }
-  if (unclaimed.length) out.push(`\n提示：这些改动的文件你还没有 claim：${unclaimed.join(", ")}`);
-  return out.join("\n");
+  const conflicts = findConflicts(readBoard(COLLAB.board), COLLAB.me, changed);
+  if (!conflicts.length) return "";
+  return [
+    `\n\n🚩 CONFLICT：这次委派改动了其他对话占用的文件：`,
+    ...conflicts.map((c) => `  - ${c.path} ← 对话 ${c.heldBy}「${c.title}」（${c.reason}）`),
+    "你必须处理：检查改动是否会和对方冲突，必要时撤销/合并，并用 post_note 通知对方，记录你的决定。",
+  ].join("\n");
 }
 
 function ensureMe(b: Board) {

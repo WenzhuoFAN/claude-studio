@@ -198,6 +198,8 @@ test("Claude edit feedback follows the available team on each turn and coexists 
   assert.equal(edit.type, "mcp_tool");
   assert.equal(edit.server, "mao-bridge");
   assert.deepEqual(edit.input, {event:"PostToolUse", value:"${tool_input.file_path}"});
+  const claim = first.hooks.PreToolUse.filter(h => h.matcher === "Write|Edit");
+  assert.deepEqual(claim.map(h => h.hooks[0].input), [{event:"PreToolUse", value:"${tool_input.file_path}", edit:"1"}]);
   calls[0].line({type:"system", subtype:"init", session_id:"lead-session"});
   finish(calls[0]);
   unavailable.add("gemini");
@@ -211,6 +213,7 @@ test("Claude edit feedback follows the available team on each turn and coexists 
   const third = claudeTurn(calls[2]);
   assert.equal(third.env.MAO_SMART_SPLIT, undefined);
   assert.equal(third.hooks?.PostToolUse, undefined);
+  assert.ok(third.hooks.PreToolUse.some(h => h.matcher === "Write|Edit"), "claims do not depend on members");
   finish(calls[2]);
   unavailable.clear();
   config.smartSplit = false;
@@ -220,10 +223,11 @@ test("Claude edit feedback follows the available team on each turn and coexists 
   assert.equal(last.env.MAO_SMART_SPLIT, undefined);
   assert.equal(last.hooks?.PostToolUse, undefined);
   assert.equal(last.settings.attribution, undefined);
+  const bash = last.hooks.PreToolUse.filter(h => h.matcher === "Bash").map(h => h.hooks[0].input);
   if (process.platform === "darwin") {
     assert.equal(last.env.MAO_MAC_PERMISSIONS, "1");
-    assert.deepEqual(last.hooks.PreToolUse[0].hooks[0].input, {event:"PreToolUse", value:"${tool_input.command}"});
-  } else assert.equal(last.hooks?.PreToolUse, undefined);
+    assert.deepEqual(bash, [{event:"PreToolUse", value:"${tool_input.command}"}]);
+  } else assert.deepEqual(bash, []);
   finish(calls[3]);
 });
 
@@ -276,6 +280,41 @@ test("Codex reports a tool as soon as it begins and records its completion witho
   assert.equal(tools().at(-1).tool.summary,"src/app.ts");
   assert.equal(tools().at(-1).tool.description,"修复应用入口");
   finish(calls[0], {type:"turn.completed"});
+});
+
+test("leads only coordinate when another conversation runs, and the app claims what Codex and Gemini change", async () => {
+  const roster = [...agents, gemini];
+  const app = studio({ ...settings, groupPresets: [...settings.groupPresets, agyGroup.groupPresets[0]] }, roster);
+  const file = path.join(project, "..", "data", "shared", "board.json");
+  const board = () => fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : { conversations: {}, notes: [] };
+  const claims = id => board().conversations[id]?.claims.map(c => c.path) ?? [];
+  const until = async done => { for (let i = 0; i < 200 && !done(); i++) await new Promise(r => setTimeout(r, 5)); assert.ok(done()); };
+  const changed = (call, ...files) => call.line({type:"item.completed",item:{id:files[0],type:"file_change",status:"completed",changes:files.map(path=>({path}))}});
+
+  const a = await app.start("整理入口", project, "shared", { ...opts, groupId: "second" });
+  assert.match(calls[0].input, /没有其他对话在运行.*不用调用 project_status/);
+  changed(calls[0], path.join(project, "src", "App.ts"), path.join(project, "..", "outside.txt"));
+  await until(() => claims(a.id).length);
+  assert.deepEqual(claims(a.id), ["src/app.ts"]);
+
+  const b = await app.start("修改样式", project, "shared", { ...opts, groupId: "g" });
+  await tick();
+  registrations[0].finish(null);
+  await tick();
+  assert.match(calls[1].input, /正在运行的其他对话：「整理入口」.*project_status.*claim_files/);
+  assert.doesNotMatch(calls[1].input, /没有其他对话在运行/);
+  calls[1].line({step_update:{step_type:"tool",state:"DONE",step_index:1,tool_name:"edit_file",tool_info:{parameters:{Path:"src/app.ts"}}}});
+  await until(() => board().notes.length === 2);
+  assert.deepEqual(new Set(board().notes.map(n => n.to)), new Set([a.id, b.id]));
+  assert.match(board().notes[0].text, /「修改样式」修改了「整理入口」占用的文件：src\/app\.ts/);
+
+  const c = await app.start("第三个对话", project, "shared", opts);
+  assert.match(calls[2].input, /正在运行的其他对话：/);
+  const alone = await app.start("另一个项目", project, "elsewhere", opts);
+  assert.doesNotMatch(calls[3].input, /同项目协作/, "Claude's system prompt already covers working alone");
+  for (const call of calls.slice()) finish(call, call === calls[1] ? {event:"result",result:{status:"SUCCESS"}} : call === calls[0] ? {type:"turn.completed"} : undefined);
+  await until(() => [a, b, c].every(m => !claims(m.id).length));
+  assert.equal(app.meta(alone.id).status, "done");
 });
 
 test("Gemini reports ACTIVE tool steps before DONE, preserves results and ignores MCP schema reads", async () => {

@@ -135,6 +135,9 @@ export function normPath(p: string, projectDir: string): string {
   return s === "." || s === root ? "**" : s;
 }
 
+/** Outside the project folder (normPath leaves such a path absolute): no other conversation of it is concerned. */
+export const outside = (p: string) => !p || p.startsWith("/") || p.startsWith("..") || /^[a-z]:/.test(p);
+
 function globRe(g: string): RegExp {
   let re = "";
   for (const token of g.match(/\*\*\/|\*\*|\*|[^*]+/g) ?? []) {
@@ -177,6 +180,11 @@ export function findConflicts(b: Board, me: string, paths: string[]): Conflict[]
       for (const cl of c.claims) if (overlaps(p, cl.path)) out.push({ path: p, heldBy: cid, title: c.title, claim: cl.path, reason: cl.reason });
   }
   return out;
+}
+
+export function addNote(b: Board, from: string, to: string, kind: Note["kind"], text: string) {
+  const at = Math.max(Date.now(), (b.notes.at(-1)?.at ?? 0) + 1); // in order, even within a millisecond
+  b.notes.push({ id: Math.random().toString(36).slice(2, 10), from, to, kind, text, at });
 }
 
 export function unreadNotes(b: Board, me: string): Note[] {

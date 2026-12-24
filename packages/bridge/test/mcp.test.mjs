@@ -314,7 +314,7 @@ test("multi-file edits nudge the lead once per turn, unless an assignment alread
   assert.equal(await hook(next, "test.py"), undefined);
   const off = await setup(t, { MAO_LEAD:"claude" });
   assert.ok(!(await off.client.listTools()).tools.some(t => t.name === "studio_guard"));
-  const plan = await setup(t, { ...env, MAO_PERMISSION:"plan" });
+  const plan = await setup(t, { ...env, MAO_PERMISSION:"plan", MAO_BOARD_PATH: sharedBoard(t), MAO_CONVERSATION_ID: "lead" });
   assert.ok(!(await plan.client.listTools()).tools.some(t => t.name === "studio_guard"));
 });
 
@@ -698,6 +698,39 @@ test("MCP guidance does not require board calls on every independent read-only t
     assert.match(fields.fresh.description, /follow-up/i);
   }
   assert.match(guidance.release_files, /\b(?:if|only|when)\b.*\bclaims?\b/i);
+});
+
+test("Claude's edits claim their files, a held file is refused once and notes arrive on the way", async t => {
+  const board = sharedBoard(t);
+  const lead = id => setup(t, { MAO_BOARD_PATH: board, MAO_CONVERSATION_ID: id, MAO_LEAD: "claude" });
+  const one = await lead("one");
+  const two = await lead("two");
+  const edit = async ({ call, cwd }, file) => {
+    const r = await call("studio_guard", { event: "PreToolUse", edit: "1", value: path.resolve(cwd, file) });
+    assert.equal(r.error, false, r.text);
+    return JSON.parse(r.text).hookSpecificOutput;
+  };
+  const claims = id => JSON.parse(fs.readFileSync(board)).conversations[id]?.claims.map(c => c.path) ?? [];
+  assert.equal(await edit(one, "src/Main.ts"), undefined);
+  assert.equal(await edit(one, "src/Main.ts"), undefined);
+  assert.equal(await edit(one, "../notes.txt"), undefined, "outside the project");
+  assert.deepEqual(claims("one"), ["src/main.ts"]);
+
+  const refused = await edit(two, "src/main.ts");
+  assert.equal(refused.permissionDecision, "deny");
+  assert.match(refused.permissionDecisionReason, /src\/main\.ts ← 对话 one[\s\S]*wait_for_files[\s\S]*重新提交/);
+  assert.equal(await edit(two, "src/main.ts"), undefined, "the lead decided to go on");
+  assert.equal((await edit(two, "src/util.ts")), undefined);
+  assert.deepEqual(claims("two"), ["src/util.ts"], "never takes over a claim");
+
+  await two.call("post_note", { to: "one", text: "请先保留登录页", kind: "note" });
+  const told = await edit(one, "src/Main.ts");
+  assert.equal(told.permissionDecision, undefined);
+  assert.match(told.additionalContext, /请先保留登录页/);
+  assert.equal(await edit(one, "src/Main.ts"), undefined, "delivered once");
+
+  fs.writeFileSync(board, "{");
+  assert.equal(await edit(two, "src/other.ts"), undefined, "a damaged board does not stop the work");
 });
 
 test("wait_for_files claims the full set immediately or times out without partial ownership", async (t) => {

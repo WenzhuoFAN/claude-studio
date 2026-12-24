@@ -3,6 +3,7 @@ import path from "node:path";
 import { z } from "zod";
 import { macOperation } from "./macOperation.js";
 import type { Scheduler } from "./tasks.js";
+import { claimEdit, collabEnabled, takeUnread } from "./collab.js";
 
 const operation = z.enum(["screen", "input", "both"]);
 type Operation = z.infer<typeof operation>;
@@ -36,7 +37,9 @@ async function preflight(op: Operation) {
 /** One bridge per turn. A discussion is not a submitted assignment. */
 export function registerDesktopGuard(server: McpServer, scheduler: Scheduler) {
   const mac = process.env.MAO_MAC_PERMISSIONS === "1" && !!process.env.MAO_APP_URL && !!process.env.MAO_APP_TOKEN;
-  const split = process.env.MAO_SMART_SPLIT === "1" && process.env.MAO_PERMISSION !== "plan";
+  const plan = process.env.MAO_PERMISSION === "plan";
+  const split = process.env.MAO_SMART_SPLIT === "1" && !plan;
+  const board = collabEnabled() && !plan;
   let reminded = false;
   let firstFile: string | undefined;
   const remind = () => {
@@ -76,19 +79,28 @@ export function registerDesktopGuard(server: McpServer, scheduler: Scheduler) {
     );
   }
 
-  if (process.env.MAO_LEAD === "claude" && (mac || split)) {
+  if (process.env.MAO_LEAD === "claude" && (mac || split || board)) {
     server.registerTool(
       "studio_guard",
       {
         description: "Internal Claude Code lifecycle hook. Do not invoke directly.",
-        inputSchema: { event: z.enum(["PreToolUse", "PostToolUse"]), value: z.string() },
+        inputSchema: { event: z.enum(["PreToolUse", "PostToolUse"]), value: z.string(), edit: z.literal("1").optional() },
       },
-      async ({ event, value }) => {
+      async ({ event, value, edit }) => {
         const output = (fields: Record<string, string>) =>
           text(JSON.stringify({ hookSpecificOutput: { hookEventName: event, ...fields } }));
         if (event === "PostToolUse") {
           const additionalContext = noteFiles([value]);
           if (additionalContext) return output({ additionalContext });
+        }
+        if (event === "PreToolUse" && edit) {
+          if (!board) return text("{}");
+          // The board is advisory: an unreadable one must not stop the work.
+          const held = await claimEdit(value).catch(() => "");
+          if (held) return output({ permissionDecision: "deny", permissionDecisionReason: "[同项目协作] " + held });
+          // The lead may make no other board call this turn, so notes for it arrive here too.
+          const additionalContext = (await takeUnread().catch(() => "")).trim();
+          return additionalContext ? output({ additionalContext }) : text("{}");
         }
         if (event === "PreToolUse" && mac) {
           const op = macOperation(value);

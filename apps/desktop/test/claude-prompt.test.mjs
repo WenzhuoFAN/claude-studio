@@ -22,7 +22,10 @@ test("Claude keeps a compact team prompt, dispatch and approval tools, and the c
   // Count UTF-8 bytes, since CJK and ASCII have very different token density.
   assert.ok(Buffer.byteLength(system) < 6000, "standard lead prompt bytes: " + Buffer.byteLength(system));
   assert.ok(calls[0].args.includes("--chrome"));
-  for (const name of ["Glob", "Grep", "TodoWrite", "Edit", "mcp__claude-in-chrome"]) assert.ok(calls[0].args.includes(name));
+  assert.equal(calls[0].env.CLAUDE_CODE_DISABLE_CFC_PROMPT, "1", "the studio has its own browser rules");
+  for (const name of ["Read", "Edit", "Bash(grep *)", "Bash(find *)", "mcp__claude-in-chrome"]) assert.ok(calls[0].args.includes(name), name);
+  // Naming these on a Mac loads two tools that Claude Code no longer needs there.
+  for (const name of ["Glob", "Grep"]) assert.equal(calls[0].args.includes(name), process.platform === "win32", name);
   for (const name of ["fresh", "retryOf", "dependsOn", "requireVerified", "审查结论", "tabs_context_mcp"]) assert.ok(system.includes(name), name);
   assert.equal(system.split("test-policy-42").length, 2);
   assert.match(env.MAO_HARD_RULES, /test-policy-42/);
@@ -33,6 +36,19 @@ test("Claude keeps a compact team prompt, dispatch and approval tools, and the c
     assert.ok(calls[0].args.includes("mcp__mao-bridge__" + tool), tool);
   }
   assert.ok(message.includes("审查项目") && message.includes(project));
+});
+
+const unused = ["ScheduleWakeup", "ReportFindings", "ListAgents"];
+const denied = args => args.slice(args.indexOf("--disallowedTools") + 1);
+test("tools that cannot work in the studio stay out of every request, in each permission mode", async () => {
+  const app = studio(settings, team);
+  for (const permission of ["whitelist", "auto", "full", "plan"]) {
+    await app.start("检查项目", project, "p", { ...opts, permission });
+    const { args, env } = calls.at(-1);
+    for (const name of unused) assert.ok(denied(args).includes(name), permission + " " + name);
+    assert.equal(env.CLAUDE_CODE_DISABLE_CRON, "1");
+    finish(calls.at(-1));
+  }
 });
 
 test("live availability updates reach Claude on resume without changing its cached system instructions", async () => {
@@ -240,7 +256,8 @@ test("Claude workers retain permissions without shell guidance in read-only mode
   assert.match(flags.edit.join(" "), /命令规则/);
   assert.match(flags.isolated.join(" "), /命令规则/);
   for (const name of ["Read", "Glob", "Grep", "--settings", "--add-dir"]) assert.ok(flags.read.includes(name), name);
-  for (const name of ["Edit", "Write", "Bash", "PowerShell"]) assert.ok(flags.read.slice(flags.read.indexOf("--disallowedTools")+1).includes(name), name);
+  for (const name of ["Edit", "Write", "Bash", "PowerShell"]) assert.ok(denied(flags.read).includes(name), name);
+  for (const kind of ["read", "edit", "isolated"]) for (const name of unused) assert.ok(denied(flags[kind]).includes(name), kind + " " + name);
 });
 
 test("explicit tool-free turns keep model, rules and transcript and restore the entire team on normal follow-up", async () => {

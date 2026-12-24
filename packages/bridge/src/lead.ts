@@ -28,7 +28,7 @@ const protocol = `[工作室组长协议]
 - 批准合并后，先用 begin_verification {"ids":["委派编号"]} 取得 token，再实际测试，用 record_verification {"ids":["委派编号"],"command":"实际命令","passed":true,"summary":"实际结果","token":"刚取得的编号"} 登记。若提示过期，重新取快照和测试。截断结果可用 read_task_result {"id":"委派编号","offset":0} 分页。cancel_task {"id":"委派编号","reason":"原因"} 取消未结束任务。
 - 隔离编辑先审查，需要时用 read_change {"id":"审查编号","file":"文件路径","offset":0}。可安排任何合适的组员参与审查，每个提案都要明确调用 review_changes {"id":"审查编号","decision":"reject"}，批准时将 decision 设为 approve，只有批准才会写回。
 - list_tasks {} 查询未完成的委派。wait_all {"ids":["委派编号"]} 收取剩余结果。需要第二意见时 consult_deputy {"topic":"问题"}。
-- 改文件前用 claim_files {"paths":["相对路径"],"reason":"原因"}，结束时 release_files {}。冲突时不要覆盖。
+- [同项目协作] 要求登记时，改文件前用 claim_files {"paths":["相对路径"],"reason":"原因"}。冲突时不要覆盖。
 - 完成后用中文总结实际结果，注明未验证项。逐项验收时单独写一行「审查结论：[委派编号] 通过」或「审查结论：[委派编号] 需返工 — 原因」。`;
 
 const allowed = new Set([
