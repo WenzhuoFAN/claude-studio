@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { claudeModelLabels, newerClaude, readClaudeModelLabels } from "../src/main/claudeModels.ts";
+import { claudeModelLabels, readClaudeModelLabels } from "../src/main/claudeModels.ts";
 
 const response = (request_id, data) => JSON.stringify({
   type: "control_response", response: { subtype: "success", request_id, response: data },
@@ -43,19 +43,19 @@ test("a comparison in another model's description is not its version", () => {
   ] })), {});
 });
 
-test("a missing Claude executable leaves the alias picker usable", async () => {
-  assert.deepEqual(await readClaudeModelLabels("starweave-missing-claude-executable"), {});
+test("a model family this app has never heard of is offered under its own name", () => {
+  const catalog = response("initialize", { models: [
+    { value: "default", description: "Use the default model (currently Saga 6.1) · more text" },
+    { value: "opus", resolvedModel: "claude-saga-6-1" },
+    { value: "saga", resolvedModel: "claude-saga-6-1-20270201" },
+    { value: "ballad", displayName: "Ballad", description: "Ballad 6 · Faster than Saga 6.1" },
+    { value: "opusplan", resolvedModel: "claude-opus-5-6", description: "Opus 5.6 in plan mode, else Sonnet 5.6" },
+    { value: "saga[1m]", resolvedModel: "claude-saga-6-1[1m]" },
+  ] });
+  assert.deepEqual(claudeModelLabels(catalog), { default: "Saga 6.1", opus: "Saga 6.1", saga: "Saga 6.1", ballad: "Ballad 6" });
+  assert.equal(claudeModelLabels(response("get_settings", { applied: { model: "ballad" } }) + "\n" + catalog).default, "Ballad 6");
 });
 
-test("an installed Claude Code is only called outdated when a newer version is published", async () => {
-  const published = async () => "2.1.358";
-  assert.equal(await newerClaude("2.1.353", published), "2.1.358");
-  assert.equal(await newerClaude("2.1.99", published), "2.1.358");
-  for (const installed of ["2.1.358", "2.1.1000", "2.2.0"]) assert.equal(await newerClaude(installed, published), undefined);
-  // An unreadable version or a failed lookup must not suggest an update.
-  assert.equal(await newerClaude("2.1.353", async () => { throw new Error("offline"); }), undefined);
-  assert.equal(await newerClaude("2.1.353", async () => "undefined"), undefined);
-  for (const installed of [undefined, "", "custom build"]) {
-    assert.equal(await newerClaude(installed, () => assert.fail("Nothing to compare")), undefined);
-  }
+test("a missing Claude executable leaves the alias picker usable", async () => {
+  assert.deepEqual(await readClaudeModelLabels("starweave-missing-claude-executable"), {});
 });

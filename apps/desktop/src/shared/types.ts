@@ -56,6 +56,8 @@ export interface Settings {
    * user asks (刷新, 重新检测, the model list, signing in) or for Gemini's own work.
    */
   geminiBackground?: boolean;
+  /** Keep the Claude Code and Codex the app installed up to date by itself (default on). Not synced: it depends on this computer's connection. */
+  autoUpdateTools?: boolean;
 }
 
 export type AgentPathId = "claude" | "codex" | "dsh";

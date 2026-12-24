@@ -413,7 +413,8 @@ export function useAgentSetup() {
   useEffect(() => {
     mao.setupInfo(false).then(merge).catch(() => {});
     load().catch(e => setError(cleanError(e)));
-    return mao.onSetup(merge);
+    const offs = [mao.onSetup(merge), mao.onEnvChanged(() => void load().catch(() => {}))];
+    return () => offs.forEach((off) => off());
   }, []);
   const recheck = async () => {
     setBusy(true);

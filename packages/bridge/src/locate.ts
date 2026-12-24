@@ -345,10 +345,9 @@ export function managedPrefix(): string {
   const t = toolsDir();
   return t ? path.join(t, "npm") : "";
 }
-/** node_modules of the managed prefix (Windows: <prefix>/node_modules, elsewhere <prefix>/lib/node_modules). */
-export function managedModules(): string {
-  const p = managedPrefix();
-  return p ? (WIN ? path.join(p, "node_modules") : path.join(p, "lib", "node_modules")) : "";
+/** node_modules of an npm prefix (Windows: <prefix>/node_modules, elsewhere <prefix>/lib/node_modules). */
+export function managedModules(prefix = managedPrefix()): string {
+  return prefix ? (WIN ? path.join(prefix, "node_modules") : path.join(prefix, "lib", "node_modules")) : "";
 }
 /** Folders to put in front of PATH for everything the app starts. */
 export function managedBinDirs(): string[] {
@@ -398,24 +397,24 @@ function nativeIn(pkgDir: string, platPkgs: string[], exe: string): string | und
 }
 
 /** Codex installed by the app (its native binary, so it can be started without node). */
-export function managedCodex(): string | undefined {
-  const m = managedModules();
+export function managedCodex(prefix = managedPrefix()): string | undefined {
+  const m = managedModules(prefix);
   if (!m) return undefined;
   const pkg = path.join(m, "@openai", "codex");
   if (!existsSync(pkg)) return undefined;
   const plat = `${process.platform === "win32" ? "win32" : process.platform}-${process.arch}`;
   const native = nativeIn(pkg, [`@openai/codex-${plat}`], WIN ? "codex.exe" : "codex");
   if (native) return native;
-  const shim = WIN ? undefined : path.join(managedPrefix(), "bin", "codex");
+  const shim = WIN ? undefined : path.join(prefix, "bin", "codex");
   return shim && existsSync(shim) ? shim : undefined;
 }
 /** Claude Code installed by the app (the npm package ships the native binary as bin/claude.exe). */
-export function managedClaude(): string | undefined {
-  const m = managedModules();
+export function managedClaude(prefix = managedPrefix()): string | undefined {
+  const m = managedModules(prefix);
   if (!m) return undefined;
   const p = path.join(m, "@anthropic-ai", "claude-code", "bin", "claude.exe");
   if (existsSync(p)) return p;
-  const shim = WIN ? undefined : path.join(managedPrefix(), "bin", "claude");
+  const shim = WIN ? undefined : path.join(prefix, "bin", "claude");
   return shim && existsSync(shim) ? shim : undefined;
 }
 /** Gemini CLI installed by the app: the managed node + its bundle script. */

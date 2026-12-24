@@ -12,9 +12,9 @@ import { chromeCached, chromeInfo, chromeReady } from "./chrome";
 import { loadSettings } from "./settings";
 import type { AuthManager } from "./auth";
 import { runVersion } from "./agentpaths";
-import { newerClaude } from "./claudeModels";
+import { newerVersion } from "./npmPackage";
 import { TOOLS, locateClaude } from "./paths";
-import type { ToolInstaller } from "./tools";
+import { NPM_PKG, type ToolInstaller } from "./tools";
 
 const safe = <T>(f: () => T): T | null => {
   try {
@@ -90,7 +90,8 @@ export async function setupInfo(
         if (t.id === "browser") return;
         if (t.id === "gemini" && !probeAgy) return; // agy not run in the background: the version comes with 重新检测
         t.version = await versionOf(t.path);
-        if (t.id === "claude") t.update = await newerClaude(t.version);
+        // Each Claude Code only offers the models it knows: Opus 5.6 needs 2.1.354.
+        if (t.id === "claude") t.update = await newerVersion(NPM_PKG.claude, t.version);
       }),
     );
   return { tools, jobs: ctx.installer.jobs, toolsDir: TOOLS, node: existsSync(TOOLS) ? await managedNodeVersion() : null };

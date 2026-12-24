@@ -2,19 +2,19 @@ import { execFile } from "node:child_process";
 import { tmpdir } from "node:os";
 import { CLAUDE_MODELS } from "../shared/models.ts";
 
-function versionedName(text: unknown, alias = "default"): string | undefined {
+function versionedName(text: unknown, families: string[]): string | undefined {
   if (typeof text !== "string") return;
   // Claude Code may provide a dated ID, a display name or a short description.
-  const match = /\b(opus|sonnet|fable|haiku)[ -](\d{1,2})(?:[.-](\d{1,2}))?\b/i.exec(text);
+  const match = new RegExp(`\\b(${families.join("|")})[ -](\\d{1,2})(?:[.-](\\d{1,2}))?\\b`, "i").exec(text);
   if (!match) return;
   const [, family, major, minor] = match;
-  if (alias !== "default" && family.toLowerCase() !== alias) return;
   return family[0].toUpperCase() + family.slice(1).toLowerCase() + " " + major + (minor ? "." + minor : "");
 }
 
-/** Only normalized model names may leave the main process. */
+/** Names by alias, new model families included. Only normalized names may leave the main process. */
 export function claudeModelLabels(stdout: string): Record<string, string> {
   const labels: Record<string, string> = {};
+  let families = CLAUDE_MODELS;
   let configured: string | undefined;
   for (const line of stdout.split("\n")) {
     let event;
@@ -24,16 +24,18 @@ export function claudeModelLabels(stdout: string): Record<string, string> {
     const data = reply.response;
     if (reply.request_id === "get_settings" && typeof data?.applied?.model === "string") configured = data.applied.model;
     if (reply.request_id !== "initialize" || !Array.isArray(data?.models)) continue;
-    for (const entry of data.models) {
-      const key = entry?.value;
-      if (key !== "default" && !CLAUDE_MODELS.includes(key)) continue;
-      const label = versionedName(entry.resolvedModel) ?? versionedName(entry.displayName, key) ?? versionedName(entry.description, key);
-      if (label) labels[key] = label;
+    const aliases = data.models.filter((m: any) => typeof m?.value === "string" && /^[a-z]+$/.test(m.value));
+    families = [...new Set<string>([...CLAUDE_MODELS, ...aliases.map((m: any) => m.value)])].filter((m) => m !== "default");
+    for (const { value, resolvedModel, displayName, description } of aliases) {
+      const own = value === "default" ? families : [value];
+      // A known alias can be configured to run another family. Anything else must be a family itself ("opusplan" is not).
+      const label = versionedName(resolvedModel, CLAUDE_MODELS.includes(value) ? families : own) ?? versionedName(displayName, own) ?? versionedName(description, own);
+      if (label) labels[value] = label;
     }
   }
   // A user-configured CLI default can differ from the catalog's recommended model.
   if (configured && configured !== "default") {
-    const label = versionedName(configured) ?? (CLAUDE_MODELS.includes(configured) ? labels[configured] : undefined);
+    const label = versionedName(configured, families) ?? labels[configured];
     if (label) labels.default = label;
     else delete labels.default;
   }
@@ -59,24 +61,4 @@ export function readClaudeModelLabels(exe: string): Promise<Record<string, strin
       JSON.stringify({ type: "control_request", request_id: subtype, request: { subtype } }) + "\n"
     ).join(""));
   });
-}
-
-let published: { version: string; at: number } | undefined;
-async function publishedClaude(): Promise<string> {
-  if (!published || Date.now() - published.at > 60 * 60_000) {
-    const tags = await fetch("https://registry.npmjs.org/-/package/@anthropic-ai/claude-code/dist-tags", { signal: AbortSignal.timeout(4000) });
-    published = { version: String((await tags.json()).latest), at: Date.now() };
-  }
-  return published.version;
-}
-
-/**
- * The published Claude Code when the installed one is older. Each version only offers the models it knows
- * (Opus 5.6 needs 2.1.354), and it updates itself in a terminal but never when run with -p, as the studio does.
- */
-export async function newerClaude(installed?: string, latest = publishedClaude): Promise<string | undefined> {
-  const known = /^\d+(\.\d+)+$/;
-  if (!installed || !known.test(installed)) return;
-  const version = await latest().catch(() => "");
-  return known.test(version) && version.localeCompare(installed, "en", { numeric: true }) > 0 ? version : undefined;
 }

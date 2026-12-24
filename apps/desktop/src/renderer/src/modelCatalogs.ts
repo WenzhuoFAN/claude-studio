@@ -93,12 +93,20 @@ export function useModelCatalogs(scope: string, agents: AgentDef[], env: EnvStat
   useEffect(() => {
     refresh("claude");
     refresh("codex");
+    // A program was installed or updated: it may offer other models.
+    return window.mao.onEnvChanged(() => {
+      refresh("claude", false, true);
+      refresh("codex", false, true);
+    });
   }, [refresh]);
   return useMemo(() => ({ entries, refresh }), [entries, refresh]);
 }
 
 export function claudeModelName(model: string, labels: Labels) {
   if (!model) return labels.default || "由工具决定";
-  if (!CLAUDE_MODELS.includes(model)) return model;
-  return labels[model] || model[0].toUpperCase() + model.slice(1);
+  if (Object.hasOwn(labels, model)) return labels[model];
+  return CLAUDE_MODELS.includes(model) ? model[0].toUpperCase() + model.slice(1) : model;
 }
+
+/** The usual model families, and any new one this Claude Code offers. */
+export const claudeFamilies = (labels: Labels) => [...new Set([...CLAUDE_MODELS, ...Object.keys(labels)])].filter((m) => m !== "default");

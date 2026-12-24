@@ -35,7 +35,7 @@ function read(dir: string, name: string, fallback: unknown) {
   return existsSync(file) ? JSON.parse(readFileSync(file, "utf8").replace(/^\uFEFF/, "")) : fallback;
 }
 
-// Program paths and the tray hint are device-specific. A synced profile never
+// Program paths, their automatic updates and the tray hint are device-specific. A synced profile never
 // changes system paths, CLI logins, the local browser profile or project grants.
 function portableSettings(v: unknown): Partial<Settings> {
   const s = obj(v);
@@ -182,7 +182,11 @@ export function readAccountProfile(dir: string): AccountProfile {
 
 export function deviceSettings(dir: string): Partial<Settings> {
   const s = obj(read(dir, "settings.json", {}));
-  return { ...(safeRecord(s.agentPaths) ? { agentPaths: s.agentPaths } : {}), ...(s.trayHintShown ? { trayHintShown: true } : {}) };
+  return {
+    ...(safeRecord(s.agentPaths) ? { agentPaths: s.agentPaths } : {}),
+    ...(s.trayHintShown ? { trayHintShown: true } : {}),
+    ...(s.autoUpdateTools === false ? { autoUpdateTools: false } : {}),
+  };
 }
 
 /** Write a complete staged profile. Secret encryption uses the host's stable keychain/DPAPI. */

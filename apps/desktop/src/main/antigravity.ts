@@ -3,10 +3,10 @@
 // shows a code that the user pastes into agy, so login runs in a visible terminal window, never here.
 // A successful `agy models` or a parsed `agy usage --json` response confirms login.
 import { execFile, spawn } from "node:child_process";
-import { statSync, writeFileSync } from "node:fs";
 import { locateAgy } from "../../../../packages/bridge/src/locate";
 import type { AgentDef } from "../../../../packages/bridge/src/registry";
 import type { Quota, QuotaWindow } from "../shared/types";
+import { onceADay } from "./daily";
 
 const WIN = process.platform === "win32";
 
@@ -101,26 +101,15 @@ export function refreshAgyUsage(exe: string, onUsage: (usage: AgyUsage | null) =
   });
 }
 
-const UPDATE_EVERY = 24 * 60 * 60_000;
 let updating = false;
 /**
  * Windows: agy's own background updater is off (quietAgyUpdater), so run `agy update` once a day instead. Started
  * with a hidden console that everything below it inherits, it opens no window. Call only while no agent is working:
- * it replaces agy.exe. `stamp` is a file whose modification time is the last attempt.
+ * it replaces agy.exe.
  */
 export function updateAgyIfDue(stamp: string): void {
   const exe = WIN && !updating ? locateAgy() : undefined;
-  if (!exe || checks?.checkingModels || checks?.checkingUsage || loginPoll) return;
-  try {
-    if (Date.now() - statSync(stamp).mtimeMs < UPDATE_EVERY) return;
-  } catch {
-    /* never tried */
-  }
-  try {
-    writeFileSync(stamp, new Date().toISOString());
-  } catch {
-    return; // without the stamp it would run again and again
-  }
+  if (!exe || checks?.checkingModels || checks?.checkingUsage || loginPoll || !onceADay(stamp)) return;
   updating = true;
   execFile(exe, ["update"], { windowsHide: true, timeout: 10 * 60_000, encoding: "utf8" }, (err) => {
     updating = false;

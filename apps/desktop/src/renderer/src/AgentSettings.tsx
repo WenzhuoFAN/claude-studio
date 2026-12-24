@@ -120,6 +120,8 @@ function AgentCard({ agent, info, open, onToggle, onRecheck, settings, saveSetti
     if (version === testVersion.current) setTest(result);
   };
   const pathId = toolId === "claude" || toolId === "codex" || toolId === "dsh" ? toolId : undefined;
+  const ownProgram = !!tool?.managed && (tool.id === "claude" || tool.id === "codex");
+  const autoUpdate = settings.autoUpdateTools !== false;
   const endpoint = api ? agent.openai?.baseUrl : agent?.cli?.exe;
   return (
     <article className={"agent-card" + (open ? " open" : "")} data-agent-card={id} data-enabled={agent?.enabled}>
@@ -192,8 +194,21 @@ function AgentCard({ agent, info, open, onToggle, onRecheck, settings, saveSetti
             {api && <ApiAgentBalance agent={agent} quota={quota} />}
             <AgentDefaults agent={agent} settings={settings} saveSettings={saveSettings}
               installing={tool && info?.jobs[tool.id === "gemini" ? "agy" : tool.id]?.running}
-              update={tool ? tool.update : undefined}
+              update={tool ? tool.update : undefined} autoUpdate={ownProgram && autoUpdate}
               onRefresh={() => { ++testVersion.current; setTest(undefined); readModels(id, true); }} />
+            {ownProgram && (
+              <div className="agent-line agent-special">
+                <span className="agent-label">
+                  <WorkspaceIcon name="refresh" />自动更新
+                  <Help wide>出了新型号，要等程序更新后才能选。打开后，应用自己安装的 Claude Code 和 Codex 有新版时，会在没有对话运行时更新，每天最多一次，每次下载约 170 MB。你在别处安装的程序不会改动。</Help>
+                </span>
+                <label className="agent-switch">
+                  <input type="checkbox" role="switch" checked={autoUpdate}
+                    onChange={e => act(saveSettings({ autoUpdateTools: e.target.checked }))} />
+                  空闲时自动更新 Claude Code 和 Codex
+                </label>
+              </div>
+            )}
             {agent?.builtin === "deepseek" && (
               <>
                 <div className="agent-line">

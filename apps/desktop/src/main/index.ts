@@ -15,14 +15,17 @@ import { allGroups, resolveGroup } from "../shared/groups";
 import { getPresets, migrateProjectGroups, orderPresets, presetEvents, savePreset, setDefaultOrder, setDefaultPreset } from "./grouppresets";
 import { checkPath, cleanGrants } from "./grants";
 import { execFile } from "node:child_process";
+import { setTimeout as sleep } from "node:timers/promises";
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { readBoard } from "../../../../packages/bridge/src/board";
 import path from "node:path";
 import { redactText } from "../shared/redact";
 import { agyCachedLogin, agyLoggingIn, agyModels, agyStatus, isAntigravity, openAgyLogin, forgetAgyStatus, updateAgyIfDue } from "./antigravity";
-import { deepseekKey, freshUserEnv, locateAgy, locateCodex, locateDsh, killTree, loginShellEnv, managedClaude, managedCodex, quietAgyUpdater, resetLocateCache, useManagedPath } from "../../../../packages/bridge/src/locate";
+import { deepseekKey, freshUserEnv, locateAgy, locateCodex, locateDsh, killTree, loginShellEnv, managedClaude, managedCodex, managedModules, quietAgyUpdater, resetLocateCache, useManagedPath } from "../../../../packages/bridge/src/locate";
 import { applyKeys, keyEvents, keyInfo, setKey } from "./apikeys";
-import { ToolInstaller } from "./tools";
+import { NPM_PKG, ToolInstaller } from "./tools";
+import { newerVersion } from "./npmPackage";
+import { onceADay } from "./daily";
 import { browserMode, forgetVersions, setupInfo } from "./setup";
 import { chromeConnected, chromeInfo } from "./chrome";
 import { installGitHooks } from "./attribution";
@@ -118,6 +121,26 @@ const envChangedAll = () => {
   win?.webContents.send("envChanged");
   pushSetup();
 };
+
+/** Installs in the background: these jobs are not shown. */
+const quietInstaller = new ToolInstaller();
+/**
+ * Claude Code only offers the models its version knows, and OpenAI lists a new model only for a recent enough Codex.
+ * Neither updates itself when the studio runs it, so the copies the studio installed are updated here, at most once a day.
+ */
+async function updateOwnTools(idle: () => boolean) {
+  for (const id of ["claude", "codex"] as const) {
+    const own = id === "claude" ? managedClaude() : managedCodex();
+    if (!own || own !== (id === "claude" ? locateClaude() : safe(locateCodex)) || installer.running(id)) continue;
+    const version = safe(() => JSON.parse(readFileSync(path.join(managedModules(), NPM_PKG[id], "package.json"), "utf8")).version);
+    if (!(await newerVersion(NPM_PKG[id], version)) || !onceADay(path.join(DATA, id + "-update.txt"))) continue;
+    const ok = await quietInstaller.install(id, async () => {
+      while (!idle()) await sleep(5000);
+    });
+    if (ok) envChangedAll();
+    else console.error(`[${id}] update failed`, quietInstaller.jobs[id]?.error);
+  }
+}
 
 const safe = <T>(f: () => T): T | null => {
   try {
@@ -1237,12 +1260,15 @@ app.whenReady().then(async () => {
     if (focused === win) refreshShown();
   });
   setInterval(refreshShown, 30_000).unref();
-  const idleAgyUpdate = () => {
-    if (accounts.status().mode !== "guest" && !runs.list().some((r) => r.status === "running")) updateAgyIfDue(path.join(DATA, "agy-update.txt"));
+  const idle = () => !runs.list().some((r) => r.status === "running");
+  const idleUpdates = () => {
+    if (accounts.status().mode === "guest" || !idle()) return;
+    updateAgyIfDue(path.join(DATA, "agy-update.txt"));
+    if (loadSettings().autoUpdateTools !== false) void updateOwnTools(idle);
   };
   if (!process.env.MAO_SMOKE) {
-    setTimeout(idleAgyUpdate, 3 * 60 * 1000);
-    setInterval(idleAgyUpdate, 30 * 60 * 1000);
+    setTimeout(idleUpdates, 3 * 60 * 1000);
+    setInterval(idleUpdates, 30 * 60 * 1000);
   }
   projects.on("changed", (list) => win?.webContents.send("projectsChanged", list));
   watchBoards();

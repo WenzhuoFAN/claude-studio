@@ -32,7 +32,7 @@ const hook = registerHooks({
 });
 const { Accounts } = await import(accounts);
 const { AgentStore, BUILTINS } = await import(new URL("agents.ts", main));
-const { emptyProfile, normalizeProfile, readAccountProfile, writeAccountProfile, profileHash } = await import(new URL("accountProfile.ts", main));
+const { deviceSettings, emptyProfile, normalizeProfile, readAccountProfile, writeAccountProfile, profileHash } = await import(new URL("accountProfile.ts", main));
 hook.deregister();
 async function open(t, legacy, otherDeviceChanged, checkHistory = false) {
   const generation = randomUUID(),
@@ -130,4 +130,14 @@ test("GLM opt-out survives editing and profile sync, old profiles keep the same 
   assert.equal(normalized(edited).openai.autoGlmPacks, false);
   assert.equal(normalized(edited).defaultEffort, "low");
   assert.equal(normalized({ ...agent, openai: { ...agent.openai, autoGlmPacks: true } }).openai.autoGlmPacks, undefined);
+});
+
+test("choices made for this computer stay here when a synced profile is applied", () => {
+  const folder = path.join(tmp, "device"), settings = path.join(folder, "settings.json");
+  const local = { agentPaths: { codex: "/opt/codex" }, trayHintShown: true, autoUpdateTools: false };
+  fs.mkdirSync(folder);
+  fs.writeFileSync(settings, JSON.stringify({ ...local, claudeModel: "opus" }));
+  assert.deepEqual(readAccountProfile(folder).settings, { claudeModel: "opus" }, "Uploaded with the profile");
+  writeAccountProfile(folder, { ...emptyProfile(), settings: { claudeModel: "sonnet" } }, deviceSettings(folder));
+  assert.deepEqual(JSON.parse(fs.readFileSync(settings, "utf8")), { claudeModel: "sonnet", ...local });
 });

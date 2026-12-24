@@ -69,6 +69,8 @@ const data = {
 };
 const updateListeners = new Set();
 window.showUpdate = (next) => updateListeners.forEach((listener) => listener(next));
+const envListeners = new Set();
+window.envChanged = () => envListeners.forEach((listener) => listener());
 window.mao = new Proxy(
   {
     saveSettings: async (patch) => {
@@ -93,8 +95,8 @@ window.mao = new Proxy(
       return () => {};
     },
     onEnvChanged: (fn) => {
-      window.envChanged = fn;
-      return () => {};
+      envListeners.add(fn);
+      return () => envListeners.delete(fn);
     },
     onActivity: (fn) => {
       window.activityChanged = fn;

@@ -3,8 +3,8 @@ import { createPortal } from "react-dom";
 import DOMPurify from "dompurify";
 import { PERMISSIONS } from "../../shared/types";
 import { APP_NAME } from "../../shared/brand";
-import { CLAUDE_MODELS, DEFAULT_OPTS, catalogEfforts, modelChoice, savedModelOptions, setModelChoice } from "../../shared/models";
-import { ModelCatalogs, claudeModelName, toolDefault, useModelCatalogs } from "./modelCatalogs";
+import { DEFAULT_OPTS, catalogEfforts, modelChoice, savedModelOptions, setModelChoice } from "../../shared/models";
+import { ModelCatalogs, claudeFamilies, claudeModelName, toolDefault, useModelCatalogs } from "./modelCatalogs";
 import { glmEfforts, glmModelLabel, glmPackModel, glmPackPriority, nextGlmChange } from "../../shared/glm";
 import { providerFor } from "../../shared/providers";
 import { shown } from "./privacy";
@@ -1790,7 +1790,7 @@ function OptionsChips({
   const agentPop = (id: string) => {
     const a = other(id);
     const v = choice(id);
-    const source = id === "claude" ? CLAUDE_MODELS : id === "codex" ? models.map((m) => m.slug) : entries[id]?.list?.models ?? (entries[id]?.loading ? undefined : []);
+    const source = id === "claude" ? claudeFamilies(labels) : id === "codex" ? models.map((m) => m.slug) : entries[id]?.list?.models ?? (entries[id]?.loading ? undefined : []);
     const auto = glmPackPriority(a?.openai);
     const optionsFor = (model: string) => {
       const nextLevels = id === "claude" ? claudeEfforts(model || v.defaultModel) : listedLevels(id, model || v.defaultModel);

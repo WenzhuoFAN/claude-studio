@@ -28,6 +28,7 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     {id:"browser",path:null,chrome:{mode:"own",host:true,extension:true}}
   ]};
   const saved = [], probes = [], tested = [], catalogs = [], balances = [], installs = [];
+  original.claudeModelLabels = api.claudeModelLabels;
   let kimiStatus = "listed";
   const saveSettings = api.saveSettings;
   const initialSettings = await api.getSettings();
@@ -260,6 +261,24 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     check(hint() && installs.join()==="agy,codex,claude","Refreshing the models must keep the hint and install nothing");
     await click(button("装最新版到应用里",card("claude")));
     check(installs.at(-1)==="claude" && !hint() && button("更新 Claude Code",card("claude")),"The app's own copy did not replace the old one");
+    // From then on the app keeps it up to date. Its new version and models show up without a click.
+    const auto = id => one(".agent-special .agent-switch input",card(id));
+    const families = () => all(".mpick option",card("claude")).map(o => o.value);
+    check(auto("claude").checked && !families().includes("saga"),"The app's own Claude Code must be kept up to date by default");
+    Object.assign(setup.tools[0],{version:"2.1.356",update:"2.2.0"});
+    window.envChanged(); await wait();
+    check(card("claude").innerText.includes("会在空闲时自动更新"),"The hint must say that the update comes by itself");
+    await click(auto("claude"));
+    check((await api.getSettings()).autoUpdateTools===false && !auto("claude").checked && !card("claude").innerText.includes("会在空闲时自动更新"),"Automatic updates cannot be turned off");
+    await click(auto("claude"));
+    api.claudeModelLabels = async () => ({default:"Saga 6",opus:"Opus 5.6",saga:"Saga 6"});
+    Object.assign(setup.tools[0],{version:"2.2.0",update:undefined});
+    window.envChanged(); await wait();
+    check(one(".sc-version",card("claude")).textContent.includes("2.2.0") && all(".mpick option",card("claude")).some(o => o.value==="saga" && o.innerText==="Saga 6"),"An update in the background did not refresh the version and the models");
+    check(["opus","sonnet","fable","haiku"].every(m => families().includes(m)),"A new family replaced the usual ones");
+    push({...setup,tools:setup.tools.map(t=>t.id==="claude"?{...t,managed:false}:t)}); await wait();
+    check(!auto("claude"),"A program installed elsewhere is not updated by the app");
+    push(setup); await wait();
     await click(button("编辑资料",card("claude")));
     const claude=one(".agent-editor",card("claude"));
     check(!one(".api-fields",claude) && !one(".seg",claude) && one(".ae-circle .default-provider-avatar",claude),"Claude profile lost its native connection or default logo");
@@ -290,7 +309,7 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     check(!(await api.getSettings()).claudeProfile.avatar && one(".agent-summary img.provider-avatar",card("claude")),"Reset Claude avatar did not persist");
   } finally {
     one(".settings-head .back")?.click();
-    await saveSettings({claudeProfile:initialSettings.claudeProfile});
+    await saveSettings({claudeProfile:initialSettings.claudeProfile,autoUpdateTools:undefined});
     Object.assign(api,original); window.agentsChanged(initial); window.quotaChanged(await api.getQuota()); await wait();
   }
 })()`);

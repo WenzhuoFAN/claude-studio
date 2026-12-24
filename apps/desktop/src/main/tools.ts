@@ -3,26 +3,34 @@
 // - Node.js: the official nodejs.org LTS archive for this platform/arch, checked against SHASUMS256.txt
 //   (npmmirror.com as a fallback mirror when nodejs.org cannot be reached; the checksum is still verified).
 // - Claude Code (@anthropic-ai/claude-code), Codex (@openai/codex), Gemini CLI (@google/gemini-cli):
-//   `npm install -g --prefix <tools>/npm <pkg>` run with the managed Node.js, so the result is in a
+//   `npm install -g --prefix` run with the managed Node.js in a folder of its own, then moved to <tools>/npm, a
 //   predictable place (see managedClaude / managedCodex / managedGemini in the bridge's locate.ts).
 // Output of npm is kept in the job log for the UI; it never contains keys (none are passed to npm).
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { chmodSync, copyFileSync, createWriteStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { chmodSync, copyFileSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { setTimeout as sleep } from "node:timers/promises";
 import { BROWSER_MCP_PKG, agyInstallPath, managedBrowserMcp, managedBrowsersDir, managedClaude, managedCodex, managedGemini, managedModules, managedNode, managedNodeDir, managedNpmCli, managedPrefix, useManagedPath } from "../../../../packages/bridge/src/locate";
 import type { InstallJob, ToolId } from "../shared/types";
+import { runVersion } from "./agentpaths";
+import { replacePackage } from "./npmPackage";
 import { TOOLS } from "./paths";
 
 const WIN = process.platform === "win32";
-const NPM_PKG: Partial<Record<ToolId, string>> = { claude: "@anthropic-ai/claude-code", codex: "@openai/codex", gemini: "@google/gemini-cli", browser: BROWSER_MCP_PKG };
+export const NPM_PKG = { claude: "@anthropic-ai/claude-code", codex: "@openai/codex", gemini: "@google/gemini-cli", browser: BROWSER_MCP_PKG };
 const LABEL: Record<ToolId, string> = { claude: "Claude Code", codex: "Codex", gemini: "Gemini CLI", agy: "Antigravity CLI", browser: "浏览器工具", dsh: "DeepSeek Harness", node: "Node.js" };
 /** Google's release server for Antigravity CLI (the one its official install.sh / install.ps1 use). */
 const AGY_UPDATER = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app";
 const NODE_DIST = ["https://nodejs.org/dist", "https://npmmirror.com/mirrors/node"];
+/** Folders of the npm installs going on now. */
+const working = new Set<string>();
+/** Windows cannot delete a program that still runs, and a virus scanner may hold a file for a moment. */
+const remove = (dir: string) => rm(dir, { recursive: true, force: true, maxRetries: 5 }).catch(() => {});
 
 export class ToolInstaller extends EventEmitter {
   jobs: Partial<Record<ToolId, InstallJob>> = {};
@@ -56,8 +64,11 @@ export class ToolInstaller extends EventEmitter {
     }
   }
 
-  /** Install a tool (and Node.js first when needed). Resolves when done; errors are in the job. */
-  async install(id: ToolId): Promise<boolean> {
+  /**
+   * Install a tool (and Node.js first when needed). Resolves when done; errors are in the job.
+   * `ready` resolves when the version in use may be replaced (default: as soon as the new one is there).
+   */
+  async install(id: ToolId, ready?: () => Promise<void>): Promise<boolean> {
     if (this.running(id)) return false;
     if (id === "dsh") throw new Error("DeepSeek Harness 没有自动安装，请从官网下载安装后点「重新检测」");
     this.upd(id, { tool: id, running: true, step: "准备中…", log: [], ok: undefined, error: undefined, percent: undefined });
@@ -66,7 +77,7 @@ export class ToolInstaller extends EventEmitter {
       if (id === "agy") await this.installAgy();
       else if (id === "node" || !managedNode() || !managedNpmCli()) await this.installNode(id);
       if (id !== "node" && id !== "agy") {
-        await this.npmInstall(id, NPM_PKG[id]!);
+        await this.npmInstall(id, NPM_PKG[id], ready);
         if (id === "browser") await this.installChromium();
         this.verify(id);
       }
@@ -223,21 +234,47 @@ export class ToolInstaller extends EventEmitter {
     this.log(id, `✓ 已装到 ${dest}`);
   }
 
-  private async npmInstall(id: ToolId, pkg: string) {
+  /**
+   * npm removes the installed version before it downloads the new one. So it runs in a folder of its own, and the result
+   * takes the old one's place only when it is complete and starts: until then the app can go on using what it has.
+   */
+  private async npmInstall(id: ToolId, pkg: string, ready?: () => Promise<void>) {
     const node = managedNode()!;
     const npm = managedNpmCli()!;
-    const prefix = managedPrefix();
-    mkdirSync(prefix, { recursive: true });
-    this.upd(id, { step: `安装 ${LABEL[id]}（npm ${pkg}）…`, percent: undefined });
-    const env: NodeJS.ProcessEnv = { ...process.env, npm_config_cache: path.join(TOOLS, ".npm-cache"), npm_config_update_notifier: "false", npm_config_fund: "false", npm_config_audit: "false" };
-    // Nothing secret goes to npm.
-    for (const k of Object.keys(env)) if (/(KEY|TOKEN|SECRET|PASSWORD)/i.test(k)) delete env[k];
-    useManagedPath(env); // postinstall scripts call `node`
-    await this.run(id, node, [npm, "install", "-g", "--prefix", prefix, /@\d/.test(pkg.slice(1)) ? pkg : `${pkg}@latest`, `--allow-scripts=${pkg.replace(/(.)@.*$/, "$1")}`, "--no-audit", "--no-fund", "--loglevel", "http"], env).catch((e) => {
-      // Windows cannot replace a program while something runs it.
-      const locked = WIN && this.jobs[id]?.log.some((l) => /\b(EBUSY|EPERM)\b/.test(l));
-      throw locked ? new Error(`${LABEL[id]} 可能正被其他程序使用，请关闭用到它的终端、编辑器或 Chrome 后重试`) : e;
-    });
+    const name = pkg.replace(/(.)@.*$/, "$1");
+    // Left over: a replaced program that was still running, or the app quit half-way.
+    for (const d of readdirSync(TOOLS)) if (d.startsWith(".npm-") && !working.has(d)) await remove(path.join(TOOLS, d));
+    const work = mkdtempSync(path.join(TOOLS, ".npm-"));
+    working.add(path.basename(work));
+    try {
+      const next = path.join(work, "next");
+      mkdirSync(next);
+      this.upd(id, { step: `安装 ${LABEL[id]}（npm ${pkg}）…`, percent: undefined });
+      const env: NodeJS.ProcessEnv = { ...process.env, npm_config_cache: path.join(work, "cache"), npm_config_update_notifier: "false", npm_config_fund: "false", npm_config_audit: "false" };
+      // Nothing secret goes to npm.
+      for (const k of Object.keys(env)) if (/(KEY|TOKEN|SECRET|PASSWORD)/i.test(k)) delete env[k];
+      useManagedPath(env); // postinstall scripts call `node`
+      await this.run(id, node, [npm, "install", "-g", "--prefix", next, name === pkg ? `${pkg}@latest` : pkg, `--allow-scripts=${name}`, "--no-audit", "--no-fund", "--loglevel", "http"], env);
+      if (id === "claude" || id === "codex") {
+        const exe = id === "claude" ? managedClaude(next) : managedCodex(next);
+        const v = exe ? await runVersion(exe, 60_000) : undefined;
+        if (!v?.ok) throw new Error(`下载的 ${LABEL[id]} 不能用：${v?.error ?? "没有找到程序文件"}`);
+        this.log(id, `✓ ${v.text}`);
+      }
+      for (let tries = 1; ; tries++) {
+        await ready?.();
+        try {
+          return replacePackage(name, next, managedPrefix(), path.join(work, "old"));
+        } catch (e: any) {
+          // A virus scanner may still be reading the new files.
+          if (tries === 10) throw new Error(`${LABEL[id]} 的文件正被其他程序占用，请关闭用到它的终端、编辑器或 Chrome 后重试（${e?.code ?? e}）`);
+          await sleep(1000);
+        }
+      }
+    } finally {
+      working.delete(path.basename(work));
+      await remove(work);
+    }
   }
 
   /**
@@ -255,12 +292,10 @@ export class ToolInstaller extends EventEmitter {
     await this.run(id, managedNode()!, [cli, "install", "chromium"], env);
   }
 
-  /** The program is where the app looks for it (and the Claude binary is not the small placeholder). */
+  /** The program is where the app looks for it. */
   private verify(id: ToolId) {
     const p = id === "claude" ? managedClaude() : id === "codex" ? managedCodex() : id === "gemini" ? managedGemini()?.script : id === "agy" ? (existsSync(agyInstallPath()) ? agyInstallPath() : undefined) : id === "browser" ? managedBrowserMcp()?.script : managedNode();
     if (!p) throw new Error(`npm 装完了，但没有找到 ${LABEL[id]} 的程序文件`);
-    if (id === "claude" && p.endsWith(".exe") && statSync(p).size < 1_000_000)
-      throw new Error("Claude Code 的安装脚本没有运行（只有占位文件），请点「重试」");
     this.log(id, `✓ ${LABEL[id]}：${p}`);
   }
 

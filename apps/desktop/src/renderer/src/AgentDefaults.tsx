@@ -1,7 +1,7 @@
 import { useContext, useEffect, useState, type ReactNode } from "react";
 import type { AgentDef, Settings } from "../../shared/types";
-import { CLAUDE_MODELS, catalogEfforts, modelChoice } from "../../shared/models";
-import { ModelCatalogs, claudeModelName, supportsCatalog, toolDefault } from "./modelCatalogs";
+import { catalogEfforts, modelChoice } from "../../shared/models";
+import { ModelCatalogs, claudeFamilies, claudeModelName, supportsCatalog, toolDefault } from "./modelCatalogs";
 import { needsApiKey } from "../../shared/apiBuiltins";
 import { balanceProvider, providerFor } from "../../shared/providers";
 import { glmEfforts } from "../../shared/glm";
@@ -70,11 +70,13 @@ type Props = {
   installing?: boolean;
   /** newer Claude Code, which may bring models this list does not have yet */
   update?: string;
+  /** the app installs it by itself later */
+  autoUpdate?: boolean;
   saveSettings: (p: Partial<Settings>) => Promise<void>;
 };
 
 /** The default picker and composer use the same catalog without changing saved model IDs. */
-export function AgentDefaults({ agent, settings, saveSettings, onRefresh, installing, update }: Props) {
+export function AgentDefaults({ agent, settings, saveSettings, onRefresh, installing, update, autoUpdate }: Props) {
   const id = agent?.id ?? "claude";
   const api = agent?.type === "openai";
   const { entries } = useContext(ModelCatalogs);
@@ -88,7 +90,7 @@ export function AgentDefaults({ agent, settings, saveSettings, onRefresh, instal
   const choices = (backup ?? list?.models ?? []).map(value =>
     bigModel && value.toLowerCase() === model.toLowerCase() ? model : value);
   const options = id === "claude"
-    ? CLAUDE_MODELS.map(m => ({ value: m, label: claudeModelName(m, labels) }))
+    ? claudeFamilies(labels).map(m => ({ value: m, label: claudeModelName(m, labels) }))
     : id === "codex"
       ? codex.map(m => ({ value: m.slug, label: m.name }))
       : [...new Set([...choices, ...(api && model ? [model] : [])])].map(value => ({ value }));
@@ -138,7 +140,7 @@ export function AgentDefaults({ agent, settings, saveSettings, onRefresh, instal
       )}
       {update && !installing && (
         <div className="agent-line model-feedback">
-          <span className="small">Claude Code 有新版 v{update}，点上方按钮更新后，这里才会出现新型号</span>
+          <span className="small">Claude Code 有新版 v{update}，{autoUpdate ? "会在空闲时自动更新，也可点上方按钮马上更新。" : "点上方按钮"}更新后，这里才会出现新型号</span>
         </div>
       )}
       <div className="agent-line">
