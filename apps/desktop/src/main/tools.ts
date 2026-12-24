@@ -10,12 +10,12 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { chmodSync, copyFileSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from "node:fs";
-import { rm } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { BROWSER_MCP_PKG, agyInstallPath, managedBrowserMcp, managedBrowsersDir, managedClaude, managedCodex, managedGemini, managedModules, managedNode, managedNodeDir, managedNpmCli, managedPrefix, useManagedPath } from "../../../../packages/bridge/src/locate";
+import { removeFolder } from "../../../../packages/bridge/src/removeFolder";
 import type { InstallJob, ToolId } from "../shared/types";
 import { runVersion } from "./agentpaths";
 import { replacePackage } from "./npmPackage";
@@ -29,8 +29,8 @@ const AGY_UPDATER = "https://antigravity-cli-auto-updater-974169037036.us-centra
 const NODE_DIST = ["https://nodejs.org/dist", "https://npmmirror.com/mirrors/node"];
 /** Folders of the npm installs going on now. */
 const working = new Set<string>();
-/** Windows cannot delete a program that still runs, and a virus scanner may hold a file for a moment. */
-const remove = (dir: string) => rm(dir, { recursive: true, force: true, maxRetries: 5 }).catch(() => {});
+/** What cannot be deleted yet, such as a program that still runs, is cleared away by the next install. */
+const remove = (dir: string) => removeFolder(dir).catch(() => {});
 
 export class ToolInstaller extends EventEmitter {
   jobs: Partial<Record<ToolId, InstallJob>> = {};

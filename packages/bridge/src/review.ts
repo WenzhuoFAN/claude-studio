@@ -2,12 +2,13 @@
 // Keep only bounded, immutable proposals in memory, never a shared store of project contents.
 import { randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { digest, diffSnapshots, snapshot, SnapshotLimitError, type Snapshot } from "./snapshot.js";
 import { planWorkspace } from "./workspace.js";
 import { underLock } from "./board.js";
+import { removeFolder } from "./removeFolder.js";
 import type { FileReview } from "./delivery.js";
 
 interface Stage {
@@ -45,8 +46,8 @@ export function trackReview(id: string, progress: NonNullable<Pending["progress"
 }
 const copies = new Set<string>();
 export async function discardStage(s: { cwd: string }) {
-  await rm(s.cwd, { recursive: true, force: true, maxRetries: 3 });
-  copies.delete(s.cwd);
+  // A program the member left running can hold a file. That must not cost its work: cleanup() tries again at the end.
+  await removeFolder(s.cwd).then(() => copies.delete(s.cwd), () => {});
 }
 function cleanup() {
   for (const cwd of copies)
