@@ -98,6 +98,21 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     check(card("gemini").innerText.includes("安装中"),"Collapsed Gemini lost install progress");
     await toggle("gemini");
     check(card("gemini").innerText.includes("正在下载") && button("取消",card("gemini")),"Missing install controls");
+    // A restarted app has not run agy yet, so its pushes say nothing about the login.
+    for (const [now, expected] of [
+      [{}, "就绪"],
+      [{agy:{loggingIn:false}}, "就绪"],
+      [{agy:{loggingIn:true}}, "登录中"],
+      [{}, "就绪"],
+      [{agy:{loggedIn:false,loggingIn:false}}, "未登录"],
+      [{agy:{loggingIn:false}}, "未检测"],
+      [{}, "就绪"],
+      [{path:"/other/agy",agy:{loggingIn:false}}, "未检测"],
+    ]) {
+      push({...setup,tools:setup.tools.map(t=>t.id==="gemini"?{...t,...now}:t)}); await wait();
+      const label = one(".agent-status",card("gemini")).innerText;
+      check(label===expected,"Gemini status after "+JSON.stringify(now)+": "+label+", expected "+expected);
+    }
     push(setup); await wait();
     check(one(".agent-status",card("glm")).innerText==="就绪" && !tested.length,"A saved custom API should use automatic model discovery without generating text");
     const baseRoster = roster;

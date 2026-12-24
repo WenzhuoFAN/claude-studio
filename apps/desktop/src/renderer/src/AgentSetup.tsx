@@ -394,13 +394,16 @@ export function useAgentSetup() {
     });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  // pushes from the main process carry no versions: keep the ones we have for the same program
+  // pushes from the main process carry no versions: keep the ones we have for the same program.
+  // It also learns Gemini's login only by running agy, so after a restart (every update) keep the last confirmed one.
   const merge = (n: SetupInfo) =>
     setInfo((old) => ({
       ...n,
       tools: n.tools.map((t) => {
         const o = old?.tools.find((x) => x.id === t.id);
-        return t.version === undefined && o?.path === t.path ? { ...t, version: o?.version } : t;
+        if (!o || o.path !== t.path) return t;
+        const signedIn = t.agy && !t.agy.loggingIn && t.agy.loggedIn === undefined && o.agy?.loggedIn;
+        return { ...t, version: t.version ?? o.version, ...(signedIn ? { agy: { ...t.agy!, loggedIn: true } } : {}) };
       }),
     }));
   const load = (ask = false) => mao.setupInfo(true, ask).then(merge);
