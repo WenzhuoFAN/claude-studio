@@ -26,6 +26,12 @@ jobs:
         with:
           node-version: 22
 
+      # With Google's own program, so that a release does not depend on it
+      - name: Check that reading Gemini's limits starts no other program
+        if: github.workflow == 'windows'
+        shell: pwsh
+        run: ./apps/desktop/test/agy-quiet.ps1
+
       - name: Install
         run: |
           npm ci --prefix packages/bridge --no-audit --no-fund
