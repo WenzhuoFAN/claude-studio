@@ -13,6 +13,7 @@ app
       show: false,
       width: 1380,
       height: 880,
+      enableLargerThanScreen: true, // a Mac with a small screen would shrink the window and hide the panel
       webPreferences: {
         preload: path.join(__dirname, "renderer-preload.cjs"),
         contextIsolation: false,
@@ -192,4 +193,8 @@ app
       app.exit(1);
     },
   );
-app.on("quit", () => fs.rmSync(dir, { recursive: true, force: true }));
+app.on("quit", () => {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true });
+  } catch {} // Windows still holds the profile. An error here would open a dialog and the run would never end
+});
