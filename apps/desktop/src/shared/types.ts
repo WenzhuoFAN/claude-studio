@@ -454,6 +454,8 @@ export interface SetupTool {
   agy?: { loggedIn?: boolean; loggingIn: boolean };
   /** --version, when known */
   version?: string;
+  /** claude: the newer published version, whose models the one in use does not offer yet */
+  update?: string;
   /** browser: the user's Chrome with the Claude extension (for 「我的 Chrome」), and the mode in effect */
   chrome?: { host: boolean; extension: boolean; mode: "own" | "isolated" };
 }

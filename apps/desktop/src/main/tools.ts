@@ -233,7 +233,11 @@ export class ToolInstaller extends EventEmitter {
     // Nothing secret goes to npm.
     for (const k of Object.keys(env)) if (/(KEY|TOKEN|SECRET|PASSWORD)/i.test(k)) delete env[k];
     useManagedPath(env); // postinstall scripts call `node`
-    await this.run(id, node, [npm, "install", "-g", "--prefix", prefix, /@\d/.test(pkg.slice(1)) ? pkg : `${pkg}@latest`, `--allow-scripts=${pkg.replace(/(.)@.*$/, "$1")}`, "--no-audit", "--no-fund", "--loglevel", "http"], env);
+    await this.run(id, node, [npm, "install", "-g", "--prefix", prefix, /@\d/.test(pkg.slice(1)) ? pkg : `${pkg}@latest`, `--allow-scripts=${pkg.replace(/(.)@.*$/, "$1")}`, "--no-audit", "--no-fund", "--loglevel", "http"], env).catch((e) => {
+      // Windows cannot replace a program while something runs it.
+      const locked = WIN && this.jobs[id]?.log.some((l) => /\b(EBUSY|EPERM)\b/.test(l));
+      throw locked ? new Error(`${LABEL[id]} 可能正被其他程序使用，请关闭用到它的终端、编辑器或 Chrome 后重试`) : e;
+    });
   }
 
   /**

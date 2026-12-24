@@ -12,6 +12,7 @@ import { chromeCached, chromeInfo, chromeReady } from "./chrome";
 import { loadSettings } from "./settings";
 import type { AuthManager } from "./auth";
 import { runVersion } from "./agentpaths";
+import { newerClaude } from "./claudeModels";
 import { TOOLS, locateClaude } from "./paths";
 import type { ToolInstaller } from "./tools";
 
@@ -89,6 +90,7 @@ export async function setupInfo(
         if (t.id === "browser") return;
         if (t.id === "gemini" && !probeAgy) return; // agy not run in the background: the version comes with 重新检测
         t.version = await versionOf(t.path);
+        if (t.id === "claude") t.update = await newerClaude(t.version);
       }),
     );
   return { tools, jobs: ctx.installer.jobs, toolsDir: TOOLS, node: existsSync(TOOLS) ? await managedNodeVersion() : null };

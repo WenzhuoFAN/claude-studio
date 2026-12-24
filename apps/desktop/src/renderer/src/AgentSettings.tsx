@@ -192,6 +192,7 @@ function AgentCard({ agent, info, open, onToggle, onRecheck, settings, saveSetti
             {api && <ApiAgentBalance agent={agent} quota={quota} />}
             <AgentDefaults agent={agent} settings={settings} saveSettings={saveSettings}
               installing={tool && info?.jobs[tool.id === "gemini" ? "agy" : tool.id]?.running}
+              update={tool ? tool.update : undefined}
               onRefresh={() => { ++testVersion.current; setTest(undefined); readModels(id, true); }} />
             {agent?.builtin === "deepseek" && (
               <>

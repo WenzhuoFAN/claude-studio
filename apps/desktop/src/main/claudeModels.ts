@@ -60,3 +60,23 @@ export function readClaudeModelLabels(exe: string): Promise<Record<string, strin
     ).join(""));
   });
 }
+
+let published: { version: string; at: number } | undefined;
+async function publishedClaude(): Promise<string> {
+  if (!published || Date.now() - published.at > 60 * 60_000) {
+    const tags = await fetch("https://registry.npmjs.org/-/package/@anthropic-ai/claude-code/dist-tags", { signal: AbortSignal.timeout(4000) });
+    published = { version: String((await tags.json()).latest), at: Date.now() };
+  }
+  return published.version;
+}
+
+/**
+ * The published Claude Code when the installed one is older. Each version only offers the models it knows
+ * (Opus 5.6 needs 2.1.354), and it updates itself in a terminal but never when run with -p, as the studio does.
+ */
+export async function newerClaude(installed?: string, latest = publishedClaude): Promise<string | undefined> {
+  const known = /^\d+(\.\d+)+$/;
+  if (!installed || !known.test(installed)) return;
+  const version = await latest().catch(() => "");
+  return known.test(version) && version.localeCompare(installed, "en", { numeric: true }) > 0 ? version : undefined;
+}

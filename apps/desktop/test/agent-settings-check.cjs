@@ -36,7 +36,9 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
   const mocks = {
     installTool: async id => {
       installs.push(id);
-      setup.tools.find(t=>t.id===(id==="agy"?"gemini":id)).version=id==="claude"?"2.1.356":"9.0";
+      const tool=setup.tools.find(t=>t.id===(id==="agy"?"gemini":id));
+      tool.version=id==="claude"?"2.1.356":"9.0";
+      if(id==="claude") Object.assign(tool,{path:"/demo/tools/claude",managed:true,update:undefined});
       return true;
     },
     agentModels: async (id, fresh) => {
@@ -246,6 +248,18 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     check(installs.join()==="agy,codex,claude" && one(".sc-version",card("claude")).textContent.includes("2.1.356"),"Installed Claude Code version did not refresh");
     push({...setup,tools:setup.tools.map(t=>t.id==="claude"?{...t,managed:false}:t)}); await wait();
     check(!button("更新 Claude Code",card("claude")) && button("刷新模型",card("claude")),"Custom CLI can refresh but must not be updated by Studio");
+    const hint = () => card("claude").innerText.includes("有新版 v2.1.356");
+    check(!hint() && !button("装最新版到应用里",card("claude")),"A current Claude Code needs no update hint");
+    // An older program on this computer: say why new models are missing and offer the app's own copy.
+    Object.assign(setup.tools[0],{path:"/usr/bin/claude",managed:false,version:"2.1.353",update:"2.1.356"});
+    await click(button("重新检测",one(".agent-heading")));
+    check(hint() && button("装最新版到应用里",card("claude")) && !button("更新 Claude Code",card("claude")),"Outdated Claude Code: missing hint or install button");
+    push({...setup,tools:setup.tools.map(({version,update,...t})=>t)}); await wait();
+    check(hint() && one(".sc-version",card("claude")).textContent.includes("2.1.353"),"A push without versions dropped the update hint");
+    await click(button("刷新模型",card("claude")));
+    check(hint() && installs.join()==="agy,codex,claude","Refreshing the models must keep the hint and install nothing");
+    await click(button("装最新版到应用里",card("claude")));
+    check(installs.at(-1)==="claude" && !hint() && button("更新 Claude Code",card("claude")),"The app's own copy did not replace the old one");
     await click(button("编辑资料",card("claude")));
     const claude=one(".agent-editor",card("claude"));
     check(!one(".api-fields",claude) && !one(".seg",claude) && one(".ae-circle .default-provider-avatar",claude),"Claude profile lost its native connection or default logo");

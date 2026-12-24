@@ -544,7 +544,10 @@ function registerIpc() {
       refreshAgentPaths();
       const exe = id === "claude" ? locateClaude() : safe(locateCodex);
       const managed = id === "claude" ? managedClaude() : managedCodex();
-      if (exe && exe !== managed) throw new Error("外部程序请在原安装位置更新");
+      // The studio never changes a program it did not install. Its own Claude Code can be added next to one that
+      // was found on this computer and is used from then on, but not instead of a path the user chose.
+      if (exe && exe !== managed && id === "codex") throw new Error("外部程序请在原安装位置更新");
+      if (exe && exe !== managed && process.env.CLAUDE_PATH) throw new Error("「程序路径」指定了这份 Claude Code，请在原安装位置更新，或清空该路径后重试");
       if (runs.activity()[id] > 0 || auth.info[id].state === "logging_in") throw new Error("智能体正在工作或登录，请稍后再更新");
     }
     if (id === "agy" && (runs.activity().gemini > 0 || agyLoggingIn())) throw new Error("Gemini 正在工作或登录，请稍后再更新");

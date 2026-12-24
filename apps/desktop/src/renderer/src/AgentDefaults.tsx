@@ -68,11 +68,13 @@ type Props = {
   settings: Settings;
   onRefresh: () => void;
   installing?: boolean;
+  /** newer Claude Code, which may bring models this list does not have yet */
+  update?: string;
   saveSettings: (p: Partial<Settings>) => Promise<void>;
 };
 
 /** The default picker and composer use the same catalog without changing saved model IDs. */
-export function AgentDefaults({ agent, settings, saveSettings, onRefresh, installing }: Props) {
+export function AgentDefaults({ agent, settings, saveSettings, onRefresh, installing, update }: Props) {
   const id = agent?.id ?? "claude";
   const api = agent?.type === "openai";
   const { entries } = useContext(ModelCatalogs);
@@ -132,6 +134,11 @@ export function AgentDefaults({ agent, settings, saveSettings, onRefresh, instal
             {feedback}{failed && list?.error && feedback !== list.error ? " · " + list.error : ""}
             {failed && backup?.length && " · 已列出常用模型，也可自定义"}
           </span>
+        </div>
+      )}
+      {update && !installing && (
+        <div className="agent-line model-feedback">
+          <span className="small">Claude Code 有新版 v{update}，点上方按钮更新后，这里才会出现新型号</span>
         </div>
       )}
       <div className="agent-line">

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { claudeModelLabels, readClaudeModelLabels } from "../src/main/claudeModels.ts";
+import { claudeModelLabels, newerClaude, readClaudeModelLabels } from "../src/main/claudeModels.ts";
 
 const response = (request_id, data) => JSON.stringify({
   type: "control_response", response: { subtype: "success", request_id, response: data },
@@ -45,4 +45,17 @@ test("a comparison in another model's description is not its version", () => {
 
 test("a missing Claude executable leaves the alias picker usable", async () => {
   assert.deepEqual(await readClaudeModelLabels("starweave-missing-claude-executable"), {});
+});
+
+test("an installed Claude Code is only called outdated when a newer version is published", async () => {
+  const published = async () => "2.1.358";
+  assert.equal(await newerClaude("2.1.353", published), "2.1.358");
+  assert.equal(await newerClaude("2.1.99", published), "2.1.358");
+  for (const installed of ["2.1.358", "2.1.1000", "2.2.0"]) assert.equal(await newerClaude(installed, published), undefined);
+  // An unreadable version or a failed lookup must not suggest an update.
+  assert.equal(await newerClaude("2.1.353", async () => { throw new Error("offline"); }), undefined);
+  assert.equal(await newerClaude("2.1.353", async () => "undefined"), undefined);
+  for (const installed of [undefined, "", "custom build"]) {
+    assert.equal(await newerClaude(installed, () => assert.fail("Nothing to compare")), undefined);
+  }
 });

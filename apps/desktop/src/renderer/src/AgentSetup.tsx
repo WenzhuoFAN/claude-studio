@@ -220,9 +220,12 @@ export function SetupControls({ t, jobs, onRecheck }: { t: SetupTool; jobs: Setu
   const login = t.id === "claude" || t.id === "codex";
   const authState = t.auth?.state;
   const program = isAgy ? "Antigravity CLI" : t.id === "codex" ? "Codex CLI" : m.name;
-  const updateButton = t.managed && !t.agy?.loggingIn && authState !== "logging_in" && (
+  // A Claude Code found on this computer is not ours to change: offer the app's own, newer copy instead.
+  const ownCopy = !t.managed && t.id === "claude" && !!t.update;
+  const updateButton = (t.managed || ownCopy) && !t.agy?.loggingIn && authState !== "logging_in" && (
     <button className="btn small" type="button" disabled={updating || entries[t.id]?.loading}
-      title={"更新工作室内安装的 " + program + "，保留账号和设置，然后重新读取模型"}
+      title={ownCopy ? "下载最新的 Claude Code 装进应用自己的工具文件夹，以后优先用它（不改 PATH，你原来的那份不动），保留账号和设置"
+        : "更新工作室内安装的 " + program + "，保留账号和设置，然后重新读取模型"}
       onClick={() => act(async () => {
         setUpdating(true);
         try {
@@ -231,7 +234,7 @@ export function SetupControls({ t, jobs, onRecheck }: { t: SetupTool; jobs: Setu
             refresh(t.id, true);
           }
         } finally { setUpdating(false); }
-      })}>{updating ? "更新中…" : "更新 " + program}</button>
+      })}>{updating ? "更新中…" : ownCopy ? "装最新版到应用里" : "更新 " + program}</button>
   );
   return (
     <>
@@ -403,7 +406,7 @@ export function useAgentSetup() {
         const o = old?.tools.find((x) => x.id === t.id);
         if (!o || o.path !== t.path) return t;
         const signedIn = t.agy && !t.agy.loggingIn && t.agy.loggedIn === undefined && o.agy?.loggedIn;
-        return { ...t, version: t.version ?? o.version, ...(signedIn ? { agy: { ...t.agy!, loggedIn: true } } : {}) };
+        return { ...t, ...(t.version ? {} : { version: o.version, update: o.update }), ...(signedIn ? { agy: { ...t.agy!, loggedIn: true } } : {}) };
       }),
     }));
   const load = (ask = false) => mao.setupInfo(true, ask).then(merge);
