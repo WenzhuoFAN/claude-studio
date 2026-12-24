@@ -9,7 +9,6 @@ export function ApiAgentBalance({ agent, quota }: { agent: AgentDef; quota: Quot
   const [failed, setFailed] = useState(false);
   if (!agent.enabled || !agent.openai?.hasKey || !balanceProvider(agent.openai.baseUrl)) return null;
 
-  const refreshing = busy || !!quota.refreshing?.includes(agent.id);
   const refresh = async () => {
     setBusy(true);
     setFailed(false);
@@ -22,14 +21,14 @@ export function ApiAgentBalance({ agent, quota }: { agent: AgentDef; quota: Quot
     }
   };
   return (
-    <div className="agent-line" aria-busy={refreshing}>
+    <div className="agent-line" aria-busy={busy}>
       <span className="agent-label"><WorkspaceIcon name="usage" />账户</span>
       <div className="agent-connection">
         <div>
           <AgentQuota id={agent.id} quota={quota} auth={null} />
           {failed && <div role="alert" className="small bad-text">刷新失败，请稍后重试</div>}
         </div>
-        <button className="btn small" disabled={refreshing} onClick={refresh}>{refreshing ? "刷新中…" : "刷新余额"}</button>
+        <button className="btn small" disabled={busy} onClick={refresh}>{busy ? "刷新中…" : "刷新余额"}</button>
       </div>
     </div>
   );

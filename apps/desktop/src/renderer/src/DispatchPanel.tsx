@@ -175,7 +175,8 @@ const GroupQuota = memo(function GroupQuota({ agents, agentModels, presets, meta
   const open = expanded.quota !== false;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const reading = (id: string) => !!quota.refreshing?.includes(who(id).agy ? "gemini" : id);
+  // Background readings update the numbers quietly. Only a refresh the user asked for shows its progress.
+  const reading = (id: string) => busy && !!quota.refreshing?.includes(who(id).agy ? "gemini" : id);
   const pending = ids.filter(reading);
   const refresh = async () => {
     setBusy(true);

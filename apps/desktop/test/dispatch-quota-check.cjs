@@ -157,13 +157,23 @@ async function checkQuotas() {
     has("local", "本地");
     for (const node of document.querySelectorAll(".quota-row, .quota-row .quota, .panel-body"))
       check(node.scrollWidth <= node.clientWidth + 1, "Quota panel overflow " + node.className);
+    const busy = id => row(id).getAttribute("aria-busy") === "true";
+    const label = () => el(".quota-refresh").innerText.trim();
     window.quotaChanged({...q, refreshing:["gemini","glm"]});
     await wait();
-    check(row("glm").getAttribute("aria-busy")==="true" && row("gemini").getAttribute("aria-busy")==="true","Pending sources not visible");
-    check(row("kimi").getAttribute("aria-busy")!=="true","A fast provider was incorrectly marked busy");
+    check(!busy("glm") && !busy("gemini") && label() === "刷新", "A background reading must not draw attention: " + label());
+    let finish;
+    window.mao.refreshQuota = () => new Promise(resolve => { finish = resolve; });
+    el(".quota-refresh").click();
+    await wait();
+    check(busy("glm") && busy("gemini") && label() === "刷新中 2", "Pending sources not visible after a click: " + label());
+    check(!busy("kimi"),"A fast provider was incorrectly marked busy");
     window.quotaChanged({...q,refreshing:["gemini"]});
     await wait();
-    check(row("glm").getAttribute("aria-busy")!=="true"&&!el(".quota-refresh").disabled,"Slow Gemini still blocks other sources");
+    check(!busy("glm")&&!el(".quota-refresh").disabled,"Slow Gemini still blocks other sources");
+    finish();
+    await wait();
+    check(!busy("gemini") && label() === "刷新", "Progress stayed on screen: " + label());
     let refreshed;
     window.mao.refreshQuota = async ids => {
       refreshed = ids;

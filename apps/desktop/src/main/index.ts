@@ -1029,6 +1029,13 @@ app.whenReady().then(async () => {
     if (now - (quota.q.deepseek?.at ?? 0) >= 60_000) void quota.refreshDeepseek();
     void quota.refreshApiBalances("stale");
   };
+  // Numbers that are only on screen may be a few minutes old. Choosing a member (statusSrc) still reads fresh ones.
+  let shownAt = 0;
+  const refreshShown = () => {
+    if (!win?.isFocused() || Date.now() - shownAt < 5 * 60_000) return;
+    shownAt = Date.now();
+    refreshStale();
+  };
   const effectiveModel = (id: string, pinned?: string, effort?: string) => {
     if (pinned) return pinned;
     const agent = agents.get(id);
@@ -1227,11 +1234,9 @@ app.whenReady().then(async () => {
     void quota.refreshApiBalances();
   }, 10 * 60 * 1000);
   app.on("browser-window-focus", (_event, focused) => {
-    if (focused === win) refreshStale();
+    if (focused === win) refreshShown();
   });
-  setInterval(() => {
-    if (win?.isFocused()) refreshStale();
-  }, 30_000).unref();
+  setInterval(refreshShown, 30_000).unref();
   const idleAgyUpdate = () => {
     if (accounts.status().mode !== "guest" && !runs.list().some((r) => r.status === "running")) updateAgyIfDue(path.join(DATA, "agy-update.txt"));
   };
