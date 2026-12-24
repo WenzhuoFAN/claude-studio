@@ -1,7 +1,7 @@
-import { memo, useEffect, useLayoutEffect, useState } from "react";
+import { Fragment, memo, useEffect, useLayoutEffect, useState } from "react";
 import type { AuthInfo, Quota } from "../../shared/types";
-import { ACT_ICON, fmtSec, fmtTokens, reviewSummary, usageLabel, taskState, waitText, who, type Card, type deriveTasks, type DispatchTask, type TaskCategory } from "./derive";
-import { AgentQuota, PresenceAvatar, cleanError, Ticking } from "./display";
+import { fmtSec, fmtTokens, reviewSummary, usageLabel, taskState, waitText, who, type Card, type deriveTasks, type DispatchTask, type TaskCategory } from "./derive";
+import { ActivityIcon, AgentQuota, PresenceAvatar, cleanError, Ticking } from "./display";
 import { WorkspaceIcon } from "./WorkspaceIcon";
 import type { DispatchExpansion } from "./dispatchExpansion";
 
@@ -93,7 +93,7 @@ function AttemptActions({ card, onCancel, cancelling, expansion }: { card: Card;
           )}
           {card.activity.slice(-logCount).map((a, i) => (
             <li key={Math.max(0, n - logCount) + i} className={a.kind}>
-              <span className="at">{fmtSec((a.t - card.startedAt) / 1000)}</span> {ACT_ICON[a.kind]} {a.text}
+              <span className="at">{fmtSec((a.t - card.startedAt) / 1000)}</span> <ActivityIcon kind={a.kind} />{a.text}
             </li>
           ))}
         </ul>
@@ -112,11 +112,11 @@ function AttemptActions({ card, onCancel, cancelling, expansion }: { card: Card;
 }
 
 const fileStates = {
-  approved_written: ["✓", "已批准写入"],
-  rejected: ["×", "已拒绝"],
-  pending: ["◷", "待审查"],
-  needs_reverify: ["◷", "已写入，需重新验证"],
-};
+  approved_written: ["check", "已批准写入"],
+  rejected: ["close", "已拒绝"],
+  pending: ["elapsed", "待审查"],
+  needs_reverify: ["elapsed", "已写入，需重新验证"],
+} as const;
 
 function ReviewFiles({ card }: { card: Card }) {
   const review = reviewSummary(card);
@@ -126,20 +126,23 @@ function ReviewFiles({ card }: { card: Card }) {
     <div className="review-files">
       <ul aria-label="逐文件审查">
         {card.fileReviews!.map((file) => {
-          const [symbol, label] = fileStates[file.status];
+          const [icon, label] = fileStates[file.status];
           const expired = file.status === "pending" && card.expired;
           return (
             <li key={file.path} className={file.status}>
-              <span>{symbol}</span> <code>{file.path}</code> <span>{expired ? "未批准，已失效" : label}</span>
+              <WorkspaceIcon name={icon} size={13} /> <code>{file.path}</code> <span>{expired ? "未批准，已失效" : label}</span>
             </li>
           );
         })}
       </ul>
-      {recheck && <div className="reverify">◷ 集成测试 等待重新验证</div>}
+      {recheck && <div className="reverify"><WorkspaceIcon name="elapsed" size={13} />集成测试 等待重新验证</div>}
       <div className="review-count">已提交 {review.total} 个文件 · 已写入 {review.written} 个文件</div>
     </div>
   );
 }
+
+/** A long path may wrap after each slash, so it does not push the whole path to the next line. */
+const breakable = (text: string) => text.split(/(?<=[\\/])/).map((part, i) => <Fragment key={i}>{i > 0 && <wbr />}{part}</Fragment>);
 
 type TaskControls = {
   onNavigate: (id: string) => void;
@@ -204,7 +207,7 @@ function Attempt({ card: c, label, current, context, controls }: { card: Card; l
       {open && (c.parentId || c.task.includes("\n") || c.task.length > 48) && <div className="attempt-prompt">{c.task}</div>}
       {c.status === "running" && !c.queued && (
         <div className={"attempt-live " + (login ? "error" : (last?.kind ?? ""))}>
-          {login ? "等待登录，登录后自动继续" : last ? ACT_ICON[last.kind] + " " + last.text : "启动中…"}
+          {login ? "等待登录，登录后自动继续" : last ? <><ActivityIcon kind={last.kind} />{last.text}</> : "启动中…"}
         </div>
       )}
       {c.queued && c.waitReason?.kind === "quota" && (
@@ -415,7 +418,7 @@ export const DispatchTasks = memo(function DispatchTasks(props: Props) {
               <PresenceAvatar who={current.who} size={28} />
               <span className="dispatch-label">
                 <b>
-                  <span className="task-number">#{task.number}</span> {title}
+                  <span className="task-number">#{task.number}</span> {breakable(title)}
                 </b>
                 <small title={attempts.length > 1 ? attempts.length + " 次委派的累计执行耗时" : undefined}>
                   <span>{who(current.who).name}</span> ·{" "}

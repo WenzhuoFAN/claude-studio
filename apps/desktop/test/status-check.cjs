@@ -53,8 +53,10 @@ module.exports = async (win) =>
     row().querySelector(".task-toggle").click();
     await wait();
     const summary = row().innerText.replace(/\\s+/g, " ");
-    for (const text of ["✓ A.ts 已批准写入", "× B.ts 已拒绝", "◷ 集成测试 等待重新验证", "已提交 2 个文件 · 已写入 1 个文件"])
+    for (const text of ["A.ts 已批准写入", "B.ts 已拒绝", "集成测试 等待重新验证", "已提交 2 个文件 · 已写入 1 个文件"])
       check(summary.includes(text), "Missing " + text + " in " + summary);
+    const marks = [...row().querySelectorAll(".review-files .workspace-icon")].map(icon => icon.innerHTML);
+    check(marks.length === 3 && new Set(marks).size === 3, "Written, rejected and unverified files need marks of different shapes");
     check(!summary.includes("合并已拒绝") && !summary.includes("验证通过"), "False review or integration result");
 
     push({ k: "delegate", id: next, who: "codex", queued: true, task: "依赖测试", dependsOn: [id], requireVerified: true });

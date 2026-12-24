@@ -2,7 +2,7 @@ import { useContext, useEffect, useState, type CSSProperties } from "react";
 import { balanceProvider, providerFor, validProviderLogo } from "../../shared/providers";
 import { glmModelLabel, glmPackModel, glmPackPriority, nextGlmChange } from "../../shared/glm";
 import type { AgentDef, ApiBalance, AuthInfo, GlmPack, Quota, RunMeta, SubQuota } from "../../shared/types";
-import { fmtSec, who } from "./derive";
+import { fmtSec, who, type Activity } from "./derive";
 import { WorkspaceIcon } from "./WorkspaceIcon";
 import { PresenceContext, presence, type Presence } from "./presence";
 import { defaultAgentLogo, providerLogo } from "./AgentLogo";
@@ -17,6 +17,12 @@ export const STATUS_TEXT: Record<RunMeta["status"], string> = {
   stopped: "已停止",
   interrupted: "已中断",
 };
+
+const activityIcons = { cmd: "terminal", tool: "cube", say: "chat", file: "edit", error: "warn" } as const;
+/** What a member is doing, in front of the text of its latest step. */
+export function ActivityIcon({ kind }: { kind: Activity["kind"] }) {
+  return <span className="act-icon"><WorkspaceIcon name={activityIcons[kind]} size={13} /></span>;
+}
 
 export function Avatar({ who: id, size = 26 }: { who: string; size?: number }) {
   const info = who(id);

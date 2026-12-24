@@ -120,7 +120,7 @@ function BrowserOpts() {
   if (headless === null) return null;
   return (
     <div className="row sc-actions">
-      <label className="check small">
+      <label className="check">
         <input
           type="checkbox"
           checked={headless}
@@ -165,7 +165,9 @@ function BrowserModeSwitch({ t, onRecheck }: { t: SetupTool; onRecheck: () => vo
       {c.mode === "own" ? (
         <>
           <div className="small">
-            {c.host ? "✓ 这台电脑上已经设置过 Claude in Chrome" : c.extension ? "✓ 已安装 Claude 扩展（首次使用时自动完成连接）" : "✗ 还没找到 Claude in Chrome"}
+            <span className={ready ? "ok-text" : "bad-text"}>
+              {c.host ? "这台电脑上已经设置过 Claude in Chrome" : c.extension ? "已安装 Claude 扩展，首次使用时自动完成连接" : "还没找到 Claude in Chrome"}
+            </span>
             {conn && <span className="muted"> · {conn}</span>}
           </div>
           <div className="row sc-actions">
@@ -362,15 +364,15 @@ export function SetupControls({ t, jobs, onRecheck }: { t: SetupTool; jobs: Setu
 
       {!job?.running && job && job.ok === false && (
         <div className="small bad-text">
-          ✗ 安装失败：{job.error}{" "}
+          安装失败：{job.error}{" "}
           <button className="linkbtn" onClick={() => setShowLog((x) => !x)}>
             {showLog ? "收起日志" : "查看日志"}
           </button>
         </div>
       )}
-      {!job?.running && job?.ok && t.path && (login || isAgy) && ph.cls !== "ok" && <div className="small ok-text">✓ 已安装，下一步：登录</div>}
+      {!job?.running && job?.ok && t.path && (login || isAgy) && ph.cls !== "ok" && <div className="small ok-text">已安装，下一步：登录</div>}
       {showLog && job && <pre className="sc-log">{job.log.slice(-80).join("\n") || "(还没有输出)"}</pre>}
-      {err && <div className="small bad-text">✗ {err}</div>}
+      {err && <div className="small bad-text">{err}</div>}
     </>
   );
 }

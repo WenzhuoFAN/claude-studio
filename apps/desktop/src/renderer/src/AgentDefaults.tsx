@@ -153,11 +153,11 @@ export function AgentDefaults({ agent, settings, saveSettings, onRefresh, instal
       {bigModel && (
         <div className="agent-line">
           <span className="agent-label">
-            智谱资源包
+            <WorkspaceIcon name="usage" />智谱资源包
             <Help>先选支持当前强度的旧版模型，同代优先选有效期最短的专属包。无可用专属包或查询失败时使用默认模型，可能消耗通用包或余额。在对话里指定模型可临时关闭自动选择。</Help>
           </span>
           <label className="agent-switch glm-pack-toggle">
-            <input type="checkbox" checked={agent.openai?.autoGlmPacks !== false}
+            <input type="checkbox" role="switch" checked={agent.openai?.autoGlmPacks !== false}
               onChange={e => save(window.mao.setAgentDefaults(id, null, null, e.currentTarget.checked))} />
             优先使用旧版模型专属包
           </label>

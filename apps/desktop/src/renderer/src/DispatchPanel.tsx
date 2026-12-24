@@ -131,7 +131,7 @@ const WorkGroupCard = memo(function WorkGroupCard({
             ))}
           </div>
           {(project.allowRules?.length ?? 0) > 0 && (
-            <details className="wg-rules" open={expanded.rules === true} onToggle={e => setExpanded("rules", e.currentTarget.open)}>
+            <details className="wg-rules fold" open={expanded.rules === true} onToggle={e => setExpanded("rules", e.currentTarget.open)}>
               <summary className="small muted">本项目总是允许的命令（{project.allowRules!.length}）</summary>
               {project.allowRules!.map((r) => (
                 <span key={r} className="wg-rule" title={r}>

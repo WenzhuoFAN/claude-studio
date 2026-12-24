@@ -126,7 +126,7 @@ function AgentCard({ agent, info, open, onToggle, onRecheck, settings, saveSetti
   return (
     <article className={"agent-card" + (open ? " open" : "")} data-agent-card={id} data-enabled={agent?.enabled}>
       <button className="agent-summary" aria-expanded={open} aria-controls={panel} onClick={onToggle}>
-        <Avatar who={id} size={42} />
+        <Avatar who={id} size={40} />
         <span className="agent-identity">
           <span className="agent-title">
             <span className="agent-name" title={name}>{name}</span>
@@ -136,7 +136,7 @@ function AgentCard({ agent, info, open, onToggle, onRecheck, settings, saveSetti
         </span>
         <span className="agent-brief" title={"默认模型 · " + brief}>{!open && brief}</span>
         <Status value={status} />
-        <WorkspaceIcon name="right" size={17} />
+        <WorkspaceIcon name="right" size={15} />
       </button>
       <div className="agent-details" id={panel} hidden={!open}>
         {(open || seen) && (editing ? (
@@ -177,12 +177,12 @@ function AgentCard({ agent, info, open, onToggle, onRecheck, settings, saveSetti
               </span>
             )}
             <div className="agent-line">
-              <span className="agent-label">项目权限</span>
-              <span className="small">随当前对话权限</span>
+              <span className="agent-label"><WorkspaceIcon name="permissions" />项目权限</span>
+              <span>随当前对话权限</span>
             </div>
             {(/Mac|Win/i.test(navigator.platform)) && <div className="agent-line">
-              <span className="agent-label">Computer Use</span>
-              <span className="small">默认可用 · 随本轮授权</span>
+              <span className="agent-label"><WorkspaceIcon name="appearance" />Computer Use</span>
+              <span>默认可用 · 随本轮授权</span>
             </div>}
             {api && (
               <KeyBox name={name} stored={!!agent.openai?.hasKey} keyUrl={providerFor(endpoint)?.keyUrl} onSave={async key => {
@@ -264,11 +264,14 @@ function BrowserSettings({ info, open, onToggle, onRecheck }: Connection) {
   return (
     <div className={"browser-settings agent-card" + (open ? " open" : "")}>
       <button className="agent-summary" aria-expanded={open} aria-controls={panel} onClick={onToggle}>
-        <span className="browser-icon"><WorkspaceIcon name="globe" size={23} /></span>
-        <span className="agent-name">浏览器</span>
+        <span className="browser-icon"><WorkspaceIcon name="globe" size={21} /></span>
+        <span className="agent-identity">
+          <span className="agent-name">浏览器</span>
+          <span className="agent-role">让智能体打开、点击和阅读网页</span>
+        </span>
         <span className="agent-brief">{tool?.chrome && (tool.chrome.mode === "own" ? "我的 Chrome" : "独立浏览器")}</span>
         <Status value={toolStatus(info, tool)} />
-        <WorkspaceIcon name="right" size={17} />
+        <WorkspaceIcon name="right" size={15} />
       </button>
       <div className="agent-details" hidden={!open} id={panel}>
         {tool && info ? <SetupControls t={tool} jobs={info.jobs} onRecheck={onRecheck} /> : <span className="small muted">暂未获取浏览器信息</span>}
@@ -304,26 +307,30 @@ export function AgentSettings({ agents, initialAgent, ...props }: Props) {
   }, [active, agents]);
   return (
     <div className="agent-settings" ref={root}>
-      <div className="agent-heading">
-        <h2>智能体 <span>{agents.length + 1}</span></h2>
-        <button className="agent-action" disabled={busy} onClick={recheckAll}><WorkspaceIcon name="refresh" />{busy ? "检测中…" : "重新检测"}</button>
-        <button className="btn primary agent-add" aria-expanded={adding} onClick={() => setAdding(v => !v)}>
+      <header className="page-head agent-heading">
+        <h2>智能体<span>{agents.length + 1}</span></h2>
+        <button className="agent-action" disabled={busy} onClick={recheckAll}><WorkspaceIcon name="refresh" size={15} />{busy ? "检测中…" : "重新检测"}</button>
+        <button className={"btn agent-add" + (adding ? "" : " primary")} aria-expanded={adding} onClick={() => setAdding(v => !v)}>
           <WorkspaceIcon name={adding ? "close" : "plus"} />{adding ? "取消添加" : "添加智能体"}
         </button>
-      </div>
-      {error && <span role="alert" className="small bad-text">{error}</span>}
+      </header>
+      {error && <p role="alert" className="page-note bad-text">{error}</p>}
       {adding && <AgentEditor initial={null} onClose={() => setAdding(false)} onSaved={id => {
         reveal.current = id;
         setActive(id);
         setAdding(false);
       }} />}
-      {[undefined, ...agents].map(agent => {
-        const id = agent?.id ?? "claude";
-        return <AgentCard key={id} {...props} agent={agent} info={info} onRecheck={recheck} refresh={refresh}
-          open={!adding && active === id} onToggle={() => { setAdding(false); setActive(!adding && active === id ? null : id); }} />;
-      })}
-      <h3>通用工具</h3>
-      <BrowserSettings info={info} onRecheck={recheck} open={browserOpen} onToggle={() => setBrowserOpen(v => !v)} />
+      <div className="agent-list">
+        {[undefined, ...agents].map(agent => {
+          const id = agent?.id ?? "claude";
+          return <AgentCard key={id} {...props} agent={agent} info={info} onRecheck={recheck} refresh={refresh}
+            open={!adding && active === id} onToggle={() => { setAdding(false); setActive(!adding && active === id ? null : id); }} />;
+        })}
+      </div>
+      <h3 className="set-title">通用工具</h3>
+      <div className="agent-list">
+        <BrowserSettings info={info} onRecheck={recheck} open={browserOpen} onToggle={() => setBrowserOpen(v => !v)} />
+      </div>
       <SetupFooter info={info} />
     </div>
   );

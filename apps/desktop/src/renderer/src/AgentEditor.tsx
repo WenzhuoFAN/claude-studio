@@ -293,18 +293,18 @@ export function AgentEditor({ initial, initialAvatar, onSaveProfile, onClose, on
               </label>
             </div>
             {!profileOnly && <label className="field">
-              <span>工具栏服务商 Logo</span>
+              <span>工具栏图标</span>
               <div className="brand-choice">
                 {currentLogo && <img className="provider-mark" src={currentLogo} alt="" />}
-                <select aria-label="工具栏服务商 Logo" value={d.logo ? "upload" : d.brand ?? ""} onChange={e => {
+                <select aria-label="工具栏图标" value={d.logo ? "upload" : d.brand ?? ""} onChange={e => {
                   if (e.target.value === "upload") void chooseLogo();
                   else set({ brand: e.target.value || undefined, logo: undefined });
                 }}>
                   <option value="">根据接口自动选择</option>
                   {PROVIDERS.map(p => <option key={p.key} value={p.key}>{p.label}</option>)}
-                  <option value="upload">自定义 Logo</option>
+                  <option value="upload">自己上传的图标</option>
                 </select>
-                <button type="button" className="agent-action" onClick={chooseLogo}>上传 Logo</button>
+                <button type="button" className="agent-action" onClick={chooseLogo}>上传图标</button>
               </div>
             </label>}
             <label className="field">
@@ -455,14 +455,14 @@ export function AgentEditor({ initial, initialAvatar, onSaveProfile, onClose, on
               "测试中…（发送一句很短的话，等它回复）"
             ) : (
               <>
-                <b>{test.ok ? "✓ 连接正常" : "✗ 测试失败"}</b> · {test.durationSec}s
+                <b>{test.ok ? "连接正常" : "测试失败"}</b> · {test.durationSec}s
                 {test.error && <div>{test.error}</div>}
                 {test.text && <pre>{test.text.slice(0, 600)}</pre>}
               </>
             )}
           </div>
         )}
-        {err && <div className="modal-err">⚠ {err}</div>}
+        {err && <div className="modal-err">{err}</div>}
         <div className="modal-actions">
           {!initial && <label className="agent-switch">
             <input type="checkbox" role="switch" checked={d.enabled} onChange={e => set({ enabled: e.target.checked })} /> 保存后启用

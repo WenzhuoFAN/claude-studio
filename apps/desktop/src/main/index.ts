@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, net, protocol, powerSaveBlocker, shell, systemPreferences } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, nativeTheme, net, protocol, powerSaveBlocker, shell, systemPreferences } from "electron";
 import { macPrivacyUrl, readMacPermissions } from "./macPermissions";
 import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
@@ -381,6 +381,8 @@ function buildBridge(): Promise<{ ok: boolean; output: string }> {
 }
 
 function createWindow() {
+  // The pages have one dark theme. The window material, title bar and menus follow it, also on a system in light mode.
+  nativeTheme.themeSource = "dark";
   // 外观「液态玻璃」: macOS — native window material (vibrancy) under translucent layers, traffic lights inside the
   // window; Windows 11 — Mica. 「经典」 or older systems: opaque as before.
   const glass = loadSettings().appearance !== "classic";
@@ -388,7 +390,7 @@ function createWindow() {
   const material: Partial<Electron.BrowserWindowConstructorOptions> = !glass
     ? {}
     : mac
-      ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 18, y: 18 }, vibrancy: "under-window", visualEffectState: "active", backgroundColor: "#00000000" }
+      ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 19, y: 23 }, vibrancy: "under-window", visualEffectState: "active", backgroundColor: "#00000000" }
       : process.platform === "win32"
         ? { backgroundMaterial: "mica", backgroundColor: "#00000000" }
         : {};

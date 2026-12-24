@@ -59,7 +59,7 @@ export function AgentPath({ id, settings, saveSettings, current }: {
       {error && <span className="small bad-text" role="alert">{error}</span>}
       {test ? (
         <span role="status" className={"small " + (test === "running" ? "muted" : test.ok ? "ok-text" : "bad-text")}>
-          {test === "running" ? "测试中…" : test.ok ? "✓ 能运行：" + test.text : "✗ " + (test.error ?? "失败") + (test.text ? "：" + test.text : "")}
+          {test === "running" ? "测试中…" : test.ok ? "能运行：" + test.text : (test.error ?? "失败") + (test.text ? "：" + test.text : "")}
           {test !== "running" && test.path && !draft && <span className="muted">（{test.path}）</span>}
         </span>
       ) : !draft && auto === null && <span className="small bad-text">未找到程序，请先安装或点「浏览…」指定程序文件。</span>}

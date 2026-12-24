@@ -202,7 +202,7 @@ export function ActionCenter({ items: pending, projects, jump, close, error: pen
           </div>
         </header>
         {archived ? <p className="action-info">这里保存你标为「已处理」的事项和权限审批记录。原对话保持不变。</p> :
-          <details className="action-info">
+          <details className="action-info fold">
             <summary>哪些事项会显示在这里？</summary>
             <p>这里列出需要审查、答复、授权、复验或恢复的事项，以及阻塞后续任务的问题。</p>
             <p>已完成、已停止或已归档对话中的旧错误不会计入。普通失败只显示最近 24 小时内未解决的记录，重试后移除旧错误。</p>

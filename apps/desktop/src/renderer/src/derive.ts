@@ -507,8 +507,6 @@ export function setRegistry(list: AgentDef[], avatars: Record<string, string>, c
   AGENT_ORDER = list.filter((a) => a.enabled).map((a) => a.id);
 }
 
-export const ACT_ICON: Record<Activity["kind"], string> = { cmd: "›", tool: "◇", say: "💬", file: "✎", error: "⚠" };
-
 export function fmtSec(sec: number): string {
   if (!isFinite(sec) || sec < 0) return "—";
   const s = Math.round(sec);

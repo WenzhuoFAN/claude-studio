@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { WorkspaceIcon } from "./WorkspaceIcon";
 import { useUpdateStatus } from "./useUpdateStatus";
 import type { AgentDef, AppInfo, MaoApi, Quota, Settings, UpdateStatus, WorkGroup } from "../../shared/types";
@@ -15,6 +15,20 @@ import { who } from "./derive";
 import { DEFAULT_GROUP_ID, allGroups, deputyChoices, leadChoices, leadKind, memberPool, newGroupId, type GroupPresets } from "../../shared/groups";
 import { NO_COAUTHOR_LABEL } from "../../shared/hardrules";
 const mao = (window as unknown as { mao: MaoApi }).mao;
+
+/** One line of a settings list: what it is on the left, its control on the right. */
+function Row({ label, hint, help, children }: { label: string; hint?: string; help?: ReactNode; children: ReactNode }) {
+  return (
+    <label className="set-row">
+      <span className="set-label">
+        {label}
+        {help}
+        {hint && <small>{hint}</small>}
+      </span>
+      {children}
+    </label>
+  );
+}
 
 /** 工作组预设: shared by every project; the right panel of a conversation only picks one. */
 function GroupPresetsSection({ agents, presets }: { agents: AgentDef[]; presets: GroupPresets | null }) {
@@ -44,33 +58,33 @@ function GroupPresetsSection({ agents, presets }: { agents: AgentDef[]; presets:
     members: memberPool(agents, firstLead).map((a) => ({ id: a.id, role: "组员" })),
   });
   return (
-    <section className="s-full s-groups">
-      <div className="sec-head">
-        <h3>
-          工作组预设
+    <section className="s-groups">
+      <header className="page-head sec-head">
+        <h2>
+          工作组
           <Help>
             预设在所有项目里通用。对话右侧的「工作组」只用来选择预设，新对话默认用你上次选的那个。
             <br />
             组长负责规划、委派与审查。副组长参与风险讨论和复核。所有成员遵循当前对话权限。
             <br />
-            任务做到一半组长的额度用完时，会自动换到列表里的下一个工作组接着做（组长也没额度的会跳过）。用 ↑↓ 调整先后。
+            任务做到一半组长的额度用完时，会自动换到列表里的下一个工作组接着做（组长也没额度的会跳过）。用上移、下移调整先后。
           </Help>
-        </h3>
-        <button className="btn primary small" onClick={() => setEdit(fresh())}>
-          ＋ 新建预设
+        </h2>
+        <button className="btn primary agent-add" onClick={() => setEdit(fresh())}>
+          <WorkspaceIcon name="plus" />新建预设
         </button>
-      </div>
-      {edit && <GroupPresetEditor agents={agents} group={edit} builtin={edit.id === DEFAULT_GROUP_ID} onClose={() => setEdit(null)} />}
-      <div className="gp-list">
+      </header>
+      {edit && <GroupPresetEditor key={edit.id || "new"} agents={agents} group={edit} builtin={edit.id === DEFAULT_GROUP_ID} onClose={() => setEdit(null)} />}
+      <div className="set-group gp-list">
         {groups.map((g, n) => {
           const isDefault = g.id === DEFAULT_GROUP_ID;
           const k = custom.findIndex((x) => x.id === g.id);
           return (
-            <div key={g.id} className={"gp-row" + (newGroupId(presets) === g.id ? " cur" : "")}>
+            <div key={g.id} className={"set-row gp-row" + (newGroupId(presets) === g.id ? " cur" : "")}>
+              <span className="gp-rank" title={"第 " + (n + 1) + " 顺位。组长额度用完时，按这个顺序换到下一个工作组"}>{n + 1}</span>
               <div className="gp-main">
                 <div className="gp-top">
                   <b title={g.name}>{g.name}</b>
-                  <span className="tag" title="组长额度用完时，按这个顺序换到下一个工作组">第 {n + 1} 顺位</span>
                   {isDefault && <span className="tag">内置</span>}
                   {newGroupId(presets) === g.id && <span className="tag ok">新对话使用</span>}
                 </div>
@@ -93,20 +107,21 @@ function GroupPresetsSection({ agents, presets }: { agents: AgentDef[]; presets:
                 )}
                 {!isDefault && (
                   <>
-                    <button className="btn small icon" disabled={k <= 0} onClick={() => move(g.id, -1)} title="上移" aria-label="上移">
-                      ↑
+                    <button className="btn small icon ghost" disabled={k <= 0} onClick={() => move(g.id, -1)} title="上移" aria-label="上移">
+                      <WorkspaceIcon name="send" size={14} />
                     </button>
-                    <button className="btn small icon" disabled={k < 0 || k >= custom.length - 1} onClick={() => move(g.id, 1)} title="下移" aria-label="下移">
-                      ↓
+                    <button className="btn small icon ghost" disabled={k < 0 || k >= custom.length - 1} onClick={() => move(g.id, 1)} title="下移" aria-label="下移">
+                      <WorkspaceIcon name="down" size={14} />
                     </button>
                   </>
                 )}
-                <button className="btn small" onClick={() => setEdit(isDefault ? g : (custom.find((x) => x.id === g.id) ?? g))}>
-                  编辑
+                <button className="btn small icon ghost" onClick={() => setEdit(isDefault ? g : (custom.find((x) => x.id === g.id) ?? g))} title="编辑" aria-label={"编辑 " + g.name}>
+                  <WorkspaceIcon name="edit" size={14} />
                 </button>
                 {!isDefault && (
-                  <button className="btn small danger" onClick={() => confirm(`删除工作组预设「${g.name}」？用它的对话会回到默认工作组。`) && run(() => mao.saveGroupPreset(null, g.id))}>
-                    删除
+                  <button className="btn small icon ghost danger" onClick={() => confirm(`删除工作组预设「${g.name}」？用它的对话会回到默认工作组。`) && run(() => mao.saveGroupPreset(null, g.id))}
+                    title="删除" aria-label={"删除 " + g.name}>
+                    <WorkspaceIcon name="trash" size={14} />
                   </button>
                 )}
               </div>
@@ -114,7 +129,7 @@ function GroupPresetsSection({ agents, presets }: { agents: AgentDef[]; presets:
           );
         })}
       </div>
-      {err && <div className="small bad-text">{err}</div>}
+      {err && <div className="set-hint bad-text">{err}</div>}
     </section>
   );
 }
@@ -149,18 +164,14 @@ function GroupPresetEditor({ agents, group, builtin, onClose }: { agents: AgentD
     }
   };
   return (
-    <div className="card wgcard editing gp-editor">
-      <div className="wg-head">
-        <b>{builtin ? "默认工作组：成员顺序" : group.id ? "编辑预设" : "新建预设"}</b>
-      </div>
+    <div className="set-group gp-editor">
+      <h3 className="set-title">{builtin ? "默认工作组的成员顺序" : group.id ? "编辑预设" : "新建预设"}</h3>
       {!builtin && (
         <>
-          <label className="field">
-            <span>名字</span>
+          <Row label="名字">
             <input value={g.name} onChange={(e) => setG({ ...g, name: e.target.value })} placeholder="例如：Gemini 带队" autoFocus />
-          </label>
-          <label className="field">
-            <span>组长</span>
+          </Row>
+          <Row label="组长">
             <select aria-label="组长" value={g.lead} onChange={(e) => setG({ ...g, lead: e.target.value, deputy: g.deputy === e.target.value ? undefined : g.deputy, members: g.members.filter((m) => m.id !== e.target.value) })}>
               {missing && <option disabled value={g.lead}>{nameOf(g.lead)}（已停用或移除）</option>}
               {leads.map((l) => (
@@ -169,20 +180,20 @@ function GroupPresetEditor({ agents, group, builtin, onClose }: { agents: AgentD
                 </option>
               ))}
             </select>
-          </label>
-          {missing ? <div className="small bad-text">请更换组长，或在「智能体」里重新启用它。</div> :
+          </Row>
+          {missing ? <div className="gp-note bad-text">请更换组长，或在「智能体」里重新启用它。</div> :
             leadKind(leader) === "coordinator" ? (
-              <div className="small muted" role="note">
+              <div className="gp-note" role="note">
                 {nameOf(g.lead)} 负责回复、分工和审查。
                 {leader?.type === "openai" ? <>
                   可按当前对话权限独立工作，自己的改动由你批准。
                   对话、工具输出和委派结果会发往配置的接口。
                 </> : "可通过工作室项目工具独立执行任务，自己的改动由你批准。"}
               </div>
-            ) : <div className="small muted">在「智能体」里添加并启用自定义 API 或命令行智能体后，也能在这里选为组长。</div>}
-          <label className="field">
-            <span>副组长</span>
+            ) : <div className="gp-note">在「智能体」里添加并启用自定义 API 或命令行智能体后，也能在这里选为组长。</div>}
+          <Row label="副组长">
             <select
+              aria-label="副组长"
               value={g.deputy ?? ""}
               onChange={(e) => {
                 const d = e.target.value || undefined;
@@ -196,9 +207,9 @@ function GroupPresetEditor({ agents, group, builtin, onClose }: { agents: AgentD
                 </option>
               ))}
             </select>
-          </label>
-          <div className="field">
-            <span>成员</span>
+          </Row>
+          <div className="set-row stacked">
+            <span className="set-label">成员</span>
             <div className="gp-pool">
               {pool.map((a) => (
                 <label key={a.id} className="check">
@@ -210,35 +221,34 @@ function GroupPresetEditor({ agents, group, builtin, onClose }: { agents: AgentD
           </div>
         </>
       )}
-      <div className="field">
-        <span>
+      <div className="set-row stacked">
+        <span className="set-label">
           成员顺序
           <Help>成员在右侧面板和输入框下方的显示顺序。</Help>
         </span>
         <div className="gp-order">
           {g.members.map((m, i) => (
             <div key={m.id} className="gp-ord-row">
-              <Avatar who={m.id} size={20} /><span className="wg-name" title={nameOf(m.id)}>{nameOf(m.id)}</span>{m.id === g.deputy && <span className="tag deputy role r-deputy">副组长</span>}
-              <span className="grow" />
-              <button className="btn small icon" disabled={i === 0} onClick={() => move(i, -1)} aria-label="上移">
-                ↑
+              <Avatar who={m.id} size={22} /><span className="wg-name" title={nameOf(m.id)}>{nameOf(m.id)}</span>{m.id === g.deputy && <span className="tag deputy role r-deputy">副组长</span>}
+              <button className="btn small icon ghost" disabled={i === 0} onClick={() => move(i, -1)} title="上移" aria-label="上移">
+                <WorkspaceIcon name="send" size={14} />
               </button>
-              <button className="btn small icon" disabled={i === g.members.length - 1} onClick={() => move(i, 1)} aria-label="下移">
-                ↓
+              <button className="btn small icon ghost" disabled={i === g.members.length - 1} onClick={() => move(i, 1)} title="下移" aria-label="下移">
+                <WorkspaceIcon name="down" size={14} />
               </button>
             </div>
           ))}
         </div>
       </div>
       <div className="row wg-actions">
-          <button className="btn small primary" disabled={missing} onClick={save}>
-          保存
-        </button>
-        <button className="btn small" onClick={onClose}>
+        {err && <span role="alert" className="small bad-text">{err}</span>}
+        <button className="btn" onClick={onClose}>
           取消
         </button>
+        <button className="btn primary" disabled={missing} onClick={save}>
+          保存
+        </button>
       </div>
-      {err && <div className="small bad-text">{err}</div>}
     </div>
   );
 }
@@ -251,44 +261,56 @@ function HardRulesSection({ s, onSave }: { s: Settings; onSave: (h: NonNullable<
   const [edit, setEdit] = useState<{ i: number; v: string } | null>(null);
   const save = (p: Partial<NonNullable<Settings["hardRules"]>>) => onSave({ ...h, ...p });
   return (
-    <section className="s-half s-rules">
-      <h3>
-        规则
-        <Help wide>
-          <p>所有智能体（组长、副组长、组员，不管用哪个程序）都必须遵守，优先于其他任何说明。发给智能体的是英文版，对你说话仍然用中文。</p>
-          <p>「禁止署名」除了写进提示词，还会在技术上拦住：Claude Code 自带的 Co-Authored-By / “Generated with” 署名关闭；智能体运行的 git 提交会经过应用的提交钩子，去掉 AI 署名行。你仓库自己的钩子照常运行，不改任何仓库或全局 git 配置。确实需要署名时，在对话里明确说，并临时关掉这一条。</p>
-        </Help>
-      </h3>
-      <label className="check">
-        <input type="checkbox" checked={h.noCoAuthor !== false} onChange={(e) => save({ noCoAuthor: e.target.checked })} /> {NO_COAUTHOR_LABEL}
-      </label>
-      <div className="rules-list">
-        {custom.map((r, i) =>
-          edit?.i === i ? (
-            <div key={i} className="row rule-row">
-              <textarea value={edit.v} onChange={(e) => setEdit({ i, v: e.target.value })} rows={2} autoFocus />
-              <button className="btn small primary" disabled={!edit.v.trim()} onClick={() => (save({ custom: custom.map((x, k) => (k === i ? edit.v.trim() : x)) }), setEdit(null))}>
-                保存
-              </button>
-              <button className="btn small" onClick={() => setEdit(null)}>
-                取消
-              </button>
-            </div>
-          ) : (
-            <div key={i} className="row rule-row">
-              <span className="rule-text">{i + 1}. {r}</span>
-              <button className="btn small" onClick={() => setEdit({ i, v: r })}>
-                编辑
-              </button>
-              <button className="btn small" onClick={() => confirm("删除这条规则？") && save({ custom: custom.filter((_, k) => k !== i) })}>
-                删除
-              </button>
-            </div>
-          ),
-        )}
-        <div className="row rule-row">
-          <textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={2} placeholder="自己加一条规则（中文英文都行），例如：不要修改 migrations 目录里的文件" />
-          <button className="btn small primary" disabled={!draft.trim()} onClick={() => (save({ custom: [...custom, draft.trim()] }), setDraft(""))}>
+    <section className="s-rules">
+      <header className="page-head">
+        <h2>
+          协作规则
+          <Help wide>
+            <p>所有智能体（组长、副组长、组员，不管用哪个程序）都必须遵守，优先于其他任何说明。发给智能体的是英文版，对你说话仍然用中文。</p>
+            <p>「禁止署名」除了写进提示词，还会在技术上拦住：Claude Code 自带的 Co-Authored-By / “Generated with” 署名关闭；智能体运行的 git 提交会经过应用的提交钩子，去掉 AI 署名行。你仓库自己的钩子照常运行，不改任何仓库或全局 git 配置。确实需要署名时，在对话里明确说，并临时关掉这一条。</p>
+          </Help>
+        </h2>
+      </header>
+      <div className="set-group">
+        <Row label={NO_COAUTHOR_LABEL}>
+          <input type="checkbox" role="switch" checked={h.noCoAuthor !== false} onChange={(e) => save({ noCoAuthor: e.target.checked })} />
+        </Row>
+      </div>
+      <h3 className="set-title">我的规则</h3>
+      <div className="set-group">
+        {custom.map((r, i) => (
+          <div key={i} className="set-row rule-row">
+            <span className="gp-rank">{i + 1}</span>
+            {edit?.i === i ? (
+              <>
+                <textarea aria-label={"规则 " + (i + 1)} value={edit.v} onChange={(e) => setEdit({ i, v: e.target.value })} rows={2} autoFocus />
+                <div className="row">
+                  <button className="btn small" onClick={() => setEdit(null)}>
+                    取消
+                  </button>
+                  <button className="btn small primary" disabled={!edit.v.trim()} onClick={() => (save({ custom: custom.map((x, k) => (k === i ? edit.v.trim() : x)) }), setEdit(null))}>
+                    保存
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <span className="rule-text">{r}</span>
+                <div className="row">
+                  <button className="btn small icon ghost" title="编辑" aria-label={"编辑规则 " + (i + 1)} onClick={() => setEdit({ i, v: r })}>
+                    <WorkspaceIcon name="edit" size={14} />
+                  </button>
+                  <button className="btn small icon ghost danger" title="删除" aria-label={"删除规则 " + (i + 1)} onClick={() => confirm("删除这条规则？") && save({ custom: custom.filter((_, k) => k !== i) })}>
+                    <WorkspaceIcon name="trash" size={14} />
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        ))}
+        <div className="set-row rule-row add">
+          <textarea aria-label="新规则" value={draft} onChange={(e) => setDraft(e.target.value)} rows={2} placeholder="加一条规则，中文英文都行。例如：不要修改 migrations 目录里的文件" />
+          <button className="btn" disabled={!draft.trim()} onClick={() => (save({ custom: [...custom, draft.trim()] }), setDraft(""))}>
             添加
           </button>
         </div>
@@ -322,7 +344,7 @@ function UpdateRow({ status: s }: { status: UpdateStatus | null }) {
   const error = ipcError || s.error || s.reason;
   const checked = s.checkedAt && new Date(s.checkedAt);
   return (
-    <div className="update-row">
+    <div className="set-row update-row">
       <div className="update-state" role="status">
         <b>{text[s.state]}</b>
         {downloading && <progress aria-label="更新下载进度" max={100} value={s.percent != null && s.percent >= 0 ? s.percent : undefined} />}
@@ -350,16 +372,17 @@ function UpdateRow({ status: s }: { status: UpdateStatus | null }) {
 }
 
 // ------------------------------------------------------------------ settings page
+/** The team, then the app itself, then its version. */
 const settingsPages = [
   ["agents", "智能体"],
-  ["account", "账号与同步"],
   ["groups", "工作组"],
   ["models", "任务调度"],
+  ["rules", "协作规则"],
+  ["account", "账号与同步", "first"],
   ["appearance", "外观与窗口"],
   ["permissions", "系统权限"],
-  ["rules", "协作规则"],
   ["data", "数据与日志"],
-  ["about", "关于与更新"],
+  ["about", "关于与更新", "first"],
 ] as const;
 type SettingsPageId = (typeof settingsPages)[number][0];
 
@@ -452,227 +475,227 @@ export function SettingsPage({
   const dirty = Object.keys(pending).length > 0;
   return (
     <div className="settings" role="dialog" aria-modal="true" aria-label="设置">
-      <div className="settings-head">
-        <button className="btn back" autoFocus onClick={onClose} title="返回（Esc）">
-          <WorkspaceIcon name="back" /> 返回
-        </button>
-        <h2>设置</h2>
-        {saveError && (
-          <span role="alert" className="bad-text small">
-            保存失败，{saveError}
-          </span>
-        )}
-        {dirty && page !== "models" && (
-          <button className="btn small save-pending" disabled={saving} onClick={saveAll}>
-            保存调度设置
+      <div className="settings-side">
+        <div className="settings-head">
+          <button className="side-toggle back" autoFocus onClick={onClose} title="返回（Esc）" aria-label="返回">
+            <WorkspaceIcon name="back" size={17} />
           </button>
-        )}
-      </div>
-      <div className="settings-shell">
+          <h2>设置</h2>
+        </div>
         <nav className="settings-nav" aria-label="设置分类">
-          {settingsPages.map(([id, name]) => (id === "permissions" && !IS_MAC) || (account.mode === "guest" && !["agents", "account", "about", "permissions", "data"].includes(id)) ? null : (
-            <button key={id} data-page={id} aria-current={page === id ? "page" : undefined} onClick={() => open(id)}>
-              <WorkspaceIcon name={id} size={18} />
+          {settingsPages.map(([id, name, first]) => (id === "permissions" && !IS_MAC) || (account.mode === "guest" && !["agents", "account", "about", "permissions", "data"].includes(id)) ? null : (
+            <button key={id} className={first} data-page={id} aria-current={page === id ? "page" : undefined} onClick={() => open(id)}>
+              <WorkspaceIcon name={id} size={17} />
               {name}
               {id === "about" && hasUpdate && <i className="nav-update" aria-label="有新版本" />}
               {id === "models" && dirty && <i className="nav-dirty" aria-label="有未保存的设置" />}
             </button>
           ))}
         </nav>
-        <div className="settings-body" ref={body}>
-          {/* Load a section once, then keep its drafts and installation progress alive. */}
-          {visited.includes("agents") && (
-            <div className="settings-page" hidden={page !== "agents"}>
-              {account.mode === "guest" ? <section className="s-half">
-                <h3>智能体 <span className="muted">0</span></h3>
-                <p className="muted">登录账号后连接智能体或同步你已有的配置。</p>
-                <button className="btn primary" onClick={() => open("account")}>登录 / 注册</button>
-              </section> : s && <AgentSettings key={account.user?.id ?? "legacy"} agents={agents} quota={quota} settings={s} saveSettings={saveNow} initialAgent={initialAgent} />}
-            </div>
-          )}
-          {visited.includes("account") && <div className="settings-page" hidden={page !== "account"}><AccountPage status={account} onStatus={onAccount} /></div>}
-          {visited.includes("groups") && (
-            <div className="settings-page" hidden={page !== "groups"}>
-              <GroupPresetsSection agents={agents} presets={presets} />
-            </div>
-          )}
-          {visited.includes("models") && (
-            <div className="settings-page" hidden={page !== "models"}>
-
-              <section className="s-half s-defaults">
-                <h3>任务调度</h3>
-                {s && (
-                  <div className="form-grid">
-                    <label className="field">
-                      <span>协作策略（组长提供多位候选时）</span>
-                      <Help>按首次验收风险、预计完成时间、用量成本、额度压力的顺序加权。均衡为 40 / 25 / 20 / 15，速度优先为 35 / 45 / 10 / 10，节省额度为 35 / 15 / 35 / 15。点名和指定模型的任务保留原人选。</Help>
+      </div>
+      <div className="settings-body" ref={body}>
+        {/* Load a section once, then keep its drafts and installation progress alive. */}
+        {visited.includes("agents") && (
+          <div className="settings-page" hidden={page !== "agents"}>
+            {account.mode === "guest" ? <section>
+              <header className="page-head"><h2>智能体</h2></header>
+              <p className="page-note">登录账号后连接智能体，或同步你已有的配置。</p>
+              <button className="btn primary" onClick={() => open("account")}>登录 / 注册</button>
+            </section> : s && <AgentSettings key={account.user?.id ?? "legacy"} agents={agents} quota={quota} settings={s} saveSettings={saveNow} initialAgent={initialAgent} />}
+          </div>
+        )}
+        {visited.includes("account") && <div className="settings-page" hidden={page !== "account"}><AccountPage status={account} onStatus={onAccount} /></div>}
+        {visited.includes("groups") && (
+          <div className="settings-page" hidden={page !== "groups"}>
+            <GroupPresetsSection agents={agents} presets={presets} />
+          </div>
+        )}
+        {visited.includes("models") && (
+          <div className="settings-page" hidden={page !== "models"}>
+            <section className="s-defaults">
+              <header className="page-head"><h2>任务调度</h2></header>
+              {s && (
+                <>
+                  <div className="set-group">
+                    <Row label="按需拆分复杂任务" hint="复杂任务并行分工，简单任务直接完成"
+                      help={<Help>复杂任务优先并行分工，简单任务直接完成。任何角色都能在授权范围内操作桌面，同时只允许一人控制。保存后从下一轮生效。</Help>}>
+                      <input type="checkbox" role="switch" checked={s.smartSplit !== false} onChange={(e) => upd({ smartSplit: e.target.checked })} />
+                    </Row>
+                    <Row label="协作策略" hint="组长提供多位候选时，按什么挑人"
+                      help={<Help>按首次验收风险、预计完成时间、用量成本、额度压力的顺序加权。均衡为 40 / 25 / 20 / 15，速度优先为 35 / 45 / 10 / 10，节省额度为 35 / 15 / 35 / 15。点名和指定模型的任务保留原人选。</Help>}>
                       <select value={s.strategy ?? "balanced"} onChange={(e) => upd({ strategy: e.target.value as Settings["strategy"] })}>
                         <option value="balanced">均衡</option>
                         <option value="speed">速度优先</option>
                         <option value="economy">节省额度</option>
                       </select>
-                    </label>
-                    <label className="field">
-                      <span>本机同一账号并行委派上限（1–8）</span>
-                      <input type="number" min={1} max={8} value={s.parallelTasks ?? 3} onChange={(e) => upd({ parallelTasks: Number(e.target.value) })} />
-                    </label>
-                    <label className="field">
-                      <span>单次委派超时（秒）</span>
-                      <input
-                        type="number"
-                        min={60}
-                        max={3600}
-                        value={s.delegateTimeoutSec}
-                        onChange={(e) => upd({ delegateTimeoutSec: Number(e.target.value) })}
-                      />
-                    </label>
-                    <label className="field">
-                      <span>等待登录的时间（秒，默认 600 = 10 分钟）</span>
-                      <input type="number" min={30} max={3600} value={s.loginWaitSec} onChange={(e) => upd({ loginWaitSec: Number(e.target.value) })} />
-                    </label>
-                    <label className="check">
-                      <input type="checkbox" checked={s.smartSplit !== false} onChange={(e) => upd({ smartSplit: e.target.checked })} /> 按需拆分复杂任务
-                      <Help>复杂任务优先并行分工，简单任务直接完成。任何角色都能在授权范围内操作桌面，同时只允许一人控制。保存后从下一轮生效。</Help>
-                    </label>
-                  </div>
-                )}
-                <div className="row">
-                  <button className="btn primary small" onClick={saveAll} disabled={saving || !s}>
-                    保存设置
-                  </button>
-                  {saved && !Object.keys(pending).length && <span className="ok-text small">已保存，下一轮生效</span>}
-                </div>
-              </section>
-
-            </div>
-          )}
-          {visited.includes("appearance") && (
-            <div className="settings-page" hidden={page !== "appearance"}>
-              {s && (
-                <section className="s-half s-look">
-                  <h3>
-                    外观
-                    <Help>
-                      液态玻璃：圆润的半透明界面，Mac 上透出系统的毛玻璃材质，Windows 11 上用
-                      Mica。经典：不透明的深色界面。切换后重新打开应用生效；系统开了「减少透明度」时自动变成不透明。
-                    </Help>
-                  </h3>
-                  <div
-                    className="appearance-options"
-                    role="radiogroup"
-                    aria-label="外观"
-                    onKeyDown={(event) => {
-                      if (!["ArrowLeft", "ArrowUp", "ArrowRight", "ArrowDown"].includes(event.key)) return;
-                      event.preventDefault();
-                      const other = event.currentTarget.querySelector<HTMLButtonElement>('[aria-checked="false"]');
-                      other?.focus();
-                      other?.click();
-                    }}
-                  >
-                    {(
-                      [
-                        ["glass", "液态玻璃"],
-                        ["classic", "经典"],
-                      ] as const
-                    ).map(([v, label]) => (
-                      <button
-                        key={v}
-                        role="radio"
-                        tabIndex={(s.appearance ?? "glass") === v ? 0 : -1}
-                        aria-checked={(s.appearance ?? "glass") === v}
-                        className={(s.appearance ?? "glass") === v ? "on" : ""}
-                        onClick={() => saveSwitch({ appearance: v })}
-                      >
-                        <span className={"appearance-preview " + v} aria-hidden="true">
-                          <i />
-                          <i />
-                          <i />
-                        </span>
-                        <span>{label}</span>
-                      </button>
-                    ))}
-                  </div>
-                  <span className="small muted">重新打开应用后，所选外观生效。</span>
-                  <h3>
-                    窗口
-                    <Help wide>
-                      <p>不睡眠：有任务在跑时阻止系统自动睡眠（屏幕仍会按设置关闭），任务全部结束后恢复；合上笔记本盖子仍会睡眠。</p>
-                      <p>
-                        {IS_MAC
-                          ? "隐藏到菜单栏：点红色关闭按钮只是隐藏窗口，任务继续跑，完成或需要你处理时弹出通知；按 ⌘Q 退出。"
-                          : "最小化到托盘：点 × 只是隐藏到托盘，任务继续跑，完成或需要你处理时弹出通知；右键托盘图标 →「退出」或 Ctrl+Q 真正退出。"}
-                      </p>
-                    </Help>
-                  </h3>
-                  <label className="check">
-                    <input type="checkbox" checked={s.keepAwake !== false} onChange={(e) => saveSwitch({ keepAwake: e.target.checked })} />{" "}
-                    运行任务时不让电脑自动睡眠
-                  </label>
-                  <label className="check">
-                    <input type="checkbox" checked={s.minimizeToTray !== false} onChange={(e) => saveSwitch({ minimizeToTray: e.target.checked })} />{" "}
-                    {IS_MAC ? "关闭窗口时隐藏到菜单栏（任务继续运行）" : "关闭窗口时最小化到托盘"}
-                  </label>
-                </section>
-              )}
-            </div>
-          )}
-          {IS_MAC && page === "permissions" && (
-            <div className="settings-page">
-              <MacPermissionsPage bundle={info?.macBundle} />
-            </div>
-          )}
-          {visited.includes("rules") && (
-            <div className="settings-page" hidden={page !== "rules"}>
-              {s && <HardRulesSection s={s} onSave={(h) => saveSwitch({ hardRules: h })} />}
-            </div>
-          )}
-          {visited.includes("data") && (
-            <div className="settings-page" hidden={page !== "data"}>
-              <section className="s-half s-data">
-                <h3>数据与日志</h3>
-                {info && (
-                  <div className="paths">
-                    {[
-                      ["用户数据（项目、看板、智能体、设置）", info.dataDir],
-                      ["对话记录（每次运行的完整日志）", info.runsDir],
-                      [info.packaged ? "程序文件" : "源码目录（开发版）", info.resDir],
-                    ].map(([label, p]) => (
-                      <div key={label} className="path-row">
-                        <span className="muted small">{label}</span>
-                        <code title={p}>{p}</code>
-                        <button className="btn small" onClick={() => mao.openPath(p)}>
-                          打开
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </section>
-            </div>
-          )}
-          {visited.includes("about") && (
-            <div className="settings-page" hidden={page !== "about"}>
-              <section className="s-about">
-                <div className="about-brand">
-                  <img src={STUDIO_ICON} alt="" width={54} height={54} />
-                  <div>
-                    <h3>{APP_NAME}</h3>
-                    {info && (
-                      <span className="muted">
-                        当前版本 v{info.version} · {info.packaged ? "安装版" : "开发版"} · Electron {info.electron}
+                    </Row>
+                    <Row label="并行委派上限" hint="同一账号在这台电脑上同时进行的委派，1 到 8 项">
+                      <span className="set-number">
+                        <input type="number" min={1} max={8} value={s.parallelTasks ?? 3} onChange={(e) => upd({ parallelTasks: Number(e.target.value) })} />项
                       </span>
-                    )}
+                    </Row>
                   </div>
+                  <h3 className="set-title">等待时间</h3>
+                  <div className="set-group">
+                    <Row label="单次委派超时" hint="成员超过这个时间还没交回结果，就算超时">
+                      <span className="set-number">
+                        <input type="number" min={60} max={3600} value={s.delegateTimeoutSec} onChange={(e) => upd({ delegateTimeoutSec: Number(e.target.value) })} />秒
+                      </span>
+                    </Row>
+                    <Row label="等待登录" hint="成员需要登录时最多等多久，默认 600 秒，即 10 分钟">
+                      <span className="set-number">
+                        <input type="number" min={30} max={3600} value={s.loginWaitSec} onChange={(e) => upd({ loginWaitSec: Number(e.target.value) })} />秒
+                      </span>
+                    </Row>
+                  </div>
+                </>
+              )}
+              <div className="set-actions">
+                <button className="btn primary" onClick={saveAll} disabled={saving || !s}>
+                  保存设置
+                </button>
+                {saved && !dirty && <span className="ok-text small">已保存，下一轮生效</span>}
+              </div>
+            </section>
+          </div>
+        )}
+        {visited.includes("appearance") && (
+          <div className="settings-page" hidden={page !== "appearance"}>
+            {s && (
+              <section className="s-look">
+                <header className="page-head"><h2>外观与窗口</h2></header>
+                <h3 className="set-title">
+                  外观
+                  <Help>
+                    液态玻璃：圆润的半透明界面，Mac 上透出系统的毛玻璃材质，Windows 11 上用
+                    Mica。经典：不透明的深色界面。切换后重新打开应用生效；系统开了「减少透明度」时自动变成不透明。
+                  </Help>
+                </h3>
+                <div
+                  className="appearance-options"
+                  role="radiogroup"
+                  aria-label="外观"
+                  onKeyDown={(event) => {
+                    if (!["ArrowLeft", "ArrowUp", "ArrowRight", "ArrowDown"].includes(event.key)) return;
+                    event.preventDefault();
+                    const other = event.currentTarget.querySelector<HTMLButtonElement>('[aria-checked="false"]');
+                    other?.focus();
+                    other?.click();
+                  }}
+                >
+                  {(
+                    [
+                      ["glass", "液态玻璃"],
+                      ["classic", "经典"],
+                    ] as const
+                  ).map(([v, label]) => (
+                    <button
+                      key={v}
+                      role="radio"
+                      tabIndex={(s.appearance ?? "glass") === v ? 0 : -1}
+                      aria-checked={(s.appearance ?? "glass") === v}
+                      className={(s.appearance ?? "glass") === v ? "on" : ""}
+                      onClick={() => saveSwitch({ appearance: v })}
+                    >
+                      <span className={"appearance-preview " + v} aria-hidden="true">
+                        <i />
+                        <i />
+                        <i />
+                      </span>
+                      <span>{label}</span>
+                    </button>
+                  ))}
                 </div>
-                <UpdateRow status={update} />
-                <p className="muted small">
-                  安装版在启动时和之后每 4 小时检查更新。即使已有待安装的版本，也可以再次检查，直接下载最新版本。更新会保留项目、对话和设置。
-                </p>
+                <p className="set-hint">重新打开应用后，所选外观生效。</p>
+                <h3 className="set-title">
+                  窗口
+                  <Help wide>
+                    <p>不睡眠：有任务在跑时阻止系统自动睡眠（屏幕仍会按设置关闭），任务全部结束后恢复；合上笔记本盖子仍会睡眠。</p>
+                    <p>
+                      {IS_MAC
+                        ? "隐藏到菜单栏：点红色关闭按钮只是隐藏窗口，任务继续跑，完成或需要你处理时弹出通知；按 ⌘Q 退出。"
+                        : "最小化到托盘：点 × 只是隐藏到托盘，任务继续跑，完成或需要你处理时弹出通知；右键托盘图标 →「退出」或 Ctrl+Q 真正退出。"}
+                    </p>
+                  </Help>
+                </h3>
+                <div className="set-group">
+                  <Row label="运行任务时不让电脑自动睡眠">
+                    <input type="checkbox" role="switch" checked={s.keepAwake !== false} onChange={(e) => saveSwitch({ keepAwake: e.target.checked })} />
+                  </Row>
+                  <Row label={IS_MAC ? "关闭窗口时隐藏到菜单栏" : "关闭窗口时最小化到托盘"} hint="任务继续运行，完成或需要你处理时弹出通知">
+                    <input type="checkbox" role="switch" checked={s.minimizeToTray !== false} onChange={(e) => saveSwitch({ minimizeToTray: e.target.checked })} />
+                  </Row>
+                </div>
               </section>
-            </div>
+            )}
+          </div>
+        )}
+        {IS_MAC && page === "permissions" && (
+          <div className="settings-page">
+            <MacPermissionsPage bundle={info?.macBundle} />
+          </div>
+        )}
+        {visited.includes("rules") && (
+          <div className="settings-page" hidden={page !== "rules"}>
+            {s && <HardRulesSection s={s} onSave={(h) => saveSwitch({ hardRules: h })} />}
+          </div>
+        )}
+        {visited.includes("data") && (
+          <div className="settings-page" hidden={page !== "data"}>
+            <section className="s-data">
+              <header className="page-head"><h2>数据与日志</h2></header>
+              {info && (
+                <div className="set-group">
+                  {[
+                    ["用户数据", "项目、看板、智能体、设置", info.dataDir],
+                    ["对话记录", "每次运行的完整日志", info.runsDir],
+                    info.packaged ? ["程序文件", "", info.resDir] : ["源码目录", "开发版", info.resDir],
+                  ].map(([label, hint, p]) => (
+                    <div key={label} className="set-row path-row">
+                      <span className="set-label">
+                        {label}{hint && <span className="path-kind">{hint}</span>}
+                        <code title={p}>{p}</code>
+                      </span>
+                      <button className="btn small" onClick={() => mao.openPath(p)}>
+                        打开
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+        {visited.includes("about") && (
+          <div className="settings-page" hidden={page !== "about"}>
+            <section className="s-about">
+              <div className="about-brand">
+                <img src={STUDIO_ICON} alt="" width={92} height={92} />
+                <h2>{APP_NAME}</h2>
+                {info && (
+                  <span className="muted">
+                    v{info.version} · {info.packaged ? "安装版" : "开发版"} · Electron {info.electron}
+                  </span>
+                )}
+              </div>
+              <div className="set-group"><UpdateRow status={update} /></div>
+              <p className="set-hint">
+                安装版在启动时和之后每 4 小时检查更新。即使已有待安装的版本，也可以再次检查，直接下载最新版本。更新会保留项目、对话和设置。
+              </p>
+            </section>
+          </div>
+        )}
+      </div>
+      {(saveError || (dirty && page !== "models")) && (
+        <div className="settings-bar">
+          {saveError ? <span role="alert" className="bad-text">保存失败，{saveError}</span> : <span>调度设置还没有保存</span>}
+          {dirty && page !== "models" && (
+            <button className="btn small primary" disabled={saving} onClick={saveAll}>
+              保存
+            </button>
           )}
         </div>
-      </div>
+      )}
     </div>
   );
 }

@@ -2,9 +2,13 @@ import { createRoot } from "react-dom/client";
 import type { MaoApi } from "../../shared/types";
 import App from "./App";
 import { setPrivacyProjects, startPrivacy } from "./privacy";
-import "./styles.css";
-import "./agentSettings.css";
+import "./theme.css";
+import "./shell.css";
+import "./chat.css";
+import "./composer.css";
 import "./dispatch.css";
+import "./settings.css";
+import "./agentSettings.css";
 
 const mao = (window as unknown as { mao: MaoApi }).mao;
 // No user-name paths on screen: start the redaction before the first render (see privacy.ts).

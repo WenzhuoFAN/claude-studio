@@ -50,7 +50,13 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     const progress = group => group.querySelector(".tool-live-status");
     check(!progress(older) && progress(latest)?.innerText.includes("正在处理") && progress(latest).innerText.includes("检查目录占用") && progress(latest).innerText.includes("统计文件数量") && progress(latest).innerText.includes("查看文件信息") && !progress(latest).innerText.includes("du -sh"), "Collapsed active command chain did not describe its actual work");
     check(getComputedStyle(progress(latest)).textOverflow === "ellipsis" && latest.querySelector(".tool-log-count").innerText === "1 次工具调用", "Long task descriptions should truncate without losing the call count");
-    check(matchMedia("(prefers-reduced-motion: reduce)").matches || getComputedStyle(progress(latest)).animationName !== "none", "Live activity has no animation");
+    if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      check(getComputedStyle(progress(latest), "::after").animationName !== "none", "Live activity has no animation");
+      // Tasks run for minutes: endless motion of anything but these would paint the page again for every frame.
+      const cheap = ["transform", "translate", "rotate", "scale", "opacity", "offset", "computedOffset", "easing", "composite"];
+      const costly = document.getAnimations().filter(a => a.effect.getTiming().iterations === Infinity && a.effect.getKeyframes().some(k => Object.keys(k).some(p => !cheap.includes(p))));
+      check(!costly.length, "Endless motion repaints the page: " + costly.map(a => a.animationName));
+    }
     window.liveEvent("a", event(success("next"),501000));
     await wait();
     check(latest.open === false && progress(latest)?.innerText.includes("最近操作") && !progress(latest).innerText.includes("正在"), "Completed call is still marked running");

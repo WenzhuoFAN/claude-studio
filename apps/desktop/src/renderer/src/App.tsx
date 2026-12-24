@@ -32,7 +32,7 @@ import type {
   RunOptions,
   PathCheck,
 } from "../../shared/types";
-import { Avatar, PresenceAvatar, STUDIO_ICON, STATUS_TEXT, Ticking, acc, cleanError, useQuotaExpiry } from "./display";
+import { ActivityIcon, Avatar, PresenceAvatar, STUDIO_ICON, STATUS_TEXT, Ticking, acc, cleanError, useQuotaExpiry } from "./display";
 import { DispatchPanel } from "./DispatchPanel";
 import { ActionCenter, useActions } from "./ActionCenter";
 import { deniedCommand as isDenied, type ActionItem } from "../../shared/actions";
@@ -48,7 +48,6 @@ import { ComposerInput } from "./ComposerInput";
 import { latestSuggestions } from "../../shared/suggestions";
 import { EffortPicker, agentEfforts, claudeEfforts, codexEfforts, effortName } from "./EffortPicker";
 import {
-  ACT_ICON,
   AGENT_ORDER,
   deriveCards,
   deriveTasks,
@@ -73,6 +72,8 @@ declare global {
 const mao = window.mao;
 
 type Who = string;
+/** Editing is the usual case and shows in the number of files. */
+const DELEGATE_MODE: Record<string, string> = { "read-only": "只读", discuss: "讨论" };
 const DELEGATE_STATUS: Record<string, string> = { timeout: "超时", spawn_error: "启动失败", error: "出错", failed: "失败", cancelled: "已取消" };
 
 /** 局部标注 on a reply: queued for the next message (sent = already sent, shown muted). */
@@ -220,7 +221,7 @@ function DenyCard({ toolId, tool, cmd, meta, project, running, resolved }: { too
   };
   if (state === "no") return <div className="denycard done small muted">已拒绝。</div>;
   if (state === "once" || state === "project" || always)
-    return <div className="denycard done small ok-text">✓ 已允许{state === "once" ? "这一次" : "（本项目总是允许 " + names.join("、") + "）"}</div>;
+    return <div className="denycard done small ok-text">已允许{state === "once" ? "这一次" : "（本项目总是允许 " + names.join("、") + "）"}</div>;
   if (resolved) return <div className="denycard done small muted">已处理。</div>;
   return (
     <div className="denycard" id={"approval-" + toolId} tabIndex={-1}>
@@ -338,7 +339,7 @@ function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreate
           </button>
         </div>
       </div>
-      {err && <div className="modal-err">⚠ {err}</div>}
+      {err && <div className="modal-err">{err}</div>}
       <div className="modal-actions">
         <button className="btn" onClick={onClose}>
           取消
@@ -368,7 +369,7 @@ function RenameModal({ project, onClose }: { project: Project; onClose: () => vo
         <span>项目名称</span>
         <input autoFocus value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && save()} />
       </label>
-      {err && <div className="modal-err">⚠ {err}</div>}
+      {err && <div className="modal-err">{err}</div>}
       <div className="modal-actions">
         <button className="btn" onClick={onClose}>
           取消
@@ -533,7 +534,7 @@ function Sidebar(props: {
               setRenaming(r.id);
             }}
           >
-            ✎
+            <WorkspaceIcon name="edit" size={13} />
           </span>
           {r.status !== "running" && (
             <span
@@ -546,10 +547,7 @@ function Sidebar(props: {
                 archive(r, !r.archivedAt);
               }}
             >
-              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M2 3h12v3H2zM3 6v7h10V6" />
-                <path d={r.archivedAt ? "M8 11V8M6.5 9.3L8 7.8l1.5 1.5" : "M6.5 8.7h3"} />
-              </svg>
+              <WorkspaceIcon name={r.archivedAt ? "unarchive" : "archive"} size={13} />
             </span>
           )}
           <span className="hist-main">
@@ -584,25 +582,22 @@ function Sidebar(props: {
             )}
             <span className="hist-meta">
               {waiting ? (
-                <span className="waittext">⏸ 等待「{waitTitle}」</span>
+                <span className="waittext">等待「{waitTitle}」</span>
               ) : (
-                <>
-                  {timeLabel(r.lastAt ?? r.startedAt)} · {r.status === "interrupted" ? "⏸ 已中断" : STATUS_TEXT[r.status]}
-                  {usage && ` · ${usage}`}
-                  {r.status === "interrupted" && (
-                    <span
-                      className="hist-resume"
-                      role="button"
-                      title="继续上次的任务：从中断的地方接着做"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        props.onActions(r.id);
-                      }}
-                    >
-                      继续
-                    </span>
-                  )}
-                </>
+                <span>{[r.status !== "done" && STATUS_TEXT[r.status], timeLabel(r.lastAt ?? r.startedAt), usage].filter(Boolean).join(" · ")}</span>
+              )}
+              {r.status === "interrupted" && (
+                <span
+                  className="hist-resume"
+                  role="button"
+                  title="继续上次的任务：从中断的地方接着做"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    props.onActions(r.id);
+                  }}
+                >
+                  继续
+                </span>
               )}
             </span>
           </span>
@@ -651,16 +646,11 @@ function Sidebar(props: {
   return (
     <aside className="sidebar" aria-label="项目与对话">
       <div className="brand">
-        <img className="brand-mark" src={STUDIO_ICON} alt="" width={30} height={30} draggable={false} />
+        <img className="brand-mark" src={STUDIO_ICON} alt="" width={22} height={22} draggable={false} />
         <span className="brand-title">{APP_NAME}</span>
       </div>
-      <button className="action-entry" aria-pressed={props.actionsOpen} onClick={() => props.onActions()}
-        title="查看各项目需要你处理的事项和已归档记录">
-        <WorkspaceIcon name="inbox" size={18} />待处理
-        {props.items.length > 0 && <span className="action-badge" aria-live="polite">{props.items.length}</span>}
-      </button>
       <div className="project-search">
-        <WorkspaceIcon name="search" size={17} />
+        <WorkspaceIcon name="search" size={15} />
         <input
           id="project-search"
           type="search"
@@ -691,6 +681,11 @@ function Sidebar(props: {
           <kbd>{MOD} K</kbd>
         )}
       </div>
+      <button className="action-entry" aria-pressed={props.actionsOpen} onClick={() => props.onActions()}
+        title="查看各项目需要你处理的事项和已归档记录">
+        <WorkspaceIcon name="inbox" size={16} />待处理
+        {props.items.length > 0 && <span className="action-badge" aria-live="polite">{props.items.length}</span>}
+      </button>
       <div className="projects-head">
         <span>{term ? "搜索结果" : "项目"}</span>
         <button
@@ -700,7 +695,7 @@ function Sidebar(props: {
             props.onNewProject();
           }}
         >
-          <WorkspaceIcon name="plus" size={15} /> 新项目
+          <WorkspaceIcon name="plus" size={14} />新项目
         </button>
       </div>
       <div className="history">
@@ -718,7 +713,7 @@ function Sidebar(props: {
               <div className={"proj-row" + (selNewPid === p.id ? " active" : "")}>
                 <button className="proj-main" onClick={() => (term ? toggleResult(p.id) : toggle(p.id))} aria-expanded={!isCollapsed} title={p.folder}>
                   <span className={"caret" + (isCollapsed ? "" : " open")}>
-                    <WorkspaceIcon name="right" size={13} />
+                    <WorkspaceIcon name="right" size={14} />
                   </span>
                   <WorkspaceIcon name="folder" size={16} />
                   <span className="proj-name">{p.name}</span>
@@ -740,19 +735,7 @@ function Sidebar(props: {
                   </button>
                 </span>
                 <button className="proj-new" title="新对话" aria-label="新对话" onClick={() => props.onNewConversation(p.id)}>
-                  <svg
-                    viewBox="0 0 16 16"
-                    width="15"
-                    height="15"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.6"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <path d="M9.5 2.5h-6a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-6" />
-                    <path d="M12.3 1.9a1.3 1.3 0 0 1 1.8 1.8L8.5 9.3l-2.3.5.5-2.3z" />
-                  </svg>
+                  <WorkspaceIcon name="compose" size={15} />
                 </button>
               </div>
               {!isCollapsed && (
@@ -766,7 +749,7 @@ function Sidebar(props: {
                         onClick={() => (term ? toggleResult(archiveKey) : setShowArch((x) => ({ ...x, [p.id]: !x[p.id] })))}
                         aria-expanded={expandedArchive}
                       >
-                        <span className={"caret" + (expandedArchive ? " open" : "")}>▸</span> 已归档（{archived.length}）
+                        <span className={"caret" + (expandedArchive ? " open" : "")}><WorkspaceIcon name="right" size={13} /></span>已归档 {archived.length}
                       </button>
                       {expandedArchive && archived.map((r) => conv(p, r))}
                     </>
@@ -816,15 +799,16 @@ function Sidebar(props: {
           ))}
         </div>
       </div>
-      <button className="side-account" onClick={props.onAccount} title={props.account.user?.email ?? "登录工作室，开启跨设备同步"}>
-        {props.account.user ? <AccountAvatar user={props.account.user} size={22} /> : <WorkspaceIcon name="account" size={18} />}
-        <span>{props.account.user?.name || props.account.user?.email || "登录 / 注册"}</span>
-        {props.account.mode === "account" && <i className={"account-indicator " + props.account.sync} />}
-        <WorkspaceIcon name="right" size={14} />
-      </button>
-      <button className="side-settings" title="设置（智能体、默认模型、数据目录…）" onClick={props.onSettings}>
-        <WorkspaceIcon name="settings" size={18} /> 设置 <WorkspaceIcon name="right" size={14} />
-      </button>
+      <div className="side-foot">
+        <button className="side-account" onClick={props.onAccount} title={props.account.user?.email ?? "登录工作室，开启跨设备同步"}>
+          {props.account.user ? <AccountAvatar user={props.account.user} size={24} /> : <WorkspaceIcon name="account" size={18} />}
+          <span>{props.account.user?.name || props.account.user?.email || "登录 / 注册"}</span>
+          {props.account.mode === "account" && <i className={"account-indicator " + props.account.sync} />}
+        </button>
+        <button className="side-settings" title="设置（智能体、默认模型、数据目录…）" aria-label="设置" onClick={props.onSettings}>
+          <WorkspaceIcon name="settings" size={18} />
+        </button>
+      </div>
     </aside>
   );
 
@@ -899,7 +883,7 @@ function EnvBanner({ env, onRefresh, onOpenPaths }: { env: EnvStatus | null; onR
           一键安装 / 登录…
         </button>
         <button className="linkbtn" disabled={copied === "busy"} onClick={copy} title="复制查找过程（PATH、查找过的位置、版本号）到剪贴板，不含任何 Key">
-          {copied === "busy" ? "正在收集…" : copied === "ok" ? "✓ 已复制诊断信息" : copied === "fail" ? "复制失败" : "复制诊断信息"}
+          {copied === "busy" ? "正在收集…" : copied === "ok" ? "已复制诊断信息" : copied === "fail" ? "复制失败" : "复制诊断信息"}
         </button>
       </div>
     </div>
@@ -1179,46 +1163,85 @@ function UpdateBanner() {
   );
 }
 
+/** Where the members stand around their lead, for one, two or three of them on a side. */
+const WEAVE = [[], [[150, 0]], [[122, -36], [146, 37]], [[100, -49], [162, -1], [104, 49]]];
+
+/** The chosen work group: the lead in the middle and a thread to every member. */
+function Weave({ group }: { group: WorkGroup }) {
+  const ids = group.members.map((m) => m.id).filter((id) => id !== group.lead);
+  const shown = ids.slice(0, 6);
+  const left = Math.ceil(shown.length / 2);
+  const nodes = shown.map((id, i) => {
+    const [x, y] = i < left ? WEAVE[left][i] : WEAVE[shown.length - left][i - left];
+    return { id, x: 190 + (i < left ? -x : x), y: 74 + (i < left ? y : -y) };
+  });
+  return (
+    <div className="weave" aria-hidden="true">
+      <svg viewBox="0 0 380 148">
+        <linearGradient id="weave-bands" gradientUnits="userSpaceOnUse" x1="60" y1="0" x2="330" y2="148">
+          <stop stopColor="var(--band-1)" />
+          <stop offset=".5" stopColor="var(--band-2)" />
+          <stop offset="1" stopColor="var(--band-3)" />
+        </linearGradient>
+        {["strand", "light"].map((kind) => nodes.map(({ id, x, y }, i) => (
+          <path key={kind + id} className={kind} style={{ animationDelay: i * 0.55 + "s" }}
+            d={`M190 74C${(190 + x) / 2} 74 ${(190 + x) / 2} ${y} ${x} ${y}`} />
+        )))}
+      </svg>
+      <span className="weave-node" style={{ left: 190, top: 74 }}><Avatar who={group.lead} size={58} /></span>
+      {nodes.map(({ id, x, y }) => <span key={id} className="weave-node" style={{ left: x, top: y }}><Avatar who={id} size={34} /></span>)}
+      {ids.length > shown.length && <span className="weave-more" style={{ left: 190, top: 134 }}>+{ids.length - shown.length}</span>}
+    </div>
+  );
+}
+
 /** Select a workspace before starting a conversation. */
 export interface WelcomeProps {
   projects: Project[];
   project: Project | null;
+  group: WorkGroup;
   onPick: (projectId: string) => void;
   onNewProject: () => void;
 }
 
-function Welcome({ projects, project, onPick, onNewProject }: WelcomeProps) {
+function Welcome({ projects, project, group, onPick, onNewProject }: WelcomeProps) {
   return (
     <div className="chat empty">
       <div className="welcome-min">
-        <img className="studio-mark" src={STUDIO_ICON} alt="" draggable={false} />
+        {project && group.members.length ? <Weave group={group} /> : <img className="studio-mark" src={STUDIO_ICON} alt="" draggable={false} />}
         <h1>{project ? "开始新对话" : projects.length ? "选择一个项目" : `欢迎来到 ${APP_NAME}`}</h1>
         <p className="whint">
           {project
-            ? "在下方输入任务，或选择其他工作目录"
+            ? who(group.lead).name + " 带队" + (group.members.length ? "，" + group.members.length + " 位成员待命" : "") + "。在下方输入任务，或换个工作目录"
             : projects.length
               ? "选择工作目录后，就可以和团队一起开始任务"
               : "为第一个项目选择一个文件夹，保存这次工作的文件"}
         </p>
-        <div className="wcard">
-          {projects.map((p) => (
-            <button
-              key={p.id}
-              className={"wrow" + (project?.id === p.id ? " on" : "")}
-              aria-pressed={project?.id === p.id}
-              title={p.folder}
-              onClick={() => onPick(p.id)}
-            >
-              <WorkspaceIcon name="folder" size={18} />
-              <span className="wname">{p.name}</span>
-              <span className="wfolder">{p.folder}</span>
-              {project?.id === p.id ? <span className="wcheck">✓</span> : <WorkspaceIcon name="right" size={14} />}
+        {projects.length ? (
+          <div className="wcard">
+            {projects.map((p) => (
+              <button
+                key={p.id}
+                className={"wrow" + (project?.id === p.id ? " on" : "")}
+                aria-pressed={project?.id === p.id}
+                title={p.folder}
+                onClick={() => onPick(p.id)}
+              >
+                <WorkspaceIcon name="folder" size={17} />
+                <span className="wname">{p.name}</span>
+                <span className="wfolder">{p.folder}</span>
+                {project?.id === p.id && <span className="wcheck" />}
+              </button>
+            ))}
+            <button className="wrow add" onClick={onNewProject}>
+              <WorkspaceIcon name="plus" size={17} />新项目
             </button>
-          ))}
-          <button className="wrow add" onClick={onNewProject}>
-            <WorkspaceIcon name="plus" size={18} /> 新项目
+          </div>
+        ) : (
+          <button className="btn primary wstart" onClick={onNewProject}>
+            <WorkspaceIcon name="plus" size={17} />新项目
           </button>
-        </div>
+        )}
       </div>
     </div>
   );
@@ -1251,7 +1274,7 @@ function Thumb({ a, onOpen }: { a: Attachment; onOpen: (src: string) => void }) 
       aria-label={"查看原图 " + a.name}
       onClick={() => onOpen("studio-attachment://image/?path=" + encodeURIComponent(a.path))}
     >
-      {src ? <img className="att-thumb" src={src} alt={a.name} /> : <span className="att-thumb ph">🖼</span>}
+      {src ? <img className="att-thumb" src={src} alt={a.name} /> : <span className="att-thumb ph"><WorkspaceIcon name="image" size={20} /></span>}
     </button>
   );
 }
@@ -1278,7 +1301,7 @@ function SteerTag({ mode, acked, live }: { mode: "live" | "queued" | "redirect";
   return (
     <div className={"steer-tag" + (acked ? " ok" : "")}>
       <span className="steer-kind">{kind}</span>
-      <span className="steer-state">{acked ? "✓ " : ""}{state}</span>
+      <span className="steer-state">{state}</span>
     </div>
   );
 }
@@ -1293,12 +1316,12 @@ function Attachments({ list, onRemove }: { list: Attachment[]; onRemove?: (a: At
             <Thumb a={a} onOpen={setBig} />
           ) : (
             <span className="att-file" title={a.path} onClick={() => !onRemove && mao.openPath(a.path.replace(/[\\/][^\\/]*$/, ""))}>
-              📄 <span className="att-name">{a.name}</span> <span className="att-size">{fmtSize(a.size)}</span>
+              <WorkspaceIcon name="file" size={15} /><span className="att-name">{a.name}</span><span className="att-size">{fmtSize(a.size)}</span>
             </span>
           )}
           {onRemove && (
-            <button className="att-x" title="移除" onClick={() => onRemove(a)}>
-              ×
+            <button className="att-x" title="移除" aria-label={"移除 " + a.name} onClick={() => onRemove(a)}>
+              <WorkspaceIcon name="close" size={11} />
             </button>
           )}
         </div>
@@ -1387,7 +1410,9 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
       if (!host) return setSelMenu(null);
       const r = range.getBoundingClientRect();
       setNote("");
-      setSelMenu({ x: Math.min(r.left + r.width / 2, window.innerWidth - 160), y: Math.max(r.top - 8, 60), quote: q.slice(0, 2000), seq: Number((host as HTMLElement).dataset.seq), noting: false });
+      // half the width of the note form, so that the menu never leaves the conversation
+      const box = ref.current!.getBoundingClientRect();
+      setSelMenu({ x: Math.max(box.left + 176, Math.min(r.left + r.width / 2, box.right - 176)), y: Math.max(r.top - 8, 60), quote: q.slice(0, 2000), seq: Number((host as HTMLElement).dataset.seq), noting: false });
     }, 0);
   };
   useEffect(() => {
@@ -1407,39 +1432,10 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
 
   if (!props.meta) return <Welcome {...props.welcome} project={props.project} />;
 
+  // One turn is one thread: only the first reply of a lead carries the portrait and the name.
+  let speaker: string | undefined;
   const conversation = (
     <div className="chat" ref={ref} onScroll={onScroll} onMouseUp={onMouseUp}>
-      {selMenu && (
-        <div className="selmenu" style={{ left: selMenu.x, top: selMenu.y }} onMouseDown={(e) => e.stopPropagation()} onMouseUp={(e) => e.stopPropagation()}>
-          {!selMenu.noting ? (
-            <>
-              <button
-                onClick={() => {
-                  copyText(selMenu.quote);
-                  setSelMenu(null);
-                }}
-              >
-                复制
-              </button>
-              <button onClick={() => setSelMenu({ ...selMenu, noting: true })} disabled={!props.onAnnotate}>
-                标注
-              </button>
-            </>
-          ) : (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                props.onAnnotate?.({ seq: selMenu.seq, quote: selMenu.quote, note: note.trim() });
-                setSelMenu(null);
-                window.getSelection()?.removeAllRanges();
-              }}
-            >
-              <input autoFocus value={note} onChange={(e) => setNote(e.target.value)} placeholder="对这段的意见（回车添加）" onKeyDown={(e) => e.key === "Escape" && setSelMenu(null)} />
-              <button type="submit">添加</button>
-            </form>
-          )}
-        </div>
-      )}
       {props.earlier && (
         <button className="history-older linkbtn" disabled={props.earlier.state === "loading"} onClick={props.loadEarlier}>
           {props.earlier.state === "loading" ? "正在读取…" : props.earlier.state === "failed" ? "读取失败，点此重试" : "加载更早的消息"}
@@ -1449,6 +1445,7 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
         const seq = it.type === "tools" ? it.items[0].ev.seq : it.type === "stderr" ? it.seq : it.ev.seq;
         switch (it.type) {
           case "user":
+            speaker = undefined;
             return (
               <div key={seq} data-seq={seq} className={"msg user" + (it.ev.steer ? " steer" : "")}>
                 <div className="bubble">
@@ -1461,13 +1458,16 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
             );
           case "text": {
             const t = stripVerdict(it.ev.text);
-            return t ? (
-              <div key={seq} data-seq={seq} className={"msg claude" + (it.ev.who ? " lead-" + it.ev.who : "")}>
-                <Avatar who={it.ev.who ?? "claude"} size={30} />
+            if (!t) return null;
+            const lead = it.ev.who ?? "claude";
+            const again = speaker === lead;
+            speaker = lead;
+            return (
+              <div key={seq} data-seq={seq} className={"msg claude thread" + (again ? " cont" : "")}>
+                <Avatar who={lead} size={28} />
                 <div className="body">
                   <div className="msg-header">
-                    <b>{who(it.ev.who ?? "claude").name}</b>
-                    <MsgTime t={it.ev.t} />
+                    <b>{who(lead).name}</b>
                   </div>
                   <Md text={t} runId={props.meta!.id} />
                   <div className="msg-tools">
@@ -1477,14 +1477,16 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
                     <button onClick={(e) => copyText((e.currentTarget.closest(".body")?.querySelector(".md") as HTMLElement | null)?.innerText ?? t)} title="复制为纯文本">
                       复制纯文本
                     </button>
+                    <MsgTime t={it.ev.t} />
                   </div>
                 </div>
               </div>
-            ) : null;
+            );
           }
           case "tools":
             return (
-              <div key={seq} data-seq={seq} className="tools">
+              <div key={seq} data-seq={seq} className="tools thread"
+                data-live={(props.running && (it.items.some(item => item.pending) || (!hasPendingTools && it === items.at(-1)))) || undefined}>
                 {toolSections(it.items).map((section, index, sections) => {
                   if (section.kind === "log") return (
                     <ToolLog key={section.items[0].ev.seq} items={section.items}
@@ -1524,12 +1526,13 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
             const label = it.ended ?? (r && !r.ok ? DELEGATE_STATUS[r.status] : undefined) ?? state.label;
             const elapsed = r?.durationSec ?? (it.endedT ? (it.endedT - it.ev.t) / 1000 : undefined);
             return (
-              <div key={seq} data-seq={seq} id={"del-" + it.ev.id} className={"delegate " + it.ev.who} data-state={state.tone} style={acc(it.ev.who)}>
+              <div key={seq} data-seq={seq} id={"del-" + it.ev.id} className={"delegate thread " + it.ev.who} data-state={state.tone} style={acc(it.ev.who)}
+                data-live={(props.running && card.status === "running" && !card.queued) || undefined}>
                 <div className="dhead">
-                  <Avatar who={it.ev.who} size={24} />
+                  <Avatar who={it.ev.who} size={26} />
                   <span className="delegate-name">
                     <b>{who(it.ev.who).name}</b>
-                    {it.ev.mode ? <span className="mode">{it.ev.mode}</span> : null}
+                    {DELEGATE_MODE[it.ev.mode ?? ""] && <span className="mode">{DELEGATE_MODE[it.ev.mode!]}</span>}
                   </span>
                   <span className={"pill " + state.tone}>{label}</span>
                   <span className="dmeta">
@@ -1539,25 +1542,8 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
                   </span>
                   {r?.resumed && <span className="mtag resumed" title="续接了本对话中该成员的上一次会话">续接上次</span>}
                 </div>
-                {card.status === "running" && (
-                  <div className="live">
-                    {!card.queued && <span className="spinner" />}
-                    {it.detached ? <span className="act detached">⏸ 转到后台继续，组长正在看你的引导，决定继续等还是取消</span> : null}
-                    {card.queued ? <span className="act">{waitText(card, props.assignments)}</span> : props.authWait?.(it.ev.who) && !it.last ? (
-                      <span className="act error">⏸ 等待 {who(it.ev.who).name} 登录，登录后自动继续</span>
-
-                    ) : it.last ? (
-                      <span className={"act " + it.last.kind}>
-                        {ACT_ICON[it.last.kind]} {it.last.text}
-                      </span>
-                    ) : (
-                      <span className="act">{who(it.ev.who).api ? "等待 API 返回…" : "启动中…"}</span>
-                    )}
-                  </div>
-                )}
-                {r && !r.ok && r.error && <div className="card-error">{r.error}</div>}
-                <details>
-                  <summary>{it.ev.task.split("\n")[0].slice(0, 160)}</summary>
+                <details className="fold">
+                  <summary><span>{it.ev.task.split("\n")[0].slice(0, 160)}</span></summary>
                   {it.ev.selection && <div className="sublabel">{it.ev.selection}</div>}
                   <pre className="task">{it.ev.task}</pre>
                   {r?.answer && (
@@ -1567,27 +1553,44 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
                     </>
                   )}
                 </details>
+                {card.status === "running" && (
+                  <div className="live">
+                    {it.detached ? <span className="act detached">转到后台继续，组长正在看你的引导，决定继续等还是取消</span> : null}
+                    {card.queued ? <span className="act">{waitText(card, props.assignments)}</span> : props.authWait?.(it.ev.who) && !it.last ? (
+                      <span className="act error">等待 {who(it.ev.who).name} 登录，登录后自动继续</span>
+                    ) : it.last ? (
+                      <span className={"act " + it.last.kind}><ActivityIcon kind={it.last.kind} />{it.last.text}</span>
+                    ) : (
+                      <span className="act">{who(it.ev.who).api ? "等待 API 返回…" : "启动中…"}</span>
+                    )}
+                  </div>
+                )}
+                {r && !r.ok && r.error && <div className="card-error">{r.error}</div>}
               </div>
             );
           }
           case "note":
             return (
-              <div key={seq} data-seq={seq} className={"note-line " + it.ev.kind + (it.ev.mine ? " mine" : "")}>
+              <div key={seq} data-seq={seq} className="note-line thread">
                 <span className="nl-head">
-                  {it.ev.kind === "decision" ? "⚖ 优先级决定" : "✉ 留言"} · {it.ev.mine ? "本对话发出" : `来自「${it.ev.fromTitle}」`}
+                  {it.ev.kind === "decision" ? "优先级决定" : "留言"} · {it.ev.mine ? "本对话发出" : `来自「${it.ev.fromTitle}」`}
                 </span>
                 <span className="nl-text">{it.ev.text}</span>
               </div>
             );
-          case "verdict":
+          case "verdict": {
+            const reviewed = props.assignments.get(it.ev.id ?? "");
             return (
-              <div key={seq} data-seq={seq} className={"verdict-line " + (it.ev.pass ? "pass" : "fail")}>
-                {it.ev.id && <span title={it.ev.id}>{it.ev.id.slice(0, 7)} · </span>}
-                {it.ev.pass ? "✓ 审查通过" : "✗ 需返工"}
-                {it.ev.text ? ` — ${it.ev.text}` : ""}
+              <div key={seq} data-seq={seq} className={"verdict-line thread " + (it.ev.pass ? "pass" : "fail")} title={it.ev.id && "委派编号 " + it.ev.id}>
+                <WorkspaceIcon name={it.ev.pass ? "check" : "close"} size={18} />
+                <b>{it.ev.pass ? "审查通过" : "需返工"}</b>
+                {reviewed && <span className="reviewed">{who(reviewed.card.who).name} #{reviewed.task.number}</span>}
+                {it.ev.text && <span>{it.ev.text}</span>}
               </div>
             );
+          }
           case "result":
+            speaker = undefined;
             return (
               <div key={seq} data-seq={seq} title={turnUsageDetails(it.ev)} className={"resultbar " + (it.ev.ok ? "ok" : "bad")}>
                 {it.ev.ok ? "本轮完成" : "本轮出错"} · 用时 {fmtSec(it.ev.durationSec ?? 0)} · {it.ev.turns ?? 0} 轮{it.ev.tokens !== undefined || it.ev.missingUsage ? ` · ${who(it.ev.who ?? "claude").name} ${usageLabel(it.ev.tokens, it.ev.missingUsage)}` : ""}
@@ -1601,12 +1604,15 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
             );
           case "stderr":
             return (
-              <details key={seq} data-seq={seq} className="stderr">
-                <summary>诊断输出（{it.lines.length}）</summary>
-                <pre>{it.lines.join("\n")}</pre>
-              </details>
+              <div key={seq} data-seq={seq} className="stderr thread">
+                <details className="fold">
+                  <summary>诊断输出 {it.lines.length} 行</summary>
+                  <pre>{it.lines.join("\n")}</pre>
+                </details>
+              </div>
             );
           case "exit":
+            speaker = undefined;
             return (
               <div key={seq} data-seq={seq} className="exitbox">
                 <div className={"resultbar " + (it.ev.redirect ? "steer" : "bad")}>
@@ -1625,9 +1631,9 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
       })}
       {props.running &&
         (leadWaiting(props.events) ? (
-          <div className="waiting-lead" title="委派结果返回后组长将继续处理">⏳ 组长在等成员完成委派</div>
+          <div className="waiting-lead thread" title="委派结果返回后组长将继续处理"><span>组长在等成员完成委派</span></div>
         ) : (
-          <div className="typing" title="组长正在思考或执行操作（消耗 token）">
+          <div className="typing thread" title="组长正在思考或执行操作（消耗 token）">
             <span />
             <span />
             <span />
@@ -1644,6 +1650,37 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
   return (
     <>
       {conversation}
+      {selMenu && (
+        <div className="selmenu" style={{ left: selMenu.x, top: selMenu.y }}>
+          {!selMenu.noting ? (
+            <>
+              <button
+                onClick={() => {
+                  copyText(selMenu.quote);
+                  setSelMenu(null);
+                }}
+              >
+                复制
+              </button>
+              <button onClick={() => setSelMenu({ ...selMenu, noting: true })} disabled={!props.onAnnotate}>
+                标注
+              </button>
+            </>
+          ) : (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                props.onAnnotate?.({ seq: selMenu.seq, quote: selMenu.quote, note: note.trim() });
+                setSelMenu(null);
+                window.getSelection()?.removeAllRanges();
+              }}
+            >
+              <input autoFocus value={note} onChange={(e) => setNote(e.target.value)} placeholder="对这段的意见（回车添加）" onKeyDown={(e) => e.key === "Escape" && setSelMenu(null)} />
+              <button type="submit">添加</button>
+            </form>
+          )}
+        </div>
+      )}
       {readingHistory && (
         <button
           className="jump-latest"
@@ -1654,7 +1691,7 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
             chat.scrollTop = chat.scrollHeight;
           }}
         >
-          <WorkspaceIcon name="down" size={15} /> 回到最新
+          <WorkspaceIcon name="down" size={14} />回到最新
         </button>
       )}
     </>
@@ -1821,7 +1858,7 @@ function OptionsChips({
               title="同时使用设置中的模型和强度，今后跟随设置变化"
               onClick={() => setOpts(setModelChoice(opts, id))}
             >
-              {!v.custom && <span aria-hidden>✓ </span>}默认
+              {!v.custom && <WorkspaceIcon name="check" size={12} />}默认
             </button>
           )}
         </div>
@@ -1886,7 +1923,7 @@ function OptionsChips({
       title={`权限：${PERM_INFO[perm].name}｜${PERM_INFO[perm].tip}${later}`}
       aria-label={`权限：${PERM_INFO[perm].name}`}
     >
-      <Icon name={perm === "full" ? "warn" : perm === "auto" ? "bolt" : perm === "plan" ? "plan" : "shield"} />
+      <Icon name={PERM_INFO[perm].icon} />
       {wide && <span className="ichip-label">{PERM_INFO[perm].name}</span>}
     </button>
   );
@@ -1895,10 +1932,9 @@ function OptionsChips({
       <div className="pop-title">权限{midway ? "（这个对话）" : "（这个项目的新对话）"}</div>
       {PERMISSIONS.map((p) => (
         <button key={p} className={"perm-opt" + (p === perm ? " on" : "") + (p === "full" ? " danger" : "")} onClick={() => pickPerm(p)}>
-          <b>
-            {p === "full" ? "⚠ " : ""}
-            {PERM_INFO[p].name}
-          </b>
+          <Icon name={PERM_INFO[p].icon} />
+          <b>{PERM_INFO[p].name}</b>
+          {p === perm && <span className="wcheck" />}
           <span className="muted small">{PERM_INFO[p].tip}</span>
         </button>
       ))}
@@ -1946,16 +1982,16 @@ function OptionsChips({
   );
 
 }
-const PERM_INFO: Record<Permission, { name: string; tip: string }> = {
-  whitelist: { name: "白名单", tip: "只自动运行少数安全命令（npm、node、git status…）；别的命令会在对话里问你「允许一次 / 本项目总是允许」" },
-  auto: { name: "自动", tip: "Claude Code 的自动模式：普通命令经安全检查后直接运行，明显有风险的仍会被拒绝并问你" },
-  plan: { name: "计划", tip: "只读取和分析、给出计划，不改任何文件（ChatGPT 只读）；确认后再切到别的模式执行" },
-  full: { name: "完全权限", tip: "允许直接运行命令（docker、ssh、launchctl…），ChatGPT 不再有沙箱" + (IS_MAC ? "。屏幕录制和辅助功能仍需在系统中单独授权。" : "") },
+const PERM_INFO: Record<Permission, { name: string; icon: "shield" | "bolt" | "plan" | "warn"; tip: string }> = {
+  whitelist: { icon: "shield", name: "白名单", tip: "只自动运行少数安全命令（npm、node、git status…）；别的命令会在对话里问你「允许一次 / 本项目总是允许」" },
+  auto: { icon: "bolt", name: "自动", tip: "Claude Code 的自动模式：普通命令经安全检查后直接运行，明显有风险的仍会被拒绝并问你" },
+  plan: { icon: "plan", name: "计划", tip: "只读取和分析、给出计划，不改任何文件（ChatGPT 只读）；确认后再切到别的模式执行" },
+  full: { icon: "warn", name: "完全权限", tip: "允许直接运行命令（docker、ssh、launchctl…），ChatGPT 不再有沙箱" + (IS_MAC ? "。屏幕录制和辅助功能仍需在系统中单独授权。" : "") },
 };
 const FULL_CONFIRM =
   "切换到「完全权限」？\n\n" +
   "智能体将可以用你这台电脑上的账号直接运行命令，无需逐次确认。它们可以删除或改动任何文件、使用 SSH 密钥、运行 docker / launchctl、推送代码等。ChatGPT 的委派也不再有沙箱，Gemini（Antigravity）也能运行命令。\n\n" +
-  "只在你信任这个任务时使用。它只对你选择的对话生效（中途切换从下一条消息开始），随时可以点「⚠ 完全权限」改回白名单。";
+  "只在你信任这个任务时使用。它只对你选择的对话生效（中途切换从下一条消息开始），随时可以点「完全权限」改回白名单。";
 /** Line icons for the composer toolbar (currentColor). */
 function Icon({ name }: { name: "shield" | "bolt" | "plan" | "warn" }) {
   const p: Record<string, ReactNode> = {
@@ -1995,26 +2031,24 @@ function AddMenu(props: { disabled: boolean; onFiles: () => void; onPaths: (kind
   return (
     <div className="addmenu" ref={ref}>
       <button className={"btn plus" + (open ? " open" : "")} disabled={props.disabled} onClick={() => setOpen((o) => !o)} title="添加文件或文件路径" aria-label="添加">
-        <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
-          <path d="M8 3v10M3 8h10" />
-        </svg>
+        <WorkspaceIcon name="plus" size={18} />
       </button>
       {open && (
         <div className="menu-pop">
           <button onClick={() => pick(props.onFiles)} title={`复制一份到应用的附件文件夹（也可以直接 ${MOD}+V 粘贴或拖进输入框）`}>
-            <span className="mi">📎</span>
+            <WorkspaceIcon name="attach" />
             <span>
               添加文件<small>复制一份交给组长，图片 ≤20 MB，文件 ≤50 MB</small>
             </span>
           </button>
           <button onClick={() => pick(() => props.onPaths("dir"))}>
-            <span className="mi">📁</span>
+            <WorkspaceIcon name="folder" />
             <span>
               添加文件夹路径<small>不复制，各位智能体原地访问（默认只读）</small>
             </span>
           </button>
           <button onClick={() => pick(() => props.onPaths("file"))}>
-            <span className="mi">📄</span>
+            <WorkspaceIcon name="file" />
             <span>
               添加文件路径<small>不复制，各位智能体原地访问（默认只读）</small>
             </span>
@@ -2038,9 +2072,9 @@ function AddMenu(props: { disabled: boolean; onFiles: () => void; onPaths: (kind
             </div>
           ) : (
             <button onClick={() => setTyping(true)}>
-              <span className="mi">⌨</span>
+              <WorkspaceIcon name="paste" />
               <span>
-                输入或粘贴路径<small>例如 D:\资料\需求文档</small>
+                输入或粘贴路径<small>例如 {IS_MAC ? "/Users/me/需求文档" : "D:\\资料\\需求文档"}</small>
               </span>
             </button>
           )}
@@ -2050,7 +2084,7 @@ function AddMenu(props: { disabled: boolean; onFiles: () => void; onPaths: (kind
   );
 }
 
-/** Paths handed to the agents in place: 📁 path [只读 / 可修改] ×. */
+/** Paths handed to the agents in place, each with its access and a way to take it back. */
 function GrantChips({ list, onChange }: { list: PathGrant[]; onChange: (l: PathGrant[]) => void }) {
   if (!list.length) return null;
   const short = (p: string) => (p.length > 46 ? "…" + p.slice(-44) : p);
@@ -2058,8 +2092,9 @@ function GrantChips({ list, onChange }: { list: PathGrant[]; onChange: (l: PathG
     <div className="grants">
       {list.map((g) => (
         <span key={g.path} className={"grant" + (g.write ? " w" : "")}>
+          <WorkspaceIcon name={g.kind === "dir" ? "folder" : "file"} size={14} />
           <span className="gpath" title={`${g.path}\n所有智能体都能${g.write ? "读取和修改" : "读取（不能修改）"}；这个对话里一直有效`}>
-            {g.kind === "dir" ? "📁" : "📄"} {short(g.path)}
+            {short(g.path)}
           </span>
           <button
             className="gmode"
@@ -2071,8 +2106,8 @@ function GrantChips({ list, onChange }: { list: PathGrant[]; onChange: (l: PathG
           >
             {g.write ? "可修改" : "只读"}
           </button>
-          <button className="gx" title="移除（智能体不再能访问）" onClick={() => onChange(list.filter((x) => x.path !== g.path))}>
-            ×
+          <button className="gx" title="移除（智能体不再能访问）" aria-label="移除路径" onClick={() => onChange(list.filter((x) => x.path !== g.path))}>
+            <WorkspaceIcon name="close" size={12} />
           </button>
         </span>
       ))}
@@ -2568,14 +2603,14 @@ function AppInner() {
         <p>
           要把项目「<b>{p.name}</b>」从列表里移除吗？
         </p>
-        <p className="safe">✓ 不会删除磁盘上的任何文件：项目文件夹 {p.folder} 原样保留，对话记录也仍保存在 logs\runs\ 里。</p>
+        <p className="safe">不会删除磁盘上的任何文件：项目文件夹 {p.folder} 原样保留，对话记录也仍保存在 logs\runs\ 里。</p>
       </ConfirmModal>,
     );
 
-  const leadNow = project ? (() => {
-    const l = resolveGroup(presets, (meta ? meta.options?.groupId : newGroupId(presets)) || undefined, agents).lead;
-    return l === "claude" ? ` ${who(l).name} ` : ` ${agents.find((a) => a.id === l)?.name ?? l}（组长）`;
-  })() : "组长";
+  const groupId = (meta ? meta.options?.groupId : newGroupId(presets)) || undefined;
+  const group = useMemo(() => resolveGroup(presets, groupId, agents), [presets, groupId, agents]);
+  const leadNow = !project ? "组长"
+    : group.lead === "claude" ? ` ${who(group.lead).name} ` : ` ${agents.find((a) => a.id === group.lead)?.name ?? group.lead}（组长）`;
   // Offered only while the box is empty or holds an unedited suggestion, so Tab can never replace the user's own words.
   const suggested = useMemo(() => (running ? undefined : latestSuggestions(events)), [events, running]);
   const suggestionKey = meta && suggested ? meta.id + ":" + suggested.seq : "";
@@ -2623,11 +2658,11 @@ function AppInner() {
         project={project}
         annots={meta ? annots.filter((a) => a.runId === meta.id) : []}
         onAnnotate={meta ? (a) => setAnnots((l) => [...l, { ...a, id: Math.random().toString(36).slice(2), runId: meta.id }]) : undefined}
-        welcome={{ projects, onPick: newConversation, onNewProject: openNewProject }}
+        welcome={{ projects, group, onPick: newConversation, onNewProject: openNewProject }}
         authWait={(id) => !!auth?.[id] && auth[id].state !== "ok" && auth[id].state !== "missing" && auth[id].state !== "signed_out"}
       />
     ),
-    [earlier, dispatch, events, running, meta, project, annots, projects, auth, regVer],
+    [earlier, dispatch, events, running, meta, project, annots, projects, auth, regVer, group],
   );
   const panelScope = meta ? "run:" + meta.id : project ? "draft:" + project.id : undefined;
   const panel = useMemo(
@@ -2719,10 +2754,10 @@ function AppInner() {
           {meta && (
             <div className="top-links">
               <button className="top-action" onClick={() => mao.openPath(meta.workdir)} title="打开目录" aria-label="打开目录">
-                <WorkspaceIcon name="folder" /> <span>打开目录</span>
+                <WorkspaceIcon name="folder" size={15} /><span>打开目录</span>
               </button>
               <button className="top-action" onClick={() => mao.openRunLogs(meta.id)} title="运行记录" aria-label="运行记录">
-                <WorkspaceIcon name="log" /> <span>运行记录</span>
+                <WorkspaceIcon name="log" size={15} /><span>运行记录</span>
               </button>
             </div>
           )}
@@ -2766,7 +2801,7 @@ function AppInner() {
           <div className="composer-extras">
             {(error || current.sendError || current.attachmentError) && (
               <div role="alert" className="composer-error">
-                ⚠ {error || current.sendError || current.attachmentError}
+                {error || current.sendError || current.attachmentError}
               </div>
             )}
             {!!current.staging && (
@@ -2776,7 +2811,7 @@ function AppInner() {
             )}
             {othersRunning.length > 0 && !running && (
               <div className="composer-warn">
-                ⚠ 这个项目里还有 {othersRunning.length} 个对话正在运行（{othersRunning.map((r) => `「${r.title}」`).join("、")}），它们和这里共用同一个文件夹。
+                这个项目里还有 {othersRunning.length} 个对话正在运行（{othersRunning.map((r) => `「${r.title}」`).join("、")}），它们和这里共用同一个文件夹。
                 组长会先查看项目看板，登记要改的文件。遇到冲突时，组长会决定排队、先做其他任务或协商，处理结果显示在右侧「项目动态」里。
               </div>
             )}
@@ -2794,7 +2829,7 @@ function AppInner() {
                         onChange={(e) => setAnnots((l) => l.map((x) => (x.id === a.id ? { ...x, note: e.target.value } : x)))}
                       />
                       <button onClick={() => setAnnots((l) => l.filter((x) => x.id !== a.id))} aria-label="删除标注" title="删除这条标注">
-                        ×
+                        <WorkspaceIcon name="close" size={12} />
                       </button>
                     </div>
                   ))}
@@ -2823,7 +2858,7 @@ function AppInner() {
                   </button>
                 ))}
                 <button type="button" className="suggestions-close" title="收起建议（Esc）" aria-label="收起建议" onClick={() => setHiddenSuggestions(suggestionKey)}>
-                  ×
+                  <WorkspaceIcon name="close" size={12} />
                 </button>
               </div>
             )}
@@ -2876,7 +2911,7 @@ function AppInner() {
                 setOpts={changeOpts}
                 midway={!isNew}
                 agents={agents}
-                group={resolveGroup(presets, (meta ? meta.options?.groupId : newGroupId(presets)) || undefined, agents)}
+                group={group}
               />
             )}
             {running ? (
@@ -2899,17 +2934,17 @@ function AppInner() {
                   onClick={() => send()}
                   disabled={(!draft.trim() && !att.length && !hasAnnots) || busy}
                 >
-                  {delivery === "redirect" ? "打断并发送" : delivery === "queue" ? "排队发送" : "发送"} <WorkspaceIcon name="send" size={15} />
+                  {delivery === "redirect" ? "打断并发送" : delivery === "queue" ? "排队发送" : "发送"}<WorkspaceIcon name="send" size={14} />
                 </button>
-                <button className="btn danger stop-action" onClick={() => meta && mao.stopRun(meta.id)} title="停止本轮全部任务" aria-label="停止本轮全部任务">
+                <button className="btn stop-action" onClick={() => meta && mao.stopRun(meta.id)} title="停止本轮全部任务" aria-label="停止本轮全部任务">
                   <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">
-                    <rect x="3" y="3" width="10" height="10" rx="2" />
+                    <rect x="3" y="3" width="10" height="10" rx="2.5" />
                   </svg>
                 </button>
               </>
             ) : (
               <button className="btn primary send-action" onClick={() => send()} disabled={(!draft.trim() && !att.length && !hasAnnots) || busy}>
-                {current.staging ? "准备中…" : current.sending ? "启动中…" : isNew ? "开始" : "继续"} <WorkspaceIcon name="send" size={15} />
+                {current.staging ? "准备中…" : current.sending ? "启动中…" : isNew ? "开始" : "继续"}<WorkspaceIcon name="send" size={14} />
               </button>
             )}
           </div>

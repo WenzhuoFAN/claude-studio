@@ -6,7 +6,7 @@ type Props = ComponentPropsWithoutRef<"textarea"> & {
   onHeightChange: (height?: number) => void;
 };
 
-const minimum = 74;
+const minimum = 56;
 
 export function ComposerInput({ height, onHeightChange, ...props }: Props) {
   const field = useRef<HTMLTextAreaElement>(null);
@@ -98,13 +98,13 @@ export function ComposerInput({ height, onHeightChange, ...props }: Props) {
           type="button"
           className={height === undefined ? "composer-expand" : "composer-auto"}
           title={height === undefined ? "展开输入框到最大可用高度" : "恢复随文字自动调整高度"}
+          aria-label={height === undefined ? "展开输入框" : "自动高度"}
           onMouseDown={(e) => {
             if (document.activeElement === field.current) e.preventDefault();
           }}
           onClick={() => onHeightChange(height === undefined ? size.max : undefined)}
         >
-          <WorkspaceIcon name={height === undefined ? "expand" : "collapse"} size={13} />
-          {height === undefined ? "展开输入框" : "自动高度"}
+          <WorkspaceIcon name={height === undefined ? "expand" : "collapse"} size={14} />
         </button>
       </div>
       <textarea
