@@ -77,7 +77,7 @@ export const claudeExtraPaths = () => [path.join(os.homedir(), ".claude", "local
 
 /** Find the native claude.exe (the npm shim is claude.cmd / claude.ps1 next to node). */
 export function locateClaude(): string | null {
-  if (claudeCache !== undefined) return claudeCache;
+  if (claudeCache === null || (claudeCache && existsSync(claudeCache))) return claudeCache;
   const override = process.env.CLAUDE_PATH;
   if (override && existsSync(override)) return (claudeCache = override);
   // Installed by the app (Settings → 智能体 → 安装): before anything else.

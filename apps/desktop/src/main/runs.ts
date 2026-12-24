@@ -16,7 +16,7 @@ import { createHash } from "node:crypto";
 import { supportsAgyNoSlash, supportsClaudeSnapshot } from "../../../../packages/bridge/src/cliOptions";
 import { codexReplyArgs, replyInstruction, replyMode, requestsTools, toolActivity, TOOLS_SIGNAL, type ReplyMode } from "../../../../packages/bridge/src/reply";
 import type { Activity, Attachment, RunEvent, RunEventBody, RunMeta, RunOptions, WorkGroup, Worker } from "../shared/types";
-import { locateAgy, locateCodex } from "../../../../packages/bridge/src/locate";
+import { locateAgy, locateCodex, resetLocateCache } from "../../../../packages/bridge/src/locate";
 import { isRateLimit, isUsageLimit } from "./memberstatus";
 import { modelTitle, plainTitle } from "./titles";
 import { CLAUDE_MEMBER, claudeMemberProfile, canLeadPlan, isAgyAgent, leadKind, leadName } from "../shared/groups";
@@ -99,6 +99,14 @@ function leadHooks(env: Record<string, string>) {
     ...(env.MAO_SMART_SPLIT ? { PostToolUse: hook("PostToolUse", "Write|Edit", "${tool_input.file_path}") } : {}),
     ...(env.MAO_MAC_PERMISSIONS ? { PreToolUse: hook("PreToolUse", "Bash", "${tool_input.command}") } : {}),
   };
+}
+
+/** Node reports a missing working folder as "spawn <program> ENOENT" too, which blames the wrong thing. */
+function startError(name: string, e: NodeJS.ErrnoException, workdir: string): string {
+  if (e.code !== "ENOENT") return `启动 ${name} 失败：${e.message}`;
+  if (!existsSync(workdir)) return `启动 ${name} 失败：项目文件夹不存在或已被移走：${workdir}`;
+  resetLocateCache();
+  return `启动 ${name} 失败：程序已不在原来的位置，可能刚更新过。请再发一次消息，工作室会重新查找。\n${e.message}`;
 }
 
 /** Supplied by index.ts: registry, settings and the local app endpoint for API agents. */
@@ -1703,7 +1711,7 @@ export class RunManager extends EventEmitter {
       const t = d.trim();
       if (t) this.push(id, { k: "stderr", text: clip(t, 500) });
     });
-    child.on("error", (e) => this.push(id, { k: "stderr", text: `启动 claude 失败：${e.message}` }));
+    child.on("error", (e) => this.push(id, { k: "stderr", text: startError("Claude", e, meta.workdir) }));
     child.on("close", (code) => {
       lines.end();
       tail.stop();
@@ -2176,7 +2184,7 @@ export class RunManager extends EventEmitter {
       errText = (errText + d).slice(-1500);
       appendFileSync(path.join(runDir, `lead-${g.lead}.stderr.log`), d);
     });
-    child.on("error", (e) => this.push(id, { k: "stderr", text: `启动 ${name} 失败：${e.message}` }));
+    child.on("error", (e) => this.push(id, { k: "stderr", text: startError(name, e, meta.workdir) }));
     child.on("close", (code) => {
       if (buf) onLine(buf);
       // A queued turn may reuse this registration in the same event-loop tick.

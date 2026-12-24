@@ -40,6 +40,7 @@ export function execFile(_exe, args, _options, callback) {
 export const locateClaude = () => "fake-claude";
 export const locateCodex = () => "fake-codex";
 export const locateAgy = () => "fake-agy";
+export const resetLocateCache = () => { registrations.push({ action: "locate-again" }); };
 export const killTree = () => {};
 export const managedBrowserMcp = () => undefined;
 

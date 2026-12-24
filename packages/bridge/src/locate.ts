@@ -104,6 +104,8 @@ export const DSH_APP_PATHS = () =>
     path.join(a, "DeepSeekHarness.app", "Contents", "Resources", "runtime", "cli", "bin", "dsh"),
   ]);
 
+// A found program is used only while it is still there: the Store moves Codex to a new versioned folder on every
+// update, also while the app is running.
 let codexCache: string | undefined;
 let dshCache: string | undefined;
 
@@ -114,9 +116,11 @@ export function resetLocateCache(): void {
 }
 
 export function locateCodex(): string {
-  if (codexCache) return codexCache;
+  if (codexCache && existsSync(codexCache)) return codexCache;
+  codexCache = undefined;
   const override = process.env.CODEX_PATH;
-  if (override) {
+  // A saved path into an old Store package means "the Store app", so look for its current folder instead.
+  if (override && (existsSync(override) || !/[\\/]WindowsApps[\\/]OpenAI\.Codex_/i.test(override))) {
     if (!existsSync(override)) throw new Error(`CODEX_PATH points to a missing file: ${override}`);
     return (codexCache = onPath(override));
   }
@@ -165,7 +169,8 @@ export function locateCodex(): string {
 }
 
 export function locateDsh(): string {
-  if (dshCache) return dshCache;
+  if (dshCache && existsSync(dshCache)) return dshCache;
+  dshCache = undefined;
   const override = process.env.DSH_PATH;
   if (override) {
     if (!existsSync(override)) throw new Error(`DSH_PATH points to a missing file: ${override}`);
