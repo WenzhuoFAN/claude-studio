@@ -137,3 +137,14 @@ test("consecutive quota handoffs preserve the unfinished task and each queued fo
   assert.deepEqual(request.match(/已完成的旧任务|请修复报错|保留兼容|补充测试/g), ["请修复报错", "保留兼容", "补充测试"]);
   finish(last, { type: "answer", text: "完成" });
 });
+
+test("a quota handoff goes to the group below the built-in one, wherever that stands", async () => {
+  const third = { id: "third", name: "第三组", lead: "deepseek", members: [] };
+  const app = studio({ ...settings, groupPresets: [...settings.groupPresets, third], defaultGroup: { index: 1 } },
+    [...agents, { id: "deepseek", builtin: "deepseek", name: "DeepSeek", type: "builtin", enabled: true }]);
+  const { id } = await app.start("修复报错", project, "p", opts);
+  finish(calls[0], { ...fail, result: "quota exceeded" });
+  assert.equal(calls[1].args.at(-1), "--lead", "The preset above the built-in group took over");
+  assert.equal(app.meta(id).options.groupId, "third");
+  finish(calls[1], { type: "answer", text: "完成" });
+});

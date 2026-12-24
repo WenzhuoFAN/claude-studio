@@ -1,8 +1,9 @@
 // 工作组: who leads a conversation (组长), who discusses plans with it (副组长) and who else it may delegate
-// to (组员). The default group is the app's usual setup (Claude 组长, Gemini 副组长, everyone else 组员);
-// projects can add their own. Work is split by each member's strengths and live status, not by fixed posts.
+// to (组员). The built-in group is the app's usual setup (Claude 组长, Gemini 副组长, everyone else 组员) until the
+// user changes it, and the user can add others. Work is split by each member's strengths and live status, not by
+// fixed posts.
 import type { AgentDef } from "../../../../packages/bridge/src/registry";
-import type { Settings, WorkGroup } from "./types";
+import type { DefaultGroup, GroupPresets, WorkGroup } from "./types";
 import { DEFAULT_CLAUDE_PROFILE, effectiveClaudeProfile, type ClaudeProfile } from "./claudeProfile.ts";
 
 export const DEFAULT_GROUP_ID = "default";
@@ -45,15 +46,16 @@ function posts(members: { id: string }[], deputy?: string) {
   return members.map((m) => ({ id: m.id, role: m.id === deputy ? DEPUTY_ROLE : MEMBER_ROLE }));
 }
 
-/** 工作组预设 (Settings → 工作组预设): shared by every project. */
-export type GroupPresets = Pick<Settings, "groupPresets" | "defaultGroupId" | "defaultMemberOrder">;
-
-/** The built-in group: Claude 组长, Gemini 副组长 (when it is on), the rest 组员, in the saved order. */
-export function defaultGroup(agents: AgentDef[], order: string[] = []): WorkGroup {
-  const on = agents.filter((a) => a.enabled);
-  const deputy = deputyChoices(agents, "claude").find((x) => x.id === "gemini")?.id;
+/**
+ * The built-in group: Claude 组长, Gemini 副组长 (when it is on), the rest 组员, in the saved order. `own` holds what
+ * the user changed. Conversations fall back to this group, so Claude leads again while the chosen lead is off.
+ */
+export function defaultGroup(agents: AgentDef[], order: string[] = [], own: DefaultGroup = {}): WorkGroup {
+  const lead = leadChoices(agents).find((x) => x.id === own.lead)?.id ?? "claude";
+  const on = memberPool(agents, lead).filter((a) => !own.without?.includes(a.id));
+  const deputy = deputyChoices(agents, lead).find((x) => x.id === (own.deputy ?? "gemini") && on.some((a) => a.id === x.id))?.id;
   const rank = (id: string) => (order.includes(id) ? order.indexOf(id) : order.length + on.findIndex((a) => a.id === id));
-  return { id: DEFAULT_GROUP_ID, name: "默认", lead: "claude", deputy, members: posts([...on].sort((a, b) => rank(a.id) - rank(b.id)), deputy) };
+  return { id: DEFAULT_GROUP_ID, name: own.name || "默认", lead, deputy, members: posts([...on].sort((a, b) => rank(a.id) - rank(b.id)), deputy) };
 }
 
 /** A saved group as it runs now: members that were removed or switched off are left out, posts filled in. */
@@ -64,15 +66,17 @@ function normalize(g: WorkGroup, agents: AgentDef[]): WorkGroup {
   return { ...g, deputy, members: posts(members, deputy) };
 }
 
-/** Every preset (the built-in 默认 first). */
+/** Every preset in the order of the list. The built-in 默认 comes first until the user moves it. */
 export function allGroups(ps: GroupPresets | null | undefined, agents: AgentDef[]): WorkGroup[] {
-  return [defaultGroup(agents, ps?.defaultMemberOrder), ...(ps?.groupPresets ?? []).map((g) => normalize(g, agents))];
+  const list = (ps?.groupPresets ?? []).map((g) => normalize(g, agents));
+  list.splice(ps?.defaultGroup?.index ?? 0, 0, defaultGroup(agents, ps?.defaultMemberOrder, ps?.defaultGroup));
+  return list;
 }
 
 /** The group with this id (the built-in one when there is no id, or the preset was deleted). */
 export function resolveGroup(ps: GroupPresets | null | undefined, groupId: string | undefined, agents: AgentDef[]): WorkGroup {
   const g = groupId && groupId !== DEFAULT_GROUP_ID ? ps?.groupPresets?.find((x) => x.id === groupId) : undefined;
-  return g ? normalize(g, agents) : defaultGroup(agents, ps?.defaultMemberOrder);
+  return g ? normalize(g, agents) : defaultGroup(agents, ps?.defaultMemberOrder, ps?.defaultGroup);
 }
 
 /** Preset new conversations use: the one picked last. */

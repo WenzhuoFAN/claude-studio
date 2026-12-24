@@ -61,7 +61,7 @@ function AgentCard({ agent, info, open, onToggle, onRecheck, settings, saveSetti
   const custom = agent && !agent.builtin;
   const api = agent?.type === "openai";
   const missingKey = needsApiKey(agent);
-  const badge = !agent ? "默认组长" : agent.builtin === "codex" ? "Codex" : agent.builtin === "deepseek" ? "dsh"
+  const badge = !agent ? "Claude Code" : agent.builtin === "codex" ? "Codex" : agent.builtin === "deepseek" ? "dsh"
     : agent.builtin === "gemini" ? "Antigravity" : isApiBuiltin(agent) ? "内置 API" : api ? "API" : "命令行";
   const role = (agent ? agent.role : claude.role) || "未填写职责";
   const { model, modelOk } = modelChoice(id, undefined, settings, agent);
@@ -130,7 +130,7 @@ function AgentCard({ agent, info, open, onToggle, onRecheck, settings, saveSetti
         <span className="agent-identity">
           <span className="agent-title">
             <span className="agent-name" title={name}>{name}</span>
-            <span className={"agent-badge" + (!agent ? " lead" : "")}>{badge}</span>
+            <span className="agent-badge">{badge}</span>
           </span>
           <span className="agent-role" title={role}>{role}</span>
         </span>

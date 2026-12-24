@@ -88,8 +88,29 @@ module.exports = (win) =>
       one(".gp-editor .wg-actions .primary").click();
       await wait();
       check(savedGroup.lead==="custom-api" && !savedGroup.members.some(m=>m.id===savedGroup.lead), "Custom lead not saved or duplicated");
+
+      let order;
+      window.mao.orderGroupPresets = async ids => {order=ids;};
+      const rows = [...document.querySelectorAll(".gp-row")];
+      const button = (row, label) => row.querySelector('[aria-label^="' + label + '"]');
+      check(button(rows[0],"上移").disabled && !button(rows[0],"下移").disabled && !button(rows[1],"上移").disabled, "The first work group cannot be moved");
+      button(rows[1],"上移").click();
+      await wait();
+      check(order?.join()==="other,default", "A preset cannot come before the built-in work group");
+      check(button(rows[0],"恢复").disabled && !button(rows[0],"删除"), "The untouched built-in work group offers to delete or restore it");
+      button(rows[0],"编辑").click();
+      await wait();
+      const newLead = one('.gp-editor select[aria-label="组长"]');
+      check(newLead.value==="claude", "The built-in work group starts with the wrong lead");
+      newLead.value="codex";
+      newLead.dispatchEvent(new Event("change",{bubbles:true}));
+      await wait();
+      one(".gp-editor .wg-actions .primary").click();
+      await wait();
+      check(savedGroup.id==="default" && savedGroup.lead==="codex" && savedGroup.members[0].id==="claude", "The new lead of the built-in work group did not change places with Claude");
     } finally {
       window.mao.saveGroupPreset = oldSave;
+      delete window.mao.orderGroupPresets;
       window.agentsChanged(oldAgents);
     }
     for (const id of ["agents", "rules", "data", "about"]) await page(id);

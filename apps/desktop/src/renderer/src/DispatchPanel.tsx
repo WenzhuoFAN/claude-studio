@@ -1,7 +1,7 @@
 import { memo, useMemo, useState } from "react";
-import { DEFAULT_GROUP_ID, allGroups, newGroupId, resolveGroup, type GroupPresets } from "../../shared/groups";
+import { allGroups, newGroupId, resolveGroup } from "../../shared/groups";
 import { DEFAULT_OPTS } from "../../shared/models";
-import type { AgentDef, AuthInfo, Board, Project, Quota, RunEvent, RunMeta, RunOptions } from "../../shared/types";
+import type { AgentDef, AuthInfo, Board, GroupPresets, Project, Quota, RunEvent, RunMeta, RunOptions } from "../../shared/types";
 import { type deriveTasks, dispatchUsage, usageLabel, fmtSec, fmtTokens, leadWaiting, who } from "./derive";
 import { AgentQuota, PresenceAvatar, STATUS_TEXT, Ticking, cleanError } from "./display";
 import { DispatchTasks } from "./DispatchTasks";
@@ -54,8 +54,7 @@ const WorkGroupCard = memo(function WorkGroupCard({
   onManage: () => void;
 }) {
   const groups = allGroups(presets, agents);
-  const curId = (meta ? meta.options?.groupId : newGroupId(presets)) || DEFAULT_GROUP_ID;
-  const cur = groups.find((group) => group.id === curId) ?? groups[0];
+  const cur = resolveGroup(presets, meta ? meta.options?.groupId : newGroupId(presets), agents);
   const { expanded, setExpanded } = expansion;
   const open = expanded.group === true;
   const members = cur.members;
@@ -80,7 +79,7 @@ const WorkGroupCard = memo(function WorkGroupCard({
           ))}
         </span>
         <span className="dispatch-label">
-          <b title={cur.name}>{cur.id === DEFAULT_GROUP_ID ? "默认工作组" : cur.name}</b>
+          <b title={cur.name}>{cur.name === "默认" ? "默认工作组" : cur.name}</b>
           <small>
             {nameOf(cur.lead)} 组长 · {members.length + 1} 人
           </small>
@@ -98,7 +97,7 @@ const WorkGroupCard = memo(function WorkGroupCard({
             <b>{nextLead ? "下一轮" : "工作组"}</b>
             <select
               aria-label="选择工作组"
-              value={groups.some((g) => g.id === curId) ? curId : DEFAULT_GROUP_ID}
+              value={cur.id}
               onChange={(e) => pick(e.target.value)}
               title={meta ? (running ? "改动从下一轮生效" : "这个对话接下来由哪个工作组完成") : "新对话用哪个工作组"}
             >

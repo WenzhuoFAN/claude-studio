@@ -40,12 +40,14 @@ export interface Settings {
   browserHeadless?: boolean;
   /** own = the user's Chrome via Claude in Chrome (claude --chrome); isolated = the app's own browser. Unset: own when the extension is found */
   browserMode?: "own" | "isolated";
-  /** 工作组预设 (shared by all projects; the built-in 默认 group is not stored) */
+  /** 工作组预设 (shared by all projects; the built-in 默认 group is not among them, see defaultGroup) */
   groupPresets?: WorkGroup[];
   /** preset new projects / conversations use when the project picked none (empty = 默认) */
   defaultGroupId?: string;
   /** member order of the built-in 默认 group (display order) */
   defaultMemberOrder?: string[];
+  /** what the user changed about the built-in 默认 group */
+  defaultGroup?: DefaultGroup;
   /** 铁律: rules for every agent. noCoAuthor (default on): no AI / other-account attribution in commits and PRs; custom: the user's own rules. */
   hardRules?: { noCoAuthor?: boolean; custom?: string[] };
   /** Keep the computer from sleeping while tasks run (default on). */
@@ -201,6 +203,20 @@ export interface WorkGroup {
   /** everyone else is a 组员; the role text is kept only for old saved groups */
   members: { id: string; role: string }[];
 }
+
+/** Changes to the built-in 默认 group. What is not set here follows the agents that are switched on. */
+export interface DefaultGroup {
+  /** its place in the list of presets (0 = first) */
+  index?: number;
+  name?: string;
+  lead?: string;
+  /** "" = no deputy */
+  deputy?: string;
+  /** agents left out; every other one joins as soon as it is switched on */
+  without?: string[];
+}
+
+export type GroupPresets = Pick<Settings, "groupPresets" | "defaultGroupId" | "defaultMemberOrder" | "defaultGroup">;
 
 /**
  * whitelist: dontAsk + whitelist (+ the project's 「总是允许」 rules); a denied command offers 允许一次 / 总是允许.
@@ -588,15 +604,14 @@ export interface MaoApi {
   /** the models / efforts the CLIs use when the app sets none (e.g. ~/.codex/config.toml) */
   toolDefaults(): Promise<{ codex?: { model?: string; effort?: string }; deepseek?: { model?: string } }>;
   /** 工作组预设 (shared by all projects) */
-  getGroupPresets(): Promise<Pick<Settings, "groupPresets" | "defaultGroupId" | "defaultMemberOrder">>;
-  onGroupPresets(cb: (p: Pick<Settings, "groupPresets" | "defaultGroupId" | "defaultMemberOrder">) => void): () => void;
-  /** create / update (by id) a preset, or delete deleteId */
+  getGroupPresets(): Promise<GroupPresets>;
+  onGroupPresets(cb: (p: GroupPresets) => void): () => void;
+  /** create / update (by id) a preset, or delete deleteId (the built-in 默认 goes back to its first state instead) */
   saveGroupPreset(group: WorkGroup | null, deleteId?: string): Promise<WorkGroup | null>;
+  /** order of the list, the built-in 默认 included */
   orderGroupPresets(ids: string[]): Promise<void>;
   /** preset for new conversations (the last one picked) */
   setDefaultGroup(groupId: string): Promise<void>;
-  /** member order of the built-in 默认 group (display order) */
-  setDefaultMemberOrder(ids: string[]): Promise<void>;
   /** Copy files (by path) into the attachments staging folder. */
   stageFiles(paths: string[]): Promise<StageResult>;
   /** Save a pasted image / file that has no path (e.g. a screenshot) into staging. */

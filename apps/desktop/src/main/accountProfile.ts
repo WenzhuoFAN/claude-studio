@@ -54,6 +54,17 @@ function portableSettings(v: unknown): Partial<Settings> {
   if (["own", "isolated"].includes(s.browserMode)) out.browserMode = s.browserMode;
   if (typeof s.defaultGroupId === "string" && idPattern.test(s.defaultGroupId)) out.defaultGroupId = s.defaultGroupId;
   if (Array.isArray(s.defaultMemberOrder)) out.defaultMemberOrder = s.defaultMemberOrder.filter((id: unknown) => typeof id === "string" && idPattern.test(id)).slice(0, 80);
+  if (safeRecord(s.defaultGroup)) {
+    const { index, name, lead, deputy, without } = s.defaultGroup;
+    const isId = (id: unknown): id is string => typeof id === "string" && idPattern.test(id);
+    out.defaultGroup = {
+      ...(Number.isInteger(index) && index > 0 ? { index: Math.min(index, 100) } : {}),
+      ...(typeof name === "string" && name ? { name: name.slice(0, 40) } : {}),
+      ...(isId(lead) ? { lead } : {}),
+      ...(deputy === "" || isId(deputy) ? { deputy } : {}),
+      ...(Array.isArray(without) && without.length ? { without: without.filter(isId).slice(0, 80) } : {}),
+    };
+  }
   if (safeRecord(s.hardRules)) out.hardRules = {
     noCoAuthor: s.hardRules.noCoAuthor !== false,
     custom: Array.isArray(s.hardRules.custom) ? s.hardRules.custom.filter((r: unknown) => typeof r === "string").map((r: string) => r.slice(0, 2000)).slice(0, 30) : [],

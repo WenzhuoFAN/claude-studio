@@ -12,7 +12,7 @@ import { readClaudeModelLabels } from "./claudeModels";
 import { ApiChecks } from "./apiChecks";
 import { needsApiKey } from "../shared/apiBuiltins";
 import { allGroups, resolveGroup } from "../shared/groups";
-import { getPresets, migrateProjectGroups, orderPresets, presetEvents, savePreset, setDefaultOrder, setDefaultPreset } from "./grouppresets";
+import { getPresets, migrateProjectGroups, orderPresets, presetEvents, savePreset, setDefaultPreset } from "./grouppresets";
 import { checkPath, cleanGrants } from "./grants";
 import { execFile } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -616,7 +616,7 @@ function registerIpc() {
   ipcMain.handle("saveSettings", (_e, s: Partial<Settings>) => {
     accounts.requireWorkspace();
     // 工作组预设 have their own calls: a settings form holding an older copy must not write them back
-    if (s && typeof s === "object") for (const k of ["groupPresets", "defaultGroupId", "defaultMemberOrder"] as const) delete (s as any)[k];
+    if (s && typeof s === "object") for (const k of ["groupPresets", "defaultGroupId", "defaultMemberOrder", "defaultGroup"] as const) delete (s as any)[k];
     const before = JSON.stringify(loadSettings().agentPaths ?? {});
     const next = saveSettings(s);
     if (Object.hasOwn(s, "claudeProfile")) win?.webContents.send("agentsChanged", agents.all());
@@ -703,10 +703,9 @@ function registerIpc() {
   });
   // 工作组预设
   ipcMain.handle("getGroupPresets", () => getPresets());
-  ipcMain.handle("saveGroupPreset", (_e, g: WorkGroup | null, del?: string) => { accounts.requireWorkspace(); return savePreset(g, del ? String(del) : undefined, projects); });
+  ipcMain.handle("saveGroupPreset", (_e, g: WorkGroup | null, del?: string) => { accounts.requireWorkspace(); return savePreset(g, del ? String(del) : undefined, projects, agents.all()); });
   ipcMain.handle("orderGroupPresets", (_e, ids: unknown) => orderPresets(Array.isArray(ids) ? ids.map(String) : []));
   ipcMain.handle("setDefaultGroup", (_e, id: string) => setDefaultPreset(String(id ?? "")));
-  ipcMain.handle("setDefaultMemberOrder", (_e, ids: unknown) => setDefaultOrder(Array.isArray(ids) ? ids.map(String) : []));
   ipcMain.handle("setProjectRules", (_e, id: string, rules: unknown, on: boolean) => {
     const r = cleanRules(rules);
     if (r) projects.setAllowRules(id, r, !!on);

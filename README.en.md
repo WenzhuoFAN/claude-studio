@@ -77,7 +77,7 @@ Expand a task to see which files were written and which still need review. A com
 **Before signing in on an existing installation**, check “导入此电脑现有设置” (import settings from this computer). When legacy settings are detected, this option is selected by default. It uploads saved settings, including API keys, to the account you sign into. Clear it first if you do not want to import them.
 
 1. Open Settings (设置) → Account & Sync (账号与同步). Sign in by email code or Google. Under Agents (智能体), connect the CLI or API you want to use. Model services have their own authentication and billing.
-2. Choose a workgroup. Claude leads the built-in default group. You can create another preset with a different lead, an optional deputy and the members you need.
+2. Choose a workgroup. Claude leads the built-in default group. Change that group, or create another preset with a different lead, an optional deputy and the members you need.
 3. Select New Project (新项目), choose a folder and start a conversation. Try Plan (计划) mode for a read-only first pass.
 
 > Find the entry point and test commands. Ask one member to trace how saving works and another to identify missing edge cases. Cite the relevant files. Do not change files or run commands.

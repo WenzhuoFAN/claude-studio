@@ -154,7 +154,7 @@ export interface RunContext {
   memberQuota?: (id: string, model?: string, effort?: string) => string;
   /** a delegation finished: ok, or the error text (usage limits mark the member out) */
   onDelegateResult?: (who: string, ok: boolean, text: string) => void;
-  /** every 工作组预设 in order (the built-in 默认 first) */
+  /** every 工作组预设 in the user's order, the built-in 默认 included */
   groups?: () => WorkGroup[];
   /** earliest time any of these members is expected back (usage-limit resets), if known */
   earliestBack?: (ids: string[]) => number | undefined;
@@ -1266,7 +1266,7 @@ export class RunManager extends EventEmitter {
     if (!next) {
       const back = this.ctx.earliestBack?.([lead, ...groups.map((g) => g.lead)]);
       const when = back && back > Date.now() ? `最早约 ${new Date(back).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })} 恢复。` : "";
-      const hint = groups.some((g) => g.lead !== lead) ? "其他工作组的组长现在也不可用" : "没有由其他成员带队的工作组，可以在 设置 → 工作组预设 里新建一个";
+      const hint = groups.some((g) => g.lead !== lead) ? "其他工作组的组长现在也不可用" : "没有由其他成员带队的工作组，可以在「设置 → 工作组」里新建一个";
       this.push(id, { k: "notice", warn: true, text: `组长 ${name(lead)} 的额度用完了${why ? `（${why}）` : ""}，${hint}，任务先停在这里。${when}恢复后发一条消息（例如「继续」）就能接着做。${queued.length ? "你刚才补充的消息还没有被读到，到时请再发一次。" : ""}` });
       return false;
     }

@@ -97,7 +97,6 @@ const api: MaoApi = {
   saveGroupPreset: (g, del) => ipcRenderer.invoke("saveGroupPreset", g, del),
   orderGroupPresets: (ids) => ipcRenderer.invoke("orderGroupPresets", ids),
   setDefaultGroup: (id) => ipcRenderer.invoke("setDefaultGroup", id),
-  setDefaultMemberOrder: (ids) => ipcRenderer.invoke("setDefaultMemberOrder", ids),
   stageFiles: (paths) => ipcRenderer.invoke("stageFiles", paths),
   stageBlob: (name, mime, data, part) => ipcRenderer.invoke("stageBlob", name, mime, data, part),
   pickAttachments: () => ipcRenderer.invoke("pickAttachments"),

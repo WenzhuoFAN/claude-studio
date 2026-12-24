@@ -11,7 +11,7 @@ import { shown } from "./privacy";
 import { renderMarkdown } from "./markdown";
 import { previewOf, stageInput } from "./attachments";
 import { MAX_COUNT } from "../../shared/attachmentLimits";
-import { newGroupId, resolveGroup, type GroupPresets } from "../../shared/groups";
+import { newGroupId, resolveGroup } from "../../shared/groups";
 import type {
   Permission,
   WorkGroup,
@@ -23,6 +23,7 @@ import type {
   StageResult,
   Board,
   EnvStatus,
+  GroupPresets,
   MaoApi,
   PathGrant,
   Project,
