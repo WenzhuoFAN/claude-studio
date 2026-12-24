@@ -172,7 +172,7 @@ function teamRoster(
     }
     return `- ${post}${a.name}（agentId=${a.id}）${clip(a.role || "通用", 60)}${extra}｜${can}${coordinator ? "" : "｜" + how}${tail}｜当前可用额度：${left}`;
   });
-  const head = group && group.id !== "default" ? `[工作组「${group.name}」] 只能委派给这些组员，按各自擅长和状态分工。` : "[团队成员] 以这份列表为准，按各自擅长和状态分工。";
+  const head = group && group.id !== "default" ? `[工作组「${group.name}」] 只能委派给这些组员，按各自擅长和状态分工。` : `[团队成员] ${claude ? "" : "以这份列表为准，"}按各自擅长和状态分工。`;
   const lead = group?.lead ?? "claude";
   const mine = quotaOf?.(lead) || "未知";
   if (claude) {
@@ -226,7 +226,7 @@ const OWN_CHROME_RULES = `
 [浏览器] User's Chrome: mcp__claude-in-chrome, tabs_context_mcp first. Use the prepared tab. Preserve existing tabs, explain necessary navigation first. New tabs only if required. If disconnected, ask user to open Chrome and enable the extension under the same account, then stop. No fallback browser. Never access cookies, history or stored passwords.`;
 
 const ASK_RULES = `
-On denial never bypass. Explain the needed command and why, end the turn and await explicit approval.`;
+On denial never bypass. Explain needed command and why, end the turn and await explicit approval.`;
 
 const AUTO_RULES = `
 [权限] 自动. Commands are screened. `;
@@ -1459,22 +1459,23 @@ export class RunManager extends EventEmitter {
     if (team.text) {
       const hasDsh = perm !== "plan" && member("deepseek");
       sys += CLAUDE_DISPATCH + GUI_RULES;
-      sys += teamRules(team.deputy ? leadName(team.deputy, agents, st.claudeProfile) : undefined, hasDsh);
+      // CLAUDE_DISPATCH and the roster already say that review_changes decides DeepSeek's edits.
+      sys += teamRules(team.deputy ? leadName(team.deputy, agents, st.claudeProfile) : undefined, false);
       if (hasDsh) sys += DSH_RULES;
       sys += splitRule(st, team.available, perm === "plan");
     } else sys += "\n本轮无组员，自己完成。要求委派时说明限制。";
     if (meta.projectId) sys += COLLAB_RULES;
-    if (browser) sys += "\n" + BROWSER_RULES;
-    if (ownChrome) sys += "\n" + OWN_CHROME_RULES;
+    if (browser) sys += BROWSER_RULES;
+    if (ownChrome) sys += OWN_CHROME_RULES;
     if (browserOn && !browser && !ownChrome) sys += "\n[浏览器] 浏览器工具还没有安装。任务确实需要操作网页时，告诉用户在 设置 → 智能体 → 通用工具 → 浏览器里一键安装。";
     if (full) sys += "\n" + FULL_RULES;
-    else sys += "\n" + (perm === "auto" ? AUTO_RULES : perm === "plan" ? PLAN_RULES : "") + ASK_RULES;
+    else sys += (perm === "auto" ? AUTO_RULES : perm === "plan" ? PLAN_RULES : "") + ASK_RULES;
     sys += MAC_RULES + grantsPrompt(grants);
     if (bridgeEnv.MAO_COMPUTER_USE) sys += DESKTOP_RULES;
     if (browser || ownChrome || bridgeEnv.MAO_COMPUTER_USE) sys += INTERACTION_RULES;
     if (member("codex") && (bridgeEnv.MAO_CODEX_MODEL || bridgeEnv.MAO_CODEX_EFFORT))
       sys += `\n[Codex 设置] 用户已为 Codex 选定模型 ${bridgeEnv.MAO_CODEX_MODEL || "默认"}、推理强度 ${bridgeEnv.MAO_CODEX_EFFORT || "默认"}；调用 delegate_to_codex 时不要传 model / reasoningEffort 参数。`;
-    sys += "\n" + ATTACH_RULES + SUGGEST_RULES;
+    sys += ATTACH_RULES + SUGGEST_RULES;
     sys += hardRulesPrompt(st);
     if (isOwnSource(meta.workdir)) sys += "\n" + SELF_RULES;
     sys += team.text;

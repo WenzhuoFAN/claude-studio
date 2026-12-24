@@ -6,9 +6,9 @@ import type { RunEvent } from "./types";
 const MAX = 3;
 const MAX_LENGTH = 300;
 
+// Sent with every turn and part of the lead prompt budget (test/claude-prompt.test.mjs), hence this short.
 export const SUGGEST_RULES =
-  "\n[建议指令] If the final answer leaves the user a choice or next step, end it with a ```next-steps fence: 1-3 lines, each a self-contained reply in the user's voice and language, " +
-  "safest first. The app hides it and offers the lines as input. Omit it in progress updates, if nothing is pending or the user fixed the output format.\n";
+  "\nIf user must choose & format is free, end final answer with\n```next-steps\n1-3 user replies, one per line, safest first\n```\n";
 
 const FENCE = /^[ \t]*```next-steps[ \t]*\r?\n([\s\S]*?)(?:^[ \t]*```[ \t]*$|(?![\s\S]))/gm;
 
