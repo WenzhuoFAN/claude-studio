@@ -10,7 +10,7 @@ app
   .whenReady()
   .then(async () => {
     const win = new BrowserWindow({
-      show: false,
+      show: process.platform === "linux", // a virtual screen, where a hidden window does not follow a new size
       width: 1380,
       height: 880,
       enableLargerThanScreen: true, // a Mac with a small screen would shrink the window and hide the panel

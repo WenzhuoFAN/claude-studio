@@ -310,6 +310,6 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
   } finally {
     one(".settings-head .back")?.click();
     await saveSettings({claudeProfile:initialSettings.claudeProfile,autoUpdateTools:undefined});
-    Object.assign(api,original); window.agentsChanged(initial); window.quotaChanged(await api.getQuota()); await wait();
+    Object.assign(api,original); window.agentsChanged(initial); window.quotaChanged(await api.getQuota()); window.envChanged(); await wait();
   }
 })()`);
