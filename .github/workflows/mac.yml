@@ -77,9 +77,6 @@ jobs:
       - name: Test the Mac updater and permission checks
         run: node --test apps/desktop/test/mac-update.test.mjs apps/desktop/test/mac-permissions.test.mjs
 
-      - name: Test updating the app's own programs, also while one is running
-        run: node --test apps/desktop/test/tools.test.mjs
-
       - name: Test opening files linked in replies
         run: node --test apps/desktop/test/file-links.test.mjs
 

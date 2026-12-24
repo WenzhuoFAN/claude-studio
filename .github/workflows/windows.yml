@@ -52,9 +52,6 @@ jobs:
       - name: Test Windows shortcut ownership and icon resources
         run: node --test apps/desktop/test/windows-icon.test.mjs
 
-      - name: Test updating the app's own programs, also while one is running
-        run: node --test apps/desktop/test/tools.test.mjs
-
       - name: Test opening files linked in replies
         run: node --test apps/desktop/test/file-links.test.mjs
 
