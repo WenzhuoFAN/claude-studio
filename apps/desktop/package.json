@@ -1,7 +1,7 @@
 {
   "name": "claude-studio",
   "productName": "Starweave Studio",
-  "version": "2.3.11",
+  "version": "2.3.12",
   "private": true,
   "description": "Starweave Studio 是一款多智能体协作工作室，支持自选组长、并行分工、代码审查和结果验证。",
   "author": "Starweave Studio",
