@@ -399,6 +399,8 @@ input[type="checkbox"][role="switch"]:checked::before { translate: 15px; }
 ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .13); background-clip: padding-box; border: 3.5px solid transparent; border-radius: 99px; }
 ::-webkit-scrollbar-thumb:hover { background-color: rgba(255, 255, 255, .26); }
 
+/* No transitions at all: even the shortest one lets an inherited change, such as showing a closed sidebar, travel down
+   one level per frame. */
 @media (prefers-reduced-motion: reduce) {
-  *, *::after, *::before { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+  *, *::after, *::before { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition: none !important; scroll-behavior: auto !important; }
 }

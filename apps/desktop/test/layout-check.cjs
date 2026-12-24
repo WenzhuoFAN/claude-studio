@@ -97,6 +97,20 @@ module.exports = async function workspaceCheck(win) {
         }).toString() +
         ")()",
     );
+    // With the system's animations switched off, a closed sidebar must show at once, the search with the focus.
+    win.webContents.debugger.attach();
+    await win.webContents.debugger.sendCommand("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+    const shown = await js(`(async () => {
+      const press = async (key) => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey: true, cancelable: true }));
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      };
+      await press("b");
+      await press("k");
+      return [matchMedia("(prefers-reduced-motion: reduce)").matches, document.activeElement.id, getComputedStyle(document.querySelector(".hist-title")).visibility];
+    })()`);
+    win.webContents.debugger.detach();
+    assert.deepEqual(shown, [true, "project-search", "visible"], "Without animations the search shortcut must show the sidebar at once");
   } finally {
     win.setContentSize(w, h);
     await wait();
