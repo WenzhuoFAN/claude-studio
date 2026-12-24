@@ -59,13 +59,14 @@ const { ToolInstaller } = await import("../src/main/tools.ts");
 const { managedCodex, managedModules, managedPrefix } = await import("../../../packages/bridge/src/locate.ts");
 const pkg = () => path.join(managedModules(), "@openai", "codex");
 const version = () => JSON.parse(readFileSync(path.join(pkg(), "package.json"), "utf8")).version;
+const log = (installer) => installer.jobs.codex?.error + "\n" + installer.jobs.codex?.log.join("\n");
 const leftovers = () => readdirSync(tools).filter((d) => d.startsWith(".npm-"));
 
 test("an update takes the old program's place only when it is ready, also while that program runs", async (t) => {
   mkdirSync(path.join(tools, ".npm-cache")); // earlier versions of the app kept every download here
   publish({ version: "1.0.0" });
   const installer = new ToolInstaller();
-  assert.equal(await installer.install("codex"), true, installer.jobs.codex?.error);
+  assert.equal(await installer.install("codex"), true, log(installer));
   const exe = managedCodex();
   assert.equal(version(), "1.0.0");
   assert.deepEqual(leftovers(), []);
@@ -75,13 +76,18 @@ test("an update takes the old program's place only when it is ready, also while 
   await new Promise((resolve, reject) => running.once("spawn", resolve).once("error", reject));
 
   publish({ version: "1.1.0" });
-  let release;
-  const update = installer.install("codex", () => new Promise((resolve) => (release = resolve)));
-  while (!release) await sleep(20);
+  let waiting = false, idle = false;
+  const update = installer.install("codex", async () => {
+    waiting = true;
+    while (!idle) await sleep(20);
+  });
+  while (!waiting && installer.running("codex")) await sleep(20);
+  assert.ok(waiting, log(installer));
   assert.equal(version(), "1.0.0", "The new version waits until it may replace the old one");
   assert.ok(existsSync(exe));
-  release();
-  assert.equal(await update, true, installer.jobs.codex?.error);
+  idle = true;
+  assert.equal(await update, true, log(installer));
+  t.diagnostic(installer.jobs.codex.log.join("\n"));
   assert.equal(managedCodex(), exe);
   assert.equal(version(), "1.1.0");
   assert.equal(readFileSync(path.join(managedPrefix(), WIN ? "codex.cmd" : "bin/codex"), "utf8"), "launcher 1.1.0");
@@ -91,14 +97,14 @@ test("an update takes the old program's place only when it is ready, also while 
   // Windows keeps the file of a running program. The next install clears it away.
   running.kill();
   await new Promise((resolve) => running.once("exit", resolve));
-  assert.equal(await installer.install("codex"), true, installer.jobs.codex?.error);
+  assert.equal(await installer.install("codex"), true, log(installer));
   assert.deepEqual(leftovers(), []);
 });
 
 test("a failed or broken download leaves the installed program alone", async () => {
   publish({ version: "2.0.0" });
   const installer = new ToolInstaller();
-  assert.equal(await installer.install("codex"), true, installer.jobs.codex?.error);
+  assert.equal(await installer.install("codex"), true, log(installer));
   for (const bad of [{ version: "3.0.0", fails: true }, { version: "3.0.0", broken: true }]) {
     publish(bad);
     assert.equal(await installer.install("codex", () => assert.fail("Nothing to replace it with")), false);

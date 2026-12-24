@@ -266,6 +266,7 @@ export class ToolInstaller extends EventEmitter {
         try {
           return replacePackage(name, next, managedPrefix(), path.join(work, "old"));
         } catch (e: any) {
+          this.log(id, String(e?.message ?? e));
           // A virus scanner may still be reading the new files.
           if (tries === 10) throw new Error(`${LABEL[id]} 的文件正被其他程序占用，请关闭用到它的终端、编辑器或 Chrome 后重试（${e?.code ?? e}）`);
           await sleep(1000);
