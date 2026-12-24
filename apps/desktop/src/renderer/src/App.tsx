@@ -1,6 +1,5 @@
 import { Component, Fragment, memo, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { marked } from "marked";
 import DOMPurify from "dompurify";
 import { PERMISSIONS } from "../../shared/types";
 import { APP_NAME } from "../../shared/brand";
@@ -9,6 +8,7 @@ import { ModelCatalogs, claudeModelName, toolDefault, useModelCatalogs } from ".
 import { glmEfforts, glmModelLabel, glmPackModel, glmPackPriority, nextGlmChange } from "../../shared/glm";
 import { providerFor } from "../../shared/providers";
 import { shown } from "./privacy";
+import { renderMarkdown } from "./markdown";
 import { previewOf, stageInput } from "./attachments";
 import { MAX_COUNT } from "../../shared/attachmentLimits";
 import { newGroupId, resolveGroup, type GroupPresets } from "../../shared/groups";
@@ -119,18 +119,18 @@ async function copyText(t: string) {
     toast("复制失败");
   }
 }
-function toast(msg: string) {
+function toast(msg: string, ms = 1100) {
   const el = document.createElement("div");
   el.className = "toast";
   el.textContent = msg;
   document.body.appendChild(el);
-  setTimeout(() => el.classList.add("out"), 1100);
-  setTimeout(() => el.remove(), 1500);
+  setTimeout(() => el.classList.add("out"), ms);
+  setTimeout(() => el.remove(), ms + 400);
 }
 
 // memo: a long chat re-renders on every new event; unchanged messages skip markdown and DOM work
-const Md = memo(function Md({ text }: { text: string }) {
-  const html = useMemo(() => DOMPurify.sanitize(marked.parse(text, { async: false, gfm: true, breaks: true }) as string), [text]);
+const Md = memo(function Md({ text, runId }: { text: string; runId: string }) {
+  const html = useMemo(() => DOMPurify.sanitize(renderMarkdown(text)), [text]);
   const ref = useRef<HTMLDivElement>(null);
   // a 「复制」 button on every code block
   useEffect(() => {
@@ -146,13 +146,14 @@ const Md = memo(function Md({ text }: { text: string }) {
       pre.appendChild(b);
     }
   }, [html]);
-  // Links open in the system browser (the main process also blocks navigating this window away).
+  // Links open in the system browser (the main process also blocks navigating this window away), files in their own app.
   const onClick = (e: React.MouseEvent) => {
     const a = (e.target as HTMLElement).closest("a");
     if (!a) return;
     e.preventDefault();
     const href = a.getAttribute("href") ?? "";
-    if (/^(https?|mailto):/i.test(href)) mao.openLink(href);
+    if (a.dataset.file) mao.openFileLink(runId, a.dataset.file).catch(cleanError).then((note) => note && toast(note, 3000));
+    else if (/^(https?|mailto):/i.test(href)) mao.openLink(href);
   };
   return <div className="md" ref={ref} onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />;
 });
@@ -1468,7 +1469,7 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
                     <b>{who(it.ev.who ?? "claude").name}</b>
                     <MsgTime t={it.ev.t} />
                   </div>
-                  <Md text={t} />
+                  <Md text={t} runId={props.meta!.id} />
                   <div className="msg-tools">
                     <button onClick={() => copyText(t)} title="复制这条回复（Markdown 原文）">
                       复制
@@ -1562,7 +1563,7 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
                   {r?.answer && (
                     <>
                       <div className="sublabel">{who(it.ev.who).name} 的回复</div>
-                      <Md text={r.answer} />
+                      <Md text={r.answer} runId={props.meta!.id} />
                     </>
                   )}
                 </details>

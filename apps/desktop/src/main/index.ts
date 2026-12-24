@@ -29,6 +29,7 @@ import { installGitHooks } from "./attribution";
 import type { AgentModelList, Attachment, BlobPart, CodexModel, EnvStatus, MacPrivacyPane, RunOptions } from "../shared/types";
 import { cleanStaging, imagePath, preview, stageBlob, stageFiles } from "./attachments";
 import { installEditContextMenu } from "./editContextMenu";
+import { openFileLink } from "./fileLinks";
 import { windowsAppId, windowsIcon } from "./windowsIcon";
 
 // macOS: an app started from Finder has a minimal PATH and no shell variables (API keys): load the login shell's.
@@ -579,6 +580,7 @@ function registerIpc() {
     const u = String(url ?? "");
     if (/^(https?:\/\/|mailto:)\S+$/i.test(u)) shell.openExternal(u);
   });
+  ipcMain.handle("openFileLink", (_e, id: string, target: string) => openFileLink(String(target ?? ""), runs.meta(id)?.workdir ?? os.homedir(), shell));
   ipcMain.handle("openExternal", (_e, url: string) => {
     if (/^https:\/\/[\w.-]+(\/\S*)?$/.test(String(url))) shell.openExternal(String(url));
   });

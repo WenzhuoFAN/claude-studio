@@ -118,7 +118,7 @@ npm --prefix apps/desktop run bench
 | [docs/screenshots](screenshots) | 使用演示数据的产品截图 |
 | [logs/CHANGELOG.md](../logs/CHANGELOG.md) | 历史变更记录。当前版本见 [Releases](https://github.com/WenzhuoFAN/claude-studio/releases) |
 
-桌面主窗口启用上下文隔离和沙箱。渲染页通过预加载接口访问主进程，外部网页链接交给系统浏览器。默认的配置、项目看板和日志存放在[应用数据目录](installation.md)中，实际路径由 [paths.ts](../apps/desktop/src/main/paths.ts) 决定。
+桌面主窗口启用上下文隔离和沙箱。渲染页通过预加载接口访问主进程，外部网页链接交给系统浏览器，本地文件链接由 [fileLinks.ts](../apps/desktop/src/main/fileLinks.ts) 查找和打开。默认的配置、项目看板和日志存放在[应用数据目录](installation.md)中，实际路径由 [paths.ts](../apps/desktop/src/main/paths.ts) 决定。
 
 ## 用工作室开发自身
 

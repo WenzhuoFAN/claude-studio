@@ -70,6 +70,7 @@ const api: MaoApi = {
   agyLogin: () => ipcRenderer.invoke("agyLogin"),
   openExternal: (url) => ipcRenderer.invoke("openExternal", url),
   openLink: (url) => ipcRenderer.invoke("openLink", url),
+  openFileLink: (id, target) => ipcRenderer.invoke("openFileLink", id, target),
   getSettings: () => ipcRenderer.invoke("getSettings"),
   saveSettings: (s) => ipcRenderer.invoke("saveSettings", s),
   appInfo: () => ipcRenderer.invoke("appInfo"),

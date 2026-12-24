@@ -491,6 +491,8 @@ export interface MaoApi {
   openExternal(url: string): Promise<void>;
   /** a link in a message: http(s) / mailto in the system browser / mail app */
   openLink(url: string): Promise<void>;
+  /** a local file in a message, relative to the conversation's folder. Resolves to a note for the user, "" when it opened */
+  openFileLink(runId: string, target: string): Promise<string>;
 
   /** fresh: look for the programs again instead of using what was found before */
   status(fresh?: boolean): Promise<EnvStatus>;
