@@ -52,8 +52,8 @@ export interface Settings {
   keepAwake?: boolean;
   /**
    * Read Gemini's usage and sign-in state with Antigravity CLI in the background (startup, timers, after delegations).
-   * Default: on, except on Windows, where every agy run can flash a terminal window. When off, agy only runs when the
-   * user asks (刷新, 重新检测, the model list, signing in) or for Gemini's own work.
+   * Default: on. When off, agy only runs when the user asks (刷新, 重新检测, the model list, signing in) or for Gemini's
+   * own work, and the last numbers stay until their window is reset.
    */
   geminiBackground?: boolean;
   /** Keep the Claude Code and Codex the app installed up to date by itself (default on). Not synced: it depends on this computer's connection. */
@@ -359,8 +359,10 @@ export interface SubQuota {
   weekly?: QuotaWindow;
   shortLabel: string;
   plan?: string;
-  /** when this was read (epoch ms) */
+  /** when this was read (epoch ms), 0 if it never was */
   at: number;
+  /** The last try gave no numbers. Any above are from the reading before: what to show without them, and why. */
+  failed?: { label: string; reason: string };
   /** Codex: mtime of ~/.codex/auth.json when read — a different value means another account signed in */
   acct?: number;
 }

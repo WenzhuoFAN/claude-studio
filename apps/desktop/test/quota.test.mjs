@@ -26,6 +26,7 @@ const hook = registerHooks({
 });
 const { QuotaTracker, CODEX_FRESH_MS } = await import(new URL("quota.ts", main));
 const { memberState } = await import(new URL("memberstatus.ts", main));
+const { forgetAgyStatus } = await import(new URL("antigravity.ts", main));
 process.env.CODEX_HOME = root;
 delete process.env.MAO_DEMO_MODE;
 const cache = path.join(root, "quota.json");
@@ -108,18 +109,110 @@ test("a late Codex reading cannot be attributed to a different signed-in account
   assert.equal(tracker.q.codex.short.usedPercent, 100);
   calls[0].line({ id: 2, error: {} });
   assert.equal(tracker.q.codex.short.usedPercent, 100);
+
+  // The server may be out of reach for a moment. Only another account makes the last numbers wrong.
+  const failing = async () => {
+    const pending = tracker.refreshCodex();
+    calls.at(-1).line({ id: 2, error: { message: "failed to fetch" } });
+    await pending;
+  };
+  await failing();
+  assert.equal(tracker.q.codex.short.usedPercent, 100);
+  fs.utimesSync(auth, 2000, 2000);
+  await failing();
+  assert.equal(tracker.q.codex, undefined);
 });
 
-test("turning background Gemini checks off invalidates an in-flight usage result", async () => {
+/** What `agy usage --json` prints. A limit nothing was used of yet has no reset time. */
+const usage = (short, weekly, resetIn = 3600_000) => JSON.stringify({ status: "SUCCESS", command: { name: "usage", data: { groups: [
+  { name: "Gemini Models", buckets: [
+    { id: "gemini-weekly", window: "weekly", remaining_fraction: weekly, reset_time: new Date(Date.now() + 2 * 864e5).toISOString() },
+    { id: "gemini-5h", window: "5h", ...short, reset_time: new Date(Date.now() + resetIn).toISOString() }] },
+  { name: "Claude and GPT models", buckets: [{ id: "3p-weekly", window: "weekly", remaining_fraction: 1 }, { id: "3p-5h", window: "5h", remaining_fraction: 1 }] },
+] } } }) + "\n";
+const usedUp = (q) => [q.short?.usedPercent, q.weekly?.usedPercent];
+
+test("a Gemini reading that fails keeps the last numbers, also after a restart, and says why", async () => {
+  const tracker = new QuotaTracker();
+  const read = async (...answer) => {
+    const pending = tracker.refreshGemini();
+    registrations.at(-1).finish(...answer);
+    await pending;
+    return tracker.q.gemini;
+  };
+  // Nothing was ever read: say what is wrong instead of just showing no numbers.
+  const offline = [Object.assign(new Error("exit 1"), { code: 1 }), "", "Error: retrieving quota summary: context deadline exceeded\n"];
+  assert.deepEqual(await read(...offline), { shortLabel: "5 小时", at: 0, failed: { label: "额度读取失败", reason: "retrieving quota summary: context deadline exceeded" } });
+  assert.equal(new QuotaTracker().q.gemini, undefined);
+
+  const good = await read(null, usage({ remaining_fraction: 0.7 }, 0.58), "");
+  assert.deepEqual(usedUp(good), [30, 42]);
+  assert.equal(good.failed, undefined);
+  for (const [answer, label] of [
+    [offline, "额度读取失败"],
+    [[Object.assign(new Error("exit 1"), { code: 1 }), "", "Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.\n"], "未登录"],
+    [[Object.assign(new Error("timeout"), { killed: true }), "", ""], "额度读取失败"],
+    [[null, '{"status":"SUCCESS","command":{"data":{"groups":[]}}}', ""], "暂无额度信息"],
+    [[null, "not JSON", ""], "暂无额度信息"],
+  ]) {
+    const { failed, ...kept } = await read(...answer);
+    assert.deepEqual(kept, good, label);
+    assert.equal(failed.label, label);
+    assert.ok(failed.reason);
+  }
+  assert.deepEqual(new QuotaTracker().q.gemini, good);
+  assert.deepEqual(usedUp(await read(null, usage({ remaining_fraction: 0 }, 0.5), "")), [100, 50]);
+  assert.equal(tracker.q.gemini.failed, undefined);
+});
+
+test("Gemini's limits are read once more when everything is to be checked again during a reading", async () => {
   const tracker = new QuotaTracker();
   const pending = tracker.refreshGemini();
-  tracker.forgetGemini();
-  registrations[0].finish(
-    null,
-    JSON.stringify({ command: { data: { groups: [{ name: "Gemini Models", buckets: [{ window: "5h", remaining_fraction: 0.1 }] }] } } }),
-  );
+  forgetAgyStatus(); // 「重新检测」, or signed in as somebody else
+  registrations[0].finish(null, usage({ remaining_fraction: 0.1 }, 0.1), "");
+  while (registrations.length < 2) await new Promise(setImmediate);
+  assert.equal(tracker.q.gemini, undefined, "This may be the account from before");
+  registrations[1].finish(null, usage({ remaining_fraction: 0.9 }, 0.8), "");
   await pending;
-  assert.equal(tracker.q.gemini, undefined);
+  assert.deepEqual(usedUp(tracker.q.gemini), [10, 20]);
+  assert.equal(registrations.length, 2);
+});
+
+test("a disabled Gemini limit is not shown as untouched", async () => {
+  const tracker = new QuotaTracker();
+  const pending = tracker.refreshGemini();
+  registrations[0].finish(null, usage({ remaining_fraction: 1, disabled: true }, 0), "");
+  await pending;
+  assert.deepEqual(usedUp(tracker.q.gemini), [undefined, 100]);
+});
+
+test("Gemini is read again soon after a limit was reset, but a failing reading is not repeated at once", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const tracker = new QuotaTracker();
+  const due = async (...answer) => {
+    const before = registrations.length;
+    tracker.refreshGeminiIfStale(10 * 60_000);
+    if (registrations.length === before) return false;
+    const pending = tracker.refreshGemini(); // the same one
+    registrations.at(-1).finish(...answer);
+    await pending;
+    return true;
+  };
+  assert.equal(await due(null, usage({ remaining_fraction: 0.4 }, 0.5, 5 * 60_000), ""), true, "Never read");
+  assert.equal(await due(), false);
+  assert.equal(tracker.expired, false);
+  t.mock.timers.tick(5 * 60_000 + 1000);
+  assert.equal(tracker.expired, true, "The 5-hour number is no longer shown");
+  const offline = [new Error("exit 1"), "", ""];
+  assert.equal(await due(...offline), true, "A limit was reset");
+  assert.equal(await due(...offline), false, "Tried a moment ago");
+  t.mock.timers.tick(61_000);
+  assert.equal(await due(null, usage({ remaining_fraction: 1 }, 0.5), ""), true);
+  assert.equal(tracker.expired, false);
+  t.mock.timers.tick(9 * 60_000);
+  assert.equal(await due(), false);
+  t.mock.timers.tick(61_000);
+  assert.equal(await due(...offline), true, "Old");
 });
 
 test("only the latest DeepSeek balance request counts and removing a key drops the balance", async (t) => {

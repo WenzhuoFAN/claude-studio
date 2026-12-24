@@ -97,11 +97,13 @@ function SubscriptionQuota({ q, compact, hint }: { q?: SubQuota; compact: boolea
     return [{ label, left, reset: value.resetsAt }];
   });
   useQuotaExpiry(Math.min(...windows.map(w => w.reset || Infinity)));
-  if (!q || !windows.length) return <span className="quota muted" title={hint}>额度暂无数据</span>;
+  if (!q || !windows.length)
+    return <span className="quota muted" title={[q?.failed?.reason, hint].filter(Boolean).join("\n")}>{q?.failed?.label ?? "额度暂无数据"}</span>;
   const tip = [
     ...windows.map(w => w.label + "剩余 " + w.left + "%" + (w.reset ? "，" + resetLabel(w.reset) + " 重置" : "")),
     q.plan && "套餐 " + q.plan,
     "更新于 " + resetLabel(q.at),
+    q.failed && "最近一次读取失败：" + q.failed.reason,
     hint,
   ].filter(Boolean).join("\n");
   return (

@@ -20,12 +20,13 @@ export function parseAgyModels(out: string): string[] {
 
 type AgyModels = { ok: boolean; models: string[] };
 type AgyUsage = NonNullable<Quota["gemini"]>;
+type AgyAnswer = { usage?: AgyUsage; failed?: AgyUsage["failed"] };
 type AgyChecks = {
   exe: string;
   login?: { at: number; ok: boolean };
   models?: { at: number; result: AgyModels };
   checkingModels?: Promise<AgyModels>;
-  checkingUsage?: Promise<void>;
+  checkingUsage?: Promise<AgyAnswer>;
 };
 
 const MODELS_TTL = 10 * 60_000;
@@ -85,17 +86,25 @@ export async function agyModels(fresh = false): Promise<AgyModels | null> {
   return state === checks ? result : agyModels();
 }
 
-/** Refresh quota and let concurrent login-only checks share its proof of login. */
-export function refreshAgyUsage(exe: string, onUsage: (usage: AgyUsage | null) => void): Promise<void> {
+const askUsage = (exe: string) => new Promise<AgyAnswer>((resolve) =>
+  execFile(exe, ["usage", "--json"], { windowsHide: true, timeout: 30_000, encoding: "utf8", maxBuffer: 1 << 20 }, (err, out, stderr) => {
+    const usage = err ? null : parseAgyUsage(String(out));
+    if (usage) return resolve({ usage });
+    // agy explains itself on stderr: "Error: Please sign in to view account usage. …"
+    const said = String(stderr ?? "").match(/^Error: *(.+)$/m)?.[1].slice(0, 200);
+    if (/\bsign in\b/i.test(said ?? "")) return resolve({ failed: { label: "未登录", reason: "Antigravity 没有登录 Google 账号，或暂时无法核对登录" } });
+    if (!err) return resolve({ failed: { label: "暂无额度信息", reason: "Antigravity 没有给出 Gemini 的额度" } });
+    resolve({ failed: { label: "额度读取失败", reason: said ?? (err.killed ? "Antigravity 30 秒内没有回应" : "Antigravity 没有正常结束") } });
+  }));
+
+/** The account's limits, or why there are none. Concurrent login-only checks share this proof of login. */
+export function agyUsage(exe: string): Promise<AgyAnswer> {
   const state = agyChecks(exe);
-  return state.checkingUsage ??= new Promise<AgyUsage | null>((resolve) =>
-    execFile(exe, ["usage", "--json"], { windowsHide: true, timeout: 30_000, encoding: "utf8", maxBuffer: 1 << 20 }, (err, out) => {
-      resolve(err ? null : parseAgyUsage(String(out)));
-    }),
-  ).then((usage) => {
-    if (state !== checks) return;
-    if (usage) state.login = { at: usage.at, ok: true };
-    onUsage(usage);
+  return state.checkingUsage ??= askUsage(exe).then((answer) => {
+    // Everything is to be checked again since, maybe for another account.
+    if (state !== checks) return agyUsage(locateAgy() ?? exe);
+    if (answer.usage) state.login = { at: answer.usage.at, ok: true };
+    return answer;
   }).finally(() => {
     state.checkingUsage = undefined;
   });
@@ -127,7 +136,8 @@ export function parseAgyUsage(out: string): AgyUsage | null {
     if (!g) return null;
     const win = (w: string): QuotaWindow | undefined => {
       const b = (g.buckets ?? []).find((x: any) => x?.window === w || x?.id === `gemini-${w}`);
-      if (!b || typeof b.remaining_fraction !== "number") return undefined;
+      // A limit that does not count now, such as the 5-hour one once the week is used up, is marked as disabled.
+      if (!b || b.disabled || typeof b.remaining_fraction !== "number") return undefined;
       const t = Date.parse(b.reset_time ?? "");
       return { usedPercent: Math.max(0, Math.round((1 - b.remaining_fraction) * 1000) / 10), resetsAt: t > 946684800000 ? t : 0 };
     };

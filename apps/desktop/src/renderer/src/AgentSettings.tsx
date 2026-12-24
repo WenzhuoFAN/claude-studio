@@ -224,10 +224,10 @@ function AgentCard({ agent, info, open, onToggle, onRecheck, settings, saveSetti
               <div className="agent-line agent-special">
                 <span className="agent-label">
                   <WorkspaceIcon name="usage" />用量统计
-                  <Help wide>组长分派任务时可参考剩余额度。读取用量和登录状态需要后台运行 Antigravity CLI，Windows 上默认关闭。关闭后仍可委派任务。</Help>
+                  <Help wide>组长分派任务时可参考剩余额度。读取用量和登录状态需要后台运行 Antigravity CLI。关闭后仍可委派任务，也可在分工面板点「刷新」手动读取。</Help>
                 </span>
                 <label className="agent-switch">
-                  <input type="checkbox" role="switch" checked={settings.geminiBackground ?? !/^Win/i.test(navigator.platform)}
+                  <input type="checkbox" role="switch" checked={settings.geminiBackground ?? true}
                     onChange={e => act(saveSettings({ geminiBackground: e.target.checked }))} />
                   在后台读取 Gemini 用量
                 </label>

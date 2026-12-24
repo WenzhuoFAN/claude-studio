@@ -10,9 +10,9 @@ import { createReadStream, existsSync, readFileSync, statSync, writeFileSync } f
 import { createInterface } from "node:readline";
 import path from "node:path";
 import { EventEmitter } from "node:events";
-import type { AgentDef, ApiBalance, Quota, QuotaWindow } from "../shared/types";
+import type { AgentDef, ApiBalance, Quota, QuotaWindow, SubQuota } from "../shared/types";
 import { deepseekKey, locateAgy, locateCodex } from "../../../../packages/bridge/src/locate";
-import { refreshAgyUsage } from "./antigravity";
+import { agyUsage } from "./antigravity";
 import { profileFile, profileIsGuest } from "./profileStorage";
 import { balanceProvider } from "../shared/providers";
 import type { AgentStore } from "./agents";
@@ -38,6 +38,9 @@ const codexAuthFile = () => path.join(process.env.CODEX_HOME || path.join(os.hom
 /** A Codex reading older than this is not trusted for "used up" (the account may have changed, the window reset). */
 export const CODEX_FRESH_MS = 15 * 60 * 1000;
 
+/** One of its windows was reset since it was read, so that number is not shown any more. */
+const expired = (q?: SubQuota) => [q?.short, q?.weekly].some((w) => !!w?.resetsAt && w.resetsAt <= Date.now());
+
 const API_REFRESH_MS = 60_000;
 // BigModel can still report the pre-call balance for several seconds.
 const GLM_SETTLEMENT_MS = 15_000;
@@ -61,7 +64,7 @@ function cancelCheck(account: AccountCheck) {
 export class QuotaTracker extends EventEmitter {
   q: Quota = {};
   private cancelCodex?: () => void;
-  private geminiWanted = false;
+  private geminiTried = 0;
   private codexPending?: Promise<void>;
   private geminiPending?: Promise<void>;
   private balanceRequest?: { controller: AbortController; key: string; done: Promise<void> };
@@ -79,7 +82,9 @@ export class QuotaTracker extends EventEmitter {
         const cached: Quota | null = JSON.parse(readFileSync(file(), "utf8"));
         for (const id of ["claude", "codex", "gemini"] as const) {
           const q = cached?.[id];
-          if (q && Number.isFinite(q.at) && [q.short, q.weekly].every((w) => !w || (Number.isFinite(w.usedPercent) && Number.isFinite(w.resetsAt)))) this.q[id] = q;
+          if (!q?.at) continue;
+          delete q.failed;
+          if (Number.isFinite(q.at) && [q.short, q.weekly].every((w) => !w || (Number.isFinite(w.usedPercent) && Number.isFinite(w.resetsAt)))) this.q[id] = q;
         }
         const d = cached?.deepseek;
         if (d && Number.isFinite(d.at) && Array.isArray(d.balances) && d.balances.every((b) => typeof b?.currency === "string" && typeof b.total === "string"))
@@ -101,7 +106,7 @@ export class QuotaTracker extends EventEmitter {
     this.profileGeneration++;
     this.cancelCodex?.();
     this.codexAcct = demoMode() ? 0 : statMtime(codexAuthFile());
-    this.geminiWanted = false;
+    this.geminiTried = 0;
     this.geminiPending = undefined;
     this.balanceRequest?.controller.abort();
     this.pending.clear();
@@ -132,7 +137,11 @@ export class QuotaTracker extends EventEmitter {
 
   /** Read Codex's limits again when the last reading is older than `maxAgeMs` (in the background). */
   refreshCodexIfStale(maxAgeMs: number) {
-    if (Date.now() - (this.q.codex?.at ?? 0) > maxAgeMs) this.refreshCodex().catch(() => {});
+    if (Date.now() - (this.q.codex?.at ?? 0) > maxAgeMs || expired(this.q.codex)) this.refreshCodex().catch(() => {});
+  }
+  /** A number that can be read again is missing on screen, because its window was reset. */
+  get expired() {
+    return expired(this.q.codex) || expired(this.q.gemini);
   }
 
   /** Progress stays in memory. A stale callback cannot clear another profile’s pending state. */
@@ -282,7 +291,7 @@ export class QuotaTracker extends EventEmitter {
                 acct,
               };
               this.changed("codex");
-            } else if (m.error) {
+            } else if (m.error && this.q.codex?.acct !== acct) {
               // not signed in / no limits for this account: show nothing rather than an old account's numbers
               delete this.q.codex;
               this.changed("codex");
@@ -295,31 +304,25 @@ export class QuotaTracker extends EventEmitter {
     });
   }
 
-  /** Drop Gemini's numbers (background reading is off: old numbers would only go stale on screen). */
-  forgetGemini() {
-    this.geminiWanted = false;
-    if (!this.q.gemini) return;
-    delete this.q.gemini;
-    this.changed("gemini");
-  }
-  /** Read Gemini's limits again when the last reading is older than `maxAgeMs` (in the background). */
+  /** Read Gemini's limits again when the last try is older than `maxAgeMs` (in the background). */
   refreshGeminiIfStale(maxAgeMs: number) {
-    if (Date.now() - (this.q.gemini?.at ?? 0) > maxAgeMs) this.refreshGemini().catch(() => {});
+    const age = Date.now() - this.geminiTried;
+    if (age > maxAgeMs || (age > 60_000 && expired(this.q.gemini))) this.refreshGemini().catch(() => {});
   }
   /** Ask Antigravity CLI for the signed-in Google account's quota (`agy usage --json`; no files are read). */
   refreshGemini(): Promise<void> {
     if (demoMode()) return Promise.resolve();
     const exe = locateAgy();
     if (!exe) return Promise.resolve();
-    // Concurrent usage checks share a single callback, including a re-enable.
-    const generation = this.profileGeneration;
-    this.geminiWanted = true;
+    // Concurrent usage checks share a single callback.
     if (this.geminiPending) return this.geminiPending;
+    const generation = this.profileGeneration;
     const finish = this.checking("gemini");
-    return this.geminiPending = refreshAgyUsage(exe, (q) => {
-      if (!this.geminiWanted || generation !== this.profileGeneration || demoMode()) return;
-      if (q) this.q.gemini = q;
-      else delete this.q.gemini;
+    this.geminiTried = Date.now();
+    return this.geminiPending = agyUsage(exe).then(({ usage, failed }) => {
+      if (generation !== this.profileGeneration || demoMode()) return;
+      // Offline, just woken up, busy: that says nothing about the limits. The last numbers hold until their window is reset.
+      this.q.gemini = usage ?? { ...(this.q.gemini ?? { shortLabel: "5 小时", at: 0 }), failed };
       this.changed("gemini");
     }).finally(() => {
       if (generation === this.profileGeneration) this.geminiPending = undefined;

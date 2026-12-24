@@ -45,7 +45,7 @@ export function loadSettings(): Settings {
 }
 
 /** Background agy runs allowed? (see Settings.geminiBackground) */
-export const geminiBackground = () => loadSettings().geminiBackground ?? process.platform !== "win32";
+export const geminiBackground = () => loadSettings().geminiBackground !== false;
 
 export function saveSettings(s: Partial<Settings>): Settings {
   validateModelOptions(s);

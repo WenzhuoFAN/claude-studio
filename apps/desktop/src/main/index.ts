@@ -319,7 +319,6 @@ function resetModelCaches() {
   pendingCodex = undefined;
   dshProbe = undefined;
   dshDefault = undefined;
-  forgetAgyStatus();
 }
 
 /** Codex's own model catalog (`codex debug models`), visible models only. */
@@ -575,6 +574,7 @@ function registerIpc() {
     }
     if (id === "agy" && (runs.activity().gemini > 0 || agyLoggingIn())) throw new Error("Gemini 正在工作或登录，请稍后再更新");
     const ok = await installer.install(id as any);
+    if (id === "agy") forgetAgyStatus();
     envChangedAll();
     return ok;
   });
@@ -619,7 +619,7 @@ function registerIpc() {
     const next = saveSettings(s);
     if (Object.hasOwn(s, "claudeProfile")) win?.webContents.send("agentsChanged", agents.all());
     if ("keepAwake" in s) keepAwake(Object.values(runs.activity()).some((count) => count > 0));
-    if (s && "geminiBackground" in s) (geminiBackground() ? quota.refreshGemini() : quota.forgetGemini());
+    if (s && "geminiBackground" in s && geminiBackground()) quota.refreshGemini();
     if (JSON.stringify(next.agentPaths ?? {}) !== before) {
       applyAgentPaths(next);
       resetModelCaches();
@@ -1048,14 +1048,20 @@ app.whenReady().then(async () => {
     if (now - checkedAt < 10_000 || profileIsGuest()) return;
     checkedAt = now;
     quota.refreshCodexIfStale(2 * 60_000);
-    if (geminiBackground()) quota.refreshGeminiIfStale(process.platform === "win32" ? 30 * 60_000 : 2 * 60_000);
+    if (geminiBackground()) quota.refreshGeminiIfStale(process.platform === "win32" ? 10 * 60_000 : 2 * 60_000);
     if (now - (quota.q.deepseek?.at ?? 0) >= 60_000) void quota.refreshDeepseek();
     void quota.refreshApiBalances("stale");
   };
-  // Numbers that are only on screen may be a few minutes old. Choosing a member (statusSrc) still reads fresh ones.
+  const seen = () => !!win && !win.isDestroyed() && win.isVisible() && !win.isMinimized();
+  // Numbers that are only on screen may be a few minutes old. One that is missing since its limit was reset is read
+  // again sooner, though not over and over. Choosing a member (statusSrc) still reads fresh ones.
   let shownAt = 0;
+  let sooner = 0;
   const refreshShown = () => {
-    if (!win?.isFocused() || Date.now() - shownAt < 5 * 60_000) return;
+    if (!quota.expired) sooner = 0;
+    const wait = quota.expired && sooner < 3 && seen() ? 1 : win?.isFocused() ? 5 : Infinity;
+    if (Date.now() - shownAt < wait * 60_000) return;
+    if (quota.expired) sooner++;
     shownAt = Date.now();
     refreshStale();
   };
@@ -1199,8 +1205,7 @@ app.whenReady().then(async () => {
       if (accounts.status().mode !== "guest") {
         if (ownerChanged) void quota.refreshCodex();
         void quota.refreshDeepseek();
-        if (geminiBackground()) void quota.refreshGemini();
-        else quota.forgetGemini();
+        if (geminiBackground()) quota.refreshGeminiIfStale(10 * 60_000);
       }
     },
   );
@@ -1225,7 +1230,7 @@ app.whenReady().then(async () => {
       clearLimit("codex", true);
     if (source === "deepseek" && q.deepseek?.available && !q.deepseek.error) clearLimit("deepseek", true);
     const g = q.gemini;
-    if (source === "gemini" && g && Date.now() - g.at < 60_000 && [g.short, g.weekly].every((w) => !w || w.usedPercent < 100 || w.resetsAt <= Date.now()))
+    if (source === "gemini" && g && !g.failed && Date.now() - g.at < 60_000 && [g.short, g.weekly].every((w) => !w || w.usedPercent < 100 || w.resetsAt <= Date.now()))
       for (const a of agents.all()) if (isAntigravity(a)) clearLimit(a.id, true);
   });
   quota.watchCodexAccount(() => clearLimit("codex"));
@@ -1249,10 +1254,10 @@ app.whenReady().then(async () => {
   quota.refreshDeepseek();
   void quota.refreshApiBalances();
   if (geminiBackground()) quota.refreshGemini();
-  else quota.forgetGemini();
   setInterval(() => {
     quota.refreshCodex();
-    if (geminiBackground()) quota.refreshGemini();
+    // Each reading starts agy: not while nobody looks and nothing runs.
+    if (geminiBackground() && (seen() || !idle())) quota.refreshGemini();
     quota.refreshDeepseek();
     void quota.refreshApiBalances();
   }, 10 * 60 * 1000);

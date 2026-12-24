@@ -191,6 +191,15 @@ async function checkQuotas() {
     has("gemini", "暂无");
     checkRing("claude", "每周", 9, "--deepseek");
     check(!row("claude").querySelector('[role="meter"][aria-label="5 小时剩余额度"]'), "Expired short limit appears exhausted");
+    const failed = { label: "额度读取失败", reason: "网络超时" };
+    window.quotaChanged({ ...q, gemini: { ...q.gemini, failed } });
+    await wait();
+    checkRing("gemini", "每周", 100, "--ok");
+    check(row("gemini").querySelector(".quota").title.includes("最近一次读取失败：网络超时"), "A failed reading is not mentioned next to the last numbers");
+    window.quotaChanged({ ...q, gemini: { shortLabel: "5 小时", at: 0, failed } });
+    await wait();
+    has("gemini", "额度读取失败");
+    check(row("gemini").querySelector(".quota").title.startsWith("网络超时"), "No reason for the missing numbers");
     window.quotaChanged({ ...q, codex: { ...q.codex, short: { ...q.codex.short, usedPercent: 40, resetsAt } },
       gemini: { ...q.gemini, short: { usedPercent: 70, resetsAt }, weekly: { usedPercent: 70.1, resetsAt } } });
     await wait();
