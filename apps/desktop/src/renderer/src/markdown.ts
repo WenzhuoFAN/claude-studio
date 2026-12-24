@@ -21,10 +21,22 @@ const WINDOWS = /^[a-z]:\\/i;
 const SPACED = /^(?:file:|~?\/|\.{1,2}\/).*\s|^(?!.*:\/\/).*\s.*\.[a-z\d]{1,8}(?:[:#][\w:-]+)?$/i;
 const TITLE = /\s(?:"[^"]*"|'[^']*'|\([^()]*\))$/;
 
+// **结论：**正文. Markdown ends bold text after a punctuation mark only where a space or another mark follows, and
+// Chinese puts none there, so the asterisks stayed on screen. Next to such text a pair of them is always bold.
+const BOLD = /^\*\*(?![\s*])(?:(?!\*\*)[^])*?[^\s*]\*\*(?!\*)/;
+const CJK = /[\u3000-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/;
+
 const marked = new Marked({
   gfm: true,
   breaks: true,
   tokenizer: {
+    emStrong(src, masked, before = "") {
+      // In the masked copy, code, links and escaped characters cannot be mistaken for an end.
+      const raw = src.slice(0, BOLD.exec(masked.slice(masked.length - src.length))?.[0].length ?? 0);
+      if (!raw || !CJK.test(before + raw[2] + raw.at(-3) + src.charAt(raw.length))) return false;
+      const text = raw.slice(2, -2);
+      return { type: "strong", raw, text, tokens: this.lexer.inlineTokens(text) };
+    },
     link(src) {
       const m = LINK.exec(src);
       const href = (m?.[2] ?? m?.[3])?.trim();
