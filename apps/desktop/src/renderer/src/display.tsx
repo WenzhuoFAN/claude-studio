@@ -234,7 +234,7 @@ export function AgentQuota({ id, quota, auth, model, effort, compact = false }: 
   if (!source) return compact ? <span className="quota muted">暂无额度信息</span> : null;
   const login = auth?.[id]?.state;
   if (login && login !== "ok") return <span className="quota muted">{login === "missing" ? "未安装" : "未登录"}</span>;
-  const hint = source === "claude" ? "Claude 在对话运行时上报额度" : source === "gemini" ? "可点击刷新手动读取 Antigravity 用量" : "由 Codex 读取当前账号的订阅额度";
+  const hint = source === "claude" ? "由 Claude Code 读取当前账号的订阅额度，不消耗 token" : source === "gemini" ? "可点击刷新手动读取 Antigravity 用量" : "由 Codex 读取当前账号的订阅额度";
   return <SubscriptionQuota q={quota[source]} compact={compact} hint={hint} />;
 }
 

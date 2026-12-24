@@ -600,7 +600,7 @@ function registerIpc() {
   ipcMain.handle("agyLogin", () => openAgyLogin((signedIn) => {
     pushSetup();
     if (signedIn) quota.refreshGemini();
-    else if (geminiBackground()) quota.refreshGeminiIfStale(20_000);
+    else if (geminiBackground()) quota.refreshIfStale("gemini", 20_000);
   }));
   ipcMain.handle("openLink", (_e, url: string) => {
     const u = String(url ?? "");
@@ -649,8 +649,9 @@ function registerIpc() {
   ipcMain.handle("refreshBalance", () => Promise.all([quota.refreshDeepseek(), geminiBackground() ? quota.refreshGemini() : undefined]));
   ipcMain.handle("refreshQuota", async (_e, ids: string[]) => {
     const group = agents.all().filter(a => a.enabled && ids.includes(a.id));
-    // A manual refresh can run agy even with background checks off. Claude only reports during work.
+    // A manual refresh can run agy even with background checks off.
     await Promise.all([
+      ids.includes("claude") && quota.refreshClaude(),
       group.some(a => a.builtin === "codex") && quota.refreshCodex(),
       group.some(a => a.builtin === "deepseek") && quota.refreshDeepseek(),
       group.some(isAntigravity) && quota.refreshGemini(),
@@ -1047,8 +1048,9 @@ app.whenReady().then(async () => {
     const now = Date.now();
     if (now - checkedAt < 10_000 || profileIsGuest()) return;
     checkedAt = now;
+    quota.refreshIfStale("claude", 2 * 60_000);
     quota.refreshCodexIfStale(2 * 60_000);
-    if (geminiBackground()) quota.refreshGeminiIfStale(process.platform === "win32" ? 10 * 60_000 : 2 * 60_000);
+    if (geminiBackground()) quota.refreshIfStale("gemini", process.platform === "win32" ? 10 * 60_000 : 2 * 60_000);
     if (now - (quota.q.deepseek?.at ?? 0) >= 60_000) void quota.refreshDeepseek();
     void quota.refreshApiBalances("stale");
   };
@@ -1205,7 +1207,8 @@ app.whenReady().then(async () => {
       if (accounts.status().mode !== "guest") {
         if (ownerChanged) void quota.refreshCodex();
         void quota.refreshDeepseek();
-        if (geminiBackground()) quota.refreshGeminiIfStale(10 * 60_000);
+        quota.refreshIfStale("claude", 10 * 60_000);
+        if (geminiBackground()) quota.refreshIfStale("gemini", 10 * 60_000);
       }
     },
   );
@@ -1234,6 +1237,15 @@ app.whenReady().then(async () => {
       for (const a of agents.all()) if (isAntigravity(a)) clearLimit(a.id, true);
   });
   quota.watchCodexAccount(() => clearLimit("codex"));
+  let claudeIn = auth.info.claude?.state === "ok";
+  auth.on("changed", (a) => {
+    const was = claudeIn;
+    claudeIn = a.claude?.state === "ok";
+    if (was || !claudeIn) return;
+    // Signed in again, maybe with another account
+    clearLimit("claude");
+    void quota.refreshClaude();
+  });
   runs.on("claudeQuota", (info, at) => quota.fromClaudeEvent(info, at));
   runs.on("workerDone", (who: string) => {
     const a = agents.get(who);
@@ -1250,14 +1262,18 @@ app.whenReady().then(async () => {
         .map((r) => path.join(runs.runDir(r.id), "claude.jsonl")),
     )
     .catch(() => {});
+  void quota.refreshClaude();
   quota.refreshCodex();
   quota.refreshDeepseek();
   void quota.refreshApiBalances();
   if (geminiBackground()) quota.refreshGemini();
   setInterval(() => {
     quota.refreshCodex();
-    // Each reading starts agy: not while nobody looks and nothing runs.
-    if (geminiBackground() && (seen() || !idle())) quota.refreshGemini();
+    // These start Claude Code and agy: not while nobody looks and nothing runs.
+    if (seen() || !idle()) {
+      quota.refreshIfStale("claude", 5 * 60_000);
+      if (geminiBackground()) quota.refreshGemini();
+    }
     quota.refreshDeepseek();
     void quota.refreshApiBalances();
   }, 10 * 60 * 1000);

@@ -11,7 +11,7 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), "studio-quota-"));
 const main = new URL("../src/main/", import.meta.url);
 const fake = new URL("./fake-leads.mjs", import.meta.url).href;
 const moduleText = (source) => "data:text/javascript," + encodeURIComponent(source);
-const paths = moduleText("export const DATA=" + JSON.stringify(root));
+const paths = moduleText('export {locateClaude} from "' + fake + '";export const DATA=' + JSON.stringify(root));
 const locate = moduleText('export {locateAgy,locateCodex} from "' + fake + '";export const deepseekKey=()=>process.env.TEST_STUDIO_KEY');
 const hook = registerHooks({
   resolve(id, context, next) {
@@ -19,7 +19,7 @@ const hook = registerHooks({
       if (id === "./paths") return { url: paths, shortCircuit: true };
       if (id === "node:child_process") return { url: fake, shortCircuit: true };
       if (id.endsWith("bridge/src/locate")) return { url: locate, shortCircuit: true };
-      if (id.startsWith(".")) return { url: new URL(id + ".ts", context.parentURL).href, shortCircuit: true };
+      if (id.startsWith(".")) return { url: new URL(id.replace(/(\.ts)?$/, ".ts"), context.parentURL).href, shortCircuit: true };
     }
     return next(id, context);
   },
@@ -123,6 +123,75 @@ test("a late Codex reading cannot be attributed to a different signed-in account
   assert.equal(tracker.q.codex, undefined);
 });
 
+/** What Claude Code answers to `get_usage`, among other lines. Windows as [used, precise, resets in ms]. */
+const reply = (response) => [
+  { type: "system", subtype: "ui_invalidate" },
+  { type: "control_response", response: { subtype: "success", request_id: "initialize", response: { models: [] } } },
+  { type: "control_response", response: { request_id: "get_usage", subtype: "success", ...response } },
+].map(line => JSON.stringify(line)).join("\n") + "\n";
+const planUsage = (five_hour, seven_day, more) => {
+  const win = (w) => w && { utilization: w[0], utilization_precise: w[1], resets_at: w[2] ? new Date(Date.now() + w[2]).toISOString() : null };
+  return reply({ response: { subscription_type: "pro", rate_limits_available: true, rate_limits: { five_hour: win(five_hour), seven_day: win(seven_day), seven_day_opus: null, model_scoped: [] }, behaviors: null, ...more } });
+};
+
+test("Claude's limits are read without a conversation, and a failed reading keeps the last ones", async () => {
+  const tracker = new QuotaTracker();
+  const read = async (stdout) => {
+    const pending = tracker.refreshClaude();
+    const asked = registrations.at(-1);
+    assert.equal(asked.exe, "fake-claude");
+    asked.finish(null, stdout, "");
+    await pending;
+    return tracker.q.claude;
+  };
+  // Nothing was ever read: say why, also for a version that does not know the question yet.
+  for (const [answer, label] of [
+    [reply({ subtype: "error", error: "Unsupported control request subtype: get_usage" }), "额度暂无数据"],
+    ["", "额度读取失败"],
+    ['{"type":"control_response","response":{"request_id":"get_usage"', "额度读取失败"],
+    [planUsage(null, null, { rate_limits: null }), "额度读取失败"],
+    [planUsage(null, null, { rate_limits: null, rate_limits_available: false }), "暂无额度信息"],
+    [planUsage(null, null), "暂无额度信息"],
+  ]) {
+    const { failed, ...rest } = await read(answer);
+    assert.deepEqual(rest, { shortLabel: "5 小时", at: 0 }, label);
+    assert.equal(failed.label, label);
+    assert.ok(failed.reason);
+  }
+  const good = await read(planUsage([34, 33.1, 3600_000], [61, 60.72, 5 * 864e5]));
+  assert.deepEqual(usedUp(good), [33.1, 60.7]);
+  assert.ok(good.short.resetsAt > Date.now() && good.plan === "pro" && !good.failed);
+  const { failed, ...kept } = await read("");
+  assert.deepEqual(kept, good);
+  assert.ok(failed);
+
+  // An untouched limit has no reset time. One that is used up can read just under 100 in the precise number.
+  assert.deepEqual(usedUp(await read(planUsage([0, undefined], [100, 99.96, 3600_000]))), [0, 100]);
+  assert.equal(memberState("claude", { installed: () => true, auth: () => ({}), quota: () => tracker.q }).ok, false);
+  assert.equal(calls.length, 0, "No conversation was started");
+});
+
+test("what a conversation reports about Claude's limits saves asking for them", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const tracker = new QuotaTracker();
+  const asks = () => {
+    const before = registrations.length;
+    tracker.refreshIfStale("claude", 2 * 60_000);
+    return registrations.length > before;
+  };
+  tracker.fromClaudeEvent(info(0.4));
+  assert.equal(asks(), false);
+  t.mock.timers.tick(2 * 60_000 + 1);
+  assert.equal(asks(), true);
+  const pending = tracker.refreshClaude();
+  assert.equal(registrations.length, 1, "The reading that goes on is shared");
+  registrations[0].finish(null, planUsage([41, 41.2, 3600_000], [10, 9.8, 864e5]), "");
+  await pending;
+  assert.deepEqual(usedUp(tracker.q.claude), [41.2, 9.8]);
+  tracker.fromClaudeEvent(info(0.45));
+  assert.equal(tracker.q.claude.short.usedPercent, 45);
+});
+
 /** What `agy usage --json` prints. A limit nothing was used of yet has no reset time. */
 const usage = (short, weekly, resetIn = 3600_000) => JSON.stringify({ status: "SUCCESS", command: { name: "usage", data: { groups: [
   { name: "Gemini Models", buckets: [
@@ -191,7 +260,7 @@ test("Gemini is read again soon after a limit was reset, but a failing reading i
   const tracker = new QuotaTracker();
   const due = async (...answer) => {
     const before = registrations.length;
-    tracker.refreshGeminiIfStale(10 * 60_000);
+    tracker.refreshIfStale("gemini", 10 * 60_000);
     if (registrations.length === before) return false;
     const pending = tracker.refreshGemini(); // the same one
     registrations.at(-1).finish(...answer);

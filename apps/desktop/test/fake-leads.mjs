@@ -36,7 +36,8 @@ export function execFileSync(_exe, args) {
 export function execFile(_exe, args, _options, callback) {
   if (_exe === "fake-agy" && args[0] === "--help") return callback(null, "", "  --disable-slash-commands  Disable expansion");
   if (args[0] === "--help") return callback(null, claudeHelp.supported ? "  --system-prompt-snapshot <on|off>" : "  --resume");
-  registrations.push({ action: args[1], finish: callback });
+  registrations.push({ exe: _exe, action: args[1], finish: callback });
+  return { stdin: new PassThrough() };
 }
 export const locateClaude = () => "fake-claude";
 export const locateCodex = () => "fake-codex";

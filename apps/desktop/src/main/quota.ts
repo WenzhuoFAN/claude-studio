@@ -1,5 +1,5 @@
 // Subscription quota and API balances. Sources:
-//  - Claude:   `rate_limit_event` lines in `claude -p --output-format stream-json` (five_hour / seven_day utilization)
+//  - Claude:   Claude Code's `get_usage` control request, and `rate_limit_event` lines while a conversation runs
 //  - Codex:    `codex app-server` JSON-RPC `account/rateLimits/read` (primary = short window, secondary = weekly)
 //  - Gemini:   `agy usage --json` (Antigravity CLI; "Gemini Models" group: 5-hour and weekly remaining fraction)
 //  - DeepSeek: GET https://api.deepseek.com/user/balance (official API, Bearer DEEPSEEK_API_KEY; key never logged)
@@ -13,6 +13,8 @@ import { EventEmitter } from "node:events";
 import type { AgentDef, ApiBalance, Quota, QuotaWindow, SubQuota } from "../shared/types";
 import { deepseekKey, locateAgy, locateCodex } from "../../../../packages/bridge/src/locate";
 import { agyUsage } from "./antigravity";
+import { claudeUsage } from "./claudeUsage";
+import { locateClaude } from "./paths";
 import { profileFile, profileIsGuest } from "./profileStorage";
 import { balanceProvider } from "../shared/providers";
 import type { AgentStore } from "./agents";
@@ -64,9 +66,10 @@ function cancelCheck(account: AccountCheck) {
 export class QuotaTracker extends EventEmitter {
   q: Quota = {};
   private cancelCodex?: () => void;
-  private geminiTried = 0;
   private codexPending?: Promise<void>;
-  private geminiPending?: Promise<void>;
+  /** Limits that a command line tool reads: when last, and the reading that goes on. */
+  private tried: { claude?: number; gemini?: number } = {};
+  private reading: { claude?: Promise<void>; gemini?: Promise<void> } = {};
   private balanceRequest?: { controller: AbortController; key: string; done: Promise<void> };
   private readonly pending = new Map<string, number>();
 
@@ -106,8 +109,8 @@ export class QuotaTracker extends EventEmitter {
     this.profileGeneration++;
     this.cancelCodex?.();
     this.codexAcct = demoMode() ? 0 : statMtime(codexAuthFile());
-    this.geminiTried = 0;
-    this.geminiPending = undefined;
+    this.tried = {};
+    this.reading = {};
     this.balanceRequest?.controller.abort();
     this.pending.clear();
     this.balanceRequest = undefined;
@@ -141,7 +144,7 @@ export class QuotaTracker extends EventEmitter {
   }
   /** A number that can be read again is missing on screen, because its window was reset. */
   get expired() {
-    return expired(this.q.codex) || expired(this.q.gemini);
+    return expired(this.q.claude) || expired(this.q.codex) || expired(this.q.gemini);
   }
 
   /** Progress stays in memory. A stale callback cannot clear another profile’s pending state. */
@@ -304,28 +307,31 @@ export class QuotaTracker extends EventEmitter {
     });
   }
 
-  /** Read Gemini's limits again when the last try is older than `maxAgeMs` (in the background). */
-  refreshGeminiIfStale(maxAgeMs: number) {
-    const age = Date.now() - this.geminiTried;
-    if (age > maxAgeMs || (age > 60_000 && expired(this.q.gemini))) this.refreshGemini().catch(() => {});
+  /** Read again when the last try, or what a conversation reported, is older than `maxAgeMs` (in the background). */
+  refreshIfStale(id: "claude" | "gemini", maxAgeMs: number) {
+    const age = Date.now() - Math.max(this.tried[id] ?? 0, this.q[id]?.at ?? 0);
+    if (age > maxAgeMs || (age > 60_000 && expired(this.q[id]))) void (id === "claude" ? this.refreshClaude() : this.refreshGemini());
   }
-  /** Ask Antigravity CLI for the signed-in Google account's quota (`agy usage --json`; no files are read). */
-  refreshGemini(): Promise<void> {
-    if (demoMode()) return Promise.resolve();
-    const exe = locateAgy();
+  /** Ask Claude Code for the signed-in account's limits. Its conversations report them too, but only while they run. */
+  refreshClaude = () => this.read("claude", locateClaude, claudeUsage);
+  /** Ask Antigravity CLI for the signed-in Google account's limits (`agy usage --json`; no files are read). */
+  refreshGemini = () => this.read("gemini", locateAgy, agyUsage);
+
+  private read(id: "claude" | "gemini", locate: () => string | null | undefined, ask: (exe: string) => Promise<{ usage?: SubQuota; failed?: SubQuota["failed"] }>): Promise<void> {
+    const exe = demoMode() ? null : locate();
     if (!exe) return Promise.resolve();
-    // Concurrent usage checks share a single callback.
-    if (this.geminiPending) return this.geminiPending;
+    const going = this.reading[id];
+    if (going) return going;
     const generation = this.profileGeneration;
-    const finish = this.checking("gemini");
-    this.geminiTried = Date.now();
-    return this.geminiPending = agyUsage(exe).then(({ usage, failed }) => {
+    const finish = this.checking(id);
+    this.tried[id] = Date.now();
+    return this.reading[id] = ask(exe).then(({ usage, failed }) => {
       if (generation !== this.profileGeneration || demoMode()) return;
       // Offline, just woken up, busy: that says nothing about the limits. The last numbers hold until their window is reset.
-      this.q.gemini = usage ?? { ...(this.q.gemini ?? { shortLabel: "5 小时", at: 0 }), failed };
-      this.changed("gemini");
+      this.q[id] = usage ?? { ...(this.q[id] ?? { shortLabel: "5 小时", at: 0 }), failed };
+      this.changed(id);
     }).finally(() => {
-      if (generation === this.profileGeneration) this.geminiPending = undefined;
+      if (generation === this.profileGeneration) this.reading[id] = undefined;
       finish();
     });
   }

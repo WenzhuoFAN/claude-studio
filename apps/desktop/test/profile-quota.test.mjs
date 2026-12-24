@@ -31,11 +31,11 @@ const moduleText = (source) => "data:text/javascript," + encodeURIComponent(sour
 const hook = registerHooks({
   resolve(id, c, n) {
     if (c.parentURL?.startsWith(main.href)) {
-      if (id === "./paths") return { url: moduleText("export const DATA=" + JSON.stringify(tmp)), shortCircuit: true };
+      if (id === "./paths") return { url: moduleText('export {locateClaude} from "' + fake + '";export const DATA=' + JSON.stringify(tmp)), shortCircuit: true };
       if (id === "node:child_process") return { url: fake, shortCircuit: true };
       if (id.endsWith("bridge/src/locate"))
         return { url: moduleText('export {locateAgy,locateCodex} from "' + fake + '";export const deepseekKey=()=>undefined'), shortCircuit: true };
-      if (id.startsWith(".")) return { url: new URL(id + ".ts", c.parentURL).href, shortCircuit: true };
+      if (id.startsWith(".")) return { url: new URL(id.replace(/(\.ts)?$/, ".ts"), c.parentURL).href, shortCircuit: true };
     }
     return n(id, c);
   },

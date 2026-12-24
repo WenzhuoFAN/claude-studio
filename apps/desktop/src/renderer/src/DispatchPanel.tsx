@@ -198,7 +198,7 @@ const GroupQuota = memo(function GroupQuota({ agents, agentModels, presets, meta
         </button>
         {open && (
           <button className="quota-refresh" disabled={busy && !pending.length} onClick={refresh} aria-label="刷新额度和余额"
-            title="手动读取工作组的订阅额度、API 余额和智谱资源包，包含已关闭后台读取的 Gemini。Claude 在对话运行时更新。">
+            title="手动读取工作组的订阅额度、API 余额和智谱资源包，包含已关闭后台读取的 Gemini">
             <WorkspaceIcon name="refresh" size={13} />{pending.length ? "刷新中 " + pending.length : busy ? "刷新中…" : "刷新"}
           </button>
         )}

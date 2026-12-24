@@ -42,8 +42,8 @@ export function claudeModelLabels(stdout: string): Record<string, string> {
   return labels;
 }
 
-/** Query metadata only, outside the workspace. No user message, tools or saved session. */
-export function readClaudeModelLabels(exe: string): Promise<Record<string, string>> {
+/** Ask Claude Code about itself, outside the workspace. No user message, tools or saved session. Resolves with what it prints. */
+export function askClaude(exe: string, ...requests: { subtype: string; [option: string]: unknown }[]): Promise<string> {
   const args = [
     "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
     "--no-session-persistence", "--strict-mcp-config", "--tools", "", "--setting-sources", "user",
@@ -51,14 +51,17 @@ export function readClaudeModelLabels(exe: string): Promise<Record<string, strin
   ];
   return new Promise((resolve) => {
     const child = execFile(exe, args, {
-      cwd: tmpdir(), timeout: 10_000, maxBuffer: 4 << 20, windowsHide: true,
+      cwd: tmpdir(), timeout: 15_000, maxBuffer: 4 << 20, windowsHide: true,
       // Keep the same model configuration as a real run. Block updates during a lookup.
       env: { ...process.env, DISABLE_AUTOUPDATER: "1" },
-    }, (_err, stdout) => resolve(claudeModelLabels(stdout)));
+    }, (_err, stdout) => resolve(stdout));
     // An older CLI may exit before reading stdin.
     child.stdin?.on("error", () => {});
-    child.stdin?.end(["initialize", "get_settings"].map(subtype =>
-      JSON.stringify({ type: "control_request", request_id: subtype, request: { subtype } }) + "\n"
+    child.stdin?.end(requests.map(request =>
+      JSON.stringify({ type: "control_request", request_id: request.subtype, request }) + "\n"
     ).join(""));
   });
 }
+
+export const readClaudeModelLabels = async (exe: string) =>
+  claudeModelLabels(await askClaude(exe, { subtype: "initialize" }, { subtype: "get_settings" }));
