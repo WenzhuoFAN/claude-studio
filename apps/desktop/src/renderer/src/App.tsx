@@ -274,6 +274,7 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { err: Error | nu
 /** macOS shows ⌘ where Windows shows Ctrl (the key handlers accept both). */
 export const IS_MAC = /Mac/i.test(navigator.platform || navigator.userAgent);
 const MOD = IS_MAC ? "⌘" : "Ctrl";
+const SEND_KEYS = "Enter 发送，Shift + Enter 换行";
 
 // ------------------------------------------------------------------ modals
 function Modal(props: { title: string; children: ReactNode; onClose: () => void }) {
@@ -2650,11 +2651,30 @@ function AppInner() {
   const group = useMemo(() => resolveGroup(presets, groupId, agents), [presets, groupId, agents]);
   const leadNow = !project ? "组长"
     : group.lead === "claude" ? ` ${who(group.lead).name} ` : ` ${agents.find((a) => a.id === group.lead)?.name ?? group.lead}（组长）`;
-  // Offered only while the box is empty or holds an unedited suggestion, so Tab can never replace the user's own words.
+  // Offered only while the box is empty or holds an unedited one of several, so Tab can never replace the user's own words.
   const suggested = useMemo(() => (running ? undefined : latestSuggestions(events)), [events, running]);
   const suggestionKey = meta && suggested ? meta.id + ":" + suggested.seq : "";
   const suggestions =
-    suggested && project && !busy && suggestionKey !== hiddenSuggestions && (!draft || suggested.items.includes(draft)) ? suggested.items : [];
+    suggested && project && !busy && suggestionKey !== hiddenSuggestions && (!draft || (suggested.items.length > 1 && suggested.items.includes(draft)))
+      ? suggested.items
+      : [];
+  const chosen = suggestions.indexOf(draft);
+  const offered = suggestions[(chosen + 1) % suggestions.length];
+  const fillIn = (suggestion: string) => {
+    setDraft(suggestion);
+    document.querySelector<HTMLTextAreaElement>("#composer-message")?.focus();
+  };
+  // Reading and clicking in the reply takes the focus out of the field. The key shown beside a suggestion works then as well.
+  useEffect(() => {
+    if (!suggestions.length || showSettings || actionsOpen || modal) return;
+    const tab = (e: KeyboardEvent) => {
+      if (e.key !== "Tab" || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey || e.defaultPrevented || document.activeElement !== document.body) return;
+      e.preventDefault();
+      fillIn(offered);
+    };
+    window.addEventListener("keydown", tab);
+    return () => window.removeEventListener("keydown", tab);
+  });
   const placeholder = !project
     ? "先在上面选一个项目，或新建一个"
     : isNew
@@ -2665,9 +2685,7 @@ function AppInner() {
           : delivery === "redirect"
             ? "发送后立即停止本轮，按新要求继续"
             : "补充需求，组长做完当前这一步后接收"
-        : suggestions.length
-          ? `按 Tab 填入：${shown(suggestions[0])}`
-          : `继续对${leadNow}说（会接着这个对话的上下文）`;
+        : `继续对${leadNow}说（会接着这个对话的上下文）`;
 
   // Draft text, selection and height change on every keystroke. Reuse the
   // surrounding panes until their own inputs change, including avatar updates.
@@ -2822,6 +2840,39 @@ function AppInner() {
         <AuthBanner auth={auth} />
         <UpdateBanner />
         <div className="chat-frame">{chat}</div>
+        {suggestions.length > 0 && (
+          <div className="suggestions" role="group" aria-label="建议指令">
+            <div className="suggestions-head">
+              建议指令
+              <button type="button" title="收起（Esc）" aria-label="收起建议" onClick={() => setHiddenSuggestions(suggestionKey)}>
+                <WorkspaceIcon name="close" size={12} />
+              </button>
+            </div>
+            {suggestions.map((s, i) => (
+              <button
+                key={s}
+                type="button"
+                className={"suggestion" + (i === Math.max(chosen, 0) ? " current" : "")}
+                aria-pressed={i === chosen}
+                title={s + "\n点击填入输入框，修改后再发送"}
+                onClick={() => fillIn(s)}
+              >
+                <span>{s}</span>
+                <small>
+                  {i === chosen ? (
+                    <WorkspaceIcon name="check" size={14} />
+                  ) : (
+                    s === offered && (
+                      <>
+                        <kbd>Tab</kbd> {chosen < 0 ? "填入" : "换这条"}
+                      </>
+                    )
+                  )}
+                </small>
+              </button>
+            ))}
+          </div>
+        )}
         <div
           hidden={!project && !meta}
           className={"composer" + (dragOver ? " drag" : "")}
@@ -2878,31 +2929,6 @@ function AppInner() {
               </div>
             )}
             {att.length > 0 && <Attachments list={att} onRemove={(a) => setAtt((l) => l.filter((x) => x.path !== a.path))} />}
-            {suggestions.length > 0 && (
-              <div className="suggestions" role="group" aria-label="建议指令">
-                <span className="suggestions-hint">
-                  <kbd>Tab</kbd> {suggestions.includes(draft) && suggestions.length > 1 ? "换一条" : "填入"}
-                </span>
-                {suggestions.map((s) => (
-                  <button
-                    key={s}
-                    type="button"
-                    className="suggestion"
-                    aria-pressed={s === draft}
-                    title={s + "\n点击填入输入框，修改后再发送"}
-                    onClick={() => {
-                      setDraft(s);
-                      document.querySelector<HTMLTextAreaElement>("#composer-message")?.focus();
-                    }}
-                  >
-                    {s}
-                  </button>
-                ))}
-                <button type="button" className="suggestions-close" title="收起建议（Esc）" aria-label="收起建议" onClick={() => setHiddenSuggestions(suggestionKey)}>
-                  <WorkspaceIcon name="close" size={12} />
-                </button>
-              </div>
-            )}
           </div>
           <ComposerInput
             key={draftKey}
@@ -2921,11 +2947,9 @@ function AppInner() {
             onKeyDown={(e) => {
               const plain = !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && !e.nativeEvent.isComposing && e.keyCode !== 229;
               if (plain && suggestions.length && (e.key === "Tab" || e.key === "Escape")) {
-                // Tab: the first suggestion, then the next one. With nothing left to offer it moves the focus as usual.
-                const next = suggestions[(suggestions.indexOf(draft) + 1) % suggestions.length];
+                // Tab: the first suggestion, then the next one. With nothing to offer it moves the focus as usual.
                 if (e.key === "Escape") setHiddenSuggestions(suggestionKey);
-                else if (next === draft) return;
-                else setDraft(next);
+                else setDraft(offered);
                 e.preventDefault();
                 return;
               }
@@ -2972,6 +2996,7 @@ function AppInner() {
                 </select>
                 <button
                   className={"btn send-action " + (delivery === "redirect" ? "danger" : "primary")}
+                  title={SEND_KEYS}
                   onClick={() => send()}
                   disabled={(!draft.trim() && !att.length && !hasAnnots) || busy}
                 >
@@ -2984,7 +3009,7 @@ function AppInner() {
                 </button>
               </>
             ) : (
-              <button className="btn primary send-action" onClick={() => send()} disabled={(!draft.trim() && !att.length && !hasAnnots) || busy}>
+              <button className="btn primary send-action" title={SEND_KEYS} onClick={() => send()} disabled={(!draft.trim() && !att.length && !hasAnnots) || busy}>
                 {current.staging ? "准备中…" : current.sending ? "启动中…" : isNew ? "开始" : "继续"}<WorkspaceIcon name="send" size={14} />
               </button>
             )}

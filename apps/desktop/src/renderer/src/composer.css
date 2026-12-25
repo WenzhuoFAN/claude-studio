@@ -1,11 +1,12 @@
 /* The message field: one floating surface, with attachments above the text and the options below it. */
+.composer, .suggestions { --side: max(var(--gutter) - 8px, (100% - 856px) / 2); }
 .composer {
   position: relative;
   flex: 0 1 auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  margin: 0 max(var(--gutter) - 8px, (100% - 856px) / 2) 14px;
+  margin: 0 var(--side) 14px;
   padding: 0 9px 9px;
   border-radius: 20px;
   background: #1c1f27;
@@ -28,12 +29,20 @@
 .composer-grip:focus-visible { outline: 0; }
 .composer-resize button { position: absolute; z-index: 1; top: 7px; right: 0; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--dim); }
 .composer-resize button:hover { background: var(--fill2); color: var(--text); }
-.composer-hint { position: absolute; top: 12px; right: 34px; color: var(--dim); font-size: 11.5px; line-height: 16px; visibility: hidden; pointer-events: none; }
-.composer:has(textarea:focus:placeholder-shown) .composer-hint { visibility: visible; }
 .composer textarea { width: 100%; padding: 0 36px 6px 7px; border: 0; border-radius: 0; outline: 0; background: transparent; box-shadow: none; color: var(--text); font-size: 14.5px; line-height: 1.68; resize: none; overflow-y: auto; }
 .composer textarea.composer-autosize { field-sizing: content; max-height: 42vh; }
 .composer textarea:disabled { opacity: .6; margin-top: 12px; }
-@container workspace (max-width: 620px) { .composer-hint { display: none; } }
+
+/* ---------- 建议指令: a sheet behind the field, one suggestion per row. Only the row that Tab takes stands out. */
+.suggestions { flex: none; display: grid; gap: 1px; margin: 0 var(--side) -20px; padding: 6px 6px 27px; border-radius: 20px 20px 0 0; background: #171a21; box-shadow: inset 0 0 0 1px var(--line); }
+.suggestions-head { display: flex; align-items: center; justify-content: space-between; padding: 2px 5px 3px 10px; color: var(--dim); font-size: 12px; }
+.suggestion { display: grid; grid-template-columns: minmax(0, 1fr) 72px; align-items: center; gap: 14px; width: 100%; min-height: 36px; padding: 7px 10px; border: 0; border-radius: 10px; background: none; color: var(--muted); font-size: 13.5px; line-height: 1.6; text-align: left; }
+.suggestion > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; }
+.suggestion:is(:hover, :focus-visible) { background: var(--fill); color: var(--text); }
+.suggestion.current { background: var(--fill2); color: var(--text); }
+.suggestion > small { display: flex; justify-content: flex-end; align-items: center; gap: 5px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.suggestion kbd { padding: 1px 7px; border-radius: 6px; background: var(--fill3); color: var(--text); font: inherit; font-size: 11.5px; }
+.suggestion .workspace-icon { color: var(--claude); }
 
 /* ---------- options */
 .composer-actions { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; container: actions / inline-size; }
@@ -46,7 +55,9 @@
 .btn.stop-action { width: 32px; min-height: 32px; padding: 0; background: var(--fill2); color: var(--text); }
 .btn.stop-action:hover:not(:disabled) { background: color-mix(in srgb, var(--bad) 26%, transparent); color: #ffd3d0; }
 @container workspace (max-width: 650px) {
-  .composer { margin: 0 10px 10px; padding-inline: 7px; }
+  .composer, .suggestions { --side: 10px; }
+  .suggestions { padding-inline: 4px; }
+  .composer { margin-bottom: 10px; padding-inline: 7px; }
   .composer-actions { gap: 4px; }
   .btn.send-action { padding-inline: 11px; }
   .send-action .workspace-icon { display: none; }
@@ -113,15 +124,8 @@
 .grant .gmode { flex: none; padding: 1px 8px; border: 0; border-radius: 6px; background: var(--fill2); color: var(--muted); font-size: 11.5px; }
 .grant .gmode:hover { background: var(--fill3); }
 .grant.w .gmode { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
-.gx, .suggestions-close, .annot-chip button { flex: none; display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--dim); }
-:is(.gx, .suggestions-close, .annot-chip button):hover { background: var(--fill2); color: var(--text); }
-.suggestions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.suggestions-hint { flex: none; padding: 0 2px 0 4px; color: var(--dim); font-size: 12px; }
-.suggestions-hint kbd { padding: 1px 6px; border-radius: 5px; background: var(--fill2); font: inherit; font-size: 11.5px; }
-.suggestion { max-width: min(100%, 420px); height: 30px; padding: 0 12px; overflow: hidden; border: 0; border-radius: 9px; background: var(--fill2); font-size: 12.5px; white-space: nowrap; text-overflow: ellipsis; transition: background-color .12s; }
-.suggestion:is(:hover, :focus-visible) { background: var(--fill3); }
-.suggestion[aria-pressed="true"] { background: color-mix(in srgb, var(--claude) 20%, transparent); }
-.suggestions-close { margin-left: auto; }
+.gx, .suggestions-head button, .annot-chip button { flex: none; display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--dim); }
+:is(.gx, .suggestions-head button, .annot-chip button):hover { background: var(--fill2); color: var(--text); }
 .annot-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .annot-chip { display: flex; align-items: center; gap: 6px; max-width: 100%; height: 32px; padding: 0 5px 0 11px; border-radius: 9px; background: var(--fill2); font-size: 12px; }
 .annot-chip .aq { max-width: 260px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

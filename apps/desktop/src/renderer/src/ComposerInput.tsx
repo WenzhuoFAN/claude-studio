@@ -38,7 +38,6 @@ export function ComposerInput({ height, onHeightChange, ...props }: Props) {
   return (
     <>
       <div className="composer-resize" hidden={props.disabled}>
-        <span className="composer-hint">Enter 发送 · Shift + Enter 换行</span>
         <div
           className="composer-grip"
           role="separator"
