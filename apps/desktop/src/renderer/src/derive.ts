@@ -88,7 +88,7 @@ export interface DispatchTask {
 type TaskIndex = Map<string, { task: DispatchTask; card: Card }>;
 
 // The scheduler waits on a specific delegation, not on its latest replacement.
-// A missing dependency can be outside the loaded history window.
+// A dependency without a record counts as unfinished.
 export function blockedBy(c: Card, byId: TaskIndex): string[] {
   if (!c.queued) return [];
   if (c.waitReason) return "taskId" in c.waitReason ? [c.waitReason.taskId] : [];
@@ -204,7 +204,7 @@ export function deriveCards(events: RunEvent[]): Card[] {
       if (ev.mode === "discuss") {
         label = "组长·副组长 讨论";
       } else if (parent || ev.parentId) {
-        // The original submission may be on an earlier history page.
+        // The original submission is missing if older work could not be read.
         parentId = parent?.parentId ?? parent?.id ?? ev.parentId!;
         const n = (retryCounts.get(parentId) ?? 1) + 1;
         retryCounts.set(parentId, n);
@@ -288,7 +288,7 @@ export function deriveCards(events: RunEvent[]): Card[] {
       const c = byId.get(ev.id);
       if (c) c.liveTokens = ev.tokens;
     } else if (ev.k === "worker") {
-      byId.get(ev.id)?.activity.push({ kind: ev.kind, text: ev.text, t: ev.t });
+      byId.get(ev.id)?.activity.push(ev);
     } else if (ev.k === "delegate_result") {
       const c = byId.get(ev.id);
       if (!c) continue;
@@ -362,10 +362,23 @@ export function leadWaiting(events: RunEvent[]): boolean {
   return open.size > 0 && lastIsWait;
 }
 
+/** The chat shows the latest pages, the dispatch panel all of the work. A page repeats the earlier records of unfinished tasks. */
+export function allWork(before: RunEvent[], loaded: RunEvent[]): RunEvent[] {
+  const last = before.at(-1)?.seq;
+  return last === undefined ? loaded : [...before, ...loaded.filter((e) => e.seq > last)];
+}
+
+/** What a long conversation lists at first: its latest tasks and everything that is still open. */
+export function recentTasks(tasks: DispatchTask[], limit = 8): DispatchTask[] {
+  const begun = (t: DispatchTask) => t.attempts.at(-1)!.startedAt;
+  const latest = new Set([...tasks].sort((a, b) => begun(b) - begun(a)).slice(0, limit));
+  return tasks.filter((t) => latest.has(t) || !["done", "failed", "cancelled"].includes(t.category));
+}
+
 // Whole-conversation metadata already includes finished work in both roles.
-// Loaded messages supply the breakdown on a partial page and the fallback for
-// old runs. In-progress token reports are not part of the saved totals yet.
-export function dispatchUsage(model: ReturnType<typeof deriveTasks>, events: RunEvent[], meta: Pick<RunMeta, "tokens"|"cachedTokens"|"missingUsage">, partial: boolean, details = true) {
+// The records supply the breakdown and the fallback for old runs. In-progress
+// token reports are not part of the saved totals yet.
+export function dispatchUsage(model: ReturnType<typeof deriveTasks>, events: RunEvent[], meta: Pick<RunMeta, "tokens"|"cachedTokens"|"missingUsage">, details = true) {
   const blank = () => ({
     count: 0,
     tokens: 0,
@@ -413,8 +426,7 @@ export function dispatchUsage(model: ReturnType<typeof deriveTasks>, events: Run
       p.led = true;
     }
   }
-  const totals = partial ? undefined : meta.tokens;
-  if (totals) for (const [id, value] of Object.entries(totals)) {
+  for (const [id, value] of Object.entries(meta.tokens ?? {})) {
     const p = member(id);
     p.tokens = value;
     p.reported = true;
@@ -426,7 +438,7 @@ export function dispatchUsage(model: ReturnType<typeof deriveTasks>, events: Run
       p.reported ||= c.tokens !== undefined || c.liveTokens !== undefined;
       p.cached += c.cachedTokens ?? 0;
       p.missing += c.missingUsage ?? 0;
-      if (c.status === "running" || totals?.[c.who] === undefined) p.tokens += c.tokens ?? c.liveTokens ?? 0;
+      if (c.status === "running" || meta.tokens?.[c.who] === undefined) p.tokens += c.tokens ?? c.liveTokens ?? 0;
       p.seconds += seconds(c);
       if (c.status === "running") {
         if (c.queued) p.queued++;
@@ -447,10 +459,8 @@ export function dispatchUsage(model: ReturnType<typeof deriveTasks>, events: Run
     if (task.category === "done" && task.current.verdict?.pass) p.passed++;
   }
   const total = savedTotal ?? [...members.values()].reduce((sum, p) => sum + p.tokens, 0);
-  if (!partial) {
-    for (const [id, n] of Object.entries(meta.cachedTokens ?? {})) member(id).cached = n;
-    for (const [id, n] of Object.entries(meta.missingUsage ?? {})) member(id).missing = n;
-  }
+  for (const [id, n] of Object.entries(meta.cachedTokens ?? {})) member(id).cached = n;
+  for (const [id, n] of Object.entries(meta.missingUsage ?? {})) member(id).missing = n;
   const cached = savedCache ?? [...members.values()].reduce((n, p) => n + p.cached, 0);
   const missing = savedMissing ?? [...members.values()].reduce((n, p) => n + p.missing, 0);
   const reported = savedReported || [...members.values()].some((p) => p.reported);

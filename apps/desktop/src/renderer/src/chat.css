@@ -18,11 +18,10 @@
 .chat-frame::before, .chat-frame::after { content: ""; position: absolute; z-index: 1; left: 0; right: 0; height: 14px; pointer-events: none; }
 .chat-frame::before { top: 0; background: linear-gradient(var(--sheet-solid), transparent); }
 .chat-frame::after { bottom: 0; background: linear-gradient(transparent, var(--sheet-solid)); }
-.jump-latest { position: absolute; z-index: 2; bottom: 12px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 14px 0 11px; border: 0; border-radius: 99px; background: var(--raised); box-shadow: var(--pop); backdrop-filter: var(--frost); font-size: 12.5px; animation: pop-in-low .18s var(--ease); }
+.jump-latest { position: absolute; z-index: 2; bottom: 12px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 14px 0 11px; border: 0; border-radius: 99px; background: var(--raised); box-shadow: var(--pop); font-size: 12.5px; animation: pop-in-low .18s var(--ease); }
 @keyframes pop-in-low { from { opacity: 0; translate: 0 8px; } }
 .jump-latest:hover { background: #343843; }
 .history-older { align-self: center; min-height: 28px; padding: 4px 12px; color: var(--muted); }
-.history-scope { padding: 2px 4px; color: var(--muted); font-size: 12px; line-height: 1.6; }
 
 /* ---------- the thread */
 .thread { --node: 13px; position: relative; min-width: 0; margin-left: var(--step); }

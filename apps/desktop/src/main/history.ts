@@ -19,10 +19,10 @@ export async function readHistory(file: string): Promise<RunEvent[]> {
   return events;
 }
 
-export async function scanHistory(file: string, accept: (event: RunEvent) => void) {
+export async function scanHistory(file: string, accept: (event: RunEvent) => void, before = Infinity) {
   let partial = "";
   try {
-    for await (const chunk of createReadStream(file, { encoding: "utf8" })) {
+    for await (const chunk of createReadStream(file, { encoding: "utf8", end: before - 1 })) {
       const lines = (partial + chunk).split("\n");
       partial = lines.pop() ?? "";
       for (const line of lines) {
@@ -35,6 +35,18 @@ export async function scanHistory(file: string, accept: (event: RunEvent) => voi
   } catch (err: any) {
     if (err.code !== "ENOENT") throw err;
   }
+}
+
+const WORK = new Set<RunEvent["k"]>([
+  "delegate", "delegate_detached", "delegate_result", "task_wait", "task_started", "task_interrupted", "task_review_progress",
+  "task_review", "verification", "verdict", "worker", "worker_tokens", "tool", "result", "exit",
+]);
+
+/** Who did what before a page of the chat. The chat goes back page by page, the dispatch panel covers the whole conversation. */
+export async function readWork(file: string, before: number): Promise<RunEvent[]> {
+  const events: RunEvent[] = [];
+  await scanHistory(file, (event) => WORK.has(event.k) && events.push(event), before);
+  return events;
 }
 
 const BLOCK = 64 * 1024;

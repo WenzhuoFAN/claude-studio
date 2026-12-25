@@ -525,6 +525,8 @@ export interface MaoApi {
   handleAction(runId: string, key: string, command: ActionCommand, ticket?: string): Promise<ActionResult>;
   onActionsChanged(cb: () => void): () => void;
   getRun(id: string, before?: number): Promise<{ meta: RunMeta; events: RunEvent[]; olderCursor?: number } | null>;
+  /** every record of delegated work from before that page: the dispatch panel covers the whole conversation */
+  getWork(id: string, before: number): Promise<RunEvent[]>;
   listProjects(): Promise<Project[]>;
   createProject(name: string, folder: string): Promise<Project>;
   renameProject(id: string, name: string): Promise<void>;

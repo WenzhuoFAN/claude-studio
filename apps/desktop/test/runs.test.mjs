@@ -646,6 +646,7 @@ test("paging keeps a live or pending-review delegation from beyond the page boun
     first.events.slice(0, 2).map((e) => e.k),
     ["delegate", "task_started"],
   );
+  assert.deepEqual((await app.workBefore(m.id, first.olderCursor)).map((e) => e.k), ["delegate", "task_started"]);
   append([{ k: "delegate_result", status: "completed", ok: true, reviewId: "r123" }]);
   const next = await app.historyPage(m.id);
   assert.equal(next.events[2].reviewId, "r123");

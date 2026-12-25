@@ -9,7 +9,6 @@
   --sheet-solid: #101217;
   --sheet-ring: rgba(255, 255, 255, .06);
   --raised: #262932;
-  --frost: none;
   --well: rgba(0, 0, 0, .24);
 
   /* Neutral fills: at rest, under the pointer, selected. */
@@ -61,13 +60,11 @@ html.glass {
   --frame: rgba(24, 27, 35, .64);
   --sheet: rgba(13, 15, 20, .9);
   --sheet-solid: #0e1015;
-  --raised: rgba(39, 43, 53, .9);
-  --frost: blur(34px) saturate(170%);
 }
 html.glass:not(.mac, .win) { --frame: #1a1c23; }
 
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
-  html.glass { --frame: #1a1c23; --sheet: #101217; --sheet-solid: #101217; --raised: #262932; --frost: none; }
+  html.glass { --frame: #1a1c23; --sheet: #101217; --sheet-solid: #101217; }
 }
 @media (prefers-contrast: more) {
   :root, html.glass { --muted: #d5dbe6; --dim: #c1c8d5; --line: #555e6e; --line2: #778293; --sheet-ring: #555e6e; }
@@ -208,7 +205,6 @@ select::picker(select) {
   border-radius: 12px;
   background: var(--raised);
   box-shadow: var(--pop);
-  backdrop-filter: var(--frost);
   overflow-y: auto;
   color: var(--text);
 }
@@ -318,7 +314,6 @@ input[type="checkbox"][role="switch"]:checked::before { translate: 15px; }
   border-radius: 14px;
   background: var(--raised);
   box-shadow: var(--pop);
-  backdrop-filter: var(--frost);
   color: var(--text);
 }
 .optpop, .menu-pop, .ctxmenu, .modal { animation: pop-in .16s var(--ease); }

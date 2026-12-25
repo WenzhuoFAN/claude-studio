@@ -1,6 +1,6 @@
 import { Fragment, memo, useEffect, useLayoutEffect, useState } from "react";
 import type { AuthInfo, Quota } from "../../shared/types";
-import { fmtSec, fmtTokens, reviewSummary, usageLabel, taskState, waitText, who, type Card, type deriveTasks, type DispatchTask, type TaskCategory } from "./derive";
+import { fmtSec, fmtTokens, recentTasks, reviewSummary, usageLabel, taskState, waitText, who, type Card, type deriveTasks, type DispatchTask, type TaskCategory } from "./derive";
 import { ActivityIcon, AgentQuota, PresenceAvatar, cleanError, Ticking } from "./display";
 import { WorkspaceIcon } from "./WorkspaceIcon";
 import type { DispatchExpansion } from "./dispatchExpansion";
@@ -12,7 +12,7 @@ type Props = {
   runId: string;
   running: boolean;
   visible: boolean;
-  partial: boolean;
+  showMessage: (id: string) => void;
   quota: Quota;
   auth: AuthInfo | null;
   expansion: DispatchExpansion;
@@ -27,16 +27,12 @@ const filters = [
   ["cancelled", "已取消"],
 ] as const;
 
-function reveal(element: HTMLElement) {
-  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  element.scrollIntoView({ behavior: reduced ? "instant" : "smooth", block: "center" });
+export function reveal(element: HTMLElement) {
+  // A long way would take longer than the highlight lasts.
+  const instant = window.matchMedia("(prefers-reduced-motion: reduce)").matches || Math.abs(element.getBoundingClientRect().top) > 2 * innerHeight;
+  element.scrollIntoView({ behavior: instant ? "instant" : "smooth", block: "center" });
   element.classList.add("flash");
   setTimeout(() => element.classList.remove("flash"), 1400);
-}
-
-function jump(id: string) {
-  const message = document.getElementById("del-" + id);
-  if (message) reveal(message);
 }
 
 function statusText(card: Card, model: Model) {
@@ -53,8 +49,8 @@ function Duration({ card, active }: { card: Card; active: boolean }) {
 
 const ACTIVITY_PAGE_SIZE = 60;
 
-function AttemptActions({ card, onCancel, cancelling, expansion }: { card: Card; onCancel?: () => void; cancelling: boolean; expansion: DispatchExpansion }) {
-  const { expanded, setExpanded } = expansion;
+function AttemptActions({ card, onCancel, cancelling, context }: { card: Card; onCancel?: () => void; cancelling: boolean; context: Props }) {
+  const { expanded, setExpanded } = context.expansion;
   const logOpen = expanded[`activity:${card.id}`] === true;
   const files = expanded[`files:${card.id}`] === true;
   const [logCount, setLogCount] = useState(ACTIVITY_PAGE_SIZE);
@@ -75,7 +71,7 @@ function AttemptActions({ card, onCancel, cancelling, expansion }: { card: Card;
             {files ? "收起文件" : "改动文件"}
           </button>
         )}
-        <button className="task-jump" title="在对话中定位这次委派" onClick={() => jump(card.id)}>
+        <button className="task-jump" title="在对话中定位这次委派" onClick={() => context.showMessage(card.id)}>
           原对话
         </button>
         {onCancel && (
@@ -215,12 +211,7 @@ function Attempt({ card: c, label, current, context, controls }: { card: Card; l
       )}
       {c.dependsOn?.map((id, i) => {
         const dep = model.byId.get(id);
-        if (!dep)
-          return (
-            <div className="muted" key={i}>
-              前置任务未加载{context.partial && "，可在面板顶部加载更早的消息"}
-            </div>
-          );
+        if (!dep) return null;
         return (
           <button key={i} className="task-dependency" title={dep.card.task} onClick={() => controls.onNavigate(id)}>
             查看前置任务 #{dep.task.number} · {statusText(dep.card, model)} <span aria-hidden="true">↗</span>
@@ -256,7 +247,7 @@ function Attempt({ card: c, label, current, context, controls }: { card: Card; l
         </div>
       )}
       {open && <AgentQuota id={c.who} quota={quota} auth={auth} model={c.model} />}
-      {open && <AttemptActions card={c} expansion={expansion} cancelling={controls.cancelling.has(c.id)} onCancel={canCancel ? () => controls.onCancel(c.id) : undefined} />}
+      {open && <AttemptActions card={c} context={context} cancelling={controls.cancelling.has(c.id)} onCancel={canCancel ? () => controls.onCancel(c.id) : undefined} />}
     </li>
   );
 }
@@ -293,7 +284,6 @@ function TaskDetails({ task, context, controls }: { task: DispatchTask; context:
   return (
     <div className="task-detail" id={"details-" + task.id}>
       {attempts.length > 1 && <TaskTotals attempts={attempts} />}
-      {orphan && <div className="small">原任务未加载，以下仅显示已加载的委派。</div>}
       <ol className={attempts.length > 1 ? "task-chain" : ""} aria-label="委派与返工过程">
         {attempts.map((card, i) => {
           let label: string | undefined;
@@ -315,6 +305,8 @@ export const DispatchTasks = memo(function DispatchTasks(props: Props) {
   const [cancelling, setCancelling] = useState(new Set<string>());
   const [error, setError] = useState("");
   const active = filter && counts[filter] ? filter : null;
+  const recent = recentTasks(tasks);
+  const older = tasks.length - recent.length;
 
   useEffect(() => {
     if (filter && !active) setFilter(null);
@@ -337,6 +329,7 @@ export const DispatchTasks = memo(function DispatchTasks(props: Props) {
       const task = byId.get(id)?.task;
       if (!task) return;
       if (active !== task.category) setFilter(null);
+      if (!recent.includes(task)) setExpanded("older", true);
       setExpanded(`task:${task.id}`, true);
       setExpanded(`attempt:${id}`, true);
       setTarget(id);
@@ -359,12 +352,7 @@ export const DispatchTasks = memo(function DispatchTasks(props: Props) {
   useEffect(() => {
     if (props.focusTask) controls.onNavigate(props.focusTask.id);
   }, [props.focusTask]);
-  if (!tasks.length)
-    return (
-      <div className="empty-small pad">
-        {props.partial ? "已加载的消息中没有委派任务" : props.running ? "组长正在处理，尚未分派任务" : "本次对话没有委派任务"}
-      </div>
-    );
+  if (!tasks.length) return null;
   return (
     <section className="card task-list" aria-label="任务与委派记录">
       <div className="task-progress">
@@ -400,8 +388,13 @@ export const DispatchTasks = memo(function DispatchTasks(props: Props) {
           {error}
         </div>
       )}
-      {tasks.map((task) => {
-        if (active && task.category !== active) return null;
+      {older > 0 && !active && (
+        <button className="task-older" aria-expanded={expanded.older === true} onClick={() => setExpanded("older", !expanded.older)}>
+          更早的 {older} 项
+          <WorkspaceIcon name="right" size={13} />
+        </button>
+      )}
+      {(active ? tasks.filter((task) => task.category === active) : expanded.older ? tasks : recent).map((task) => {
         const { current, attempts, state } = task;
         const open = expanded[`task:${task.id}`] === true;
         const original = attempts[0];

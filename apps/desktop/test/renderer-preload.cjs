@@ -60,6 +60,7 @@ const data = {
   getUpdate: { state: "idle" },
   setupInfo: { tools: [], jobs: {} },
   agentPresets: [],
+  getWork: [],
   agentAvatars: {},
   getActivity: {},
   toolDefaults: {codex:{model:"gpt-lite"}},

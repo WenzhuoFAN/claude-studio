@@ -29,7 +29,7 @@ html.glass.mac .settings-head { padding-left: 74px; }
 .page-note { margin: -12px 0 20px; color: var(--muted); font-size: 13px; line-height: 1.7; }
 
 /* Changes that are not saved yet, or could not be saved. */
-.settings-bar { position: fixed; z-index: 1; bottom: 26px; left: calc((100% + clamp(206px, 17.5vw, 262px)) / 2); translate: -50%; display: flex; align-items: center; gap: 14px; max-width: min(560px, 60vw); padding: 7px 8px 7px 16px; border-radius: 14px; background: var(--raised); box-shadow: var(--pop); backdrop-filter: var(--frost); font-size: 13px; animation: pop-in .18s var(--ease); }
+.settings-bar { position: fixed; z-index: 1; bottom: 26px; left: calc((100% + clamp(206px, 17.5vw, 262px)) / 2); translate: -50%; display: flex; align-items: center; gap: 14px; max-width: min(560px, 60vw); padding: 7px 8px 7px 16px; border-radius: 14px; background: var(--raised); box-shadow: var(--pop); font-size: 13px; animation: pop-in .18s var(--ease); }
 .settings-bar [role="alert"] { min-width: 0; max-height: 60px; overflow: auto; overflow-wrap: anywhere; }
 .settings-bar .btn { flex: none; }
 

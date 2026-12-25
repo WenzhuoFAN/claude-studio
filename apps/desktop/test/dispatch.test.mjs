@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { deriveCards, deriveTasks, blockedBy, dispatchUsage, turnUsageDetails } from "../src/renderer/src/derive.ts";
+import { allWork, deriveCards, deriveTasks, blockedBy, dispatchUsage, recentTasks, turnUsageDetails } from "../src/renderer/src/derive.ts";
 
 test("Claude usage shows the input breakdown, leaving incomplete and older results intact", () => {
   const turn = { k: "result", tokens: 31148, cachedTokens: 20760, cacheCreationTokens: 10373, outputTokens: 13 };
@@ -74,7 +74,7 @@ test("P0-2 partial merges, all rejected and stale tests stay distinct across fil
   assert.equal(model.counts.partial, 1);
   assert.equal(model.counts.failed, 1);
   assert.equal(model.counts.done, 0);
-  const member = dispatchUsage(model, [], {}, false).members.get("codex");
+  const member = dispatchUsage(model, [], {}).members.get("codex");
   assert.equal(member.partial, 1);
   assert.equal(member.failed, 1);
   assert.equal(member.reverify, 1);
@@ -201,7 +201,7 @@ test("legacy fix wording cannot merge independent jobs, parallel work or differe
   );
 });
 
-test("overview counts actual per-agent usage once across a lead change, retries and partial pages", () => {
+test("overview counts actual per-agent usage once across a lead change and retries", () => {
   const events = [
     { k: "result", who: "codex", tokens: 60 },
     request("a"),
@@ -216,24 +216,21 @@ test("overview counts actual per-agent usage once across a lead change, retries 
     { k: "result", who: "claude", tokens: 100 },
   ].map((e, i) => ({ ...e, t: 1000 * i }));
   const meta = { tokens: { claude: 100, codex: 90 } };
-  const usage = (data, m, partial) => dispatchUsage(deriveTasks(deriveCards(data)), data, m, partial);
-  const full = usage(events, meta, false);
+  const usage = (m, details) => dispatchUsage(deriveTasks(deriveCards(events)), events, m, details);
+  const full = usage(meta);
   assert.equal(full.total, 195);
   assert.equal(full.members.get("codex").tokens, 90);
   assert.equal(full.members.get("codex").count, 2);
   assert.equal(full.members.get("codex").failed, 0);
   assert.equal(full.members.get("gemini").tokens, 5);
-  assert.equal(usage(events, {}, false).total, 195);
-  const page = usage(events.slice(1), meta, true);
-  assert.equal(page.total, 195);
-  assert.equal(page.members.get("codex").tokens, 30);
-  const compact = dispatchUsage(deriveTasks(deriveCards(events)), events, meta, true, false);
+  assert.equal(usage({}).total, 195);
+  const compact = usage(meta, false);
   assert.equal(compact.total, 195);
   assert.equal(compact.members.size, 0);
-  assert.equal(dispatchUsage(deriveTasks(deriveCards(events)), events, {}, false, false).total, 195);
+  assert.equal(usage({}, false).total, 195);
 });
 
-test("改派后按实际成员统计，缺失与缓存分开，历史分页不重复累计", () => {
+test("改派后按实际成员统计，缺失与缓存分开，不重复累计", () => {
   const events = [
     request("route", { who: "codex", selection: "初选" }),
     { k: "task_started", who: "glm", id: "route", selection: "启动前改派" },
@@ -245,7 +242,7 @@ test("改派后按实际成员统计，缺失与缓存分开，历史分页不�
   assert.equal(data.tasks[0].current.selection, "启动前改派");
   const meta = { tokens: { glm: 230 }, cachedTokens: { glm: 90 }, missingUsage: { glm: 1 } };
   for (const loaded of [{}, meta]) {
-    const u = dispatchUsage(data, events, loaded, false);
+    const u = dispatchUsage(data, events, loaded);
     assert.equal(u.total, 230);
     assert.equal(u.cached, 90);
     assert.equal(u.missing, 1);
@@ -253,10 +250,34 @@ test("改派后按实际成员统计，缺失与缓存分开，历史分页不�
     assert.equal(u.members.get("glm").missing, 1);
     assert.ok(!u.members.has("codex"));
   }
-  const partial = dispatchUsage(data, events, { tokens: { glm: 300 }, cachedTokens: { glm: 98 }, missingUsage: { glm: 2 } }, true);
-  assert.equal(partial.cached, 98);
-  assert.equal(partial.members.get("glm").cached, 90);
-  assert.equal(partial.missing, 2);
+});
+
+test("the work before a page and the page give every task once, in order", () => {
+  const events = [
+    { k: "user" }, request("a"), { k: "task_started", id: "a" }, request("b"), result("b"), { k: "exit", code: 0 },
+    { k: "user" }, { k: "text" }, result("a"), request("c", { parentId: "b" }), { k: "text" },
+  ].map((e, i) => ({ ...e, seq: i + 1, t: 1000 * i }));
+  const before = events.slice(0, 6).filter((e) => e.k !== "user");
+  const tail = events.slice(6);
+  const seqs = (loaded) => allWork(before, loaded).map((e) => e.seq);
+  assert.deepEqual(seqs(tail), [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+  assert.deepEqual(seqs([events[1], events[2], ...tail]), seqs(tail), "records of unfinished work on the page");
+  assert.deepEqual(seqs(events), seqs(tail), "every page loaded");
+  assert.equal(allWork([], tail), tail);
+  const { tasks } = deriveTasks(deriveCards(allWork(before, tail)));
+  assert.deepEqual(tasks.map((t) => [t.id, t.number, t.attempts.length]), [["a", 1, 1], ["b", 2, 2]]);
+});
+
+test("a long list starts with the latest tasks and keeps the open ones", () => {
+  const ids = Array.from({ length: 12 }, (_, i) => "t" + (i + 1));
+  const { tasks } = derive(
+    request("t1"),
+    ...ids.slice(1).flatMap((id) => [request(id), { k: "task_started", id }, result(id)]),
+    request("again", { parentId: "t3" }), { k: "task_started", id: "again" }, result("again"),
+  );
+  assert.equal(tasks[0].category, "waiting");
+  assert.deepEqual(recentTasks(tasks, 3).map((t) => t.id), ["t1", "t3", "t11", "t12"]);
+  assert.equal(recentTasks(tasks, 12).length, 12);
 });
 
 test("已知的零和未测量在对话与成员概览中可以区分", () => {
@@ -265,13 +286,13 @@ test("已知的零和未测量在对话与成员概览中可以区分", () => {
     { k: "result", who: "codex", missingUsage: 1 },
   ];
   const model = deriveTasks(deriveCards(events));
-  const data = dispatchUsage(model, events, {}, false);
+  const data = dispatchUsage(model, events, {});
   assert.equal(data.reported, true);
   assert.equal(data.members.get("gemini").reported, true);
   assert.equal(data.members.get("codex").reported, false);
-  const none = dispatchUsage(model, [events[1]], {}, false);
+  const none = dispatchUsage(model, [events[1]], {});
   assert.equal(none.reported, false);
   assert.equal(none.missing, 1);
-  const saved = dispatchUsage(model, [], { tokens: { gemini: 0 } }, true, false);
+  const saved = dispatchUsage(model, [], { tokens: { gemini: 0 } }, false);
   assert.equal(saved.reported, true);
 });

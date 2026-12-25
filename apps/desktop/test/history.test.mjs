@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { readHistoryPage, reverseHistory } from "../src/main/history.ts";
+import { readHistoryPage, readWork, reverseHistory } from "../src/main/history.ts";
 
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "studio-page-"));
@@ -53,6 +53,18 @@ test("missing or damaged log and invalid or stale cursors are handled explicitly
   assert.deepEqual((await readHistoryPage(file)).events, []);
   for (const before of [-1, 0.125, NaN, 99999, 2]) await assert.rejects(readHistoryPage(file, before), /重新/);
   assert.deepEqual((await readHistoryPage(file, 0)).events, []);
+});
+
+test("the work before a page is complete, without the words around it", async (t) => {
+  const file = fixture(t);
+  const id = "d1";
+  const work = [{ k: "delegate", id, task: "多字节🍋" }, { k: "worker", id, text: "npm test" }, { k: "delegate_result", id, ok: true }, { k: "verdict", id, pass: true }];
+  const rows = Array.from({ length: 900 }, (_, i) => (i % 9 < 4 ? { ...work[i % 9], seq: i + 1, t: i } : row(i + 1)));
+  fs.writeFileSync(file, "{bad\n" + rows.map((e) => JSON.stringify(e)).join("\n") + "\n");
+  const page = await readHistoryPage(file);
+  const before = await readWork(file, page.olderCursor);
+  assert.deepEqual([...before, ...page.events.filter((e) => e.k !== "text")], rows.filter((e) => e.k !== "text"));
+  assert.ok(before.length > 100 && before.at(-1).seq < page.events[0].seq);
 });
 
 test("prefer complete turns with a bounded page even when the newest turn is long", async (t) => {

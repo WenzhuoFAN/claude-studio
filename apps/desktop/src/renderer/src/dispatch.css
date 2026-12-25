@@ -13,7 +13,7 @@
 .panel-body > * { flex: none; min-width: 0; }
 .panel .card { border-radius: var(--round-l); background: var(--fill); }
 .empty-small.pad { padding: 14px var(--edge); line-height: 1.7; }
-.panel .history-scope { padding: 0 var(--edge); }
+.panel .work-retry { padding: 4px var(--edge); text-align: left; }
 
 /* Every section opens from a row like this one. */
 .panel :is(.wg-toggle, .task-toggle, .overview-toggle, .feed-toggle) {
@@ -171,6 +171,8 @@
 .task-state.done, .task-attempt[data-state="done"] { --status: var(--ok); }
 .panel .task-row > .task-toggle { margin-block: 1px; }
 .panel .task-row:last-child > .task-toggle:last-child { margin-bottom: 5px; }
+.task-older { display: flex; align-items: center; gap: 4px; padding: 5px var(--edge) 7px; border: 0; background: none; color: var(--dim); font-size: 12px; }
+.task-older:hover { color: var(--text); }
 .task-row .dispatch-label small { display: flex; align-items: baseline; gap: 4px; margin-top: 1px; }
 .task-row .dispatch-label small > span:first-child { overflow: hidden; text-overflow: ellipsis; }
 .task-row .dispatch-label b { font-size: 13px; font-weight: 500; }

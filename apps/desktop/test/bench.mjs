@@ -55,7 +55,7 @@ test("unified dispatch groups 3200 delegations, including chained retries", () =
   for (let i = 0; i < 11; i++) {
     const t = performance.now();
     const model = deriveTasks(deriveCards(events));
-    const usage = dispatchUsage(model, events, {}, false);
+    const usage = dispatchUsage(model, events, {});
     times.push(performance.now() - t);
     assert.deepEqual([model.tasks.length, model.counts.done, model.passed, model.reworks, usage.total], [800, 800, 800, 2400, 6400]);
   }

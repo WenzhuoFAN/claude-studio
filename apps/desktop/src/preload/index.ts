@@ -25,6 +25,7 @@ const api: MaoApi = {
   handleAction: (runId, key, command, ticket) => ipcRenderer.invoke("handleAction", runId, key, command, ticket),
   onActionsChanged: (cb) => on("actionsChanged", cb),
   getRun: (id, before) => ipcRenderer.invoke("getRun", id, before),
+  getWork: (id, before) => ipcRenderer.invoke("getWork", id, before),
   listProjects: () => ipcRenderer.invoke("listProjects"),
   createProject: (name, folder) => ipcRenderer.invoke("createProject", name, folder),
   renameProject: (id, name) => ipcRenderer.invoke("renameProject", id, name),

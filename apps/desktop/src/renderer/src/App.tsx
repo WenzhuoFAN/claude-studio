@@ -35,6 +35,7 @@ import type {
 } from "../../shared/types";
 import { ActivityIcon, Avatar, PresenceAvatar, STUDIO_ICON, STATUS_TEXT, Ticking, acc, cleanError, useQuotaExpiry } from "./display";
 import { DispatchPanel } from "./DispatchPanel";
+import { reveal } from "./DispatchTasks";
 import { ActionCenter, useActions } from "./ActionCenter";
 import { deniedCommand as isDenied, type ActionItem } from "../../shared/actions";
 import { PresenceContext, presence } from "./presence";
@@ -50,6 +51,7 @@ import { latestSuggestions } from "../../shared/suggestions";
 import { EffortPicker, agentEfforts, claudeEfforts, codexEfforts, effortName } from "./EffortPicker";
 import {
   AGENT_ORDER,
+  allWork,
   deriveCards,
   deriveTasks,
   dispatchUsage,
@@ -1438,7 +1440,7 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
   const conversation = (
     <div className="chat" ref={ref} onScroll={onScroll} onMouseUp={onMouseUp}>
       {props.earlier && (
-        <button className="history-older linkbtn" disabled={props.earlier.state === "loading"} onClick={props.loadEarlier}>
+        <button className="history-older linkbtn" disabled={props.earlier.state === "loading"} onClick={() => props.loadEarlier()}>
           {props.earlier.state === "loading" ? "正在读取…" : props.earlier.state === "failed" ? "读取失败，点此重试" : "加载更早的消息"}
         </button>
       )}
@@ -2139,6 +2141,9 @@ function AppInner() {
   const [sel, setSel] = useState<Selection>(null);
   const [events, setEvents] = useState<RunEvent[]>([]);
   const [earlier, setEarlier] = useState<EarlierPage | null>(null);
+  /** Delegated work from before the loaded messages, for the dispatch panel. Undefined until it has been read. */
+  const [before, setBefore] = useState<RunEvent[] | "failed">();
+  const [wanted, setWanted] = useState<{ id: string }>();
   const historyAnchor = useRef<() => void>(null);
   const refreshing = useRef<symbol | null>(null);
   // Captured keys keep asynchronous attachments and send completions in the originating conversation.
@@ -2378,19 +2383,31 @@ function AppInner() {
     refreshing.current = token;
     try {
       const page = await mao.getRun(selected);
-      if (request === navigation.current && refreshing.current === token && page?.olderCursor !== undefined && stillFollowing()) showTail(page);
+      if (page?.olderCursor === undefined) return;
+      const work = await mao.getWork(selected, page.olderCursor);
+      if (request !== navigation.current || refreshing.current !== token || !stillFollowing()) return;
+      showTail(page);
+      setBefore(work);
     } catch {
       // A failed background refresh leaves the complete live view in place.
     } finally {
       if (refreshing.current === token) refreshing.current = null;
     }
   };
+  const readBefore = async (id: string, cursor: number | undefined) => {
+    const request = navigation.current;
+    const work = cursor === undefined ? [] : await mao.getWork(id, cursor).catch(() => "failed" as const);
+    if (request === navigation.current) setBefore(work);
+  };
   const selectRun = async (id: string, target?: ActionItem) => {
     setActionsOpen(false);
     setActionFocus(undefined);
     refreshing.current = null;
     const request = ++navigation.current;
-    if (selRef.current !== id) setEvents([]);
+    if (selRef.current !== id) {
+      setEvents([]);
+      setBefore(undefined);
+    }
     setEarlier(null);
     setSel({ kind: "run", id });
     selRef.current = id;
@@ -2416,6 +2433,7 @@ function AppInner() {
         setActionFocus(target);
       }
       showTail(r);
+      void readBefore(id, r.olderCursor);
     } catch (e) {
       if (request === navigation.current) setError("读取对话记录失败，重新选择该对话可重试。" + cleanError(e));
     }
@@ -2434,27 +2452,43 @@ function AppInner() {
     });
     return () => cancelAnimationFrame(frame);
   }, [actionFocus, selected]);
-  const loadEarlier = async () => {
+  /** One page, or as many as it takes to reach a record. */
+  const loadEarlier = async (until?: number) => {
     if (!selected || !earlier || earlier.state === "loading") return;
     const request = navigation.current;
     refreshing.current = null;
     setEarlier({ ...earlier, state: "loading" });
     try {
-      const page = await mao.getRun(selected, earlier.cursor);
-      if (request !== navigation.current) return;
-      if (!page) throw new Error("对话已不存在");
+      const older: RunEvent[] = [];
+      let cursor: number | undefined = earlier.cursor;
+      do {
+        const page: Awaited<ReturnType<typeof mao.getRun>> = await mao.getRun(selected, cursor);
+        if (request !== navigation.current) return;
+        if (!page) throw new Error("对话已不存在");
+        older.unshift(...page.events);
+        cursor = page.olderCursor;
+      } while (cursor !== undefined && until !== undefined && older[0].seq > until);
       historyAnchor.current?.();
       setEvents((live) => {
         // Pending delegations can be present on both sides of the cursor.
-        const all = new Map(page.events.map((e) => [e.seq, e]));
+        const all = new Map(older.map((e) => [e.seq, e]));
         for (const e of live) all.set(e.seq, e);
         return [...all.values()].sort((a, b) => a.seq - b.seq);
       });
-      setEarlier(page.olderCursor === undefined ? null : { cursor: page.olderCursor, state: "ready" });
+      setEarlier(cursor === undefined ? null : { cursor, state: "ready" });
     } catch {
       if (request === navigation.current) setEarlier({ ...earlier, state: "failed" });
     }
   };
+  /** 「原对话」 in the panel: the message can be many pages up. */
+  const showMessage = async (id: string) => {
+    if (!document.getElementById("del-" + id)) await loadEarlier(records.find((e) => e.k === "delegate" && e.id === id)?.seq);
+    setWanted({ id });
+  };
+  useEffect(() => {
+    const message = wanted && document.getElementById("del-" + wanted.id);
+    if (message) reveal(message);
+  }, [wanted]);
   const newConversation = (projectId: string) => {
     setActionsOpen(false);
     setActionFocus(undefined);
@@ -2463,6 +2497,7 @@ function AppInner() {
     setSel({ kind: "new", projectId });
     selRef.current = null;
     setEvents([]);
+    setBefore(undefined);
     setError(null);
   };
 
@@ -2598,6 +2633,7 @@ function AppInner() {
             selRef.current = null;
             setSel(null);
             setEvents([]);
+            setBefore(undefined);
           }
         }}
       >
@@ -2634,10 +2670,11 @@ function AppInner() {
   // Draft text, selection and height change on every keystroke. Reuse the
   // surrounding panes until their own inputs change, including avatar updates.
   // Use the same assignment index and real-time total in all three panes.
-  const dispatch = useMemo(() => deriveTasks(deriveCards(events)), [events, regVer]);
+  const records = useMemo(() => allWork(Array.isArray(before) ? before : [], events), [before, events]);
+  const dispatch = useMemo(() => deriveTasks(deriveCards(records)), [records, regVer]);
   const usage = useMemo(
-    () => dispatchUsage(dispatch, events, { tokens: meta?.tokens, cachedTokens: meta?.cachedTokens, missingUsage: meta?.missingUsage }, !!earlier, false),
-    [dispatch, events, meta?.tokens, meta?.cachedTokens, meta?.missingUsage, earlier],
+    () => dispatchUsage(dispatch, records, { tokens: meta?.tokens, cachedTokens: meta?.cachedTokens, missingUsage: meta?.missingUsage }, false),
+    [dispatch, records, meta?.tokens, meta?.cachedTokens, meta?.missingUsage],
   );
   const chat = useMemo(
     () => (
@@ -2674,14 +2711,15 @@ function AppInner() {
         key={panelScope}
         scope={panelScope}
         visible={showRight && !showSettings}
-        earlier={earlier?.state}
-        loadEarlier={loadEarlier}
+        loading={before === undefined}
+        retry={before === "failed" ? () => void readBefore(selected!, earlier?.cursor) : undefined}
+        showMessage={showMessage}
         model={dispatch}
         agentModels={shownOpts.agentModels}
         usage={usage}
         meta={meta}
         project={project}
-        events={events}
+        events={records}
         running={running}
         board={board}
         runs={runs}
@@ -2694,7 +2732,7 @@ function AppInner() {
       />
       </PresenceContext.Provider>
     ),
-    [env, activity, panelScope, showRight, showSettings, earlier, dispatch, shownOpts.agentModels, usage, meta, project, events, running, board, runs, quota, auth, agents, presets, focusTask],
+    [env, activity, panelScope, showRight, showSettings, earlier, before, records, dispatch, shownOpts.agentModels, usage, meta, project, running, board, runs, quota, auth, agents, presets, focusTask],
   );
   const sidebar = useMemo(
     () => (

@@ -31,7 +31,7 @@ import { claudeRule, cleanGrants, grantsPrompt } from "./grants";
 import { ALLOWED_TOOLS, BRIDGE, DATA, RUNS, boardPath, locateClaude } from "./paths";
 import { correctEvents, legacyGeminiCorrections } from "./usageHistory";
 import { claudeCostMeter, combineClaudeResults, type ClaudeResult } from "./claudeCost";
-import { edgeEvent, readHistoryPage, reverseHistory } from "./history";
+import { edgeEvent, readHistoryPage, readWork, reverseHistory } from "./history";
 import { WorkerTail } from "./workers";
 import { updateObservation } from "../../../../packages/bridge/src/outcomes";
 import { summarizeReview } from "../../../../packages/bridge/src/delivery";
@@ -742,6 +742,10 @@ export class RunManager extends EventEmitter {
     }
     page.events = correctEvents(page.events, this.meta(id)?.usageCorrections);
     return page;
+  }
+
+  async workBefore(id: string, cursor: number) {
+    return correctEvents(await readWork(path.join(this.dir(id), "events.jsonl"), cursor), this.meta(id)?.usageCorrections);
   }
 
   /** Append an event to a run from outside its claude process (e.g. a note from another conversation). */

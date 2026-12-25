@@ -13,8 +13,11 @@ interface PanelProps {
   focusTask?: { id: string };
   scope?: string;
   visible: boolean;
-  earlier?: "loading" | "ready" | "failed";
-  loadEarlier: () => void;
+  /** work from before the loaded messages is still being read */
+  loading: boolean;
+  /** set when that failed */
+  retry?: () => void;
+  showMessage: (id: string) => void;
   model: ReturnType<typeof deriveTasks>;
   agentModels?: RunOptions["agentModels"];
   usage: ReturnType<typeof dispatchUsage>;
@@ -103,8 +106,8 @@ const WorkGroupCard = memo(function WorkGroupCard({
               title={meta ? (running ? "改动从下一轮生效" : "这个对话接下来由哪个工作组完成") : "新对话用哪个工作组"}
             >
               {groups.map((g) => (
-                <option key={g.id} value={g.id}>
-                  {g.name.includes(nameOf(g.lead)) ? g.name : `${g.name}（${nameOf(g.lead)} 组长）`}
+                <option key={g.id} value={g.id} title={`${nameOf(g.lead)} 组长 · ${g.members.length + 1} 人`}>
+                  {g.name}
                 </option>
               ))}
             </select>
@@ -160,15 +163,12 @@ const WorkGroupCard = memo(function WorkGroupCard({
   );
 });
 
-type SummaryProps = Pick<PanelProps, "model" | "usage" | "running" | "visible" | "events" | "quota" | "auth" | "presets" | "agents"> & PanelDisclosure & {
-  meta: RunMeta;
-  partial: boolean;
-};
+type SummaryProps = Pick<PanelProps, "model" | "usage" | "running" | "visible" | "loading" | "events" | "quota" | "auth" | "presets" | "agents"> & PanelDisclosure & { meta: RunMeta };
 
-function Overview({ meta, running, visible, model, usage: compact, partial, events, presets, agents, quota, auth, open, onToggle }: SummaryProps) {
+function Overview({ meta, running, visible, loading, model, usage: compact, events, presets, agents, quota, auth, open, onToggle }: SummaryProps) {
   const usage = useMemo(
-    () => (open && meta.tokens ? dispatchUsage(model, events, meta, partial) : compact),
-    [compact, open, model, events, meta.tokens, meta.cachedTokens, meta.missingUsage, partial],
+    () => (open && meta.tokens ? dispatchUsage(model, events, meta) : compact),
+    [compact, open, model, events, meta.tokens, meta.cachedTokens, meta.missingUsage],
   );
   const group = useMemo(() => resolveGroup(presets, meta.options?.groupId, agents), [presets, meta.options?.groupId, agents]);
   const lead = meta.turnLead ?? group.lead;
@@ -188,7 +188,7 @@ function Overview({ meta, running, visible, model, usage: compact, partial, even
         </span>
         <WorkspaceIcon name="right" size={15} />
       </button>
-      {open && (
+      {open && !loading && (
         <div className="overview-body">
           <div className="overview-counts">
             <b>
@@ -375,8 +375,7 @@ const ProjectFeed = memo(function ProjectFeed({ meta, board, runs, onOpenRun, op
 });
 
 export function DispatchPanel(props: PanelProps) {
-  const { meta, project, model, earlier, running, visible, agents, presets } = props;
-  const partial = !!earlier;
+  const { meta, project, model, loading, running, visible, agents, presets } = props;
   const expansion = useDispatchExpansion(props.scope);
   const { expanded, setExpanded } = expansion;
   return (
@@ -391,15 +390,12 @@ export function DispatchPanel(props: PanelProps) {
           <div className="empty-small pad">开始对话后，这里会显示每个子任务由谁负责、实时进度和组长的审查结论。</div>
         ) : (
           <>
-            {partial && (
-              <div className="history-scope">
-                任务和成员明细仅统计已加载的消息。总用量和总耗时涵盖整个对话。
-                <button className="linkbtn" disabled={earlier === "loading"} onClick={props.loadEarlier}>
-                  {earlier === "loading" ? "正在加载…" : earlier === "failed" ? "加载失败，点此重试" : "加载更早的消息"}
-                </button>
-              </div>
+            {props.retry && (
+              <button className="linkbtn work-retry" onClick={props.retry}>
+                更早的任务读取失败，点此重试
+              </button>
             )}
-            <DispatchTasks model={model} focusTask={props.focusTask} runId={meta.id} running={running} visible={visible} partial={partial} quota={props.quota} auth={props.auth} expansion={expansion} />
+            {!loading && <DispatchTasks model={model} focusTask={props.focusTask} runId={meta.id} running={running} visible={visible} showMessage={props.showMessage} quota={props.quota} auth={props.auth} expansion={expansion} />}
             <div className="card dispatch-extras">
               <Overview
                 usage={props.usage}
@@ -407,7 +403,7 @@ export function DispatchPanel(props: PanelProps) {
                 model={model}
                 running={running}
                 visible={visible}
-                partial={partial}
+                loading={loading}
                 events={props.events}
                 presets={presets}
                 agents={agents}

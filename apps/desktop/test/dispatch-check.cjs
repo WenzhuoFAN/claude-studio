@@ -13,6 +13,7 @@ async function checkDispatch() {
     await wait();
   };
   const original = window.mao.getRun;
+  const originalWork = window.mao.getWork;
   const runs = await window.mao.listRuns();
   // Use a separate pair of conversations so their layout starts from defaults.
   const firstRun = { ...runs[0], id: "dispatch-a" };
@@ -104,6 +105,7 @@ async function checkDispatch() {
     check(!el(member + " .task-actions"), "Explicitly collapsed current attempt reopened by default");
     await click(member + " .attempt-title");
     await click(".wg-toggle");
+    check([...el(".wg-head select").options].map((o) => o.text).join() === "默认,Codex 组长", "A group is not listed under its own name");
     await click(".task-summary .waiting");
     check(all(".task-row").length === 1 && el(".task-toggle").innerText.includes("等待 #2"), "Filtered dependency renumbered");
     await click(".task-toggle");
@@ -135,16 +137,56 @@ async function checkDispatch() {
     await show(firstRun.id);
     check(el(".wg-settings") && el(".overview-body") && el(".feed-body"), "Panel sections did not reopen after navigation");
     check(el(member + " .actlog") && el(member + " .files"), "Attempt details did not reopen after navigation");
-    // Simulate a newer page with a pending dependency and a retry whose root
-    // is on the previous page. The same attempts occur in the overlap.
+    // The chat opens on a newer page that holds a retry but not its root. The panel covers the whole conversation
+    // and says nothing about pages. The same attempts occur in the overlap once the older page is loaded.
+    const whole = (when) => {
+      const chain = el("#details-" + id(1));
+      check(all(".task-row").length === 3 && !el(".task-older"), "Task missing or doubled " + when);
+      check(chain?.querySelectorAll(".task-attempt").length === 2 && chain.innerText.includes("退款计入两次"), "Retry detached from its root " + when);
+      check(el(".overview-body").innerText.includes("3 项任务 · 5 次委派"), "Overview incomplete " + when);
+      check(!/已加载|更早的消息/.test(el(".panel-body").innerText), "Panel explains the pages of the chat " + when);
+    };
     window.mao.getRun = async (_, before) => (before === undefined ? { events: events.slice(5), olderCursor: 5 } : { events: events.slice(0, 6) });
+    window.mao.getWork = async () => events.slice(1, 5);
+    await show(secondRun.id);
     await show(firstRun.id);
-    check(el(".history-scope") && all(".task-row").length === 3, "Partial chain dropped");
-    check(el(".task-detail").innerText.includes("原任务未加载"), "Orphan shown as original assignment");
-    await click(".history-scope button");
-    check(!el(".history-scope") && all(".task-row").length === 3, "Loading an older page duplicated a task");
-    const restoredTask = el("#details-" + id(1));
-    check(restoredTask?.querySelectorAll(".task-attempt").length === 2 && restoredTask.innerText.includes("退款计入两次"), "Retry detached after prepend");
+    check(el(".history-older") && !el("#del-" + id(1)), "The chat should start on the newer page");
+    whole("on a newer page");
+    await click("#attempt-" + id(1) + " .attempt-title");
+    await click("#attempt-" + id(1) + " .task-jump");
+    await wait();
+    check(!el(".history-older") && el("#del-" + id(1))?.classList.contains("flash"), "An older assignment cannot be reached in the chat");
+    whole("after loading the older page");
+    window.mao.getWork = async () => Promise.reject(new Error("test read failure"));
+    await show(secondRun.id);
+    await show(firstRun.id);
+    check(el(".work-retry") && all(".task-row").length === 3, "A failed read hides the tasks at hand or goes unnoticed");
+    window.mao.getWork = async () => events.slice(1, 5);
+    await click(".work-retry");
+    check(!el(".work-retry"), "Retry did not recover");
+    whole("after a failed read");
+    // A long list starts with its latest tasks. A conversation without any shows no filler.
+    const many = Array.from({ length: 12 }, (_, i) => [
+      { k: "delegate", id: id(100 + i), who: "codex", task: "任务 " + (i + 1), queued: false },
+      { k: "delegate_result", id: id(100 + i), who: "codex", ok: true, status: "completed", files: [] },
+    ]).flat().map((e, i) => ({ ...e, seq: i + 1, t: Date.now() - 60000 + i }));
+    window.mao.getRun = async (run) => ({ events: run === secondRun.id ? many : [{ k: "text", text: "只是回答", seq: 1, t: Date.now() }] });
+    await show(secondRun.id);
+    check(all(".task-row").length === 8 && all(".task-number")[0].innerText === "#5" && el(".task-older").innerText.includes("4 项"), "A long list does not start with its latest tasks");
+    await click(".task-older");
+    check(all(".task-row").length === 12, "Older tasks cannot be opened");
+    await show(firstRun.id);
+    check(!el(".task-list") && !/委派任务/.test(el(".panel-body").innerText), "An empty task list still has a filler text");
+    // Behind a translucent window a blur cannot hide what is underneath. Whatever floats above text has to be solid.
+    const look = document.documentElement.className;
+    document.documentElement.className = "glass mac";
+    const floating = document.body.appendChild(document.createElement("div"));
+    for (const name of ["menu-pop", "optpop", "modal", "help-bubble", "jump-latest", "settings-bar"]) {
+      floating.className = name;
+      check(getComputedStyle(floating).backgroundColor.startsWith("rgb("), "Text shines through ." + name);
+    }
+    floating.remove();
+    document.documentElement.className = look;
     // Completing tasks without a verdict must not add to the reviewed count.
     push({ k: "delegate_result", id: id(4), who: "gemini", ok: true, tokens: 150, status: "completed", files: [] });
     start(5);
@@ -166,6 +208,7 @@ async function checkDispatch() {
   } finally {
     window.boardChanged("project", { conversations: {}, notes: [] });
     window.mao.getRun = original;
+    window.mao.getWork = originalWork;
     window.changed(runs);
     await show("a");
   }

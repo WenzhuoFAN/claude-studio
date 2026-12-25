@@ -508,6 +508,7 @@ function registerIpc() {
     const meta = runs.meta(id);
     return meta ? { meta, ...page } : null;
   });
+  ipcMain.handle("getWork", (_e, id: string, before: number) => (runs.meta(id) ? runs.workBefore(id, before) : []));
   ipcMain.handle("listProjects", () => projects.list());
   ipcMain.handle("listAgents", () => agents.all());
   ipcMain.handle("agentAvatars", () => Object.fromEntries(agents.all().map((a) => [a.id, agents.avatarDataUrl(a.id)]).filter(([, v]) => v)));
