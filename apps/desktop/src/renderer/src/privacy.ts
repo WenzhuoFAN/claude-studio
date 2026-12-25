@@ -1,7 +1,8 @@
 // Keeps the user name out of everything the window shows: every text node and tooltip (title) is passed
 // through redactText (shared/redact.ts) as React renders it. Only the screen changes — the app's state,
 // what is sent to agents and the paths used by buttons (打开目录 …) keep the real values. Editable fields
-// (input / textarea / contenteditable) are left alone so typed paths stay exactly as typed.
+// (input / textarea / contenteditable) are left alone so typed paths stay exactly as typed. So is text marked
+// data-exact: an address the user has to recognise, which often starts with the user name.
 import { redactText, type RedactContext } from "../../shared/redact";
 
 const ctx: RedactContext = { home: "", user: "", projects: [] };
@@ -12,7 +13,7 @@ export const shown = (s: string) => redactText(s, ctx);
 
 const editable = (n: Node | null): boolean => {
   for (let e = n instanceof Element ? n : n?.parentElement; e; e = e.parentElement) {
-    if (e.tagName === "TEXTAREA" || e.tagName === "INPUT" || (e as HTMLElement).isContentEditable) return true;
+    if (e.hasAttribute("data-exact") || e.tagName === "TEXTAREA" || e.tagName === "INPUT" || (e as HTMLElement).isContentEditable) return true;
   }
   return false;
 };

@@ -170,6 +170,8 @@ test("legacy import, empty signed-out profile, account restoration on a second d
     check((await mao.getAccount()).user.name==="第二台设备昵称"&&(await mao.getAccount()).user.avatar===${JSON.stringify(avatar)},"Editing username changed or lost the avatar");
     await mao.saveSettings({parallelTasks:6,claudeProfile:{name:"Claude·跨设备",color:"#d97757",role:"自定义审查职责"}});
     check((await mao.syncAccount()).sync==="synced","Device B failed to upload");
+    const devices=await mao.accountDevices();
+    check(devices.length===2&&devices[0].current&&devices[0].name&&devices[1].name&&!devices[1].current,"Signed-in devices missing: "+JSON.stringify(devices));
     const out=await mao.logoutAccount();
     check(out.mode==="guest" && (await mao.listAgents()).length===0,"Logout exposed previous agents");
   `);
@@ -184,7 +186,29 @@ test("legacy import, empty signed-out profile, account restoration on a second d
     check((await mao.listAgents()).some(a=>a.id==="glm-test" && a.openai?.hasKey),"Agent or key was lost");
     check((await mao.agentAvatars())["glm-test"]===${JSON.stringify(avatar)},"Avatar lost after sync");
   `);
-  assert.equal(mailed, 2);
+  // Both devices edited their settings: the conflict names the difference, and leaving needs a deliberate choice.
+  const cloudNow = await (await fetch(origin+"/v1/profile",{headers})).json();
+  const elsewhere = { ...cloudNow.profile, settings:{ ...cloudNow.profile.settings, parallelTasks:4, groupPresets:[] } };
+  assert.equal((await fetch(origin+"/v1/profile",{method:"PUT",headers,body:JSON.stringify({baseRevision:cloudNow.revision,profile:elsewhere,supportsClaudeProfile:true})})).status,200);
+  const current = JSON.parse(fs.readFileSync(sessionFile, "utf8"));
+  const editedFile = path.join(deviceA, "data/account-profiles", current.user.id, current.generation, "settings.json");
+  fs.writeFileSync(editedFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(editedFile, "utf8")), parallelTasks: 3 }));
+  await visit(deviceA, "conflict", `
+    let s; for(let i=0;i<20&&(s=await mao.syncAccount()).sync!=="conflict";i++) await wait(100);
+    check(s.sync==="conflict"&&s.conflict?.local.join()==="工作组「Fixture」"&&s.conflict.both.join()==="同时运行的任务数"&&!s.conflict.cloud.length,"Conflict is not explained: "+JSON.stringify(s));
+    const refused=await mao.logoutAccount().then(()=>"",e=>e.message);
+    check(refused.includes("尚未同步"),"Unsynced settings were dropped without asking: "+refused);
+    check((await mao.logoutAccount(true)).mode==="guest","Could not leave with unsynced settings");
+    check((await login(false)).sync==="synced"&&(await mao.getSettings()).parallelTasks===4,"Cloud settings missing after leaving");
+    check((await mao.revokeAccountDevices("others")).length===1,"Other devices still signed in");
+    const wrong=await mao.deleteAccount("other@example.test").then(()=>"",e=>e.message);
+    check(wrong.includes("不一致")&&(await mao.getAccount()).mode==="account","Account deleted without the right address");
+    const gone=await mao.deleteAccount(${JSON.stringify(email)});
+    check(gone.mode==="guest"&&(await mao.listAgents()).length===0,"Deleted account is still open");
+  `);
+  assert.equal((await fetch(origin+"/v1/profile",{headers})).status,401);
+  assert.equal(fs.existsSync(path.join(deviceA,"data/account-profiles",saved.user.id)),false);
+  assert.equal(mailed, 3);
   const db = fs.readFileSync(path.join(root, "accounts.sqlite-wal"));
   assert.equal(db.includes(Buffer.from("glm-test-key")), false);
   assert.equal(db.includes(Buffer.from("test-deepseek-key")), false);

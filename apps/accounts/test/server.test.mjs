@@ -107,6 +107,76 @@ test("verified accounts, per-account encrypted profiles, optimistic updates, and
   }
 });
 
+test("devices are listed and signed out per account, sessions renew, and an account can be deleted", async t => {
+  const dir = mkdtempSync(path.join(tmpdir(), "studio-devices-test-"));
+  const db = path.join(dir, "accounts.sqlite");
+  const codes = new Map();
+  const server = createAccountServer({ origin: "http://127.0.0.1", database: db, encryptionKey: randomBytes(32).toString("hex") }, {
+    allowHttp: true, sendCode: async (email, code) => codes.set(email, code),
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const raw = new DatabaseSync(db);
+  t.after(async () => { raw.close(); server.close(); await once(server, "close"); rmSync(dir, { recursive: true, force: true }); });
+  const device = value => ({ "X-Studio-Device": Buffer.from(typeof value === "string" ? value : JSON.stringify(value)).toString("base64url") });
+  async function req(method, route, body, token, headers = {}) {
+    const r = await fetch("http://127.0.0.1:" + server.address().port + route, { method,
+      headers: { ...(body ? { "Content-Type": "application/json" } : {}), ...(token ? { Authorization: "Bearer " + token } : {}), ...headers },
+      ...(body ? { body: JSON.stringify(body) } : {}) });
+    return { status: r.status, body: await r.json() };
+  }
+  async function login(email, headers) {
+    const { body: { challenge } } = await req("POST", "/v1/auth/email/start", { email });
+    const wrong = await req("POST", "/v1/auth/email/finish", { challenge, code: "x" });
+    assert.match(wrong.body.error, /还可以再试 4 次/);
+    return (await req("POST", "/v1/auth/email/finish", { challenge, code: codes.get(email) }, undefined, headers)).body;
+  }
+  const mac = { name: "书房的 Mac", platform: "darwin", version: "2.5.0" };
+  const a = await login("a@example.com", device(mac));
+  const old = await login("a@example.com"); // a version that does not name its device
+  const third = await login("a@example.com", device({ ...mac, name: "x".repeat(81) }));
+  const b = await login("b@example.com", device(mac));
+  assert.equal((await req("POST", "/v1/auth/email/start", { email: "a@example.com" })).body.error.replace(/\d+/, "N").startsWith("操作过于频繁，请"), true);
+  assert.equal((await req("GET", "/v1/devices")).status, 401);
+  let list = (await req("GET", "/v1/devices", undefined, a.token)).body.devices;
+  assert.equal(list.length, 3);
+  assert.deepEqual({ name: list[0].name, platform: list[0].platform, version: list[0].version, current: list[0].current }, { ...mac, current: true });
+  assert.ok(list.slice(1).every(d => !d.current && d.name === undefined && d.seen > 0));
+  // An update of the app shows up at once. Nonsense never replaces what is known.
+  await req("GET", "/v1/profile", undefined, a.token, device({ ...mac, version: "2.6.0" }));
+  await req("GET", "/v1/profile", undefined, a.token, device("[]"));
+  list = (await req("GET", "/v1/devices", undefined, b.token)).body.devices;
+  assert.equal(list.length, 1);
+  assert.equal((await req("GET", "/v1/devices", undefined, a.token)).body.devices[0].version, "2.6.0");
+  // Another account's device cannot be signed out
+  await req("POST", "/v1/devices/revoke", { id: list[0].id }, a.token);
+  assert.equal((await req("GET", "/v1/profile", undefined, b.token)).status, 200);
+  assert.equal((await req("POST", "/v1/devices/revoke", { id: "x" }, a.token)).status, 400);
+  // Sessions from before the device list have no details and get them on the next use, with a later expiry.
+  raw.exec("DELETE FROM session_info");
+  raw.prepare("UPDATE sessions SET expires=?").run(Date.now() + 60_000);
+  list = (await req("GET", "/v1/devices", undefined, a.token, device(mac))).body.devices;
+  assert.equal(list[0].name, mac.name);
+  assert.ok(list.slice(1).every(d => d.seen === null));
+  const life = raw.prepare("SELECT max(expires) AS m, min(expires) AS n FROM sessions").get();
+  assert.ok(life.m > Date.now() + 89 * 86_400_000 && life.n < Date.now() + 61_000);
+  list = (await req("POST", "/v1/devices/revoke", { others: true }, a.token)).body.devices;
+  assert.deepEqual(list.map(d => d.current), [true]);
+  for (const gone of [old, third]) assert.equal((await req("GET", "/v1/profile", undefined, gone.token)).status, 401);
+  assert.equal((await req("GET", "/v1/profile", undefined, b.token)).status, 200);
+  // Deleting
+  const profile = { schema: 1, settings: {}, agents: [], avatars: {}, keys: {}, builtinKeys: {} };
+  assert.equal((await req("PUT", "/v1/profile", { baseRevision: 0, profile }, a.token)).status, 200);
+  assert.equal((await req("POST", "/v1/account/delete", { email: "b@example.com" }, a.token)).status, 400);
+  assert.equal((await req("POST", "/v1/account/delete", { email: " A@example.com " }, a.token)).status, 200);
+  assert.equal((await req("GET", "/v1/profile", undefined, a.token)).status, 401);
+  for (const table of ["profiles", "account_identity", "sessions"])
+    assert.equal(raw.prepare(`SELECT count(*) AS n FROM ${table} WHERE user_id=?`).get(a.user.id).n, 0);
+  assert.equal(raw.prepare("SELECT count(*) AS n FROM session_info").get().n, 1);
+  assert.equal((await req("GET", "/v1/profile", undefined, b.token)).status, 200);
+  assert.equal(readFileSync(db).includes(Buffer.from(mac.name)), false);
+});
+
 test("Google browser challenge requires cookie, random state and independent poll proof", async t => {
   const server = createAccountServer({ origin: "https://studio.example", database: ":memory:", encryptionKey: randomBytes(32).toString("hex"), googleClientId: "fixture", googleClientSecret: "fixture" });
   server.listen(0, "127.0.0.1");

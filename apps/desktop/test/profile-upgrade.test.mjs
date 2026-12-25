@@ -16,7 +16,7 @@ const fake = (source) => ({ url: "data:text/javascript," + encodeURIComponent(so
 const hook = registerHooks({
   resolve(s, c, n) {
     if (c.parentURL?.startsWith(main.href)) {
-      if (s === "electron") return fake("export const app={isPackaged:false},shell={}");
+      if (s === "electron") return fake("export const app={isPackaged:false,getVersion:()=>'0.0.0'},shell={}");
       if (s === "./paths") return fake("export const DATA=" + JSON.stringify(tmp));
       if (s === "./settings") return fake("export const DEFAULT_SETTINGS={}");
       if (s === "./secretstore") return fake('export const decryptSecret=()=>"x".repeat(43),encryptSecret=()=>"mock"');

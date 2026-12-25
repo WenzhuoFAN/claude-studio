@@ -10,6 +10,7 @@ const APP_NAME = "Starweave Studio";
 const icon = readFileSync(new URL("./icon.png", import.meta.url));
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
+const SESSION_LIFE = 90 * DAY; // since the last use, not since the login
 const MAX_PROFILE = 12 * 1024 * 1024;
 const token = () => randomBytes(32).toString("base64url");
 const digest = value => createHash("sha256").update(value).digest("hex");
@@ -73,6 +74,9 @@ function openDb(filename) {
     CREATE TABLE IF NOT EXISTS account_identity (
       user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, cipher TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS session_info (
+      hash TEXT PRIMARY KEY REFERENCES sessions(hash) ON DELETE CASCADE, cipher TEXT NOT NULL, created INTEGER, seen INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS rates (
       key TEXT NOT NULL, bucket INTEGER NOT NULL, hits INTEGER NOT NULL, expires INTEGER NOT NULL, PRIMARY KEY(key,bucket)
     );
@@ -131,6 +135,18 @@ function validateProfile(profile) {
   if (Buffer.byteLength(JSON.stringify(profile)) > MAX_PROFILE) throw new HttpError(413, "同步资料过大");
 }
 
+/** What a desktop says about itself, for the list of signed-in devices. Older versions send nothing. */
+function deviceOf(req) {
+  const header = req.headers["x-studio-device"];
+  if (typeof header !== "string" || header.length > 800 || !/^[A-Za-z0-9_-]+$/.test(header)) return null;
+  try {
+    const { name, platform, version } = JSON.parse(Buffer.from(header, "base64url").toString("utf8"));
+    if (typeof name !== "string" || !name.trim() || name.length > 80 || /[\u0000-\u001f\u007f]/.test(name) ||
+        !["darwin", "win32", "linux"].includes(platform) || typeof version !== "string" || !/^[\w.+-]{1,30}$/.test(version)) return null;
+    return { name: name.trim(), platform, version };
+  } catch { return null; }
+}
+
 const validIdentityAvatar = value => {
   if (typeof value !== "string" || value.length > 900_000 || !/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/=]+$/.test(value)) return false;
   const bytes = Buffer.from(value.slice("data:image/png;base64,".length), "base64");
@@ -184,7 +200,10 @@ export function createAccountServer(config, test = {}) {
       const k = digest(name + ":" + identity);
       const bucket = Math.floor(time / period);
       const row = db.prepare("SELECT hits FROM rates WHERE key=? AND bucket=?").get(k, bucket);
-      if ((row?.hits ?? 0) >= max) throw new HttpError(429, "操作过于频繁，请稍后重试");
+      if ((row?.hits ?? 0) >= max) {
+        const minutes = Math.ceil(((bucket + 1) * period - time) / MINUTE);
+        throw new HttpError(429, `操作过于频繁，请${minutes > 90 ? "明天" : minutes > 1 ? ` ${minutes} 分钟后` : "一分钟后"}再试`);
+      }
       db.prepare("INSERT INTO rates(key,bucket,hits,expires) VALUES(?,?,1,?) ON CONFLICT(key,bucket) DO UPDATE SET hits=hits+1")
         .run(k, bucket, (bucket + 1) * period);
       db.exec("COMMIT");
@@ -256,11 +275,26 @@ export function createAccountServer(config, test = {}) {
     return byId(id);
   }
 
-  function newSession(user) {
-    const secret = token();
-    db.prepare("DELETE FROM sessions WHERE expires < ?").run(Date.now());
-    db.prepare("INSERT INTO sessions VALUES(?,?,?)").run(digest(secret), user.id, Date.now() + 90 * DAY);
+  const sessionContext = hash => "session:" + hash;
+  function newSession(user, req) {
+    const secret = token(), hash = digest(secret), now = Date.now();
+    db.prepare("DELETE FROM sessions WHERE expires < ?").run(now);
+    db.prepare("INSERT INTO sessions(hash,user_id,expires) VALUES(?,?,?)").run(hash, user.id, now + SESSION_LIFE);
+    db.prepare("INSERT INTO session_info(hash,cipher,created,seen) VALUES(?,?,?,?)")
+      .run(hash, crypt(key, user.id, sessionContext(hash), deviceOf(req)), now, now);
     return { user: publicUser(user), token: secret };
+  }
+
+  /** A device in use stays signed in: every use, noted at most once in five minutes, moves the expiry. */
+  function touch(user, hash, req) {
+    const now = Date.now();
+    const row = db.prepare("SELECT cipher,seen FROM session_info WHERE hash=?").get(hash);
+    const saved = row ? decrypt(key, user.id, sessionContext(hash), row.cipher) : null;
+    const device = deviceOf(req) ?? saved;
+    if (row && now - row.seen < 5 * MINUTE && JSON.stringify(device) === JSON.stringify(saved)) return;
+    db.prepare("INSERT INTO session_info(hash,cipher,created,seen) VALUES(?,?,NULL,?) ON CONFLICT(hash) DO UPDATE SET cipher=excluded.cipher,seen=excluded.seen")
+      .run(hash, crypt(key, user.id, sessionContext(hash), device), now);
+    db.prepare("UPDATE sessions SET expires=? WHERE hash=?").run(now + SESSION_LIFE, hash);
   }
 
   function authenticate(req) {
@@ -268,6 +302,15 @@ export function createAccountServer(config, test = {}) {
     const session = secret && db.prepare("SELECT user_id FROM sessions WHERE hash=? AND expires > ?").get(digest(secret), Date.now());
     if (!session) throw new HttpError(401, "登录已失效，请重新登录");
     return { user: byId(session.user_id), hash: digest(secret) };
+  }
+
+  const deviceId = hash => digest("device:" + hash).slice(0, 32);
+  function devices(user, current) {
+    return db.prepare(`SELECT s.hash,i.cipher,i.created,i.seen FROM sessions s LEFT JOIN session_info i ON i.hash=s.hash
+      WHERE s.user_id=? AND s.expires>? ORDER BY s.hash=? DESC, i.seen DESC`).all(user.id, Date.now(), current).map(row => ({
+      id: deviceId(row.hash), current: row.hash === current, created: row.created ?? null, seen: row.seen ?? null,
+      ...(row.cipher ? decrypt(key, user.id, sessionContext(row.hash), row.cipher) : null),
+    }));
   }
 
   function readProfile(user) {
@@ -303,12 +346,12 @@ export function createAccountServer(config, test = {}) {
         return respond(res, 200, { ok: true, google: !!google, email: !!(config.resendKey && config.mailFrom) || !!test.sendCode });
       if (route === "GET /") return page(res, 200, "账号与同步", '<p>跨设备同步智能体配置、头像、API 接入信息和工作组设置。请从桌面应用登录。</p><p><a href="https://github.com/WenzhuoFAN/claude-studio/releases">下载工作室</a> · <a href="/privacy">隐私政策</a></p>');
       if (route === "GET /privacy") return page(res, 200, "隐私政策",
-        '<p>工作室账号服务使用你的邮箱或 Google 账号标识完成登录。Google 登录只请求基本身份、邮箱和个人资料。</p><p>你主动登录与同步后，服务器保存你的账号昵称、个人头像、智能体配置、自定义头像、工作组、应用偏好和所保存的 API Key。同步资料使用 HTTPS 传输，在服务端加密存储，仅通过你自己的已认证账号读取。服务由工作室维护者的 Mac 运行；Cloudflare 提供 HTTPS 转接，Resend 投递邮箱验证码。</p><p>项目文件、对话历史、CLI 登录凭据及系统权限仍由各设备管理。可在应用退出登录。申请删除账号和云端资料或咨询隐私相关问题，请联系 <a href="mailto:' + escapeHtml(config.supportEmail ?? "") + '">' + escapeHtml(config.supportEmail ?? "") + '</a>。</p>');
+        '<p>工作室账号服务使用你的邮箱或 Google 账号标识完成登录。Google 登录只请求基本身份、邮箱和个人资料。</p><p>你主动登录与同步后，服务器保存你的账号昵称、个人头像、智能体配置、自定义头像、工作组、应用偏好和所保存的 API Key，以及已登录设备的名称、系统、应用版本、登录时间和最近使用时间。同步资料使用 HTTPS 传输，在服务端加密存储，仅通过你自己的已认证账号读取。服务由工作室维护者的 Mac 运行；Cloudflare 提供 HTTPS 转接，Resend 投递邮箱验证码。</p><p>项目文件、对话历史、CLI 登录凭据及系统权限仍由各设备管理。可在应用的「设置 → 账号与同步」退出登录、让其他设备退出，或删除账号。删除后服务器上的账号和云端资料会立即移除，每日备份中的加密副本随备份更替清除。咨询隐私相关问题，请联系 <a href="mailto:' + escapeHtml(config.supportEmail ?? "") + '">' + escapeHtml(config.supportEmail ?? "") + '</a>。</p>');
       if (route === "POST /v1/auth/email/start") {
         const { email: address } = await jsonBody(req);
         const email = cleanEmail(address);
         rate("email-ip", ip, 10 * MINUTE, 6);
-        rate("email-address", email, 10 * MINUTE, 2);
+        rate("email-address", email, 10 * MINUTE, 3);
         rate("email-day", "global", DAY, 80);
         prune(emailChallenges);
         const id = token();
@@ -326,12 +369,13 @@ export function createAccountServer(config, test = {}) {
           throw new HttpError(401, "验证码已失效，请重新发送");
         }
         pending.attempts++;
-        if (pending.attempts >= 5) emailChallenges.delete(challenge);
+        const left = 5 - pending.attempts;
+        if (left <= 0) emailChallenges.delete(challenge);
         if (typeof code !== "string" || !/^\d{8}$/.test(code) ||
             !same(pending.digest, createHmac("sha256", key).update(challenge + code).digest("hex")))
-          throw new HttpError(401, "验证码不正确或已失效");
+          throw new HttpError(401, left > 0 ? `验证码不正确，还可以再试 ${left} 次` : "验证码多次输错，请重新发送");
         emailChallenges.delete(challenge);
-        return respond(res, 200, newSession(emailUser(pending.email)));
+        return respond(res, 200, newSession(emailUser(pending.email), req));
       }
       if (route === "POST /v1/auth/google/start") {
         if (!google) throw new HttpError(503, "Google 登录未配置");
@@ -401,9 +445,10 @@ export function createAccountServer(config, test = {}) {
         if (pending.status !== "done" || proof === undefined) return respond(res, 202, { pending: true });
         if (typeof proof !== "string" || !same(pending.proofHash, digest(proof))) throw new HttpError(401, "登录凭证无效，请重新登录");
         googleChallenges.delete(challenge);
-        return respond(res, 200, newSession(byId(pending.userId)));
+        return respond(res, 200, newSession(byId(pending.userId), req));
       }
-      const allowed = ["GET /v1/profile", "PUT /v1/profile", "PUT /v1/account", "POST /v1/auth/logout"];
+      const allowed = ["GET /v1/profile", "PUT /v1/profile", "PUT /v1/account", "POST /v1/auth/logout",
+        "GET /v1/devices", "POST /v1/devices/revoke", "POST /v1/account/delete"];
       if (!allowed.includes(route)) throw new HttpError(404, "接口不存在");
       const { user, hash } = authenticate(req);
       if (route === "POST /v1/auth/logout") {
@@ -411,6 +456,26 @@ export function createAccountServer(config, test = {}) {
         return respond(res, 200, { ok: true });
       }
       rate("profile", user.id, MINUTE, 120);
+      touch(user, hash, req);
+      if (route === "GET /v1/devices") return respond(res, 200, { devices: devices(user, hash) });
+      if (route === "POST /v1/devices/revoke") {
+        const { id, others } = await jsonBody(req);
+        if (others !== true && (typeof id !== "string" || !/^[a-f0-9]{32}$/.test(id))) throw new HttpError(400, "请选择要退出的设备");
+        authenticate(req);
+        for (const row of db.prepare("SELECT hash FROM sessions WHERE user_id=?").all(user.id))
+          if (row.hash !== hash && (others === true || deviceId(row.hash) === id)) db.prepare("DELETE FROM sessions WHERE hash=?").run(row.hash);
+        return respond(res, 200, { devices: devices(user, hash) });
+      }
+      if (route === "POST /v1/account/delete") {
+        rate("delete", user.id, 10 * MINUTE, 10);
+        const { email } = await jsonBody(req);
+        if (cleanEmail(email) !== user.email) throw new HttpError(400, "输入的邮箱与当前账号不一致");
+        authenticate(req);
+        // Sessions, identity and synced settings go with the user (ON DELETE CASCADE).
+        db.prepare("DELETE FROM users WHERE id=?").run(user.id);
+        db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+        return respond(res, 200, { ok: true });
+      }
       if (route === "PUT /v1/account") {
         rate("identity", user.id, MINUTE, 30);
         const patch = await jsonBody(req, 920_000);

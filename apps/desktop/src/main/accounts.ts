@@ -1,9 +1,10 @@
 import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { app, shell } from "electron";
-import { ACCOUNT_NAME_MAX, validAccountAvatar, type AccountIdentityPatch, type AccountStatus, type AccountUser, type SyncChoice } from "../shared/account";
+import { ACCOUNT_NAME_MAX, LOGOUT_UNSYNCED, validAccountAvatar, type AccountConflict, type AccountDevice, type AccountIdentityPatch, type AccountStatus, type AccountUser, type SyncChoice } from "../shared/account";
 import type { Settings } from "../shared/types";
 import { DATA } from "./paths";
 import { profileDirectory, selectProfile, writePrivateJson } from "./profileStorage";
@@ -15,6 +16,7 @@ import {
   type AccountProfile, LEGACY_FILES, deviceSettings, emptyProfile, hasLegacyProfile,
   mergeLegacy, normalizeProfile, profileHash, readAccountProfile, writeAccountProfile,
 } from "./accountProfile";
+import { profileDiff } from "./profileDiff";
 
 const SERVICE = "https://studio.usesynthos.com";
 const PROFILE_ROOT = path.join(DATA, "account-profiles");
@@ -59,6 +61,23 @@ function origin() {
   return SERVICE;
 }
 
+/** How this device appears in the account's list of devices. */
+const deviceHeader = () => Buffer.from(JSON.stringify({
+  name: os.hostname().replace(/\.(local|lan|home)$/i, "").replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 80) || "未命名设备",
+  platform: process.platform, version: app.getVersion(),
+})).toString("base64url");
+
+function checkedDevices(value: any): AccountDevice[] {
+  const time = (v: unknown) => Number.isSafeInteger(v) ? v as number : null;
+  if (!Array.isArray(value?.devices)) throw new Error("账号服务返回的设备列表无效");
+  return value.devices.filter((d: any) => /^[a-f0-9]{32}$/.test(d?.id)).slice(0, 200).map((d: any) => ({
+    id: d.id, current: d.current === true, created: time(d.created), seen: time(d.seen),
+    ...(typeof d.name === "string" ? { name: d.name.slice(0, 80) } : {}),
+    ...(["darwin", "win32", "linux"].includes(d.platform) ? { platform: d.platform } : {}),
+    ...(typeof d.version === "string" ? { version: d.version.slice(0, 30) } : {}),
+  }));
+}
+
 function directory(session: Pick<Session, "user" | "generation">) {
   if (!idPattern.test(session.user.id) || !idPattern.test(session.generation)) throw new Error("账号目录无效");
   return path.join(PROFILE_ROOT, session.user.id, session.generation);
@@ -88,7 +107,7 @@ async function request(route: string, method: "GET" | "POST" | "PUT", body?: unk
   try {
     response = await fetch(origin() + route, {
       method, redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-      headers: { Accept: "application/json", ...(body !== undefined ? { "Content-Type": "application/json" } : {}), ...(token ? { Authorization: "Bearer " + token } : {}) },
+      headers: { Accept: "application/json", "X-Studio-Device": deviceHeader(), ...(body !== undefined ? { "Content-Type": "application/json" } : {}), ...(token ? { Authorization: "Bearer " + token } : {}) },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     });
   } catch {
@@ -153,6 +172,7 @@ export class Accounts extends EventEmitter {
   private mode: AccountStatus["mode"];
   private syncState: AccountStatus["sync"] = "idle";
   private error?: string;
+  private conflict?: AccountConflict;
   private epoch = 0;
   private working?: Promise<AccountStatus>;
   private loginAbort?: AbortController;
@@ -196,11 +216,13 @@ export class Accounts extends EventEmitter {
   }
 
   status(): AccountStatus {
-    return { mode: this.mode, user: this.saved?.user, sync: this.syncState, legacyAvailable: hasLegacyProfile(DATA), profileEpoch: this.epoch, lastSynced: this.saved?.lastSynced, error: this.error };
+    return { mode: this.mode, user: this.saved?.user, sync: this.syncState, legacyAvailable: hasLegacyProfile(DATA), profileEpoch: this.epoch, lastSynced: this.saved?.lastSynced, error: this.error,
+      ...(this.syncState === "conflict" && this.conflict ? { conflict: this.conflict } : {}) };
   }
 
   private emitStatus() { this.emit("changed", this.status()); }
-  private report(sync: AccountStatus["sync"], error?: string) {
+  private report(sync: AccountStatus["sync"], error?: string, conflict?: AccountConflict) {
+    this.conflict = conflict;
     this.syncState = sync;
     this.error = error;
     this.emitStatus();
@@ -293,7 +315,8 @@ export class Accounts extends EventEmitter {
     if (!this.idle()) throw new Error("请等待当前任务结束后切换账号");
     this.switching = true;
     const abort = this.loginAbort = new AbortController();
-    this.report("syncing");
+    // Signing in again keeps the sign-in page, with the code the user is typing.
+    this.report(this.mode === "account" ? "expired" : "syncing");
     let login: Login | undefined;
     try {
       login = await auth(abort.signal);
@@ -320,7 +343,7 @@ export class Accounts extends EventEmitter {
     let localDevice: Partial<Settings> = {};
     const previous = this.saved;
     if (previous) {
-      if (previous.user.id !== login.user.id) throw new Error("请使用原账号重新登录以同步本机未上传的设置");
+      if (previous.user.id !== login.user.id) throw new Error(`这台设备上的设置属于 ${previous.user.email}，请用该账号登录，或先点「改用其他账号」`);
       const local = readAccountProfile(directory(previous));
       localDevice = deviceSettings(directory(previous));
       if (profileHash(local) !== previous.hash) {
@@ -329,7 +352,7 @@ export class Accounts extends EventEmitter {
           writePrivateJson(STATE_FILE, next);
           this.saved = next;
           this.token = login.token;
-          this.report("conflict", "本机和云端设置都有更改，请选择保留哪一份配置。");
+          this.report("conflict", "本机和云端设置都有更改，请选择保留哪一份配置。", profileDiff(local, profile));
           return;
         }
         profile = inheritClaudeProfile(local, profile, previous);
@@ -438,7 +461,7 @@ export class Accounts extends EventEmitter {
         }
       }
       if (cloudChanged && dirty && cloudHash !== hash && !choice)
-        return this.report("conflict", "本机和另一台设备都有未合并的修改，请选择保留哪一份配置。");
+        return this.report("conflict", "本机和另一台设备都有未合并的修改，请选择保留哪一份配置。", remote.profile ? profileDiff(local, remote.profile) : undefined);
       if (choice === "cloud" || (!dirty && cloudChanged && cloudHash !== hash)) {
         if (!this.idle()) return this.report("waiting", "等待本机任务结束后同步云端设置");
         // If local edits arrived during the network request, re-evaluate
@@ -461,29 +484,72 @@ export class Accounts extends EventEmitter {
     }
   }
 
-  async logout(): Promise<AccountStatus> {
+  private online() {
+    if (this.mode !== "account" || !this.saved || !this.token || this.switching || this.syncState === "expired")
+      throw new Error("请先登录工作室账号");
+    return this.token;
+  }
+
+  /** The devices signed in to this account. null while the server is older than the app. */
+  async devices(): Promise<AccountDevice[] | null> {
+    try { return checkedDevices(await request("/v1/devices", "GET", undefined, this.online())); }
+    catch (e) {
+      if (e instanceof AccountError && e.code === 404) return null;
+      throw e;
+    }
+  }
+
+  async revokeDevices(id: string): Promise<AccountDevice[]> {
+    return checkedDevices(await request("/v1/devices/revoke", "POST", id === "others" ? { others: true } : { id }, this.online()));
+  }
+
+  /** Deletes the account and its cloud copy, then everything of it on this device. */
+  async deleteAccount(email: string): Promise<AccountStatus> {
+    while (this.working) await this.working;
+    const token = this.online();
+    if (!this.idle()) throw new Error("请等待当前任务结束后删除账号");
+    const saved = this.saved!;
+    this.switching = true;
+    try {
+      await request("/v1/account/delete", "POST", { email }, token);
+      const status = this.signedOut(saved);
+      try { rmSync(path.join(PROFILE_ROOT, saved.user.id), { recursive: true, force: true }); }
+      catch { /* a file still open on Windows: nothing reads this folder any more */ }
+      return status;
+    } finally {
+      this.switching = false;
+    }
+  }
+
+  async logout(discard = false): Promise<AccountStatus> {
     if (this.mode !== "account" || !this.saved || !this.token) return this.status();
     if (this.switching || !this.idle()) throw new Error("请等待当前任务结束后退出账号");
-    await this.sync();
+    if (discard) { while (this.working) await this.working; }
+    else await this.sync();
     if (this.switching || this.mode !== "account" || !this.saved || !this.token || !this.idle()) throw new Error("账号正在切换或本机有任务在运行");
     const saved = this.saved;
     const root = profileDirectory();
-    if (profileHash(readAccountProfile(root)) !== saved.hash) throw new Error("本机设置尚未同步，请先完成同步再退出");
+    // An unreadable profile (a key the keychain no longer opens) must not hold the user here either.
+    if (!discard && profileHash(readAccountProfile(root)) !== saved.hash) throw new Error(LOGOUT_UNSYNCED);
     this.switching = true;
     try {
       writePrivateJson(path.join(PROFILE_ROOT, saved.user.id, "device.json"), deviceSettings(root));
       await request("/v1/auth/logout", "POST", {}, this.token).catch(() => {});
-      rmSync(STATE_FILE, { force: true });
-      this.saved = null;
-      this.token = null;
-      this.mode = "guest";
-      selectProfile(GUEST, true);
-      this.applied();
-      this.epoch++;
-      rmSync(directory(saved), { recursive: true, force: true });
-      return this.report("idle");
+      return this.signedOut(saved);
     } finally {
       this.switching = false;
     }
+  }
+
+  private signedOut(saved: Session): AccountStatus {
+    rmSync(STATE_FILE, { force: true });
+    this.saved = null;
+    this.token = null;
+    this.mode = "guest";
+    selectProfile(GUEST, true);
+    this.applied();
+    this.epoch++;
+    rmSync(directory(saved), { recursive: true, force: true });
+    return this.report("idle");
   }
 }

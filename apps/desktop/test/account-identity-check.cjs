@@ -4,7 +4,11 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
   const check=(ok,message)=>{if(!ok)throw new Error(message)};
   const button=(label,root=document)=>[...root.querySelectorAll("button")].find(el=>el.innerText.trim()===label&&el.offsetWidth);
   const click=async el=>{check(el,"Missing account control");el.click();await wait()};
-  const original={getAccount:api.getAccount,pickImage:api.pickImage,updateAccountIdentity:api.updateAccountIdentity};
+  const original={getAccount:api.getAccount,pickImage:api.pickImage,updateAccountIdentity:api.updateAccountIdentity,
+    accountDevices:api.accountDevices,revokeAccountDevices:api.revokeAccountDevices,logoutAccount:api.logoutAccount,deleteAccount:api.deleteAccount,
+    requestAccountEmail:api.requestAccountEmail,loginAccountEmail:api.loginAccountEmail};
+  const confirm=window.confirm;
+  const type=async(el,value)=>{check(el,"Missing account field");Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(el,value);el.dispatchEvent(new Event("input",{bubbles:true}));await wait()};
   const originalStatus=await api.getAccount();
   let status={...originalStatus,mode:"account",sync:"synced",user:{id:"00000000-1111-2222-3333-444444444444",email:"fixture@example.test",name:"原昵称"}};
   const calls=[];
@@ -22,6 +26,12 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     status={...status,user};
     window.accountChanged(status);return status;
   };
+  let devices=[
+    {id:"1".repeat(32),current:true,name:"书房的 Mac",platform:"darwin",version:"2.5.0",created:1,seen:Date.now()},
+    {id:"2".repeat(32),current:false,name:"旧笔记本",platform:"win32",version:"2.4.1",created:1,seen:Date.now()-3*86400000},
+    {id:"3".repeat(32),current:false,created:null,seen:null}];
+  api.accountDevices=async()=>null;
+  api.revokeAccountDevices=async id=>{calls.push(id);return devices=devices.filter(d=>d.current||(id!=="others"&&d.id!==id))};
   try{
     window.accountChanged(status);await wait();
     await click(document.querySelector(".side-account"));
@@ -49,7 +59,54 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     await click(button("保存资料",page));
     check(calls.length===2&&calls[1].avatar===null&&!Object.hasOwn(calls[1],"name"),"Avatar-only edit overwrote a username from another device");
     check(!document.querySelector(".side-account img.account-avatar")&&document.querySelector(".side-account").innerText.includes("另一台设备的昵称"),"Updated account name or avatar reset is missing");
+    // An older server has neither the list nor account deletion
+    check(!page.querySelector(".account-devices")&&!button("删除账号",page)&&button("退出登录",page),"Controls the server does not know are shown");
+    api.accountDevices=async()=>devices;
+    status={...status,sync:"expired"};window.accountChanged(status);await wait();
+    status={...status,sync:"synced"};window.accountChanged(status);await wait();
+    // Devices
+    const rows=()=>[...page.querySelectorAll("[data-device]")];
+    check(rows().length===3&&rows()[1].innerText.includes("Windows · v2.4.1 · 最近使用 3 天前")&&rows()[0].innerText.includes("这台设备")&&!rows()[0].querySelector("button"),"Device list is wrong: "+rows().map(r=>r.innerText).join("|"));
+    window.confirm=()=>false;
+    await click(rows()[1].querySelector("button"));
+    check(rows().length===3,"A device was signed out without confirmation");
+    window.confirm=()=>true;
+    await click(rows()[1].querySelector("button"));
+    check(rows().length===2&&calls.at(-1)==="2".repeat(32),"The chosen device was not signed out");
+    // A conflict says what differs
+    status={...status,sync:"conflict",error:"两边都有修改",conflict:{local:["工作组「甲」"],cloud:[],both:["外观"]}};
+    window.accountChanged(status);await wait();
+    check(/只在本机\\s*工作组「甲」\\s*两边不同\\s*外观/.test(page.querySelector(".account-conflict").innerText),"Conflict details missing");
+    // Leaving with unsynced settings is offered only after the refusal
+    api.logoutAccount=async discard=>{calls.push("logout:"+!!discard);if(!discard)throw new Error("Error invoking remote method 'logoutAccount': Error: 本机设置尚未同步，请先完成同步再退出");return status};
+    check(!button("放弃修改并退出",page),"Discarding is offered too early");
+    await click(button("退出登录",page));
+    await click(button("放弃修改并退出",page));
+    check(calls.at(-1)==="logout:true","Unsynced settings could not be discarded");
+    // Deleting needs the address
+    api.deleteAccount=async email=>{calls.push("delete:"+email);return status};
+    await click(button("删除账号",page));
+    const address=page.querySelector('input[aria-label="输入账号邮箱确认删除"]');
+    await type(address,"other@example.test");
+    check(button("永久删除账号",page).disabled,"Deleting accepts another address");
+    await type(address,"fixture@example.test");
+    await click(button("永久删除账号",page));
+    check(calls.at(-1)==="delete:fixture@example.test","Account was not deleted");
+    // Expired: a wrong code keeps the challenge, eight digits sign in by themselves
+    status={...status,sync:"expired",conflict:undefined,error:undefined};
+    window.accountChanged(status);await wait();
+    check(page.querySelector('input[type="email"]').value==="fixture@example.test","The address is not filled in");
+    api.requestAccountEmail=async()=>"challenge";
+    api.loginAccountEmail=async(challenge,code)=>{calls.push(code);window.accountChanged({...status,error:"x"});if(code==="11111111")throw new Error("验证码不正确，还可以再试 4 次");return status={...status,sync:"synced"}};
+    await click(button("发送验证码",page));
+    const code=()=>page.querySelector('input[aria-label="邮箱验证码"]');
+    check([...page.querySelectorAll("button")].some(b=>b.disabled&&/秒后可重新发送/.test(b.innerText)),"Resending has no countdown");
+    await type(code(),"1111 1111");
+    check(calls.at(-1)==="11111111"&&code()&&code().value===""&&document.activeElement===code(),"A wrong code lost the challenge");
+    await type(code(),"2222-2222");
+    check(calls.at(-1)==="22222222"&&page.querySelector(".account-person"),"Eight digits did not sign in");
   } finally {
+    window.confirm=confirm;
     document.querySelector(".settings-head .back")?.click();await wait();
     Object.assign(api,original);
     window.accountChanged(originalStatus);await wait();

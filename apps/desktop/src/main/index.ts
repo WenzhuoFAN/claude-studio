@@ -472,7 +472,10 @@ function registerIpc() {
   ipcMain.handle("cancelAccountLogin", () => accounts.cancelLogin());
   ipcMain.handle("syncAccount", (_e, choice?: SyncChoice) => accounts.sync(choice));
   ipcMain.handle("updateAccountIdentity", (_e, patch) => accounts.updateIdentity(patch));
-  ipcMain.handle("logoutAccount", () => accounts.logout());
+  ipcMain.handle("logoutAccount", (_e, discard?: boolean) => accounts.logout(discard === true));
+  ipcMain.handle("accountDevices", () => accounts.devices());
+  ipcMain.handle("revokeAccountDevices", (_e, id: string) => accounts.revokeDevices(String(id ?? "")));
+  ipcMain.handle("deleteAccount", (_e, email: string) => accounts.deleteAccount(String(email ?? "")));
 
   // fresh = 「重新检测」: look for the programs again (one may have been installed since)
   ipcMain.handle("status", (_e, fresh?: boolean) => {

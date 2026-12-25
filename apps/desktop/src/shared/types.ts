@@ -1,5 +1,5 @@
 // Types shared by main, preload and renderer.
-import type { AccountIdentityPatch, AccountStatus, SyncChoice } from "./account";
+import type { AccountDevice, AccountIdentityPatch, AccountStatus, SyncChoice } from "./account";
 import type { ClaudeProfile } from "./claudeProfile";
 import type { Board } from "../../../../packages/bridge/src/board";
 import type { UsageCheckpoint } from "../../../../packages/bridge/src/usage";
@@ -497,7 +497,13 @@ export interface MaoApi {
   cancelAccountLogin(): Promise<void>;
   syncAccount(choice?: SyncChoice): Promise<AccountStatus>;
   updateAccountIdentity(patch: AccountIdentityPatch): Promise<AccountStatus>;
-  logoutAccount(): Promise<AccountStatus>;
+  /** discard: also when changes on this device were not synced. They are lost. */
+  logoutAccount(discard?: boolean): Promise<AccountStatus>;
+  /** null: the account server does not know this yet */
+  accountDevices(): Promise<AccountDevice[] | null>;
+  /** One other device by its id, or all of them. */
+  revokeAccountDevices(id: string | "others"): Promise<AccountDevice[]>;
+  deleteAccount(email: string): Promise<AccountStatus>;
   /** 安装与登录 cards */
   /** ask: the user pressed 重新检测 (runs agy even when background agy runs are off) */
   setupInfo(versions?: boolean, ask?: boolean): Promise<SetupInfo>;
