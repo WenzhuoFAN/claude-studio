@@ -67,7 +67,7 @@
 
 ![工作组预设中将 ChatGPT 选为组长、Claude 选为副组长](docs/screenshots/groups.png)
 
-<img src="docs/screenshots/quota.png" width="398" alt="演示账号的订阅用量、API 余额和刷新入口">
+<img src="docs/screenshots/quota.png" width="398" alt="演示账号的剩余额度：订阅成员的头像外有每周和 5 小时两道环，API 成员显示余额，GLM 显示资源包">
 
 </details>
 

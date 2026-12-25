@@ -39,13 +39,18 @@ export function Avatar({ who: id, size = 26 }: { who: string; size?: number }) {
   return <img className={"avatar img " + id + (brand ? " provider-avatar" : "")} src={src} alt={info.name} title={info.name} style={style} draggable={false} />;
 }
 
-/** Status rings keep their outside size, including in compact dispatch rows. */
-export function PresenceAvatar({ who: id, size = 26, presence: explicit }: { who: string; size?: number; presence?: Presence }) {
+export function usePresence(id: string): Presence {
   const context = useContext(PresenceContext);
   const enabled = !context || id === "claude" || context.agents.some(a => a.id === id && a.enabled);
-  const status = explicit ?? (context && enabled
+  return context && enabled
     ? presence(id, context.env, context.activity, context.quota, context.auth ?? undefined)
-    : { state: "off", tip: who(id).name + "：不可用" });
+    : { state: "off", tip: who(id).name + "：不可用" };
+}
+
+/** Status rings keep their outside size, including in compact dispatch rows. */
+export function PresenceAvatar({ who: id, size = 26, presence: explicit }: { who: string; size?: number; presence?: Presence }) {
+  const own = usePresence(id);
+  const status = explicit ?? own;
   return (
     <span className={"pres " + status.state} data-agent={id} role="img" title={status.tip} aria-label={status.tip}
       style={{ "--presence-size": size + "px" } as CSSProperties}>
@@ -58,7 +63,7 @@ export function cleanError(e: any) {
   return String(e?.message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
 }
 
-function resetLabel(ms: number) {
+export function resetLabel(ms: number) {
   if (!ms) return "";
   const d = new Date(ms);
   const sameDay = d.toDateString() === new Date().toDateString();
@@ -66,16 +71,19 @@ function resetLabel(ms: number) {
   return sameDay ? `今天 ${hm}` : `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
 }
 
+/** Match the scheduler's high, medium and low remaining quota thresholds. */
+export const quotaColor = (left: number) => (left >= 60 ? "var(--ok)" : left >= 30 ? "var(--warn)" : "var(--deepseek)");
+/** Whole percent, cut off so that it never looks like more than there is. */
+export const wholePercent = (left: number) => (left > 0 && left < 1 ? "<1" : String(Math.floor(left)));
+
 function QuotaRing({ label, left }: { label: string; left: number }) {
-  // Match the scheduler's high, medium and low remaining quota thresholds.
-  const color = left >= 60 ? "var(--ok)" : left >= 30 ? "var(--warn)" : "var(--deepseek)";
-  const style = { "--quota-left": `${left}%`, "--quota-color": color } as CSSProperties;
+  const style = { "--quota-left": `${left}%`, "--quota-color": quotaColor(left) } as CSSProperties;
   return (
     <span className="qpart">
       <span className="qpart-label" aria-hidden="true">{label}</span>
       <span className="quota-ring" style={style} role="meter" aria-label={label + "剩余额度"}
         aria-valuemin={0} aria-valuemax={100} aria-valuenow={left} aria-valuetext={left + "%"}>
-        <b>{left}</b>
+        <b>{wholePercent(left)}</b>
       </span>
     </span>
   );
@@ -92,29 +100,35 @@ export function useQuotaExpiry(next: number) {
   }, [next, tick]);
 }
 
-function SubscriptionQuota({ q, compact, hint }: { q?: SubQuota; compact: boolean; hint: string }) {
+/** The periods of a subscription, the weekly one first. One that started again after the reading has no number yet. */
+export function usePlan(q: SubQuota | undefined, hint: string) {
   const now = Date.now();
-  const windows = [
-    { label: q?.short?.windowMins === 10080 ? "每周" : q?.shortLabel || "短周期", value: q?.short },
+  const periods = [
     { label: "每周", value: q?.weekly },
+    { label: q?.short?.windowMins === 10080 ? "每周" : q?.shortLabel || "短周期", value: q?.short },
   ].flatMap(({ label, value }) => {
-    if (!value || !Number.isFinite(value.usedPercent) || (value.resetsAt && value.resetsAt <= now)) return [];
+    if (!value || !Number.isFinite(value.usedPercent)) return [];
     const left = Math.round(Math.max(0, Math.min(100, 100 - value.usedPercent)) * 10) / 10;
-    return [{ label, left, reset: value.resetsAt }];
+    return [{ label, left, reset: value.resetsAt || 0, over: !!value.resetsAt && value.resetsAt <= now }];
   });
+  const windows = periods.filter(w => !w.over);
   useQuotaExpiry(Math.min(...windows.map(w => w.reset || Infinity)));
-  if (!q || !windows.length)
-    return <span className="quota muted" title={[q?.failed?.reason, hint].filter(Boolean).join("\n")}>{q?.failed?.label ?? "额度暂无数据"}</span>;
-  const tip = [
+  const tip = windows.length ? [
     ...windows.map(w => w.label + "剩余 " + w.left + "%" + (w.reset ? "，" + resetLabel(w.reset) + " 重置" : "")),
-    q.plan && "套餐 " + q.plan,
-    "更新于 " + resetLabel(q.at),
-    q.failed && "最近一次读取失败：" + q.failed.reason,
+    q?.plan && "套餐 " + q.plan,
+    "更新于 " + resetLabel(q!.at),
+    q?.failed && "最近一次读取失败：" + q.failed.reason,
     hint,
-  ].filter(Boolean).join("\n");
+  ] : [q?.failed?.reason, hint];
+  return { periods, windows, tip: tip.filter(Boolean).join("\n"), missing: windows.length ? "" : q?.failed?.label ?? "额度暂无数据" };
+}
+
+function SubscriptionQuota({ q, hint }: { q?: SubQuota; hint: string }) {
+  const { windows, tip, missing } = usePlan(q, hint);
+  if (missing) return <span className="quota muted" title={tip}>{missing}</span>;
   return (
     <span className="quota subscription-quota" title={tip}>
-      {!compact && "剩余"}
+      剩余
       {windows.map(({ label, left }, i) => (
         <QuotaRing key={i} label={label} left={left} />
       ))}
@@ -122,12 +136,16 @@ function SubscriptionQuota({ q, compact, hint }: { q?: SubQuota; compact: boolea
   );
 }
 
+/** Why there is no amount to show. */
+export const balanceMissing = (q?: ApiBalance) =>
+  q?.error ? "余额读取失败" : q?.balances.length ? "" : q?.available === false ? "余额不足" : "余额未读取";
+export const balanceSpent = (q: ApiBalance) => q.available === false || q.balances.every(b => Number(b.total) <= 0);
+
 function BalanceLine({ q, name, warn = true }: { q?: ApiBalance; name: string; warn?: boolean }) {
-  if (q?.error) return <span className="quota muted" title={q.error}>余额读取失败</span>;
-  if (!q?.balances.length) return <span className="quota muted">{q?.available === false ? "余额不足" : "余额未读取"}</span>;
-  const exhausted = warn && (q.available === false || q.balances.every(b => Number(b.total) <= 0));
+  const missing = balanceMissing(q);
+  if (!q || missing) return <span className="quota muted" title={q?.error}>{missing}</span>;
   return (
-    <span className={exhausted ? "quota hot" : "quota"} title={name + " 账户余额，更新于 " + resetLabel(q.at)}>
+    <span className={warn && balanceSpent(q) ? "quota hot" : "quota"} title={name + " 账户余额，更新于 " + resetLabel(q.at)}>
       余额
       {q.balances.map((b, i) => <b key={i}>{b.total} {b.currency}</b>)}
     </span>
@@ -152,10 +170,10 @@ function groupPacks(packs: GlmPack[]) {
   return [...groups.values()].sort((a, b) => Number(b.scope === "通用") - Number(a.scope === "通用"));
 }
 
-function GlmQuota({ q, api, pinned, effort, loading }: {
-  q: ApiBalance; api: NonNullable<AgentDef["openai"]>; pinned?: string; effort?: string; loading: boolean;
-}) {
-  const [open, setOpen] = useState(false);
+type GlmApi = NonNullable<AgentDef["openai"]>;
+
+/** What the resource packs mean for the model the agent would use now. */
+export function useGlmPacks(q: ApiBalance, api: GlmApi, pinned: string | undefined, effort: string | undefined, loading: boolean) {
   const now = Date.now();
   const packs = (q.packs ?? []).filter(p => !p.expiresAt || p.expiresAt > now)
     .sort((a, b) => (a.expiresAt ?? Infinity) - (b.expiresAt ?? Infinity));
@@ -165,51 +183,66 @@ function GlmQuota({ q, api, pinned, effort, loading }: {
   const route = automatic ? glmPackModel(api, q, effort, now) : undefined;
   const model = pinned || route || api.model;
   const selected = model?.trim().toLowerCase();
-  const matched = groups.some(g => g.unit === "tokens" && (g.scope === "通用" || g.scope === selected));
   const waiting = loading && !q.packs && !q.packError;
+  return {
+    count: packs.length, groups, route, model,
+    /** Token packs this model can draw on. */
+    usable: groups.filter(g => g.unit === "tokens" && (g.scope === "通用" || g.scope === selected)),
+    choice: automatic && !waiting && {
+      how: route ? "自动 · " : "默认 · ",
+      model: glmModelLabel(model),
+      tip: (route ? "按专属包自动选择，默认模型为 " : "暂无匹配的专属包，使用默认模型 ") + api.model + (effort ? " · 推理强度 " + effort : ""),
+    },
+    missing: waiting ? "资源包读取中…" : q.packError ? "资源包读取失败" : packs.length ? "" : "无可用资源包",
+    waiting,
+  };
+}
+
+export function GlmPackList({ groups, route }: Pick<ReturnType<typeof useGlmPacks>, "groups" | "route">) {
+  return (
+    <div className="glm-pack-list" aria-label="智谱资源包">
+      {groups.map(({ scope, unit, total, items }, i) => (
+        <div key={i}>
+          <div className="glm-pack-line">
+            <span>{scope.startsWith("glm-") ? glmModelLabel(scope) : scope}{scope === route && unit === "tokens" ? " · 优先" : ""}</span>
+            <b>{packCount.format(total)} {unit}</b>
+          </div>
+          {items.map(({ remaining, expiresAt }, j) => (
+            <div key={j} className="glm-pack-line muted">
+              <span title={expiresAt ? "北京时间 " + packTime.format(expiresAt) : undefined}>
+                {expiresAt ? packDate.format(expiresAt) + " 到期" : "到期时间未知"}
+              </span>
+              {items.length > 1 && <span>{packCount.format(remaining)} {unit}</span>}
+            </div>
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function GlmQuota({ q, api, pinned, effort, loading }: { q: ApiBalance; api: GlmApi; pinned?: string; effort?: string; loading: boolean }) {
+  const [open, setOpen] = useState(false);
+  const { count, groups, route, model, usable, choice, missing, waiting } = useGlmPacks(q, api, pinned, effort, loading);
   return (
     <>
       <div className="glm-quota" title={"资源包更新于 " + resetLabel(q.packAt ?? q.at)}>
-        {automatic && !waiting && (
-          <span className={"glm-route" + (route ? " matched" : "")}
-            title={(route ? "按专属包自动选择，默认模型为 " : "暂无匹配的专属包，使用默认模型 ") + api.model + (effort ? " · 推理强度 " + effort : "")}>
-            {route ? "自动 · " : "默认 · "}{glmModelLabel(model)}
-          </span>
-        )}
-        {groups.map(({ scope, unit, total }) => unit === "tokens" && (scope === "通用" || scope === selected) && (
+        {choice && <span className={"glm-route" + (route ? " matched" : "")} title={choice.tip}>{choice.how}{choice.model}</span>}
+        {usable.map(({ scope, total }) => (
           <span key={scope} className="quota" title={scope === "通用" ? "通用资源包" : model + " 专属资源包"}>
             {scope === "通用" ? "通用" : "本模型专属"} <b>{packCount.format(total)} tokens</b>
           </span>
         ))}
         <div className="glm-funds">
-          {!q.at && loading ? <span>余额读取中…</span> : <BalanceLine q={q} name="智谱" warn={!matched && !q.packError && !waiting} />}
-          {waiting ? <span>资源包读取中…</span> : q.packError ? <span title={q.packError}>资源包读取失败</span> : !packs.length ? <span>无可用资源包</span> : (
+          {!q.at && loading ? <span>余额读取中…</span> : <BalanceLine q={q} name="智谱" warn={!usable.length && !q.packError && !waiting} />}
+          {missing ? <span title={q.packError}>{missing}</span> : (
             <button type="button" className="linkbtn" aria-expanded={open} onClick={() => setOpen(!open)}>
-              {packs.length} 个资源包 <WorkspaceIcon name="right" size={12} />
+              {count} 个资源包 <WorkspaceIcon name="right" size={12} />
             </button>
           )}
         </div>
       </div>
-      {open && packs.length > 0 && (
-        <div className="glm-pack-list" aria-label="智谱资源包">
-          {groups.map(({ scope, unit, total, items }, i) => (
-            <div key={i}>
-              <div className="glm-pack-line">
-                <span>{scope.startsWith("glm-") ? glmModelLabel(scope) : scope}{scope === route && unit === "tokens" ? " · 优先" : ""}</span>
-                <b>{packCount.format(total)} {unit}</b>
-              </div>
-              {items.map(({ remaining, expiresAt }, j) => (
-                <div key={j} className="glm-pack-line muted">
-                  <span title={expiresAt ? "北京时间 " + packTime.format(expiresAt) : undefined}>
-                    {expiresAt ? packDate.format(expiresAt) + " 到期" : "到期时间未知"}
-                  </span>
-                  {items.length > 1 && <span>{packCount.format(remaining)} {unit}</span>}
-                </div>
-              ))}
-            </div>
-          ))}
-        </div>
-      )}
+      {open && count > 0 && <GlmPackList groups={groups} route={route} />}
     </>
   );
 }
@@ -218,30 +251,41 @@ export function DeepseekBalance({ q }: { q?: ApiBalance }) {
   return <BalanceLine q={q} name="DeepSeek" />;
 }
 
-/** The same account reading in the roster, overview and expanded task. */
-export function AgentQuota({ id, quota, auth, model, effort, compact = false }: {
-  id: string; quota: Quota; auth: AuthInfo | null; model?: string; effort?: string; compact?: boolean;
-}) {
+/** Where an agent's reading comes from, or why there is none. */
+export function quotaOf(id: string, quota: Quota, auth: AuthInfo | null) {
   const agent = who(id);
-  if (id === "deepseek") return <DeepseekBalance q={quota.deepseek} />;
+  if (id === "deepseek") return { kind: "balance", q: quota.deepseek, name: "DeepSeek" } as const;
   if (agent.api) {
-    const base = agent.api?.baseUrl;
-    if (providerFor(base)?.group === "local") return <span className="quota muted">本地模型</span>;
-    if (!balanceProvider(base)) return <span className="quota muted">暂不支持查余额</span>;
-    if (!agent.api?.hasKey) return <span className="quota muted">未配置 Key</span>;
+    const base = agent.api.baseUrl;
+    const none = (text: string) => ({ kind: "none", text }) as const;
+    if (providerFor(base)?.group === "local") return none("本地模型");
+    if (!balanceProvider(base)) return none("暂不支持查余额");
+    if (!agent.api.hasKey) return none("未配置 Key");
     const q = quota.apiBalances?.[id];
     const loading = !!quota.refreshing?.includes(id);
-    if (q && (q.packs || q.packError || (loading && balanceProvider(base) === "zhipu")))
-      return <GlmQuota q={q} api={agent.api} pinned={model} effort={effort ?? agent.defaultEffort} loading={loading} />;
-    if (loading && !q) return <span className="quota muted">读取中…</span>;
-    return <BalanceLine q={q} name={agent.name} />;
+    if (q && (q.packs || q.packError || (loading && balanceProvider(base) === "zhipu"))) return { kind: "glm", q, api: agent.api, loading } as const;
+    if (loading && !q) return none("读取中…");
+    return { kind: "balance", q, name: agent.name } as const;
   }
   const source = id === "claude" || id === "codex" ? id : agent.agy ? "gemini" : undefined;
-  if (!source) return compact ? <span className="quota muted">暂无额度信息</span> : null;
+  if (!source) return { kind: "none", text: "" } as const;
   const login = auth?.[id]?.state;
-  if (login && login !== "ok") return <span className="quota muted">{login === "missing" ? "未安装" : "未登录"}</span>;
-  const hint = source === "claude" ? "由 Claude Code 读取当前账号的订阅额度，不消耗 token" : source === "gemini" ? "可点击刷新手动读取 Antigravity 用量" : "由 Codex 读取当前账号的订阅额度";
-  return <SubscriptionQuota q={quota[source]} compact={compact} hint={hint} />;
+  return {
+    kind: "plan",
+    q: quota[source],
+    signedOut: !login || login === "ok" ? "" : login === "missing" ? "未安装" : "未登录",
+    hint: source === "claude" ? "由 Claude Code 读取当前账号的订阅额度，不消耗 token" : source === "gemini" ? "可点击刷新手动读取 Antigravity 用量" : "由 Codex 读取当前账号的订阅额度",
+  } as const;
+}
+
+/** The reading as a line of text, in the overview, an expanded task and the settings. The panel has a card of its own. */
+export function AgentQuota({ id, quota, auth, model, effort }: { id: string; quota: Quota; auth: AuthInfo | null; model?: string; effort?: string }) {
+  const r = quotaOf(id, quota, auth);
+  if (r.kind === "balance") return <BalanceLine q={r.q} name={r.name} />;
+  if (r.kind === "glm") return <GlmQuota q={r.q} api={r.api} pinned={model} effort={effort ?? who(id).defaultEffort} loading={r.loading} />;
+  if (r.kind === "plan" && !r.signedOut) return <SubscriptionQuota q={r.q} hint={r.hint} />;
+  const text = r.kind === "plan" ? r.signedOut : r.text;
+  return text ? <span className="quota muted">{text}</span> : null;
 }
 
 // All visible, running times share one interval. Only the labels subscribe,

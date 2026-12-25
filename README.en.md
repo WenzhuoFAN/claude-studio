@@ -68,7 +68,7 @@ Expand a task to see which files were written and which still need review. A com
 
 ![A preset with ChatGPT leading and Claude as deputy](docs/screenshots/groups.png)
 
-<img src="docs/screenshots/quota.png" width="398" alt="Sample subscription quotas and API balances">
+<img src="docs/screenshots/quota.png" width="398" alt="Sample quotas: a weekly and a 5-hour ring around each subscription, balances for API accounts and token packs for GLM">
 
 </details>
 

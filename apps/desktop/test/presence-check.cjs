@@ -35,9 +35,10 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     const group = panel?.querySelector(".wg-toggle");
     const wasOpen = group?.getAttribute("aria-expanded") === "true";
     if (group && !wasOpen) { group.click(); await wait(); }
-    const panelAvatars = [...(panel?.querySelectorAll(".wg-members .pres, .quota-row .pres") ?? [])];
+    const panelAvatars = [...(panel?.querySelectorAll(".wg-members .pres, .group-quota .pres") ?? [])];
     check(panelAvatars.length > 0 && panelAvatars.every(node => node.classList.contains(avatar(node.dataset.agent)?.classList.contains("off") ? "off" : "on") || node.classList.contains("busy")), "Dispatch status does not match sidebar");
-    check(panelAvatars.filter(node=>!node.classList.contains("off")).every(node=>ring(node).backgroundImage===green), "Dispatch avatar ring differs from sidebar");
+    // Around a portrait of the quota card a ring means what is left, so the green one stays away there.
+    check(panelAvatars.filter(node=>!node.classList.contains("off")).every(node=>node.closest(".group-quota") ? ring(node).display === "none" : ring(node).backgroundImage===green), "Dispatch avatar ring differs from sidebar");
     if (group && !wasOpen) { group.click(); await wait(); }
 
     offline("fixed");

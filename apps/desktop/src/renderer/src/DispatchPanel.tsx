@@ -5,6 +5,7 @@ import type { AgentDef, AuthInfo, Board, GroupPresets, Project, Quota, RunEvent,
 import { type deriveTasks, dispatchUsage, usageLabel, fmtSec, fmtTokens, leadWaiting, who } from "./derive";
 import { AgentQuota, PresenceAvatar, STATUS_TEXT, Ticking, cleanError } from "./display";
 import { DispatchTasks } from "./DispatchTasks";
+import { QuotaCard } from "./QuotaCard";
 import { useDispatchExpansion, type DispatchExpansion } from "./dispatchExpansion";
 import { WorkspaceIcon } from "./WorkspaceIcon";
 
@@ -156,70 +157,6 @@ const WorkGroupCard = memo(function WorkGroupCard({
         </div>
       )}
     </div>
-  );
-});
-
-const QUOTA_PREVIEW = 6;
-
-type GroupQuotaProps = Pick<PanelProps, "agents" | "agentModels" | "presets" | "meta" | "running" | "quota" | "auth"> & {
-  expansion: DispatchExpansion;
-};
-
-const GroupQuota = memo(function GroupQuota({ agents, agentModels, presets, meta, running, quota, auth, expansion }: GroupQuotaProps) {
-  const selected = meta ? meta.options?.groupId : newGroupId(presets);
-  const group = resolveGroup(presets, selected, agents);
-  const lead = running && meta?.turnLead ? meta.turnLead : group.lead;
-  const ids = [...new Set([lead, group.lead, ...group.members.map(m => m.id)])];
-  const { expanded, setExpanded } = expansion;
-  const open = expanded.quota !== false;
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  // Background readings update the numbers quietly. Only a refresh the user asked for shows its progress.
-  const reading = (id: string) => busy && !!quota.refreshing?.includes(who(id).agy ? "gemini" : id);
-  const pending = ids.filter(reading);
-  const refresh = async () => {
-    setBusy(true);
-    setError("");
-    try {
-      await mao.refreshQuota(ids.filter(id => !reading(id)));
-    } catch {
-      setError("刷新失败，请稍后重试");
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <section className="card group-quota" aria-label="剩余额度与余额">
-      <div className="quota-head">
-        <button className="quota-toggle" aria-expanded={open} onClick={() => setExpanded("quota", !open)}>
-          <b>剩余额度</b>
-          <WorkspaceIcon name="right" size={14} />
-        </button>
-        {open && (
-          <button className="quota-refresh" disabled={busy && !pending.length} onClick={refresh} aria-label="刷新额度和余额"
-            title="手动读取工作组的订阅额度、API 余额和智谱资源包，包含已关闭后台读取的 Gemini">
-            <WorkspaceIcon name="refresh" size={13} />{pending.length ? "刷新中 " + pending.length : busy ? "刷新中…" : "刷新"}
-          </button>
-        )}
-      </div>
-      {open && (
-        <div className="quota-list">
-          {(expanded.allQuotas ? ids : ids.slice(0, QUOTA_PREVIEW)).map(id => (
-            <div key={id} className="quota-row" data-member={id} aria-busy={reading(id)}>
-              <PresenceAvatar who={id} size={19} />
-              <span className="quota-name" title={who(id).name + (reading(id) ? " · 正在刷新" : "")}>{who(id).name}</span>
-              <AgentQuota id={id} quota={quota} auth={auth} model={agentModels?.[id]?.model} effort={agentModels?.[id]?.effort} compact />
-            </div>
-          ))}
-          {ids.length > QUOTA_PREVIEW && (
-            <button className="linkbtn quota-more" aria-expanded={!!expanded.allQuotas} onClick={() => setExpanded("allQuotas", !expanded.allQuotas)}>
-              {expanded.allQuotas ? "收起更多成员" : "查看其余 " + (ids.length - QUOTA_PREVIEW) + " 位成员"}
-            </button>
-          )}
-          {error && <div role="alert" className="bad-text">{error}</div>}
-        </div>
-      )}
-    </section>
   );
 });
 
@@ -449,7 +386,7 @@ export function DispatchPanel(props: PanelProps) {
       </div>
       <div className="panel-body">
         {project && <WorkGroupCard project={project} meta={meta} agents={agents} running={running} presets={presets} expansion={expansion} onManage={props.onManageGroups} />}
-        {(project || meta) && <GroupQuota agents={agents} agentModels={props.agentModels} presets={presets} meta={meta} running={running} quota={props.quota} auth={props.auth} expansion={expansion} />}
+        {(project || meta) && <QuotaCard agents={agents} agentModels={props.agentModels} presets={presets} meta={meta} running={running} quota={props.quota} auth={props.auth} expansion={expansion} />}
         {!meta ? (
           <div className="empty-small pad">开始对话后，这里会显示每个子任务由谁负责、实时进度和组长的审查结论。</div>
         ) : (

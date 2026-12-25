@@ -64,17 +64,71 @@
 .quota-toggle b { font-weight: 600; }
 .quota-refresh { color: var(--dim); font-size: 12px; }
 .quota-refresh:enabled:hover { color: var(--text); }
-.quota-row[aria-busy=true] .quota-name::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border: 1.5px solid var(--line2); border-top-color: var(--text); border-radius: 50%; animation: spin .9s linear infinite; }
-@media (prefers-reduced-motion: reduce) { .quota-row[aria-busy=true] .quota-name::before { animation: none; } }
-.quota-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; padding: 0 var(--edge) 13px; font-size: 12px; }
-.quota-row { display: flex; align-items: center; gap: 8px; }
-.quota-name { flex: 1; min-width: 5.2em; overflow: hidden; font-size: 12.5px; white-space: nowrap; text-overflow: ellipsis; }
+.quota-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; padding: 6px var(--edge) 15px; font-size: 12px; }
+.quota-list .quota-more { justify-self: center; color: var(--muted); font-size: 12px; }
+.quota-name { max-width: 100%; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.quota-note { color: var(--dim); font-size: 11.5px; line-height: 1.6; overflow-wrap: anywhere; }
+.quota-figure { color: var(--dim); font-size: 11.5px; }
+.quota-figure b { color: var(--text); font-size: 16px; font-weight: 620; letter-spacing: -.02em; }
+.quota-figure b small { color: var(--dim); font-size: 10.5px; font-weight: 500; letter-spacing: 0; }
+.quota-figure.low b { color: var(--tone); }
+.quota-figure.hot b, .quota-figure.hot small { color: var(--bad); }
+
+/* A subscription: the portrait inside a ring for each period, drawn from dark to bright with round ends. */
+@property --left { syntax: "<number>"; inherits: true; initial-value: 0; }
+@keyframes quota-fill { from { --left: 0; } }
+.quota-plans { display: flex; flex-wrap: wrap; justify-content: center; gap: 18px 6px; }
+.quota-plan { flex: 1 1 28%; display: flex; flex-direction: column; align-items: center; min-width: 0; text-align: center; }
+.quota-plan .quota-name { margin-top: 7px; font-size: 13px; font-weight: 600; }
+.quota-about { display: grid; justify-items: center; min-width: 0; max-width: 100%; }
+/* The only one lies on its side. */
+.quota-plan:only-child { flex-direction: row; gap: 16px; text-align: left; }
+.quota-plan:only-child .quota-about { justify-items: start; }
+/* Turned boxes are wider than the circles in them. They must not give the panel a scrollbar. */
+.quota-dial { position: relative; flex: none; display: grid; place-items: center; width: 78px; height: 78px; overflow: clip; overflow-clip-margin: 8px; }
+/* In this card a ring is a quota, so the portraits go without the green one. */
+.quota-dial .pres::before { display: none; }
+.quota-dial:not(.small) .provider-avatar { padding: 17%; background: none; }
+.quota-arc { --w: 4.5px; position: absolute; inset: 0; border-radius: 50%; overflow: clip; filter: drop-shadow(0 0 4px color-mix(in srgb, var(--tone) 32%, transparent)); transition: opacity .15s; }
+.quota-arc + .quota-arc { inset: 6.5px; }
+.fill .quota-arc { animation: quota-fill .8s var(--ease); }
+.quota-arc::before, .quota-arc::after { content: ""; position: absolute; inset: 0; border-radius: 50%; }
+.quota-arc::before {
+  background:
+    radial-gradient(circle at 50% calc(var(--w) / 2), var(--start) calc(var(--w) / 2 - .4px), transparent calc(var(--w) / 2 + .2px)),
+    conic-gradient(var(--start), var(--tone) calc(var(--left) * 1%), transparent 0),
+    var(--fill2);
+  mask-image: radial-gradient(farthest-side, transparent calc(100% - var(--w) - .4px), #000 calc(100% - var(--w)), #000 calc(100% - .4px), transparent);
+  --start: color-mix(in srgb, var(--tone) 48%, #23262e);
+}
+.quota-arc::after { background: radial-gradient(circle at 50% calc(var(--w) / 2), var(--tone) calc(var(--w) / 2 - .4px), transparent calc(var(--w) / 2 + .2px)); transform: rotate(calc(var(--left) * 3.6deg)); }
+.quota-arc.empty::before { background: var(--fill2); }
+.quota-arc.empty::after { display: none; }
+/* Point at a number to see which ring it is. */
+.quota-plan:has(.quota-figure:first-child:hover) .quota-arc + .quota-arc, .quota-plan:has(.quota-figure + .quota-figure:hover) .quota-arc:not(.quota-arc + .quota-arc) { opacity: .2; }
+.quota-figures { display: flex; justify-content: center; gap: 10px; margin-top: 3px; }
+.quota-figures .quota-figure { display: grid; justify-items: center; line-height: 1.35; }
+
+/* An account that pays by use: portrait, name and amount. */
+.quota-accounts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-flow: dense; gap: 14px 12px; }
+.quota-account { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.quota-account.wide, .quota-accounts .glm-pack-list { grid-column: 1 / -1; }
+.quota-dial.small { width: 30px; height: 30px; }
+.quota-text { flex: 1; display: grid; min-width: 0; }
+.quota-who { display: flex; align-items: center; gap: 7px; min-width: 0; color: var(--dim); font-size: 12px; line-height: 1.5; }
+.quota-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; line-height: 1.45; }
+.quota-line .quota-figure > b + span { margin-left: 4px; }
+.quota-model { min-width: 0; padding: 0 6px; border-radius: 5px; background: var(--fill2); color: var(--muted); font-size: 11.5px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.quota-packs { flex: none; display: inline-flex; align-items: center; gap: 2px; margin-left: auto; color: var(--muted); font-size: 12px; }
+
+/* A refresh the user asked for runs around the portrait. */
+[aria-busy=true] > .quota-dial::after { content: ""; position: absolute; inset: -4px; border-radius: 50%; background: conic-gradient(transparent 50%, var(--text)); mask-image: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px)); animation: spin .9s linear infinite; }
+
+/* The same readings as a line of text: overview, expanded task, settings. */
 .quota { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 2px 9px; min-width: 0; color: var(--dim); overflow-wrap: anywhere; }
 .quota b { color: var(--text); font-weight: 550; font-variant-numeric: tabular-nums; }
 .quota.hot b { color: var(--bad); }
-.quota-row .quota { justify-content: flex-end; column-gap: 6px; text-align: right; }
 .subscription-quota { align-items: center; }
-.quota-row .subscription-quota { column-gap: 12px; }
 .qpart { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; font-size: 11.5px; }
 .qpart-label { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .quota-ring { position: relative; flex: none; display: inline-grid; place-items: center; width: 32px; height: 32px; font-size: 10px; line-height: 1; }
@@ -87,16 +141,12 @@
   mask-image: radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 2px));
 }
 .quota-ring b { color: var(--text); font-weight: 600; letter-spacing: -.02em; white-space: nowrap; }
-.quota-list .quota-more { justify-self: center; color: var(--muted); font-size: 12px; }
-.quota-row:has(> .glm-quota) { display: grid; grid-template-columns: 19px minmax(5.2em, 1fr) minmax(0, auto); }
 .glm-quota { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; color: var(--dim); }
 .glm-route { max-width: 100%; font-size: 11.5px; font-weight: 500; overflow-wrap: anywhere; }
 .glm-route.matched { color: var(--ok); }
 .glm-funds { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
 .glm-funds .linkbtn { display: inline-flex; align-items: center; gap: 2px; color: var(--muted); font-size: inherit; }
-.quota-row .glm-quota { align-items: flex-end; }
-.quota-row .glm-funds { justify-content: flex-end; }
-.glm-pack-list { grid-column: 1 / -1; display: grid; gap: 8px; min-width: 0; padding: 9px 12px; border-radius: var(--round); background: var(--well); font-size: 12px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.glm-pack-list { display: grid; gap: 8px; min-width: 0; padding: 9px 12px; border-radius: var(--round); background: var(--well); font-size: 12px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .glm-pack-line { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 6px; }
 .glm-pack-line b { font-weight: 550; }
 .glm-pack-line.muted { font-size: 11.5px; }
@@ -217,10 +267,9 @@
   .panel-body { padding-inline: 8px; }
   .panel .card { --edge: 11px; }
   .panel :is(.wg-toggle, .task-toggle, .overview-toggle, .feed-toggle) { gap: 7px; }
-  .quota-row { gap: 6px; }
-  .quota-row .quota { column-gap: 5px; font-size: 11.5px; }
-  .quota-row .subscription-quota { column-gap: 8px; }
-  .quota-row .qpart { gap: 5px; }
+  .quota-figure b { font-size: 15px; }
+  .quota-figures { gap: 7px; }
+  .quota-account .extra { display: none; }
   .task-summary button { gap: 4px; padding-inline: 7px; }
   .task-detail .task-actions button { padding-inline: 7px; }
   .wg-members { column-gap: 6px; }

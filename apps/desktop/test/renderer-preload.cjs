@@ -90,6 +90,10 @@ window.mao = new Proxy(
       window.quotaChanged = fn;
       return () => {};
     },
+    onAuth: (fn) => {
+      window.authChanged = fn;
+      return () => {};
+    },
     onAgentsChanged: (fn) => {
       window.agentsChanged = fn;
       return () => {};
