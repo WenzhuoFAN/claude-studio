@@ -1,6 +1,6 @@
 import { useContext, useEffect, useState, type CSSProperties } from "react";
 import { balanceProvider, providerFor, validProviderLogo } from "../../shared/providers";
-import { glmModelLabel, glmPackModel, glmPackPriority, nextGlmChange } from "../../shared/glm";
+import { glmEffort, glmModelLabel, glmPackModel, glmPackPriority, nextGlmChange } from "../../shared/glm";
 import type { AgentDef, ApiBalance, AuthInfo, GlmPack, Quota, RunMeta, SubQuota } from "../../shared/types";
 import { fmtSec, who, type Activity } from "./derive";
 import { WorkspaceIcon } from "./WorkspaceIcon";
@@ -180,8 +180,9 @@ export function useGlmPacks(q: ApiBalance, api: GlmApi, pinned: string | undefin
   useQuotaExpiry(nextGlmChange(q, now));
   const groups = groupPacks(packs);
   const automatic = !pinned && glmPackPriority(api);
-  const route = automatic ? glmPackModel(api, q, effort, now) : undefined;
+  const route = automatic ? glmPackModel(api, q, now) : undefined;
   const model = pinned || route || api.model;
+  const level = glmEffort(api.baseUrl, model, effort, q.packCatalog);
   const selected = model?.trim().toLowerCase();
   const waiting = loading && !q.packs && !q.packError;
   return {
@@ -191,7 +192,8 @@ export function useGlmPacks(q: ApiBalance, api: GlmApi, pinned: string | undefin
     choice: automatic && !waiting && {
       how: route ? "自动 · " : "默认 · ",
       model: glmModelLabel(model),
-      tip: (route ? "按专属包自动选择，默认模型为 " : "暂无匹配的专属包，使用默认模型 ") + api.model + (effort ? " · 推理强度 " + effort : ""),
+      tip: (route ? "专属包从旧到新依次使用，用完后改用默认模型 " + api.model : "没有可用的专属包，使用默认模型 " + api.model)
+        + (level ? "\n思考强度 " + level : ""),
     },
     missing: waiting ? "资源包读取中…" : q.packError ? "资源包读取失败" : packs.length ? "" : "无可用资源包",
     waiting,

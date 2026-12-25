@@ -511,6 +511,41 @@ printf '%s\\n' '{"type":"final","text":"done","reason":{"kind":"completed"}}'
   assert.equal(fs.readFileSync(path.join(cwd, "output.txt"), "utf8"), "local");
 });
 
+test("DeepSeek finishes with ordinary commands and its full time, a dangerous command ends it", { skip: process.platform === "win32" }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "studio-dsh-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const dsh = path.join(dir, "dsh");
+  fs.writeFileSync(
+    dsh,
+    `#!/bin/sh
+[ "$3" = --dump-config ] && exit 1
+cat >/dev/null
+cat "${dir}/events"
+sleep 0.3
+printf '%s\\n' '{"type":"final","text":"done","reason":{"kind":"completed"}}'
+`,
+    { mode: 0o700 },
+  );
+  const run = (...commands) => fs.writeFileSync(path.join(dir, "events"), commands.map((command) => JSON.stringify({ type: "tool_call", tool: "bash", input: { command, workdir: "sub" } }) + "\n").join(""));
+  const { call, cwd, logs } = await setup(t, { DSH_PATH: dsh });
+  fs.mkdirSync(path.join(cwd, "sub"));
+  fs.writeFileSync(path.join(cwd, "sub", "a.txt"), "a");
+  const limit = () => fs.readdirSync(logs).flatMap((f) => fs.readFileSync(path.join(logs, f), "utf8").split("\n")).filter((l) => l.includes('"kind":"call"')).map((l) => JSON.parse(l).timeoutSec);
+
+  run("rm -rf tests/__pycache__ pkg/__pycache__ && find . -maxdepth 3 -type f | sort", "cat > docs.md <<'EOF'\n`launchctl load ~/Library/LaunchAgents/x.plist`\nEOF", "rm -rf ../build");
+  const good = await call("delegate_to_deepseek", { task: "clean", cwd, timeoutSec: 60 });
+  assert.match(good.text, /status: completed/);
+  assert.match(good.text, /commands run \(3\)/);
+  assert.doesNotMatch(good.text, /❓|⛔/);
+  assert.deepEqual(limit(), [900]);
+
+  run("npm test", "rm -rf ../..");
+  const bad = await call("delegate_to_deepseek", { task: "clean", cwd, timeoutSec: 1200 });
+  assert.match(bad.text, /status: (?!completed)/);
+  assert.match(bad.text, /blocked command（?.*递归删除整个工作目录或上级目录/);
+  assert.deepEqual(limit().sort(), [1200, 900]);
+});
+
 test("automatic file verification flags invalid JSON before merge, failed verification remains visible", async (t) => {
   const { call, cwd, logs, submit } = await setup(t);
   const id = await submit("alice", "BAD_JSON");

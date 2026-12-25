@@ -413,13 +413,8 @@ class DshParser implements Parser {
       case "tool_call":
         if (/^(pwsh|powershell|bash|shell|sh|cmd|exec|run)$/i.test(String(ev.tool ?? "")) && ev.input?.command) {
           const c: CmdRecord = this.commandsAllowed
-            ? classifyCommand(String(ev.input.command), ev.input.workdir ? String(ev.input.workdir) : this.cwd, [this.cwd, ...this.roots])
+            ? classifyCommand(String(ev.input.command), path.resolve(this.cwd, String(ev.input.workdir ?? "")), [this.cwd, ...this.roots])
             : { command: String(ev.input.command), verdict: "block", reason: "本次为只读任务" };
-          // a workdir outside the workspace is itself unusual
-          if (c.verdict === "allow" && ev.input.workdir && !this.inRoots(String(ev.input.workdir))) {
-            c.verdict = "review";
-            c.reason = `在工作目录以外运行：${ev.input.workdir}`;
-          }
           this.cmds.push(c);
           this.pendingLog.push({ kind: "cmd_check", ...c });
           if (c.verdict === "block" && !this.abortWhy) this.abortWhy = `blocked command (${c.reason}): ${c.command.slice(0, 200)}`;
@@ -435,10 +430,6 @@ class DshParser implements Parser {
         this.errs.push(String(ev.message ?? ev.error ?? JSON.stringify(ev)));
         break;
     }
-  }
-  private inRoots(p: string) {
-    const a = path.resolve(p).toLowerCase();
-    return [this.cwd, ...this.roots].some((r) => a === path.resolve(r).toLowerCase() || a.startsWith(path.resolve(r).toLowerCase() + path.sep));
   }
   drain() {
     const log = this.pendingLog;

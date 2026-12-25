@@ -5,7 +5,7 @@ import { PERMISSIONS } from "../../shared/types";
 import { APP_NAME } from "../../shared/brand";
 import { DEFAULT_OPTS, catalogEfforts, modelChoice, savedModelOptions, setModelChoice } from "../../shared/models";
 import { ModelCatalogs, claudeFamilies, claudeModelName, toolDefault, useModelCatalogs } from "./modelCatalogs";
-import { glmEfforts, glmModelLabel, glmPackModel, glmPackPriority, nextGlmChange } from "../../shared/glm";
+import { glmEffort, glmEfforts, glmModelLabel, glmPackModel, glmPackPriority, nextGlmChange } from "../../shared/glm";
 import { providerFor } from "../../shared/providers";
 import { shown } from "./privacy";
 import { renderMarkdown } from "./markdown";
@@ -1785,8 +1785,10 @@ function OptionsChips({
   const choice = (id: string) => {
     const agent = other(id);
     const v = modelChoice(id, opts, settings, agent, listedLevels);
-    const route = !v.customModel ? glmPackModel(agent?.openai, quota.apiBalances?.[id], v.effort) : undefined;
-    return { ...v, route };
+    const packs = quota.apiBalances?.[id];
+    const route = !v.customModel ? glmPackModel(agent?.openai, packs) : undefined;
+    // The pack decides the model, and the chosen level is fitted to it.
+    return { ...v, route, level: route ? glmEffort(agent?.openai?.baseUrl, route, v.effort, packs?.packCatalog) : v.effort };
   };
   const agentName = (id: string) => (id === "claude" ? who(id).name : id === "codex" ? "ChatGPT" : (other(id)?.name ?? id));
   const modelName = (id: string, value: string) => {
@@ -1797,7 +1799,7 @@ function OptionsChips({
   };
   const describe = (id: string) => {
     const v = choice(id);
-    const level = !v.effort && listedLevels(id, v.model)?.length === 0 ? "固定" : effortName(id, v.effort, other(id));
+    const level = !v.level && listedLevels(id, v.route ?? v.model)?.length === 0 ? "固定" : effortName(id, v.level, other(id));
     const parts = [v.route ? "自动 · " + glmModelLabel(v.route) : v.modelOk ? modelName(id, v.model) : "", v.effortOk ? level : ""];
     return parts.filter(Boolean).join(" · ") || "由工具决定";
   };
@@ -1838,9 +1840,7 @@ function OptionsChips({
       return setModelChoice(opts, id, { model, ...(reset ? { effort: "" } : {}) });
     };
     // While pinned, preview what selecting "自动" would actually do.
-    const preview = auto && v.customModel
-      ? glmPackModel(a?.openai, quota.apiBalances?.[id], modelChoice(id, optionsFor(""), settings, a, listedLevels).effort)
-      : v.route;
+    const preview = auto && v.customModel ? glmPackModel(a?.openai, quota.apiBalances?.[id]) : v.route;
     const fallback = auto && !source?.length ? providerFor(a?.openai?.baseUrl)?.models : undefined;
     const values = [...(fallback ?? source ?? []), preview, v.defaultModel, v.customModel].filter((m): m is string => !!m);
     const list = [...new Map(values.map(m => [auto ? m.toLowerCase() : m, m])).values()];
@@ -1894,13 +1894,15 @@ function OptionsChips({
             value={v.customEffort}
             inherited={v.defaultEffort}
             disabled={!v.effortOk}
-            options={levels(v.route ?? v.model)}
+            options={levels(v.model)}
             onChange={(effort) => setOpts(setModelChoice(opts, id, { effort }))}
           />
         </label>
         <div className="muted small">
           {auto
-            ? v.customModel ? "已指定模型。选择「自动」后恢复专属包优先。" : "旧版专属包优先，无匹配用 " + v.defaultModel + "。"
+            ? v.customModel ? "已指定模型。选择「自动」后恢复专属包优先。"
+              : v.route ? "专属包从旧到新依次使用，全部用完后用 " + v.defaultModel + "。思考强度按各模型支持的档位就近调整。"
+              : "没有可用的专属包，使用 " + v.defaultModel + "。"
             : !v.modelOk && !v.effortOk
             ? "该智能体的命令行模板不支持切换模型和强度。"
             : v.custom

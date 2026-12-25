@@ -119,6 +119,7 @@ export async function runLead(server: McpServer, scheduler: Scheduler, prepareAp
       process.env.MAO_PERMISSION === "plan",
       undefined,
       lead.type !== "openai",
+      true,
     );
     const instructions = [protocol, work.protocol, brief].filter(Boolean).join("\n\n");
     const history = new ToolHistory();

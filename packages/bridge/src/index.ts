@@ -6,7 +6,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { DEFAULT_TIMEOUT_SEC, checkCwd, claudeMember, delegateToClaude, delegateToCodex, delegateToDeepseek } from "./agents.js";
 import { runApiMember } from "./apiWork.js";
-import { cliHealthy, isAgyAgent, memberOverrides, readAgents, runCliAgent, runOpenAiAgent, type AgentDef } from "./registry.js";
+import { automaticGlm, cliHealthy, isAgyAgent, memberOverrides, readAgents, runCliAgent, runOpenAiAgent, type AgentDef } from "./registry.js";
 import { ensureAgentLogin, readAuth } from "./auth.js";
 import { claimFiles, collabEnabled, postNote, projectStatus, readNotes, releaseFiles, takeUnread, waitForFiles } from "./collab.js";
 import { isolatedScope, delegationScope, preCancelled, type AgentResult, type WorkerContinuation } from "./runner.js";
@@ -44,15 +44,15 @@ const GROUP: { name?: string; lead?: string; deputy?: string; members: { id: str
  * Ask the desktop app whether a member can take work now (logged in, key / balance, quota). An unavailable
  * one is refused at once — no process started, no tokens spent — with the members that are available.
  */
-const automaticGlm = (a: AgentDef) => a.openai?.autoGlmPacks !== false
-  && a.openai?.baseUrl.trim().replace(/\/+$/, "") === "https://open.bigmodel.cn/api/paas/v4";
+/** Members whose model comes from a resource pack, with the level that model really gets. */
+type Routes = Record<string, { model: string; effort: string }>;
 
 async function availability(
   registry: AgentDef[],
   assigned?: string,
   model?: string,
   prepare: string[] = [],
-): Promise<{ unavailable: Record<string, string>; quotas?: Record<string, string>; routes?: Record<string, string>; quotaRetryAt?: Record<string, number> }> {
+): Promise<{ unavailable: Record<string, string>; quotas?: Record<string, string>; routes?: Routes; quotaRetryAt?: Record<string, number> }> {
   const url = process.env.MAO_APP_URL;
   if (!url || !process.env.MAO_APP_TOKEN) return { unavailable: {} };
   try {
@@ -77,14 +77,14 @@ async function availability(
     // Allow one already assigned job to join an active sign-in. Automatic
     // selection still skips it. A later cancel on disk wins over an old reply.
     if (assigned === "codex" && j?.waitingForLogin?.codex && process.env.MAO_AUTH_DIR && readAuth("codex")?.state === "logging_in") delete unavailable.codex;
-    const routes: Record<string, string> = Object.create(null);
+    const routes: Routes = Object.create(null);
     for (const a of api) {
-      const route = j?.routes?.[a.id];
+      const { model: route, effort } = j?.routes?.[a.id] ?? {};
       if (models[a.id] || !a.openai || !automaticGlm(a)) continue;
       if (typeof route === "string" && /^glm-[\w.-]{1,42}$/i.test(route)) {
         // This is the transient registry read for this one ranking or preflight.
         // Update it before scoring so execution and model history agree.
-        routes[a.id] = route;
+        routes[a.id] = { model: route, effort: String(effort ?? "") };
         a.openai.model = route;
       }
     }
@@ -159,6 +159,7 @@ function dispatch(agentId: string, a: Request, discuss = false) {
 }
 
 const freshSession = z.boolean().optional().describe("Start a new session for unrelated work. Omit for follow-ups to retain context.");
+const moreTime = z.number().int().positive().max(3600).optional().describe("Seconds. Omit unless the task needs more than the default 900.");
 const taskFields = {
   agentId: z.string(),
   alternatives: z.array(z.string()).max(8).optional().describe("Other equally qualified, authorized members. The scheduler may select any of these."),
@@ -183,7 +184,7 @@ const taskFields = {
     .optional()
     .describe("Previous delegation ID when resubmitting the same task this turn, including a retry by another member. Use dependsOn for prerequisites."),
   contextKeys: z.array(keySchema).max(6).optional(),
-  timeoutSec: z.number().int().positive().max(3600).optional(),
+  timeoutSec: moreTime,
   model: z.string().optional(),
   allowNetwork: z.boolean().optional(),
   fresh: freshSession,
@@ -206,11 +207,11 @@ if (process.env.MAO_RECOVERY_ID) {
   };
 }
 
-function candidate(who: string, a: Request, registry: AgentDef[]) {
+function candidate(who: string, a: Request, registry: AgentDef[], routes?: Routes) {
   const def = registry.find((d) => d.id === who);
   const model =
     a.model || (who === "codex" ? process.env.MAO_CODEX_MODEL : who === "claude" ? claudeMember()?.model : def?.openai?.model || def?.defaultModel) || "默认";
-  const effort = a.reasoningEffort || (who === "codex" ? process.env.MAO_CODEX_EFFORT : def?.defaultEffort);
+  const effort = a.reasoningEffort || (who === "codex" ? process.env.MAO_CODEX_EFFORT : (routes?.[who]?.effort ?? def?.defaultEffort));
   return { who, kind: taskKind(a), model: (model + (effort ? " · " + effort : "")).slice(0, 160), adapter: def?.type ?? "builtin" };
 }
 
@@ -281,9 +282,9 @@ async function prepareMember(who: string, args: Request, busy: string[], canWait
   }
   const def = registry.find(a => a.id === who);
   args.apiRoute = def?.openai && live.routes?.[who]
-    ? { baseUrl: def.openai.baseUrl, model: def.openai.model, effort: def.defaultEffort }
+    ? { baseUrl: def.openai.baseUrl, model: def.openai.model }
     : undefined;
-  args.profile = candidate(who, args, registry);
+  args.profile = candidate(who, args, registry, live.routes);
   return who;
 }
 
@@ -497,7 +498,7 @@ server.registerTool(
       task: z.string().min(1).describe("Complete, self-contained instructions for DeepSeek"),
       cwd: z.string().describe("Absolute path of the working directory"),
       mode: modeSchema.optional(),
-      timeoutSec: z.number().int().positive().max(3600).optional().describe("Kill after this many seconds (default 900)"),
+      timeoutSec: moreTime,
       model: z.string().optional().describe("DeepSeek model (deepseek-flash / deepseek-v4-pro). Omit to use the user's default"),
     },
   },
@@ -539,9 +540,10 @@ async function runMember(agentId: string, a: Request, asyncTask: boolean, assign
   if (cancelled()) throw new Error("已取消");
   if (a.apiRoute) {
     if (def?.type !== "openai" || def.openai?.baseUrl !== a.apiRoute.baseUrl) throw new Error("智谱接入已更改，请重新提交任务。");
-    def.defaultEffort = a.apiRoute.effort;
     def.openai.model = a.apiRoute.model;
   }
+  // These models think for minutes without a word. A shorter limit from the lead only throws their work away.
+  if ((deepseek || def?.type === "openai") && !a.discussion) a = { ...a, timeoutSec: Math.max(a.timeoutSec ?? 0, DEFAULT_TIMEOUT_SEC) };
   const isolate =
     deepseek ||
     a.discussion ||
@@ -760,7 +762,7 @@ server.registerTool(
         .optional()
         .describe("For all members: read-only for analysis or review, workspace-write to allow edits"),
       model: z.string().optional().describe("Optional model override (if the agent supports {model})"),
-      timeoutSec: z.number().int().positive().max(3600).optional(),
+      timeoutSec: moreTime,
       fresh: freshSession,
       resumeId: z
         .string()

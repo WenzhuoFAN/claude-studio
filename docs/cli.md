@@ -91,7 +91,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\run-task.ps1 "你�
 | `read_change`、`review_changes` | 查看隔离副本中提议的改动，按审查编号批准或拒绝。待处理的提案只在本轮有效 |
 | `record_verification` | 登记已经执行的验证结果。批准写入后仍需在原项目实际构建、测试 |
 
-两种委派都可传入 `timeoutSec`，单次工具参数上限为 3600 秒。Codex 的 `model` 和 `reasoningEffort` 优先使用显式参数，其次读取 `MAO_CODEX_MODEL`、`MAO_CODEX_EFFORT`，最后由 Codex 自身配置决定。还可传入 `images` 或用 `resumeThreadId` 继续已中断的线程。
+两种委派都可传入 `timeoutSec`，单次工具参数上限为 3600 秒，DeepSeek 至少得到默认时限。Codex 的 `model` 和 `reasoningEffort` 优先使用显式参数，其次读取 `MAO_CODEX_MODEL`、`MAO_CODEX_EFFORT`，最后由 Codex 自身配置决定。还可传入 `images` 或用 `resumeThreadId` 继续已中断的线程。
 
 Bridge 通过标准输入发送任务，超时后会尝试结束成员及子进程。报告包含回答、文件增删改、状态、耗时、错误、日志路径及成员上报的用量。长回答可能截断，详见原始日志。
 

@@ -69,10 +69,10 @@ jobs:
           node --test --test-name-pattern='通用 CLI 只读|组员支持短答|DeepSeek 短答|原生组员只读取|DeepSeek, Gemini and custom|DeepSeek preserves Max' packages/bridge/test/mcp.test.mjs packages/bridge/test/cli-models.test.mjs
           node --test apps/desktop/test/claude-cost.test.mjs apps/desktop/test/claude-models.test.mjs apps/desktop/test/models.test.mjs apps/desktop/test/claude-prompt.test.mjs apps/desktop/test/claude-steer.test.mjs
           node --test --test-name-pattern='redirect|handoff of a queued follow-up|MCP guidance|Codex lead reports|a native CLI member shares|Codex member resumes|Claude budget-only|desktop member sends|Codex keeps the desktop effort' apps/desktop/test/runs.test.mjs packages/bridge/test/mcp.test.mjs packages/bridge/test/cli-models.test.mjs
-      - name: Test quota refresh, GLM pack selection and cancellation receipts
+      - name: Test quota refresh, GLM pack selection, API retries, command checks and cancellation receipts
         run: |
-          node --test apps/desktop/test/branding.test.mjs apps/desktop/test/glm.test.mjs apps/desktop/test/quota.test.mjs
-          node --test --test-name-pattern='Computer Use is offered|GLM pack choice|a tool response on the final call|cancelling and immediately reassigning|a late cancel cannot consume' packages/bridge/test/api-models.test.mjs packages/bridge/test/mcp.test.mjs
+          node --test apps/desktop/test/branding.test.mjs apps/desktop/test/glm.test.mjs apps/desktop/test/quota.test.mjs packages/bridge/test/api-reliability.test.mjs packages/bridge/test/cmdpolicy.test.mjs
+          node --test --test-name-pattern='Computer Use is offered|GLM pack choice|a tool response on the final call|cancelling and immediately reassigning|a late cancel cannot consume|DeepSeek finishes with ordinary' packages/bridge/test/api-models.test.mjs packages/bridge/test/mcp.test.mjs
 
       - name: Test the Mac updater and permission checks
         run: node --test apps/desktop/test/mac-update.test.mjs apps/desktop/test/mac-permissions.test.mjs

@@ -190,7 +190,7 @@ async function testAgent(def: AgentDef, apiKey?: string | null): Promise<AgentTe
   if (def.type === "openai") {
     const key = apiKey === undefined ? agents.keyForEndpoint(def.id, def.openai?.baseUrl) : apiKey;
     const history = apiChecks();
-    const r = await callOpenAi({ ...def, openai: { baseUrl: def.openai?.baseUrl ?? "", model: def.openai?.model ?? "" } }, key, prompt, 120);
+    const r = await callOpenAi({ ...def, openai: { baseUrl: def.openai?.baseUrl ?? "", model: def.openai?.model ?? "" } }, key, prompt, 120, undefined, { retries: 0 });
     if (history === checks && !profileIsGuest()) history.record(def, key, r.ok);
     return { ok: r.ok, text: r.text, error: r.error, durationSec: r.durationSec };
   }
@@ -1043,7 +1043,10 @@ app.whenReady().then(async () => {
       type: "question", title: "审查组长的改动", message,
       detail: project + "\n\n" + detail, buttons: ["拒绝", "批准写入"], defaultId: 0, cancelId: 0, noLink: true,
     }));
-  }, (caller, action) => computer.run(caller, action));
+  }, (caller, action) => computer.run(caller, action), {
+    read: (id) => quota.q.apiBalances?.[id],
+    refused: (id, model) => quota.packRefused(id, model),
+  });
   agents.on("changed", (list) => win?.webContents.send("agentsChanged", list));
   // live member availability (login / key / quota / usage limits reported by delegations), for the lead and the bridge
   // Focus and dispatch can arrive in the same event loop. Avoid re-running
@@ -1072,10 +1075,10 @@ app.whenReady().then(async () => {
     shownAt = Date.now();
     refreshStale();
   };
-  const effectiveModel = (id: string, pinned?: string, effort?: string) => {
+  const effectiveModel = (id: string, pinned?: string) => {
     if (pinned) return pinned;
-    const agent = agents.get(id);
-    return glmPackModel(agent?.openai, quota.q.apiBalances?.[id], effort ?? agent?.defaultEffort) ?? agent?.openai?.model;
+    const api = agents.get(id)?.openai;
+    return glmPackModel(api, quota.q.apiBalances?.[id]) ?? api?.model;
   };
   const statusSrc: StatusSources = {
     auth: () => auth.info,
@@ -1115,7 +1118,7 @@ app.whenReady().then(async () => {
     const routes = glmRoutes(enabled, quota.q, pins, efforts);
     const status = delegationStatus(["claude", ...enabled.map(a => a.id)], {
       ...statusSrc,
-      model: id => pins[id] || routes[id] || agents.get(id)?.openai?.model,
+      model: id => pins[id] || routes[id]?.model || agents.get(id)?.openai?.model,
     });
     for (const a of roster) if (needsApiKey(a)) status.unavailable[a.id] = "缺少 API Key";
     return { ...status, routes };
@@ -1138,8 +1141,8 @@ app.whenReady().then(async () => {
     appToken: appSrv.token,
     projectRules: (pid) => projects.get(pid)?.allowRules ?? [],
     group: (m) => resolveGroup(getPresets(), m.options?.groupId, agents.all()),
-    memberState: (id, model, effort) => memberState(id, { ...statusSrc, model: () => effectiveModel(id, model, effort) }),
-    memberQuota: (id, model, effort) => quotaLeft(id, statusSrc, effectiveModel(id, model, effort)),
+    memberState: (id, model) => memberState(id, { ...statusSrc, model: () => effectiveModel(id, model) }),
+    memberQuota: (id, model) => quotaLeft(id, statusSrc, effectiveModel(id, model)),
     onDelegateResult: (who, ok, text) => (ok ? noteDelegationOk(who) : noteDelegationError(who, text)),
     groups: () => allGroups(getPresets(), agents.all()),
     earliestBack: (ids) => earliestBack(ids, quota.q),

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { PROVIDERS, PROVIDER_GROUPS, pickModel, providerFor, sameEndpoint } from "../src/shared/providers.ts";
+import { PROVIDERS, PROVIDER_GROUPS, pickModel, providerFor, retiredModel, sameEndpoint } from "../src/shared/providers.ts";
 import { fetchApiModels } from "../src/main/modelCatalog.ts";
 
 test("all provider presets can be selected and matched again after save", () => {
@@ -14,6 +14,16 @@ test("all provider presets can be selected and matched again after save", () => 
     assert.equal(pickModel(p, ["another-account-only"]), "");
   }
   assert.equal(providerFor("https://example.test/v1"), undefined);
+});
+
+test("a model its provider retires is pointed out, and no preset offers one", () => {
+  const kimi = "https://api.moonshot.cn/v1";
+  for (const model of ["kimi-k2.6", "Kimi-K2.7-Code", "kimi-k2.7-code-highspeed"]) assert.match(retiredModel(kimi, model), /预计 2026 年 12 月底下线/);
+  for (const model of ["kimi-k2.5", "kimi-k2-thinking", " kimi-k2-turbo "]) assert.match(retiredModel("https://api.moonshot.ai/v1/", model), /已下线/);
+  for (const model of ["", "kimi-k3", "kimi-k3.1-pro", "kimi-k20", "moonshot-v1-8k"]) assert.equal(retiredModel(kimi, model), undefined);
+  assert.equal(retiredModel("https://ark.cn-beijing.volces.com/api/v3", "kimi-k2-5-260127"), undefined);
+  assert.equal(retiredModel(undefined, "kimi-k2.6"), undefined);
+  for (const p of PROVIDERS) for (const model of [p.model, ...(p.models ?? [])]) if (model) assert.equal(retiredModel(p.baseUrl, model), undefined, model);
 });
 
 test("reuse of saved API credentials is limited to the saved endpoint", () => {

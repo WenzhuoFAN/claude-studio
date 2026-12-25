@@ -149,9 +149,9 @@ export interface RunContext {
   /** the work group a conversation runs under */
   group?: (meta: RunMeta) => WorkGroup;
   /** live availability of a member (login, key, quota) for the roster */
-  memberState?: (id: string, model?: string, effort?: string) => { ok: boolean; note: string };
+  memberState?: (id: string, model?: string) => { ok: boolean; note: string };
   /** a member's limiting quota window or active model packs: 多 / 中 / 少 / 按量付费, "" = unknown (for spreading the work) */
-  memberQuota?: (id: string, model?: string, effort?: string) => string;
+  memberQuota?: (id: string, model?: string) => string;
   /** a delegation finished: ok, or the error text (usage limits mark the member out) */
   onDelegateResult?: (who: string, ok: boolean, text: string) => void;
   /** every 工作组预设 in the user's order, the built-in 默认 included */
@@ -1156,9 +1156,9 @@ export class RunManager extends EventEmitter {
     const settings = this.ctx.settings();
     const agents = this.ctx.agents();
     const perm = meta.options?.permission ?? "whitelist";
-    const quotaOf = (id: string) => this.ctx.memberQuota?.(id, meta.options?.agentModels?.[id]?.model, meta.options?.agentModels?.[id]?.effort) ?? "";
+    const quotaOf = (id: string) => this.ctx.memberQuota?.(id, meta.options?.agentModels?.[id]?.model) ?? "";
     const status = this.ctx.memberState;
-    const team = teamRoster(agents, g, perm, status ? (id) => status(id, meta.options?.agentModels?.[id]?.model, meta.options?.agentModels?.[id]?.effort) : undefined, quotaOf, settings.claudeProfile);
+    const team = teamRoster(agents, g, perm, status ? (id) => status(id, meta.options?.agentModels?.[id]?.model) : undefined, quotaOf, settings.claudeProfile);
     const env: Record<string, string> = {
       ELECTRON_RUN_AS_NODE: "1",
       // 「程序路径」 overrides and the PATH they need (npm CLIs start with #!/usr/bin/env node)
@@ -1210,7 +1210,7 @@ export class RunManager extends EventEmitter {
 
   private leadLimit(meta: RunMeta, lead: string) {
     const choice = meta.options?.agentModels?.[lead];
-    const state = this.ctx.memberState?.(lead, choice?.model, choice?.effort);
+    const state = this.ctx.memberState?.(lead, choice?.model);
     return state && !state.ok && (isUsageLimit(state.note) || isRateLimit(state.note)) ? state.note : undefined;
   }
 
@@ -1263,7 +1263,7 @@ export class RunManager extends EventEmitter {
     const usable = (x: string) => {
       const agent = agents.find(a => a.id === x);
       const supported = agent && (meta.options?.permission === "plan" ? canLeadPlan(agent) : leadKind(agent));
-      return (x === "claude" || supported) && (this.ctx.memberState?.(x, meta.options?.agentModels?.[x]?.model, meta.options?.agentModels?.[x]?.effort)?.ok ?? true);
+      return (x === "claude" || supported) && (this.ctx.memberState?.(x, meta.options?.agentModels?.[x]?.model)?.ok ?? true);
     };
     const next = [...groups.slice(at + 1), ...groups.slice(0, Math.max(0, at))].find((g) => !tried.includes(g.id) && g.lead !== lead && usable(g.lead));
     const why = clip(reason.split("\n").find((l) => isUsageLimit(l)) ?? "", 120);

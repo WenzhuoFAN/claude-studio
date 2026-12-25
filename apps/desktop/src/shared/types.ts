@@ -397,6 +397,8 @@ export interface ApiBalance {
   packs?: GlmPack[];
   packAt?: number;
   packCatalog?: AgentModelList;
+  /** GLM models the provider refused for lack of a usable pack, with the tokens their packs showed then */
+  spent?: Record<string, { at: number; left: number }>;
   packError?: string;
   error?: string;
   at: number;

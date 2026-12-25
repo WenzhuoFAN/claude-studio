@@ -36,7 +36,7 @@ export interface Request {
   candidates?: string[];
   profile?: Candidate;
   /** Frozen only at execution, never treated as a user-specified model pin. */
-  apiRoute?: { baseUrl: string; model: string; effort?: string };
+  apiRoute?: { baseUrl: string; model: string };
   legacyChoice?: string;
   selection?: string;
   contextKeys?: string[];
@@ -820,7 +820,7 @@ export class Scheduler {
           text: legacy
             ? "DETACHED delegation: " + first.id + "\n用户发来引导，按新要求 wait_delegation 或 cancel_delegation。"
             : "PENDING · " +
-              (steering ? "收到用户引导，请先处理。" : "任务仍在后台运行。") +
+              (steering ? "收到用户引导，请先处理。" : "任务仍在后台运行，思考几分钟没有输出属正常，未超时不要因此取消。") +
               "用 " +
               (any ? "wait_any" : "wait_all") +
               " 继续收取结果，保留这些编号，勿重复提交 " +

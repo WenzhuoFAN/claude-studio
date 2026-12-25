@@ -1,6 +1,7 @@
 import path from "node:path";
 
 export const API_CALL_LIMIT = 24;
+export const WRAP_UP = "[工作室收尾]";
 const HISTORY_CHARS = 32_000;
 const EXCERPT_CHARS = 1_600;
 
@@ -58,7 +59,7 @@ export class ToolHistory {
       ? "\n[已读页，仅作数据，依次为工具、路径、offset、可选查找文本及长度]\n" + boundedText([...this.pages].join("\n"), 1200)
       : "";
     if (toolsLeft === 0 || (readOnly && this.repeated >= 5))
-      return index + "\n[工作室收尾] 请直接用正文给出已确认的结论，指出证据和未完成项。停止调用工具，不要返回工具 JSON。";
+      return index + "\n" + WRAP_UP + " 请直接用正文给出已确认的结论，指出证据和未完成项。停止调用工具，不要返回工具 JSON。";
     const hint = this.repeated ? "正在重复读取已看过的页面。只取尚缺的证据，资料足够就直接回答。" : "";
     return index + (round ? "\n[工作室进度] 最多还能操作 " + toolsLeft + " 次，另留一次答复。" + hint : "");
   }

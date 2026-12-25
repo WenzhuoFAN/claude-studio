@@ -5,6 +5,7 @@
 //               output plain text or JSONL (answerField = dotted path of the final answer)
 //   openai   -> OpenAI-compatible chat API. Run by the desktop app (it holds the encrypted key); the bridge
 //               calls the app over 127.0.0.1 with a per-session token, so keys never reach this process.
+import type { ApiTool } from "./apiTools.js";
 import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -357,11 +358,16 @@ export function cliHealthy(def: AgentDef): Promise<boolean> {
   return new Promise((resolve) => execFile(exe, args, { env, windowsHide: true, timeout: 20000, shell: /\.(cmd|bat)$/i.test(exe) }, (err) => resolve(!err)));
 }
 
+/** An account whose resource packs may choose the model, unless the conversation or the task names one. */
+export const automaticGlm = (a: AgentDef) => a.openai?.autoGlmPacks !== false
+  && a.openai?.baseUrl?.trim().replace(/\/+$/, "") === "https://open.bigmodel.cn/api/paas/v4";
+
 /** Ask the desktop app to run an OpenAI-compatible agent (the app holds the key). */
-export async function runOpenAiAgent(def: AgentDef, task: string, cwd: string, timeoutSec: number, model?: string, asLead = false, projectTools = false, image?: ComputerReply["image"], replyOnly = false): Promise<AgentResult> {
+export async function runOpenAiAgent(def: AgentDef, task: string, cwd: string, timeoutSec: number, model?: string, asLead = false, projectTools = false, image?: ComputerReply["image"], replyOnly = false, tools?: ApiTool[]): Promise<AgentResult> {
   const url = process.env.MAO_APP_URL;
   const token = process.env.MAO_APP_TOKEN;
   const started = Date.now();
+  const auto = !model && !memberOverrides()[def.id]?.model && automaticGlm(def);
   const base: AgentResult = {
     agent: def.id,
     ok: false,
@@ -396,14 +402,19 @@ export async function runOpenAiAgent(def: AgentDef, task: string, cwd: string, t
         timeoutSec,
         model: model || def.openai?.model,
         effort: def.defaultEffort,
+        ...(auto ? { auto } : {}),
         ...(asLead || projectTools ? { asLead, projectTools, endpoint: def.openai?.baseUrl, access: def.openai?.projectAccess ?? "run" } : {}),
         ...(replyOnly ? { replyOnly: true } : {}),
         ...(image ? { image } : {}),
+        ...(tools ? { tools } : {}),
+        ...(projectTools && id ? { progressDir: process.env.MAO_LOG_DIR } : {}),
         logDir: asLead || projectTools ? undefined : process.env.MAO_LOG_DIR,
       }),
       signal: AbortSignal.any([abort.signal, AbortSignal.timeout((timeoutSec + 15) * 1000)]),
     });
     const j: any = await res.json();
+    // A pack ran out and the next model took over. The following steps of this task start there.
+    if (auto && j.ok && typeof j.model === "string" && j.model) def.openai!.model = j.model;
     return {
       ...base,
       ok: !!j.ok,

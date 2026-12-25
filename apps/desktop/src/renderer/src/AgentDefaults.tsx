@@ -3,7 +3,7 @@ import type { AgentDef, Settings } from "../../shared/types";
 import { catalogEfforts, modelChoice } from "../../shared/models";
 import { ModelCatalogs, claudeFamilies, claudeModelName, supportsCatalog, toolDefault } from "./modelCatalogs";
 import { needsApiKey } from "../../shared/apiBuiltins";
-import { balanceProvider, providerFor } from "../../shared/providers";
+import { balanceProvider, providerFor, retiredModel } from "../../shared/providers";
 import { glmEfforts } from "../../shared/glm";
 import { EffortPicker, agentEfforts, claudeEfforts, codexEfforts } from "./EffortPicker";
 import { cleanError } from "./display";
@@ -94,6 +94,7 @@ export function AgentDefaults({ agent, settings, saveSettings, onRefresh, instal
     : id === "codex"
       ? codex.map(m => ({ value: m.slug, label: m.name }))
       : [...new Set([...choices, ...(api && model ? [model] : [])])].map(value => ({ value }));
+  const retired = api ? retiredModel(agent.openai?.baseUrl, model) : undefined;
   const levels = id === "claude" ? claudeEfforts(model) : id === "codex" ? codexEfforts(model, codex) : agentEfforts(agent, model, list);
   const save = (request: Promise<unknown>) => request.then(
     () => setMessage({ ok: true, text: "已保存，使用默认值的对话从下一轮生效" }),
@@ -138,6 +139,11 @@ export function AgentDefaults({ agent, settings, saveSettings, onRefresh, instal
           </span>
         </div>
       )}
+      {retired && (
+        <div className="agent-line model-feedback">
+          <span className="small bad-text">{retired}</span>
+        </div>
+      )}
       {update && !installing && (
         <div className="agent-line model-feedback">
           <span className="small">Claude Code 有新版 v{update}，{autoUpdate ? "会在空闲时自动更新，也可点上方按钮马上更新。" : "点上方按钮"}更新后，这里才会出现新型号</span>
@@ -154,7 +160,7 @@ export function AgentDefaults({ agent, settings, saveSettings, onRefresh, instal
         <div className="agent-line">
           <span className="agent-label">
             <WorkspaceIcon name="usage" />智谱资源包
-            <Help>先选支持当前强度的旧版模型，同代优先选有效期最短的专属包。无可用专属包或查询失败时使用默认模型，可能消耗通用包或余额。在对话里指定模型可临时关闭自动选择。</Help>
+            <Help>按模型从旧到新使用还有余量的专属包，同代先用快到期的。思考强度按该模型支持的档位就近调整。专属包都用完或查询失败时，才用上面的默认模型和强度，可能消耗通用包或余额。在对话里指定模型可临时关闭自动选择。</Help>
           </span>
           <label className="agent-switch glm-pack-toggle">
             <input type="checkbox" role="switch" checked={agent.openai?.autoGlmPacks !== false}

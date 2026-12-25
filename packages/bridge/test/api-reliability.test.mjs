@@ -1,0 +1,332 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { RETRY_DELAYS } from "../../../apps/desktop/src/main/apiRetry.ts";
+import { glmSpent, glmRoutes } from "../../../apps/desktop/src/shared/glm.ts";
+import { desktopRelay } from "./desktop-relay.mjs";
+
+RETRY_DELAYS.splice(0, 5, 10, 10, 10, 10, 10);
+
+const ZHIPU = "https://open.bigmodel.cn/api/paas/v4";
+const KIMI = "https://api.moonshot.cn/v1";
+// Every answer is a function, because a response can be read only once.
+const refused = (status, error, headers) => () => Response.json({ error }, { status, headers });
+const zhipu = (code, message = "") => refused(429, { code: String(code), message });
+/** A streamed answer, the way Zhipu and Kimi send it. */
+const stream = (...parts) => () => new Response(parts.map((p) => "data: " + (typeof p === "string" ? p : JSON.stringify(p)) + "\n\n").join(""), { headers: { "content-type": "text/event-stream" } });
+const usage = { prompt_tokens: 60, completion_tokens: 4, total_tokens: 64 };
+const says = (content) => stream({ choices: [{ delta: { reasoning_content: "想" } }] }, { choices: [{ delta: { content } }] }, { choices: [{ delta: {}, finish_reason: "stop" }], usage }, "[DONE]");
+/** One function call whose arguments arrive in pieces. */
+const calls = (name, args) => {
+  const text = typeof args === "string" ? args : JSON.stringify(args);
+  const part = (f, extra) => ({ choices: [{ delta: { tool_calls: [{ index: 0, ...extra, function: f }] } }] });
+  return stream(
+    { choices: [{ delta: { content: "先看一下。" } }] },
+    part({ name, arguments: text.slice(0, 5) }, { id: "call_1", type: "function" }),
+    part({ arguments: text.slice(5) }),
+    { choices: [{ delta: {}, finish_reason: "tool_calls" }], usage },
+    "[DONE]",
+  );
+};
+
+/** Answers the provider's requests in order. The last one is repeated. */
+function provider(t, answers, own) {
+  const requests = [];
+  const native = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (own && String(url).startsWith(own() + "/")) return native(url, options);
+    const body = JSON.parse(options.body);
+    requests.push({ url, ...body });
+    const answer = typeof answers === "function" ? answers(body, requests.length) : answers[Math.min(requests.length, answers.length) - 1];
+    if (answer instanceof Error) throw answer;
+    return typeof answer === "function" ? answer() : answer;
+  });
+  return requests;
+}
+
+test("a failure that passes by itself is tried again, any other is reported at once", async (t) => {
+  const { callOpenAi } = await desktopRelay();
+  const lost = Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }) });
+  const cases = [
+    ["Zhipu rate limit", [zhipu(1302, "您的账户已达到速率限制"), says("好")], 2],
+    ["Zhipu overloaded", [zhipu(1305, "该模型当前访问量过大"), zhipu(1305, "该模型当前访问量过大"), says("好")], 3],
+    ["Kimi overloaded", [refused(429, { type: "engine_overloaded_error", message: "The engine is currently overloaded" }), says("好")], 2],
+    ["gateway", [() => new Response("bad gateway", { status: 502 }), says("好")], 2],
+    ["DeepSeek overloaded", [refused(503, { message: "Service unavailable" }), says("好")], 2],
+    ["lost connection", [lost, says("好")], 2],
+    ["empty answer", [says(""), says("好")], 2],
+    ["overloaded within the stream", [stream({ error: { code: "1305", message: "该模型当前访问量过大" } }), says("好")], 2],
+    ["broken off twice", [stream({ choices: [{ delta: { content: "半" } }] }), stream({ choices: [{ delta: { content: "半" } }] }), says("好")], 3],
+    // An answer that keeps breaking off has cost its tokens every time.
+    ["breaks off again and again", [stream({ choices: [{ delta: { content: "半" } }] })], 3, "busy", /结束标记前断开.*已自动重试 2 次/],
+    ["busy for good", [zhipu(1302, "您的账户已达到速率限制")], 6, "busy", /HTTP 429: 您的账户已达到速率限制 \[1302\]（已自动重试 5 次）/],
+    ["a wait longer than useful", [refused(429, { type: "rate_limit_reached_error", message: "Rate limit" }, { "retry-after": "600" })], 1, "busy", /Retry-After: 600/],
+    ["Zhipu without money", [zhipu(1113, "您的账户已欠费，请充值后重试")], 1, "balance", /余额不足.*\[1113\]/],
+    ["Zhipu window used up", [zhipu(1308, "已达到 5 小时的使用上限。您的限额将在 2026-12-25 23:00:00 重置")], 1, "quota", /额度用尽.*重置/],
+    ["Zhipu plan without the model", [zhipu(1311, "当前订阅套餐暂未开放GLM-5.4权限")], 1, "plan", /套餐/],
+    ["Zhipu fair use", [zhipu(1313, "您的账户当前使用模式不符合公平使用政策，请求频率受到限制")], 1, undefined, /公平使用/],
+    ["Zhipu model gone", [refused(400, { code: "1211", message: "模型不存在，请检查模型代码" })], 1, "model", /模型不存在/],
+    ["Kimi without money", [refused(429, { type: "exceeded_current_quota_error", message: "You exceeded your current token quota" })], 1, "balance", /余额不足/],
+    ["Kimi model gone", [refused(404, { type: "resource_not_found_error", message: "Not found the model kimi-k2.5 or Permission denied" })], 1, "model", /已下线/],
+    ["DeepSeek without money", [refused(402, { message: "Insufficient Balance" })], 1, "balance", /余额不足/],
+    ["wrong key", [refused(401, { message: "Invalid Authentication" })], 1, undefined, /HTTP 401: Invalid Authentication/],
+    ["wrong address", [() => new Response("<html>", { status: 404, statusText: "Not Found" })], 1, undefined, /HTTP 404: Not Found/],
+  ];
+  for (const [name, answers, count, kind, error] of cases) {
+    await t.test(name, async (t) => {
+      const requests = provider(t, answers);
+      const notes = [];
+      const r = await callOpenAi({ name: "m", openai: { model: "m", baseUrl: name.includes("Kimi") ? KIMI : ZHIPU } }, "key", "check", 60, undefined, { onNote: (line) => notes.push(line) });
+      assert.equal(requests.length, count, r.error);
+      assert.equal(notes.length, count - 1);
+      assert.equal(r.ok, !error, r.error);
+      assert.equal(r.kind, kind);
+      if (error) assert.match(r.error, error);
+      else assert.equal(r.text, "好");
+    });
+  }
+  await t.test("a connection test reports the first failure", async (t) => {
+    const requests = provider(t, [zhipu(1305, "该模型当前访问量过大")]);
+    const r = await callOpenAi({ name: "m", openai: { model: "m", baseUrl: ZHIPU } }, "key", "check", 60, undefined, { retries: 0 });
+    assert.deepEqual([requests.length, r.ok, r.error], [1, false, "HTTP 429: 该模型当前访问量过大 [1305]"]);
+  });
+  await t.test("cancelling ends the wait", async (t) => {
+    const saved = RETRY_DELAYS.splice(0, 1, 60_000);
+    t.after(() => RETRY_DELAYS.splice(0, 1, ...saved));
+    const requests = provider(t, [zhipu(1302)]);
+    const stop = new AbortController();
+    const r = await callOpenAi({ name: "m", openai: { model: "m", baseUrl: ZHIPU } }, "key", "check", 600, undefined, { cancel: stop.signal, onNote: () => setTimeout(() => stop.abort(), 20) });
+    assert.deepEqual([requests.length, r.ok], [1, false]);
+  });
+  await t.test("the tokens of a broken answer are counted", async (t) => {
+    provider(t, [stream({ choices: [{ delta: { content: "半" } }], usage }), says("好")]);
+    const r = await callOpenAi({ name: "m", openai: { model: "m", baseUrl: ZHIPU } }, "key", "check", 60);
+    assert.equal(r.usage.totalTokens, 128);
+  });
+});
+
+/** The real relay and the real bridge. Only the provider is replaced. */
+async function studio(t, answers, options = {}) {
+  const { startAppServer, setStatusProvider } = await desktopRelay();
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "studio-reliable-")));
+  const cwd = path.join(root, "project");
+  const logs = path.join(root, "logs");
+  fs.mkdirSync(cwd);
+  fs.writeFileSync(path.join(cwd, "math.js"), "module.exports = 1;\n");
+  const def = { id: "glm", name: "GLM", type: "openai", enabled: true, defaultEffort: "low", openai: { model: "GLM-5.4", baseUrl: ZHIPU, hasKey: true, ...options.openai } };
+  const registry = path.join(root, "agents.json");
+  fs.writeFileSync(registry, JSON.stringify([def]));
+  const balance = { at: Date.now(), balances: [], packs: (options.packs ?? []).map((scope) => ({ scope, unit: "tokens", remaining: 1000 })) };
+  const spent = [];
+  const factory = t.mock.method(http, "createServer");
+  let url;
+  const requests = provider(t, answers, () => url);
+  const app = await startAppServer({ get: () => def, secret: () => "key" }, undefined, undefined, undefined, {
+    read: () => balance,
+    refused: (id, model) => {
+      spent.push(model);
+      balance.spent = glmSpent(balance, model);
+    },
+  });
+  url = app.url;
+  setStatusProvider((models, efforts) => ({ unavailable: {}, waitingForLogin: {}, quotas: {}, routes: glmRoutes([def], { apiBalances: { glm: balance } }, models, efforts) }));
+  const client = new Client({ name: "reliable", version: "1" });
+  t.after(async () => {
+    await client.close();
+    setStatusProvider(() => ({ unavailable: {}, waitingForLogin: {}, quotas: {} }));
+    factory.mock.calls[0].result.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  await client.connect(
+    new StdioClientTransport({
+      command: process.execPath,
+      args: [fileURLToPath(new URL("../dist/index.js", import.meta.url))],
+      env: { MAO_APP_URL: app.url, MAO_APP_TOKEN: app.token, MAO_AGENTS_PATH: registry, MAO_PROJECT_DIR: cwd, MAO_LOG_DIR: logs, MAO_PERMISSION: "auto", ...options.env },
+    }),
+  );
+  const call = async (name, args) => (await client.callTool({ name, arguments: args })).content[0].text;
+  return {
+    cwd, requests, spent, call,
+    member: (extra = {}) => call("delegate_to_agent", { agentId: "glm", cwd, task: "把 math.js 改成 2", mode: "workspace-write", ...extra }),
+    models: () => requests.map((r) => [r.model, r.reasoning_effort]),
+    log: () => fs.readdirSync(logs).filter((f) => f.endsWith("_glm.jsonl")).map((f) => fs.readFileSync(path.join(logs, f), "utf8")).join(""),
+  };
+}
+const edit = { path: "math.js", oldText: "= 1", newText: "= 2" };
+
+test("Zhipu and Kimi work with their own function calls from the first request to the approval", async (t) => {
+  const a = await studio(t, [calls("read_file", { path: "math.js" }), calls("edit_file", '{"path":"math.js","oldText":"= 1'), calls("edit_file", edit), says("已改成 2")]);
+  const result = await a.member();
+  assert.match(result, /status: completed/);
+  assert.match(result, /已改成 2/);
+  assert.equal(a.requests.length, 4);
+  const names = a.requests[0].tools.map((tool) => tool.function.name);
+  assert.deepEqual(names, ["list_files", "read_file", "write_file", "edit_file", "delete_file", "run_command"]);
+  assert.doesNotMatch(a.requests[0].messages.map((m) => m.content).join("\n"), /studioTool/);
+  assert.match(a.requests[1].messages.at(-1).content, /module\.exports = 1/);
+  assert.match(a.requests[2].messages.at(-1).content, /参数不是有效的 JSON/);
+  assert.equal(fs.readFileSync(path.join(a.cwd, "math.js"), "utf8"), "module.exports = 1;\n");
+  await a.call("review_changes", { id: result.match(/审查编号 (r[\w-]+)/)[1], decision: "approve" });
+  assert.equal(fs.readFileSync(path.join(a.cwd, "math.js"), "utf8"), "module.exports = 2;\n");
+});
+
+test("a call that a model writes as text is asked for again and never taken for the answer", async (t) => {
+  const a = await studio(t, [
+    says("先看一下。\n<tool_call>read_file\n<arg_key>path</arg_key>\n<arg_value>math.js</arg_value>\n</tool_call>"),
+    says('<|tool_calls_section_begin|><|tool_call_begin|>functions.read_file:0<|tool_call_argument_begin|>{"path":"math.js"}<|tool_call_end|><|tool_calls_section_end|>'),
+    calls("read_file", { path: "math.js" }),
+    says("值是 1"),
+  ]);
+  const result = await a.member({ mode: "read-only" });
+  assert.match(result, /值是 1/);
+  assert.equal(a.requests.length, 4);
+  assert.doesNotMatch(result, /arg_key|tool_call_begin/);
+});
+
+test("a read-only member is offered no function that changes anything", async (t) => {
+  const a = await studio(t, [calls("write_file", { path: "math.js", content: "x" }), says("只能读")]);
+  const result = await a.member({ mode: "read-only" });
+  assert.match(result, /只能读/);
+  assert.deepEqual(a.requests[0].tools.map((tool) => tool.function.name), ["list_files", "read_file"]);
+  assert.equal(fs.readFileSync(path.join(a.cwd, "math.js"), "utf8"), "module.exports = 1;\n");
+});
+
+test("an endpoint that refuses functions is asked for JSON instead, once and for all", async (t) => {
+  const json = (studioTool, args) => says(JSON.stringify({ studioTool, arguments: args }));
+  const answers = [json("edit_file", edit), says("完成")];
+  const a = await studio(t, (body) => (body.tools ? refused(400, { code: "1210", message: "API 调用参数有误：tools" }) : answers.shift()), { openai: { model: "glm-4-legacy" } });
+  assert.match(await a.member(), /status: completed/);
+  assert.deepEqual(a.requests.map((r) => !!r.tools), [true, false, false]);
+  assert.match(a.requests[1].messages[0].content, /studioTool/);
+});
+
+test("a refused request that has nothing to do with functions does not switch them off", async (t) => {
+  let broken = true;
+  const a = await studio(t, () => (broken ? refused(400, { code: "1210", message: "API 调用参数有误" }) : says("完成"))(), { openai: { model: "glm-4-other" } });
+  assert.match(await a.member(), /status: failed/);
+  broken = false;
+  assert.match(await a.member(), /status: completed/);
+  assert.deepEqual(a.requests.map((r) => !!r.tools), [true, false, true]);
+});
+
+test("the last call offers no functions, so that a member always ends with an answer", async (t) => {
+  let n = 0;
+  const a = await studio(t, (body) => (body.tools ? calls("read_file", { path: "math.js", offset: n++ }) : says("读完了")));
+  const result = await a.member();
+  assert.match(result, /status: completed/);
+  assert.match(result, /读完了/);
+  assert.equal(a.requests.length, 24);
+  assert.equal(a.requests.at(-1).tools, undefined);
+});
+
+test("GLM uses the packs from old to new, then the configured model and level, and stays there", async (t) => {
+  const usable = new Set(["glm-5.4"]);
+  let step = 0;
+  const a = await studio(
+    t,
+    (body) => {
+      if (!usable.has(body.model.toLowerCase())) return zhipu(1113, "余额不足或无可用资源包，请充值。");
+      return ++step === 1 ? calls("edit_file", edit) : says("完成");
+    },
+    { packs: ["glm-5.3-flash", "glm-5.2", "glm-4.7"] },
+  );
+  const result = await a.member();
+  assert.match(result, /status: completed/);
+  // 4.7 has no level, 5.2 knows no "low". The default keeps what the user set.
+  assert.deepEqual(a.models(), [["glm-4.7", undefined], ["glm-5.2", "high"], ["glm-5.3-flash", "low"], ["GLM-5.4", "low"], ["GLM-5.4", "low"]]);
+  assert.deepEqual(a.spent, ["glm-4.7", "glm-5.2", "glm-5.3-flash"]);
+  assert.match(result, /model: GLM-5\.4/);
+  assert.match(a.log(), /glm-4\.7 未能使用（.*），改用 glm-5\.2/);
+  // The next task knows that the packs are used up.
+  a.requests.length = 0;
+  await a.member();
+  assert.deepEqual(a.models(), [["GLM-5.4", "low"]]);
+});
+
+test("a pack that is still good is used first, and an overloaded one makes way for the next pack only", async (t) => {
+  let a = await studio(t, [calls("read_file", { path: "math.js" }), says("完成")], { packs: ["glm-5.3-flash", "glm-5.4"] });
+  assert.match(await a.member(), /status: completed/);
+  assert.deepEqual(a.models(), [["glm-5.3-flash", "low"], ["glm-5.3-flash", "low"]]);
+  await t.test("next pack", async (t) => {
+    a = await studio(t, (body) => (body.model === "glm-5.2" ? zhipu(1305, "该模型当前访问量过大") : says("完成")), { packs: ["glm-5.2", "glm-5.3-flash"] });
+    assert.match(await a.member(), /status: completed/);
+    assert.deepEqual(a.models().map(([m]) => m), ["glm-5.2", "glm-5.2", "glm-5.2", "glm-5.3-flash"]);
+    assert.deepEqual(a.spent, []);
+  });
+  await t.test("no other pack", async (t) => {
+    a = await studio(t, [zhipu(1305, "该模型当前访问量过大")], { packs: ["glm-5.2"] });
+    assert.match(await a.member(), /访问量过大/);
+    assert.deepEqual([...new Set(a.models().map(([m]) => m))], ["glm-5.2"]);
+    assert.equal(a.requests.length, 6);
+  });
+});
+
+test("a model the user chose is never replaced", async (t) => {
+  const empty = [zhipu(1113, "余额不足或无可用资源包，请充值。")];
+  for (const [name, options, extra] of [
+    ["for the task", {}, { model: "glm-5.4" }],
+    ["for the conversation", { env: { MAO_AGENT_MODELS: JSON.stringify({ glm: { model: "glm-5.4" } }) } }],
+    ["with the packs switched off", { openai: { autoGlmPacks: false } }],
+  ]) {
+    await t.test(name, async (t) => {
+      const a = await studio(t, empty, { packs: ["glm-5.2", "glm-5.3-flash"], ...options });
+      const result = await a.member(extra);
+      assert.match(result, /status: failed/);
+      assert.match(result, /余额不足，或没有这个模型可用的资源包/);
+      assert.deepEqual(a.models().map(([m]) => m.toLowerCase()), ["glm-5.4"]);
+      assert.deepEqual(a.spent, []);
+    });
+  }
+  await t.test("another provider", async (t) => {
+    const a = await studio(t, [refused(429, { type: "exceeded_current_quota_error", message: "quota" })], { openai: { baseUrl: KIMI, model: "kimi-k3" } });
+    assert.match(await a.member(), /余额不足/);
+    assert.equal(a.requests.length, 1);
+  });
+});
+
+test("when nothing is left the error names every model that was tried", async (t) => {
+  const a = await studio(t, [zhipu(1113, "余额不足或无可用资源包，请充值。")], { packs: ["glm-5.2"] });
+  const result = await a.member();
+  assert.match(result, /status: failed/);
+  assert.match(result, /已依次试过 glm-5\.2、GLM-5\.4/);
+});
+
+test("the lead can give an API member more time, but not less", async (t) => {
+  const limits = [];
+  const server = http.createServer(async (req, res) => {
+    let raw = "";
+    for await (const part of req) raw += part;
+    if (req.url === "/agent/run") limits.push(JSON.parse(raw).timeoutSec);
+    res.end(req.url === "/agent/run" ? '{"ok":true,"text":"完成"}' : "{}");
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "studio-limits-"));
+  const registry = path.join(root, "agents.json");
+  fs.writeFileSync(registry, JSON.stringify([{ id: "kimi", name: "Kimi", type: "openai", enabled: true, openai: { model: "kimi-k3", baseUrl: KIMI } }]));
+  const client = new Client({ name: "limits", version: "1" });
+  t.after(async () => {
+    await client.close();
+    server.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  await client.connect(
+    new StdioClientTransport({
+      command: process.execPath,
+      args: [fileURLToPath(new URL("../dist/index.js", import.meta.url))],
+      env: { MAO_APP_URL: "http://127.0.0.1:" + server.address().port, MAO_APP_TOKEN: "fixture", MAO_AGENTS_PATH: registry, MAO_PROJECT_DIR: root, MAO_LOG_DIR: path.join(root, "logs"), MAO_DEPUTY: "kimi" },
+    }),
+  );
+  for (const [timeoutSec, least] of [[60, 890], [undefined, 890], [1500, 1490]]) {
+    await client.callTool({ name: "delegate_to_agent", arguments: { agentId: "kimi", cwd: root, task: "检查项目", mode: "read-only", timeoutSec } });
+    assert.ok(limits.at(-1) >= least && limits.at(-1) <= Math.max(900, timeoutSec ?? 0), timeoutSec + " → " + limits.at(-1));
+  }
+  // The limit of a consultation is our own.
+  await client.callTool({ name: "consult_deputy", arguments: { cwd: root, topic: "方案" } });
+  assert.ok(limits.at(-1) <= 600);
+});

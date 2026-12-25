@@ -110,10 +110,11 @@ export function replyInstruction(mode: NonNullable<ReplyMode>): string {
     : `本轮直接回答，不操作。需查证、工具、分工或不确定时只回复 ${TOOLS_SIGNAL}。勿猜测或虚报。`;
 }
 
-// A native DeepSeek tool envelope isn't a Studio call. Never execute the
-// embedded parameters or let a protocol mismatch masquerade as delivery.
+// A tool call in the model's own notation (DeepSeek, GLM and Qwen, Kimi) isn't a
+// Studio call. Never execute the embedded parameters or let a protocol mismatch
+// masquerade as delivery.
 export function nativeToolEnvelope(text: string): boolean {
-  return /^<([｜|]{2})DSML\1 +(calls|tool_calls)>/i.test(text.trim());
+  return /^(?:<([｜|]{2})DSML\1 +(?:calls|tool_calls)>|<tool_call>|<\|tool_calls?_(?:section_)?begin\|>)|(?:<\/tool_call>|<\|tool_calls_section_end\|>)$/i.test(text.trim());
 }
 
 export function requestsTools(text: string): boolean {

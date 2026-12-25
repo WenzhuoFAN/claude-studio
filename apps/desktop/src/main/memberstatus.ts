@@ -47,6 +47,12 @@ export function resetFrom(text: string, now = Date.now(), fallbackMs = 3600_000)
     if (d.getTime() < now - 86400_000) d.setFullYear(d.getFullYear() + 1);
     return d.getTime();
   }
+  // Zhipu: 「您的限额将在 2026-12-25 18:00:00 重置」, in Beijing time
+  const cn = text.match(/将?在\s*(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(?::\d{2})?\s*重置/);
+  if (cn) {
+    const at = Date.parse(cn[1] + "T" + cn[2] + ":00+08:00");
+    if (at > now) return at;
+  }
   const m = text.match(/(?:at|until|于|resets?)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i);
   if (m && (m[2] || m[3])) {
     const d = new Date(now);
@@ -75,16 +81,21 @@ const LIMIT_RE = /(?:hit|reached|exceeded) your [^.\n]{0,40}\blimit|(?:usage|rat
 /** The text of a failure says: out of quota / balance. */
 export const isUsageLimit = (text: string) => LIMIT_RE.test(text);
 export const isRateLimit = (text: string) =>
-  /rate[ _-]?limit(?:ed|[ _-](?:error|exceeded|reached|hit))\b|\brate limit\b(?!\.)|HTTP 429\b|请求过于频繁/i.test(text) &&
+  /rate[ _-]?limit(?:ed|[ _-](?:error|exceeded|reached|hit))\b|\brate limit\b(?!\.)|HTTP 429\b|请求过于频繁|接口中途报错.*(?:速率限制|访问量过大)/i.test(text) &&
   !/quota|credit|balance|用尽|余额|额度|配额|usage[ _-]?limit/i.test(text);
 
 /** A run or delegation came back: a usage-limit / balance error marks the agent out until its reset. */
 export function noteDelegationError(who: string, text: string) {
+  // The plan lacks this model: another model works at once, waiting does not help.
+  if (/套餐已到期或不含/.test(text)) return;
   const throttled = isRateLimit(text);
   if (!text || !(isUsageLimit(text) || throttled)) return;
   const at = Date.now();
   const until = resetFrom(text, at, throttled ? 60_000 : 3600_000);
-  const reason = throttled ? "请求过于频繁，请稍后重试" : /balance|余额/i.test(text) ? "余额不足" : `额度用尽，${approxRecovery(until)}`;
+  const reason = throttled
+    ? (/overload|访问量过大/i.test(text) ? "服务商繁忙，请稍后重试" : "请求过于频繁，请稍后重试")
+    // Zhipu names the empty purse beside a used-up window. The window is what blocks.
+    : /balance|余额/i.test(text) && !/额度用尽/.test(text) ? "余额不足" : `额度用尽，${approxRecovery(until)}`;
   limited.set(who, { at, until, reason, throttled });
 }
 

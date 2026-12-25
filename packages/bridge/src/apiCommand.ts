@@ -123,7 +123,7 @@ function launcher(root: string, cwd: string, tmp: string, program: string, args:
 }
 
 export async function runSandboxed(root: string, cwd: string, program: string, args: string[], commands: CmdRecord[], timeout: number) {
-  const record = classifyCommand([program, ...args].join(" "), cwd);
+  const record = classifyCommand([program, ...args], cwd, [root]);
   commands.push(record);
   if (
     !programs.includes(program) ||

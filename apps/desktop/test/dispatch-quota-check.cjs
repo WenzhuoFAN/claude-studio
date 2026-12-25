@@ -99,7 +99,13 @@ async function checkQuotas() {
     check(!row("glm").querySelector(".hot") && !row("glm").innerText.includes("¥"), "Zero cash with packs is not exhausted");
     const model = () => row("glm").querySelector(".quota-model");
     has("glm", "GLM-5.3-Flash");
-    check(model().title.startsWith("按专属包自动选择") && model().textContent.startsWith("自动"), "Automatic choice is not explained");
+    check(model().title.startsWith("专属包从旧到新依次使用") && model().title.endsWith("思考强度 low") && model().textContent.startsWith("自动"), "Automatic choice is not explained: " + model().title);
+    // An older pack goes first, although that model does not know the level "low".
+    await withGlm({ packs: [...packs, { scope: "glm-5.2", remaining: 700000, unit: "tokens" }] });
+    check(model().textContent === "自动 · GLM-5.2" && model().title.endsWith("思考强度 high"), "The oldest pack is not used first: " + model().title);
+    await withGlm({ packs: [...packs, { scope: "glm-5.2", remaining: 700000, unit: "tokens" }], spent: { "glm-5.2": { at: Date.now(), left: 700000 } } });
+    check(model().textContent === "自动 · GLM-5.3-Flash", "A refused pack is still shown as the choice");
+    await withGlm({ packs });
     check(!row("glm").innerText.includes("3.00M"),"FlashX was counted towards Flash");
     check(el('.optchips [data-agent="glm"]').title.includes("GLM-5.3-Flash"),"Composer does not show effective model");
     const glmChip = () => el('.optchips [data-agent="glm"]');

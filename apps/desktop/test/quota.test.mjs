@@ -627,6 +627,22 @@ test("GLM pack and cash reads publish independently and coalesce concurrent chec
   }
   assert.deepEqual(tracker.q.apiBalances.glm.packs, []);
 });
+test("a GLM model the provider refused is remembered across the next reading, but not on disk", async (t) => {
+  const tracker = withApiAgents([apiAgent("glm", glmUrl)]);
+  const checks = t.mock.method(globalThis, "fetch", async (url) => (url === packList ? glmRows() : funds(0)));
+  await tracker.refreshApiBalances();
+  const read = checks.mock.callCount();
+  tracker.packRefused("glm", "GLM-5.3-Flash");
+  assert.equal(tracker.q.apiBalances.glm.spent["glm-5.3-flash"].left, 5_000_000);
+  await nextTick();
+  await tracker.refreshApiBalances(["glm"]);
+  assert.ok(checks.mock.callCount() > read, "the packs are read again at once");
+  assert.equal(tracker.q.apiBalances.glm.spent["glm-5.3-flash"].left, 5_000_000);
+  tracker.fromClaudeEvent(info(0.2));
+  assert.doesNotMatch(fs.readFileSync(cache, "utf8"), /spent|glm/);
+  tracker.packRefused("unknown", "glm-5.2");
+  assert.equal(tracker.q.apiBalances.unknown, undefined);
+});
 test("Stale checks skip fresh providers, but a GLM task can use a new pack before the slower cash request", async (t) => {
   const a = apiAgent("glm", glmUrl);
   a.openai.model = "GLM-5.4";

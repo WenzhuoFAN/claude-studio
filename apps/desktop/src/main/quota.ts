@@ -20,7 +20,7 @@ import { balanceProvider } from "../shared/providers";
 import type { AgentStore } from "./agents";
 import { fetchFunds, fetchPacks } from "./balances";
 import { fetchApiModels } from "./modelCatalog";
-import { glmCatalog, glmPackPriority } from "../shared/glm";
+import { glmCatalog, glmPackPriority, glmSpent } from "../shared/glm";
 import { APP_NAME } from "../shared/brand";
 
 export { parseAgyUsage } from "./antigravity";
@@ -368,6 +368,16 @@ export class QuotaTracker extends EventEmitter {
    * completions coalesce, and the cash endpoint never stalls pack updates. */
   afterApiUse(id: string) {
     return this.refreshApiBalances([id], "finished");
+  }
+
+  /** The provider would not run this GLM model. Its list of packs can still show tokens for a while. */
+  packRefused(id: string, model: string) {
+    const balance = this.q.apiBalances?.[id];
+    if (balance) {
+      this.q.apiBalances![id] = { ...balance, spent: glmSpent(balance, model) };
+      this.changed("apiBalances", id);
+    }
+    void this.refreshApiBalances([id]);
   }
 
   /** Only background reads are age-limited. An explicit refresh joins matching

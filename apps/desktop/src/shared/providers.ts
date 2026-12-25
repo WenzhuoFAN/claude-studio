@@ -25,7 +25,7 @@ export const PROVIDERS: ProviderPreset[] = [
   // ---------------------------------------------------------------- 国内
   { key: "deepseek", label: "DeepSeek", group: "cn", baseUrl: "https://api.deepseek.com", color: "#4D6BFE", model: "deepseek-v4-pro", models: ["deepseek-v4-pro", "deepseek-flash"], keyUrl: "https://platform.deepseek.com/api_keys" },
   { key: "zhipu", label: "智谱 GLM", group: "cn", baseUrl: "https://open.bigmodel.cn/api/paas/v4", color: "#3859FF", model: "glm-5.4", models: ["glm-5.4", "glm-5.3-flash", "glm-5.3-flashx", "glm-5.2"], keyUrl: "https://open.bigmodel.cn/usercenter/apikeys" },
-  { key: "moonshot", label: "Kimi（月之暗面）", group: "cn", baseUrl: "https://api.moonshot.cn/v1", color: "#1F1F1F", model: "kimi-k2.6", models: ["kimi-k2.6", "kimi-k2.7-code", "kimi-k2-thinking", "kimi-k2-turbo"], keyUrl: "https://platform.moonshot.cn/console/api-keys" },
+  { key: "moonshot", label: "Kimi（月之暗面）", group: "cn", baseUrl: "https://api.moonshot.cn/v1", color: "#1F1F1F", model: "kimi-k3.1-pro", models: ["kimi-k3.1-pro", "kimi-k3.1-pro-highspeed", "kimi-k3", "kimi-k3.2-flash"], keyUrl: "https://platform.moonshot.cn/console/api-keys" },
   { key: "qwen", label: "通义千问（阿里云百炼）", group: "cn", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", color: "#615CED", model: "qwen-plus", models: ["qwen4-max", "qwen-plus", "qwen-flash"], keyUrl: "https://bailian.console.aliyun.com/", note: "北京地域的 Key；国际站 Key 请选「Qwen 国际站」" },
   { key: "ark", label: "豆包（火山方舟）", group: "cn", baseUrl: "https://ark.cn-beijing.volces.com/api/v3", color: "#3370FF", models: ["doubao-seed-1-8-251228", "doubao-seed-code-preview-251028", "deepseek-v3-2-251201", "kimi-k2-5-260127", "glm-4-7-251222"], keyUrl: "https://console.volcengine.com/ark", note: "先在方舟控制台开通模型；模型名填模型 ID 或接入点 ID（ep-…）" },
   { key: "minimax", label: "MiniMax", group: "cn", baseUrl: "https://api.minimax.cn/v1", color: "#F23F5D", model: "MiniMax-M4", models: ["MiniMax-M4", "MiniMax-M4-Highspeed", "MiniMax-M3.1-Flash", "MiniMax-M3"], keyUrl: "https://platform.minimax.cn/" },
@@ -42,7 +42,7 @@ export const PROVIDERS: ProviderPreset[] = [
   { key: "mistral", label: "Mistral", group: "global", baseUrl: "https://api.mistral.ai/v1", color: "#FA520F", keyUrl: "https://console.mistral.ai/api-keys" },
   { key: "together", label: "Together AI", group: "global", baseUrl: "https://api.together.xyz/v1", color: "#0F6FFF", keyUrl: "https://api.together.ai/settings/api-keys" },
   { key: "zai", label: "Z.ai（智谱国际站）", group: "global", baseUrl: "https://api.z.ai/api/paas/v4", color: "#3859FF", model: "glm-5.4", models: ["glm-5.4", "glm-5.2", "glm-5.3-flash"], keyUrl: "https://z.ai/manage-apikey/apikey-list" },
-  { key: "moonshot-intl", label: "Kimi 国际站", group: "global", baseUrl: "https://api.moonshot.ai/v1", color: "#1F1F1F", model: "kimi-k2.6", models: ["kimi-k2.6", "kimi-k2.7-code", "kimi-k2-thinking", "kimi-k2-turbo"], keyUrl: "https://platform.moonshot.ai/console/api-keys" },
+  { key: "moonshot-intl", label: "Kimi 国际站", group: "global", baseUrl: "https://api.moonshot.ai/v1", color: "#1F1F1F", model: "kimi-k3.1-pro", models: ["kimi-k3.1-pro", "kimi-k3.1-pro-highspeed", "kimi-k3", "kimi-k3.2-flash"], keyUrl: "https://platform.moonshot.ai/console/api-keys" },
   { key: "qwen-intl", label: "Qwen 国际站", group: "global", baseUrl: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", color: "#615CED", model: "qwen-plus", models: ["qwen4-max", "qwen-plus", "qwen-flash"], keyUrl: "https://modelstudio.console.alibabacloud.com/" },
   { key: "minimax-intl", label: "MiniMax 国际站", group: "global", baseUrl: "https://api.minimax.io/v1", color: "#F23F5D", model: "MiniMax-M4", models: ["MiniMax-M4", "MiniMax-M4-Highspeed", "MiniMax-M3.1-Flash", "MiniMax-M3"], keyUrl: "https://platform.minimax.io/" },
   // ---------------------------------------------------------------- 本地
@@ -69,6 +69,17 @@ export function providerFor(baseUrl: string | undefined): ProviderPreset | undef
 export function pickModel(p: ProviderPreset | undefined, found: string[]): string {
   for (const m of [p?.model, ...(p?.models ?? [])]) if (m && found.includes(m)) return m;
   return "";
+}
+
+/** Kimi's K2 models, from https://platform.kimi.com/docs/models. Saved choices are kept: another model costs
+ * a different price, so the user decides. */
+export function retiredModel(baseUrl: string | undefined, model: string): string | undefined {
+  const p = providerFor(baseUrl);
+  if (p?.key !== "moonshot" && p?.key !== "moonshot-intl") return;
+  const m = model.trim().toLowerCase();
+  const next = "请改选 " + p.model + " 等新模型，价格以官网为准";
+  if (/^kimi-k2\.(?:6|7-code)(?:-|$)/.test(m)) return `Kimi 官方预计 2026 年 12 月底下线 ${model.trim()}，${next}`;
+  if (/^kimi-k2(?:\.5)?(?:-|$)/.test(m)) return `Kimi 官方已下线 ${model.trim()}，${next}`;
 }
 
 /** Credentials are scoped to a specific API address. URL paths can be case sensitive. */

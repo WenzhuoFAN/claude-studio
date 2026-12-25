@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 const desktop = new URL("../", import.meta.url);
 const { calls, registrations, studio, settings, opts, project, finish } = await import(new URL("test/run-fixture.mjs", desktop));
 const member = await import(new URL("src/main/memberstatus.ts", desktop));
+const { apiError } = await import(new URL("src/main/apiRetry.ts", desktop));
 const gemini = { id: "gemini", builtin: "gemini", name: "Gemini", type: "cli", enabled: true };
 const tick = () => new Promise((r) => setImmediate(r));
 const group = { ...settings, groupPresets: [{ id: "g", name: "Gemini 组长", lead: "gemini", members: [] }] };
@@ -266,6 +267,39 @@ test("短暂限流支持毫秒与小数秒，服务端 Retry-After 优先", () =
   assert.equal(member.resetFrom("try again in 550ms", now), now + 550);
   assert.equal(member.resetFrom("try again in 2.5 seconds", now), now + 2500);
   assert.equal(member.resetFrom("Retry-After: 45 try again in 1 minute", now), now + 45000);
+});
+
+test("服务商的 429 分清限流、繁忙、欠费、额度窗口和套餐，只在等待或充值有用时停用成员", () => {
+  const id = "provider-errors";
+  const src = { quota: () => ({}), auth: () => ({}), installed: () => true, isAgy: () => false };
+  const hours = 2 * 3600_000;
+  // Zhipu writes Beijing time.
+  const reset = new Date(Math.floor(Date.now() / 60_000) * 60_000 + hours);
+  const beijing = new Date(reset.getTime() + 8 * 3600_000).toISOString().slice(0, 19).replace("T", " ");
+  const zhipu = (code, message) => [429, { code, message }];
+  for (const [[status, error], note, wait] of [
+    [zhipu("1302", "您的账户已达到速率限制，请您控制请求频率"), /请求过于频繁/, 60_000],
+    [zhipu("1305", "该模型当前访问量过大，请您稍后再试"), /服务商繁忙/, 60_000],
+    [[429, { type: "engine_overloaded_error", message: "The engine is currently overloaded, please try again later" }], /服务商繁忙/, 60_000],
+    [[undefined, { code: "1305", message: "该模型当前访问量过大" }], /服务商繁忙/, 60_000],
+    [zhipu("1113", "您的账户已欠费，请充值后重试"), /^余额不足/],
+    [[429, { type: "exceeded_current_quota_error", message: "You exceeded your current token quota" }], /^余额不足/],
+    [[402, { message: "Insufficient Balance" }], /^余额不足/],
+    [zhipu("1308", "已达到 5 小时的使用上限。您的限额将在 " + beijing + " 重置"), /额度用尽/, hours],
+    [zhipu("1316", "已达到 5 小时的使用上限，且账户余额不足。您的限额将在 " + beijing + " 重置"), /额度用尽/, hours],
+    [zhipu("1311", "当前订阅套餐暂未开放GLM-5.4权限")],
+    [[400, { code: "1211", message: "模型不存在，请检查模型代码" }]],
+    [[401, { message: "Invalid Authentication" }]],
+  ]) {
+    member.clearLimit(id);
+    const { error: text } = apiError(status, { error });
+    member.noteDelegationError(id, text);
+    const state = member.memberState(id, src);
+    assert.equal(state.ok, !note, text);
+    if (note) assert.match(state.note, note, text);
+    if (wait) assert.ok(Math.abs(member.earliestBack([id]) - Date.now() - wait) < 61_000, text);
+  }
+  member.clearLimit(id);
 });
 
 test("新资源包立即参与分派，迟到的现金读数不能延长旧包或恢复短期限流", () => {
