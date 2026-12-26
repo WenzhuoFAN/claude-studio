@@ -55,6 +55,8 @@
 
 建议在独立测试环境中检查旧版本能否检测到新版。手动验证更新时应使用独立的应用副本和测试数据，确认项目、设置与对话可继续使用。开发版不会自动更新。
 
+Windows 可在发布后打开 Actions → windows → Run workflow，选择本次发布的标签，在 `update_from` 填入旧版号（如 `2.5.4`，不含 v）。此模式只在临时 Windows 主机上安装旧版，等待真实更新源自动下载，核对安装包摘要，调用应用内的重启更新操作，再检查原路径的新窗口版本和测试数据标记。所选标签的版本必须是当前最新正式版。留空仍按原流程打包。
+
 ## 失败时如何处理
 
 - **启动工作流失败**。先核实版本提交是否已推送、工作流是否已在排队。若版本已在 `main` 上，且尚未创建同版本 Release，可在 [Actions → release](https://github.com/WenzhuoFAN/claude-studio/actions/workflows/release.yml) 选择 `main` 和 **Run workflow**，填写与桌面 `package.json` 相同的不带 `v` 的版本号及发布说明。无需再次递增版本号。

@@ -5,13 +5,36 @@ name: windows
 
 on:
   workflow_dispatch:
+    inputs:
+      update_from:
+        description: "Test the published in-place upgrade from this version (e.g. 2.5.4) instead of building"
+        required: false
+        type: string
   workflow_call:
 
 permissions:
   contents: read
 
 jobs:
+  update:
+    if: inputs.update_from != ''
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install the previous release, wait for auto-download and restart into the published build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPDATE_FROM: ${{ inputs.update_from }}
+        run: node apps/desktop/test/windows-update.mjs
+
   build:
+    if: inputs.update_from == ''
     runs-on: windows-latest
     timeout-minutes: 60
     env:
