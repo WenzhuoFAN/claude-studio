@@ -31,7 +31,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           UPDATE_FROM: ${{ inputs.update_from }}
-        run: node apps/desktop/test/windows-update.mjs
+        run: node apps/desktop/test/published-update.mjs
 
   build:
     if: inputs.update_from == ''
