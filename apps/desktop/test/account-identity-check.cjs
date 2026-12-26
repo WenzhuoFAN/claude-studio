@@ -105,6 +105,27 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     check(calls.at(-1)==="11111111"&&code()&&code().value===""&&document.activeElement===code(),"A wrong code lost the challenge");
     await type(code(),"2222-2222");
     check(calls.at(-1)==="22222222"&&page.querySelector(".account-person"),"Eight digits did not sign in");
+    const profiles=["当前工作站".repeat(8),"Mac","Mac"].map((name,i)=>({
+      id:String(i+1).repeat(8)+"-1111-2222-3333-444444444444", name, revision:i+1, updatedAt:Date.now()-i*60000,
+    }));
+    status={...status,deviceId:profiles[0].id,devices:profiles};
+    window.accountChanged(status);await wait();
+    const from=page.querySelector('select[aria-label="来源设备"]'),to=page.querySelector('select[aria-label="目标设备"]');
+    const choose=async(field,id)=>{field.value=id;field.dispatchEvent(new Event("change",{bubbles:true}));await wait()};
+    check(!from.value && to.value===status.deviceId && button("同步设置",page).disabled,"Multiple sources require an explicit choice");
+    check(to.selectedOptions[0].text.startsWith("本机"),"A long device name can hide which device is local");
+    check(from.options[2].text!==from.options[3].text,"Devices with the same name must be distinguishable");
+    await choose(from,profiles[1].id);
+    await choose(to,profiles[2].id);
+    await click(button("同步设置",page));
+    const warning=page.querySelector('[role="alert"]').innerText;
+    check(warning.includes("222222")&&warning.includes("333333")&&!warning.includes("111111"),"Confirmation misidentifies a remote-to-remote copy");
+    check(document.activeElement===button("取消",page),"Opening a destructive confirmation should focus its safe action");
+    status={...status,devices:profiles.map((d,i)=>i===1?{...d,revision:d.revision+1}:d)};
+    window.accountChanged(status);await wait();
+    check(button("确认覆盖",page)?.disabled,"Changing the source after preview must invalidate confirmation");
+    await click(button("取消",page));
+    check(page.scrollWidth<=page.clientWidth,"Long names force horizontal scrolling");
   } finally {
     window.confirm=confirm;
     document.querySelector(".settings-head .back")?.click();await wait();

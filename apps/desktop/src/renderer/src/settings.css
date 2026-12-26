@@ -166,6 +166,16 @@ label.set-row { cursor: pointer; }
 .account-migrate b { font-weight: 550; }
 .account-migrate small { color: var(--dim); line-height: 1.6; }
 .account-signin > .account-terms { color: var(--dim); font-size: 12px; }
+.account-profile-name { overflow-wrap: anywhere; }
+.account-device-name .field { flex: 1; min-width: 0; }
+.account-transfer { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 14px 16px; }
+.account-transfer p { color: var(--muted); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.account-transfer .account-device-notice { color: var(--ok); }
+.account-device-pair { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 14px; align-items: center; }
+.account-device-pair .field { min-width: 0; }
+.account-device-pair select { width: 100%; text-overflow: ellipsis; }
+.account-device-pair small { color: var(--dim); font-size: 12px; }
+.account-device-pair .workspace-icon { transform: rotate(90deg); }
 .account-sync-note { display: grid; gap: 10px; padding: 0 16px 14px; }
 .account-warning { padding: 9px 13px; border-radius: 10px; background: color-mix(in srgb, var(--warn) 11%, transparent); color: #f4dcb0; font-size: 12.5px; line-height: 1.6; overflow-wrap: anywhere; }
 .account-page > .account-warning { margin-top: 14px; }
@@ -179,4 +189,7 @@ label.set-row { cursor: pointer; }
 
 @media (max-width: 860px) {
   .settings-page:not([hidden]) { padding-top: 22px; }
+  .account-device-pair { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .account-device-pair .btn { justify-self: center; }
+  .account-device-pair .workspace-icon { transform: none; }
 }

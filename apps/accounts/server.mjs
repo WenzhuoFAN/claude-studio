@@ -12,6 +12,7 @@ const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
 const SESSION_LIFE = 90 * DAY; // since the last use, not since the login
 const MAX_PROFILE = 12 * 1024 * 1024;
+const MAX_DEVICES = 64;
 const token = () => randomBytes(32).toString("base64url");
 const digest = value => createHash("sha256").update(value).digest("hex");
 function same(a, b) {
@@ -70,6 +71,11 @@ function openDb(filename) {
     );
     CREATE TABLE IF NOT EXISTS profiles (
       user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, revision INTEGER NOT NULL, cipher TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS device_profiles (
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, device_id TEXT NOT NULL,
+      label TEXT NOT NULL, revision INTEGER NOT NULL, updated_at INTEGER NOT NULL, cipher TEXT NOT NULL,
+      PRIMARY KEY(user_id, device_id)
     );
     CREATE TABLE IF NOT EXISTS account_identity (
       user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, cipher TEXT NOT NULL
@@ -155,6 +161,16 @@ const validIdentityAvatar = value => {
     bytes.readUInt32BE(20) > 0 && bytes.readUInt32BE(20) <= 512;
 };
 const escapeHtml = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+const deviceRoutes = new Set(["POST /v1/devices/open", "PUT /v1/devices/profile", "PUT /v1/devices/name", "POST /v1/devices/copy"]);
+function checkDeviceId(id) {
+  if (typeof id !== "string" || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id)) throw new HttpError(400, "设备标识无效");
+}
+function deviceName(value) {
+  const name = typeof value === "string" ? value.trim() : "";
+  if (!name || name.length > 48 || /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(name)) throw new HttpError(400, "设备名称须为 1 至 48 个字符");
+  return name;
+}
 
 function html(title, content) {
   return `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -318,6 +334,78 @@ export function createAccountServer(config, test = {}) {
     return row ? { revision: row.revision, profile: decrypt(key, user.id, row.revision, row.cipher) } : { revision: 0, profile: null };
   }
 
+  // Device labels are encrypted separately so polling can list the devices
+  // without reading any of the other devices' settings or credentials.
+  function profileDevices(userId) {
+    return db.prepare("SELECT device_id,label,revision,updated_at FROM device_profiles WHERE user_id=? ORDER BY updated_at DESC,device_id")
+      .all(userId).map(row => ({
+        id: row.device_id, name: decrypt(key, userId + ":" + row.device_id, "name", row.label),
+        revision: row.revision, updatedAt: row.updated_at,
+      }));
+  }
+
+  function deviceRequest(user, route, body) {
+    const owner = user.id;
+    const revisionOf = id => db.prepare("SELECT revision FROM device_profiles WHERE user_id=? AND device_id=?").get(owner, id)?.revision ?? 0;
+    const label = id => crypt(key, owner + ":" + id, "name", deviceName(body.name));
+    function read(id, revision) {
+      const { cipher } = db.prepare("SELECT cipher FROM device_profiles WHERE user_id=? AND device_id=?").get(owner, id);
+      return decrypt(key, owner + ":" + id, revision, cipher);
+    }
+    function save(id, revision, profile, create) {
+      const cipher = crypt(key, owner + ":" + id, revision, profile);
+      if (create) {
+        if (db.prepare("SELECT COUNT(*) AS count FROM device_profiles WHERE user_id=?").get(owner).count >= MAX_DEVICES)
+          throw new HttpError(422, "此账号保存的设备已达上限，请联系管理员");
+        db.prepare("INSERT INTO device_profiles(user_id,device_id,label,revision,updated_at,cipher) VALUES(?,?,?,?,?,?)")
+          .run(owner, id, label(id), revision, Date.now(), cipher);
+      } else {
+        db.prepare("UPDATE device_profiles SET revision=?,updated_at=?,cipher=? WHERE user_id=? AND device_id=?")
+          .run(revision, Date.now(), cipher, owner, id);
+      }
+    }
+    if (route === "POST /v1/devices/copy") {
+      const { sourceId, targetId, sourceRevision, targetRevision } = body;
+      checkDeviceId(sourceId);
+      checkDeviceId(targetId);
+      if (sourceId === targetId || ![sourceRevision, targetRevision].every(n => Number.isSafeInteger(n) && n > 0))
+        throw new HttpError(400, "请选择两台不同的设备和有效的配置版本");
+      const source = revisionOf(sourceId), target = revisionOf(targetId);
+      if (!source || !target) throw new HttpError(404, "找不到所选设备");
+      if (source !== sourceRevision || target !== targetRevision)
+        throw new HttpError(409, "设备设置已更新，请刷新后重新确认同步方向");
+      // Re-encrypt under the destination's own identity and next revision.
+      save(targetId, target + 1, read(sourceId, source), false);
+      return { revision: target + 1 };
+    }
+    const { deviceId: id, baseRevision, profile } = body;
+    checkDeviceId(id);
+    let current = revisionOf(id);
+    if (route === "POST /v1/devices/open") {
+      // Keep the old /v1/profile untouched for older clients. Upgrading a
+      // cached session must preserve its revision to detect offline edits.
+      if (!current && (body.migrate === true || !db.prepare("SELECT 1 FROM device_profiles WHERE user_id=? LIMIT 1").get(owner))) {
+        const legacy = readProfile(user);
+        if (legacy.profile) {
+          current = legacy.revision;
+          save(id, current, legacy.profile, true);
+        }
+      }
+      const data = current && body.revision === current ? { unchanged: true } : { profile: current ? read(id, current) : null };
+      return { user: publicUser(user), revision: current, ...data };
+    }
+    if (route === "PUT /v1/devices/name") {
+      if (!current) throw new HttpError(404, "找不到所选设备");
+      db.prepare("UPDATE device_profiles SET label=? WHERE user_id=? AND device_id=?").run(label(id), owner, id);
+      return {};
+    }
+    if (!Number.isSafeInteger(baseRevision) || baseRevision < 0) throw new HttpError(400, "版本号无效");
+    if (baseRevision !== current) throw new HttpError(409, "本机的云端设置已更新，请重新同步");
+    validateProfile(profile);
+    save(id, current + 1, profile, !current);
+    return { revision: current + 1 };
+  }
+
   function respond(res, status, value) {
     res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
     res.end(JSON.stringify(value));
@@ -344,9 +432,9 @@ export function createAccountServer(config, test = {}) {
       // The service is bound to loopback and exposed only through its dedicated tunnel.
       if (route === "GET /health" || route === "GET /v1/status")
         return respond(res, 200, { ok: true, google: !!google, email: !!(config.resendKey && config.mailFrom) || !!test.sendCode });
-      if (route === "GET /") return page(res, 200, "账号与同步", '<p>跨设备同步智能体配置、头像、API 接入信息和工作组设置。请从桌面应用登录。</p><p><a href="https://github.com/WenzhuoFAN/claude-studio/releases">下载工作室</a> · <a href="/privacy">隐私政策</a></p>');
+      if (route === "GET /") return page(res, 200, "账号与同步", '<p>每台设备可单独保存智能体、API 接入信息和工作组设置，也可以从另一台设备复制设置。请从桌面应用登录。</p><p><a href="https://github.com/WenzhuoFAN/claude-studio/releases">下载工作室</a> · <a href="/privacy">隐私政策</a></p>');
       if (route === "GET /privacy") return page(res, 200, "隐私政策",
-        '<p>工作室账号服务使用你的邮箱或 Google 账号标识完成登录。Google 登录只请求基本身份、邮箱和个人资料。</p><p>你主动登录与同步后，服务器保存你的账号昵称、个人头像、智能体配置、自定义头像、工作组、应用偏好和所保存的 API Key，以及已登录设备的名称、系统、应用版本、登录时间和最近使用时间。同步资料使用 HTTPS 传输，在服务端加密存储，仅通过你自己的已认证账号读取。服务由工作室维护者的 Mac 运行；Cloudflare 提供 HTTPS 转接，Resend 投递邮箱验证码。</p><p>项目文件、对话历史、CLI 登录凭据及系统权限仍由各设备管理。可在应用的「设置 → 账号与同步」退出登录、让其他设备退出，或删除账号。删除后服务器上的账号和云端资料会立即移除，每日备份中的加密副本随备份更替清除。咨询隐私相关问题，请联系 <a href="mailto:' + escapeHtml(config.supportEmail ?? "") + '">' + escapeHtml(config.supportEmail ?? "") + '</a>。</p>');
+        '<p>工作室账号服务使用你的邮箱或 Google 账号标识完成登录。Google 登录只请求基本身份、邮箱和个人资料。</p><p>你登录并同步后，服务器保存账号昵称和头像，按设备保存智能体、头像、工作组、应用偏好和已保存的 API Key。新版应用使用随机生成的设备标识。服务器还记录设备设置的名称、版本和更新时间，以及已登录设备的名称、系统、应用版本、登录时间和最近使用时间。手动复制设置也会复制已保存的 API Key。</p><p>同步使用 HTTPS 传输。自定义昵称、头像、设备名称和配置在服务端加密存储，仅通过你自己的已认证账号读取。服务由工作室维护者的 Mac 运行。Cloudflare 提供 HTTPS 转接，Resend 投递邮箱验证码。</p><p>项目文件、对话历史、CLI 登录凭据及系统权限仍由各设备管理。退出登录会保留云端设置。可在应用的「设置 → 账号与同步」退出登录、让其他设备退出，或删除账号。删除后服务器上的账号和云端资料会立即移除，每日备份中的加密副本随备份更替清除。咨询隐私相关问题，请联系 <a href="mailto:' + escapeHtml(config.supportEmail ?? "") + '">' + escapeHtml(config.supportEmail ?? "") + '</a>。</p>');
       if (route === "POST /v1/auth/email/start") {
         const { email: address } = await jsonBody(req);
         const email = cleanEmail(address);
@@ -449,7 +537,7 @@ export function createAccountServer(config, test = {}) {
       }
       const allowed = ["GET /v1/profile", "PUT /v1/profile", "PUT /v1/account", "POST /v1/auth/logout",
         "GET /v1/devices", "POST /v1/devices/revoke", "POST /v1/account/delete"];
-      if (!allowed.includes(route)) throw new HttpError(404, "接口不存在");
+      if (!allowed.includes(route) && !deviceRoutes.has(route)) throw new HttpError(404, "接口不存在");
       const { user, hash } = authenticate(req);
       if (route === "POST /v1/auth/logout") {
         db.prepare("DELETE FROM sessions WHERE hash=?").run(hash);
@@ -475,6 +563,21 @@ export function createAccountServer(config, test = {}) {
         db.prepare("DELETE FROM users WHERE id=?").run(user.id);
         db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
         return respond(res, 200, { ok: true });
+      }
+      if (deviceRoutes.has(route)) {
+        const body = await jsonBody(req, route === "PUT /v1/devices/profile" ? MAX_PROFILE + 4096 : 4096);
+        // Authenticate again after receiving a potentially large upload.
+        const active = authenticate(req).user;
+        db.exec("BEGIN IMMEDIATE");
+        let result;
+        try {
+          result = { ...deviceRequest(active, route, body), devices: profileDevices(active.id) };
+          db.exec("COMMIT");
+        } catch (error) {
+          db.exec("ROLLBACK");
+          throw error;
+        }
+        return respond(res, 200, result);
       }
       if (route === "PUT /v1/account") {
         rate("identity", user.id, MINUTE, 30);

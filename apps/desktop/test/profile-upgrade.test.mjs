@@ -64,14 +64,17 @@ async function open(t, legacy, otherDeviceChanged, checkHistory = false) {
   const changes = Object.keys(api).filter((k) => JSON.stringify(loaded.agents.at(-1)[k]) !== JSON.stringify(profile.agents.at(-1)[k]));
   let writes = 0;
   t.mock.method(globalThis, "fetch", async (url, opt) => {
+    const { deviceId } = JSON.parse(opt.body ?? "{}");
+    const revision = otherDeviceChanged ? 4 : 3;
+    const devices = [{ id: deviceId, name: "Mac", revision, updatedAt: 1234 }];
     if (opt.method === "PUT") {
       writes++;
-      return Response.json({ revision: JSON.parse(opt.body).baseRevision + 1 });
+      return Response.json({ revision: JSON.parse(opt.body).baseRevision + 1, devices });
     }
     return Response.json(
       otherDeviceChanged
-        ? { user, revision: 4, profile: { ...profile, settings: { appearance: "classic" } } }
-        : { user, revision: 3, unchanged: true },
+        ? { user, revision: 4, profile: { ...profile, settings: { appearance: "classic" } }, devices }
+        : { user, revision: 3, unchanged: true, devices },
     );
   });
   const history = app.dispatchDirectory ?? path.join(path.dirname(store.file), "dispatch");
@@ -80,6 +83,7 @@ async function open(t, legacy, otherDeviceChanged, checkHistory = false) {
     fs.writeFileSync(path.join(history, "dispatch-history.json"), "[]");
   }
   const result = await app.sync();
+  assert.ok(result.deviceId && result.devices?.some(d => d.id === result.deviceId), "An upgraded session must be bound to its own device");
   if (checkHistory) {
     const current = app.dispatchDirectory ?? path.join(path.dirname(store.file), "dispatch");
     assert.equal(current, history);
@@ -108,6 +112,93 @@ test("同一账号接收云端设置后保留本机调度记录，不进入云�
   const r = await open(t, false, true, true);
   assert.equal(r.writes, 0);
   assert.equal(r.sync, "synced");
+});
+
+function savedDevice() {
+  const user = { id: randomUUID(), email: "device@example.invalid", name: "Fixture" };
+  const deviceId = randomUUID(), generation = randomUUID();
+  const folder = path.join(tmp, "account-profiles", user.id, generation);
+  const profile = { ...emptyProfile(), settings: { parallelTasks: 2 } };
+  writeAccountProfile(folder, profile, { agentPaths: { codex: "/local/codex" } });
+  const session = { user, generation, deviceId, encryptedToken: "fixture", profileFormat: 2, revision: 3, hash: profileHash(profile) };
+  fs.writeFileSync(path.join(tmp, "account-session.json"), JSON.stringify(session));
+  const devices = [
+    { id: deviceId, name: "Mac", revision: 3, updatedAt: 1000 },
+    { id: randomUUID(), name: "Windows", revision: 4, updatedAt: 2000 },
+  ];
+  const receive = { sourceId: devices[1].id, sourceRevision: 4, targetId: deviceId, targetRevision: 3 };
+  return { app: new Accounts(), user, profile, folder, devices, receive };
+}
+
+test("本机任务进行时不能手动覆盖，其他设备发来的设置等本机空闲后再应用", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const { app, user, profile, folder, devices, receive } = savedDevice();
+  let idle = false, applied = 0, incoming = false;
+  app.attach(() => idle, () => { applied++; });
+  t.mock.method(globalThis, "fetch", async () => Response.json(incoming ? {
+    user, revision: 4, devices: [{ ...devices[0], revision: 4 }, devices[1]], profile: { ...profile, settings: { parallelTasks: 7 } },
+  } : { user, revision: 3, devices, unchanged: true }));
+  assert.equal((await app.sync()).sync, "synced");
+  await assert.rejects(app.copySettings(receive), /任务/);
+  incoming = true;
+  assert.equal((await app.sync()).sync, "waiting");
+  assert.equal(applied, 0);
+  assert.equal(readAccountProfile(folder).settings.parallelTasks, 2);
+  idle = true;
+  const result = await app.sync();
+  assert.equal(result.sync, "synced");
+  assert.equal(result.deviceId, devices[0].id);
+  assert.equal(applied, 1);
+  const current = JSON.parse(fs.readFileSync(path.join(tmp, "account-session.json"), "utf8"));
+  const settings = JSON.parse(fs.readFileSync(path.join(app.localDirectory, current.generation, "settings.json"), "utf8"));
+  assert.equal(settings.parallelTasks, 7);
+  assert.deepEqual(settings.agentPaths, { codex: "/local/codex" });
+});
+
+test("本机刚保存且尚未上传时双向复制都不能丢弃修改，也不能发送旧资料", async t => {
+  const { app, user, folder, devices, receive } = savedDevice();
+  let requests = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    requests++;
+    return Response.json({ user, revision: 3, devices, unchanged: true });
+  });
+  assert.equal((await app.sync()).sync, "synced");
+  fs.writeFileSync(path.join(folder, "settings.json"), JSON.stringify({ parallelTasks: 5 }));
+  await assert.rejects(app.copySettings(receive), /尚未同步/);
+  await assert.rejects(app.copySettings({ sourceId: devices[0].id, sourceRevision: 3, targetId: devices[1].id, targetRevision: 4 }), /尚未同步/);
+  assert.equal(requests, 1);
+  assert.equal(readAccountProfile(folder).settings.parallelTasks, 5);
+});
+
+test("旧服务器缺少设备接口时保留本机缓存，不能回退到共享配置", async t => {
+  const { app, folder } = savedDevice();
+  fs.writeFileSync(path.join(folder, "settings.json"), JSON.stringify({ parallelTasks: 5 }));
+  const routes = [];
+  t.mock.method(globalThis, "fetch", async url => {
+    routes.push(new URL(url).pathname);
+    return Response.json({ error: "接口不存在" }, { status: 404 });
+  });
+  const result = await app.sync();
+  assert.equal(result.sync, "offline");
+  assert.match(result.error, /更新账号服务/);
+  assert.deepEqual(routes, ["/v1/devices/open"]);
+  assert.equal(readAccountProfile(folder).settings.parallelTasks, 5);
+});
+
+test("只恢复了有效会话和设置缓存时，退出再登录仍能找到原设备", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const { app, user, profile, devices } = savedDevice();
+  t.mock.method(globalThis, "fetch", async (url, opt) => {
+    if (url.endsWith("/auth/logout")) return Response.json({ ok: true });
+    if (url.endsWith("/auth/email/finish")) return Response.json({ user, token: "x".repeat(43) });
+    if (url.endsWith("/devices/open") && JSON.parse(opt.body).deviceId === devices[0].id)
+      return Response.json({ user, revision: 3, devices, profile });
+    return Response.json({ error: "Unknown device" }, { status: 400 });
+  });
+  assert.equal((await app.logout()).mode, "guest");
+  const restored = await app.loginEmail("fixture", "12345678", false);
+  assert.equal(restored.deviceId, devices[0].id);
+  assert.equal(restored.sync, "synced");
 });
 
 test("GLM opt-out survives editing and profile sync, old profiles keep the same canonical fields", () => {

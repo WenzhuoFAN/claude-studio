@@ -1,5 +1,5 @@
 // Types shared by main, preload and renderer.
-import type { AccountDevice, AccountIdentityPatch, AccountStatus, SyncChoice } from "./account";
+import type { AccountDevice, AccountIdentityPatch, AccountStatus, DeviceCopy, SyncChoice } from "./account";
 import type { ClaudeProfile } from "./claudeProfile";
 import type { Board } from "../../../../packages/bridge/src/board";
 import type { UsageCheckpoint } from "../../../../packages/bridge/src/usage";
@@ -498,6 +498,8 @@ export interface MaoApi {
   loginAccountGoogle(importLegacy: boolean): Promise<AccountStatus>;
   cancelAccountLogin(): Promise<void>;
   syncAccount(choice?: SyncChoice): Promise<AccountStatus>;
+  renameAccountDevice(name: string): Promise<AccountStatus>;
+  copyAccountSettings(copy: DeviceCopy): Promise<AccountStatus>;
   updateAccountIdentity(patch: AccountIdentityPatch): Promise<AccountStatus>;
   /** discard: also when changes on this device were not synced. They are lost. */
   logoutAccount(discard?: boolean): Promise<AccountStatus>;

@@ -4,7 +4,11 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { app, shell } from "electron";
-import { ACCOUNT_NAME_MAX, LOGOUT_UNSYNCED, validAccountAvatar, type AccountConflict, type AccountDevice, type AccountIdentityPatch, type AccountStatus, type AccountUser, type SyncChoice } from "../shared/account";
+import {
+  ACCOUNT_NAME_MAX, LOGOUT_UNSYNCED, validAccountAvatar, validDeviceName, type AccountConflict,
+  type AccountDevice, type AccountIdentityPatch,
+  type AccountStatus, type AccountUser, type DeviceCopy, type DeviceProfileInfo, type SyncChoice,
+} from "../shared/account";
 import type { Settings } from "../shared/types";
 import { DATA } from "./paths";
 import { profileDirectory, selectProfile, writePrivateJson } from "./profileStorage";
@@ -24,6 +28,9 @@ const STATE_FILE = path.join(DATA, "account-session.json");
 const MARKER = path.join(DATA, "account-initialized.json");
 const GUEST = path.join(PROFILE_ROOT, "guest");
 const idPattern = /^[a-f0-9-]{36}$/i;
+const isDeviceId = (id: unknown): id is string =>
+  typeof id === "string" && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id);
+const platformName = process.platform === "darwin" ? "Mac" : process.platform === "win32" ? "Windows" : "Linux";
 const validHash = /^[a-f0-9]{64}$/;
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
 const PROFILE_FORMAT = 2; // includes the optional Claude presentation setting
@@ -33,6 +40,7 @@ const isUser = (v: any): v is AccountUser => !!v && idPattern.test(v.id) && type
 
 interface Session {
   user: AccountUser;
+  deviceId?: string; // absent on installations upgrading from a shared profile
   encryptedToken: string;
   generation: string;
   revision: number;
@@ -44,8 +52,13 @@ interface Login {
   user: AccountUser;
   token: string;
 }
+interface DeviceLogin extends Login {
+  deviceId: string;
+  migrate: boolean;
+}
 interface Remote {
   user: AccountUser;
+  devices: DeviceProfileInfo[];
   revision: number;
   profile: AccountProfile | null;
   unchanged?: boolean;
@@ -139,20 +152,64 @@ function checkedLogin(value: any): Login {
   return value;
 }
 
-async function remoteProfile(login: Login, revision?: number): Promise<Remote> {
-  const data = await request("/v1/profile" + (revision === undefined ? "" : "?revision=" + revision), "GET", undefined, login.token);
-  if (!isUser(data?.user) || data.user.id !== login.user.id || !Number.isSafeInteger(data.revision) || data.revision < 0)
-    throw new Error("云端账号信息不一致");
-  if (data.unchanged === true && revision !== undefined && data.revision === revision && revision > 0)
-    return { user: data.user, revision: data.revision, profile: null, unchanged: true };
-  if ((data.revision === 0) !== (data.profile === null) || (data.revision > 0 && !data.profile)) throw new Error("云端配置格式无效");
-  return { user: data.user, revision: data.revision, profile: data.profile ? normalizeProfile(data.profile) : null };
+// A random binding per account and app data directory survives logout and
+// cache rotation. Signed-in sessions use a separate ID and system name.
+function bindDevice(login: Login, previous: Session | null): DeviceLogin {
+  if (previous && previous.user.id !== login.user.id) throw new Error(`这台设备上的设置属于 ${previous.user.email}，请用该账号登录，或先点「改用其他账号」`);
+  const root = path.join(PROFILE_ROOT, login.user.id);
+  const file = path.join(root, "device-id.json");
+  let id = previous?.deviceId;
+  if (id === undefined) {
+    if (existsSync(file)) {
+      try { id = JSON.parse(readFileSync(file, "utf8")).id; }
+      catch { throw new Error("无法读取本机设备标识，已保留本机设置"); }
+    } else {
+      id = randomUUID();
+      mkdirSync(root, { recursive: true, mode: 0o700 });
+      writePrivateJson(file, { id });
+    }
+  }
+  if (!isDeviceId(id)) throw new Error("本机设备标识无效，已保留本机设置");
+  return { ...login, deviceId: id, migrate: !!previous && !previous.deviceId };
 }
 
-async function upload(login: Login, profile: AccountProfile, baseRevision: number) {
-  const result = await request("/v1/profile", "PUT", { baseRevision, profile, supportsClaudeProfile: true }, login.token);
-  if (result?.revision !== baseRevision + 1) throw new Error("服务器未确认配置版本");
-  return result.revision as number;
+function checkedProfileDevices(value: unknown): DeviceProfileInfo[] {
+  if (!Array.isArray(value) || value.length > 64) throw new Error("云端设备列表无效");
+  const ids = new Set<string>();
+  return value.map(d => {
+    if (!isDeviceId(d?.id) || ids.has(d.id) || !validDeviceName(d.name) || !Number.isSafeInteger(d.revision) || d.revision < 1 ||
+        !Number.isSafeInteger(d.updatedAt) || d.updatedAt < 1) throw new Error("云端设备信息无效");
+    ids.add(d.id);
+    return { id: d.id, name: d.name, revision: d.revision, updatedAt: d.updatedAt };
+  });
+}
+
+async function remoteProfile(login: DeviceLogin, revision?: number): Promise<Remote> {
+  const data = await request("/v1/devices/open", "POST", {
+    deviceId: login.deviceId, name: platformName, migrate: login.migrate, revision,
+  }, login.token).catch(error => {
+    // Never fall back to writing the old shared profile.
+    if (error instanceof AccountError && error.code === 404) throw new Error("账号服务器尚未支持独立设备设置，请更新账号服务");
+    throw error;
+  });
+  if (!isUser(data?.user) || data.user.id !== login.user.id || !Number.isSafeInteger(data.revision) || data.revision < 0)
+    throw new Error("云端账号信息不一致");
+  const devices = checkedProfileDevices(data.devices);
+  if ((devices.find(d => d.id === login.deviceId)?.revision ?? 0) !== data.revision) throw new Error("云端设备版本不一致");
+  if (data.unchanged === true && revision !== undefined && data.revision === revision && revision > 0)
+    return { user: data.user, devices, revision: data.revision, profile: null, unchanged: true };
+  if ((data.revision === 0) !== (data.profile === null) || (data.revision > 0 && !data.profile)) throw new Error("云端配置格式无效");
+  return { user: data.user, devices, revision: data.revision, profile: data.profile ? normalizeProfile(data.profile) : null };
+}
+
+async function upload(login: DeviceLogin, profile: AccountProfile, baseRevision: number) {
+  const result = await request("/v1/devices/profile", "PUT", {
+    deviceId: login.deviceId, name: platformName, baseRevision, profile,
+  }, login.token);
+  const devices = checkedProfileDevices(result?.devices);
+  if (result.revision !== baseRevision + 1 || devices.find(d => d.id === login.deviceId)?.revision !== result.revision)
+    throw new Error("服务器未确认配置版本");
+  return { revision: baseRevision + 1, devices };
 }
 
 /** An older cache cannot have intentionally edited a field it did not understand. */
@@ -168,6 +225,7 @@ function inheritClaudeProfile(local: AccountProfile, cloud: AccountProfile, sess
  * new generation and its session pointer are safely written. */
 export class Accounts extends EventEmitter {
   private saved = storedSession();
+  private profileDevices: DeviceProfileInfo[] = [];
   private token: string | null = null;
   private mode: AccountStatus["mode"];
   private syncState: AccountStatus["sync"] = "idle";
@@ -216,8 +274,12 @@ export class Accounts extends EventEmitter {
   }
 
   status(): AccountStatus {
-    return { mode: this.mode, user: this.saved?.user, sync: this.syncState, legacyAvailable: hasLegacyProfile(DATA), profileEpoch: this.epoch, lastSynced: this.saved?.lastSynced, error: this.error,
-      ...(this.syncState === "conflict" && this.conflict ? { conflict: this.conflict } : {}) };
+    return {
+      mode: this.mode, user: this.saved?.user, deviceId: this.saved?.deviceId, devices: this.profileDevices,
+      sync: this.syncState, legacyAvailable: hasLegacyProfile(DATA), profileEpoch: this.epoch,
+      lastSynced: this.saved?.lastSynced, error: this.error,
+      ...(this.syncState === "conflict" && this.conflict ? { conflict: this.conflict } : {}),
+    };
   }
 
   private emitStatus() { this.emit("changed", this.status()); }
@@ -288,20 +350,69 @@ export class Accounts extends EventEmitter {
       if (patch.avatar !== null && !validAccountAvatar(patch.avatar)) throw new Error("头像格式不对或文件过大");
       next.avatar = patch.avatar;
     }
-    // Serialize account information changes with settings sync and logout. A
-    // refresh started before the update must not overwrite the new identity.
-    while (this.working) await this.working;
-    if (this.mode !== "account" || !this.saved || !this.token || this.switching || this.syncState === "expired")
-      throw new Error("请先登录工作室账号");
-    const previous = this.saved;
-    const operation = request("/v1/account", "PUT", next, this.token).then(result => {
+    return this.accountAction(async (previous, token) => {
+      const result = await request("/v1/account", "PUT", next, token);
       if (!isUser(result?.user) || result.user.id !== previous.user.id) throw new Error("云端账号信息不一致");
       const saved = { ...previous, user: result.user };
       writePrivateJson(STATE_FILE, saved);
       this.saved = saved;
       this.emitStatus();
       return this.status();
-    }).catch(error => {
+    });
+  }
+
+  renameDevice(name: string) {
+    return this.accountAction(async (session, token) => {
+      if (!session.deviceId) throw new Error("请先同步本机设置");
+      if (!validDeviceName(name)) throw new Error("设备名称须为 1 至 48 个字符");
+      const result = await request("/v1/devices/name", "PUT", { deviceId: session.deviceId, name: name.trim() }, token);
+      const devices = checkedProfileDevices(result?.devices);
+      if (devices.find(d => d.id === session.deviceId)?.name !== name.trim()) throw new Error("服务器未确认设备名称");
+      this.profileDevices = devices;
+      this.emitStatus();
+      return this.status();
+    });
+  }
+
+  copySettings(copy: DeviceCopy) {
+    return this.accountAction(async (session, token) => {
+      if (!copy || !session.deviceId || !isDeviceId(copy.sourceId) || !isDeviceId(copy.targetId) || copy.sourceId === copy.targetId)
+        throw new Error("请选择两台不同的设备");
+      const { sourceId, targetId, sourceRevision, targetRevision } = copy;
+      const source = this.profileDevices.find(d => d.id === sourceId), target = this.profileDevices.find(d => d.id === targetId);
+      if (!source || !target || source.revision !== sourceRevision || target.revision !== targetRevision)
+        throw new Error("设备设置已更新，请重新确认同步方向");
+      const receiving = session.deviceId === targetId;
+      if (receiving && !this.idle()) throw new Error("请等待本机任务结束后再接收设置");
+      if (receiving || session.deviceId === sourceId) {
+        if (this.syncState !== "synced" || (receiving ? targetRevision : sourceRevision) !== session.revision ||
+            profileHash(readAccountProfile(profileDirectory())) !== session.hash)
+          throw new Error("本机设置尚未同步，请先点「立即同步」再重试");
+      }
+      const result = await request("/v1/devices/copy", "POST", { sourceId, targetId, sourceRevision, targetRevision }, token)
+        .catch(async error => {
+          if (error instanceof AccountError && error.code === 409) await this.doSync();
+          throw error;
+        });
+      const devices = checkedProfileDevices(result?.devices);
+      if (result.revision !== targetRevision + 1 || devices.find(d => d.id === targetId)?.revision !== result.revision)
+        throw new Error("服务器未确认目标设备的配置版本，请刷新后核对");
+      this.profileDevices = devices;
+      // Normal sync rechecks for new edits and running tasks before installing.
+      if (receiving) return this.doSync();
+      this.emitStatus();
+      return this.status();
+    });
+  }
+
+  // Serialize account mutations with settings sync and logout. An earlier
+  // refresh must not overwrite the new identity or the latest device list.
+  private async accountAction(action: (session: Session, token: string) => Promise<AccountStatus>) {
+    const userId = this.saved?.user.id;
+    while (this.working) await this.working;
+    if (this.mode !== "account" || !this.saved || this.saved.user.id !== userId || !this.token || this.switching || this.syncState === "expired")
+      throw new Error("请先登录工作室账号");
+    const operation = action(this.saved, this.token).catch(error => {
       if (error instanceof AccountError && error.code === 401) this.report("expired", error.message);
       throw error;
     });
@@ -321,7 +432,7 @@ export class Accounts extends EventEmitter {
     try {
       login = await auth(abort.signal);
       if (abort.signal.aborted) throw new Error("已取消登录");
-      await this.activate(login, importLegacy);
+      await this.activate(bindDevice(login, this.saved), importLegacy);
       if (!this.saved || this.saved.user.id !== login.user.id) throw new Error("账号切换未完成");
       return this.syncState === "conflict" ? this.status() : this.report("synced");
     } catch (e) {
@@ -336,21 +447,22 @@ export class Accounts extends EventEmitter {
     }
   }
 
-  private async activate(login: Login, importLegacy: boolean) {
+  private async activate(login: DeviceLogin, importLegacy: boolean) {
     let remote = await remoteProfile(login);
     let profile = remote.profile ?? normalizeProfile({ ...emptyProfile(), settings: DEFAULT_SETTINGS, agents: BUILTINS });
     let didImport = false;
     let localDevice: Partial<Settings> = {};
     const previous = this.saved;
     if (previous) {
-      if (previous.user.id !== login.user.id) throw new Error(`这台设备上的设置属于 ${previous.user.email}，请用该账号登录，或先点「改用其他账号」`);
+      if (remote.revision < previous.revision) throw new Error("云端配置版本异常，本机资料已保留");
       const local = readAccountProfile(directory(previous));
       localDevice = deviceSettings(directory(previous));
       if (profileHash(local) !== previous.hash) {
         if (remote.revision !== previous.revision && profileHash(profile) !== profileHash(local)) {
-          const next = { ...previous, encryptedToken: encryptSecret(login.token), user: login.user };
+          const next = { ...previous, deviceId: login.deviceId, encryptedToken: encryptSecret(login.token), user: remote.user };
           writePrivateJson(STATE_FILE, next);
           this.saved = next;
+          this.profileDevices = remote.devices;
           this.token = login.token;
           this.report("conflict", "本机和云端设置都有更改，请选择保留哪一份配置。", profileDiff(local, profile));
           return;
@@ -387,10 +499,10 @@ export class Accounts extends EventEmitter {
     catch { return {}; }
   }
 
-  private install(login: Login, remote: Remote, profile: AccountProfile, local: Partial<Settings>) {
+  private install(login: DeviceLogin, remote: Remote, profile: AccountProfile, local: Partial<Settings>) {
     const before = this.saved;
     const next: Session = {
-      user: remote.user, encryptedToken: encryptSecret(login.token), generation: randomUUID(),
+      user: remote.user, deviceId: login.deviceId, encryptedToken: encryptSecret(login.token), generation: randomUUID(),
       revision: remote.revision, profileFormat: PROFILE_FORMAT, hash: profileHash(profile), lastSynced: Date.now(),
     };
     const dest = directory(next);
@@ -403,6 +515,7 @@ export class Accounts extends EventEmitter {
       throw e;
     }
     this.saved = next;
+    this.profileDevices = remote.devices;
     this.token = login.token;
     this.mode = "account";
     selectProfile(dest);
@@ -422,8 +535,8 @@ export class Accounts extends EventEmitter {
 
   private async doSync(choice?: SyncChoice): Promise<AccountStatus> {
     const session = this.saved!;
-    const login = { user: session.user, token: this.token! };
     try {
+      const login = bindDevice({ user: session.user, token: this.token! }, session);
       const local = readAccountProfile(profileDirectory());
       const hash = profileHash(local);
       const dirty = hash !== session.hash;
@@ -432,8 +545,9 @@ export class Accounts extends EventEmitter {
       const upgrading = session.profileFormat !== PROFILE_FORMAT;
       const remote = await remoteProfile(login, choice === "cloud" || upgrading ? undefined : session.revision);
       if (remote.revision < session.revision || (!remote.profile && !remote.unchanged)) throw new Error("云端配置版本异常，本机资料已保留");
-      if (session.user.name !== remote.user.name || session.user.avatar !== remote.user.avatar || session.user.email !== remote.user.email) {
-        const updated = { ...session, user: remote.user };
+      this.profileDevices = remote.devices;
+      if (!session.deviceId || session.user.name !== remote.user.name || session.user.avatar !== remote.user.avatar || session.user.email !== remote.user.email) {
+        const updated = { ...session, deviceId: login.deviceId, user: remote.user };
         writePrivateJson(STATE_FILE, updated);
         this.saved = updated;
       }
@@ -447,7 +561,7 @@ export class Accounts extends EventEmitter {
           if (profileHash(prior) === session.hash) {
             if (!this.idle() || profileHash(readAccountProfile(profileDirectory())) !== hash)
               return this.report("waiting", "等待本机任务或设置修改结束后同步 Claude 资料");
-            const revision = await upload(login, merged, remote.revision);
+            const { revision } = await upload(login, merged, remote.revision);
             const confirmed = await remoteProfile(login);
             if (confirmed.revision !== revision || !confirmed.profile || profileHash(confirmed.profile) !== profileHash(merged))
               return this.report("conflict", "同步期间另一台设备更新了设置，本机资料已保留");
@@ -461,7 +575,7 @@ export class Accounts extends EventEmitter {
         }
       }
       if (cloudChanged && dirty && cloudHash !== hash && !choice)
-        return this.report("conflict", "本机和另一台设备都有未合并的修改，请选择保留哪一份配置。", remote.profile ? profileDiff(local, remote.profile) : undefined);
+        return this.report("conflict", "本机有未上传的修改，云端也收到了新设置。请选择保留哪一份配置。", remote.profile ? profileDiff(local, remote.profile) : undefined);
       if (choice === "cloud" || (!dirty && cloudChanged && cloudHash !== hash)) {
         if (!this.idle()) return this.report("waiting", "等待本机任务结束后同步云端设置");
         // If local edits arrived during the network request, re-evaluate
@@ -473,8 +587,12 @@ export class Accounts extends EventEmitter {
         return this.report("synced");
       }
       let revision = remote.revision;
-      if (cloudHash !== hash && (dirty || choice === "local")) revision = await upload(login, local, remote.revision);
-      const saved = { ...session, user: remote.user, revision, profileFormat: PROFILE_FORMAT, hash, lastSynced: Date.now() };
+      if (cloudHash !== hash && (dirty || choice === "local")) {
+        const uploaded = await upload(login, local, remote.revision);
+        revision = uploaded.revision;
+        this.profileDevices = uploaded.devices;
+      }
+      const saved = { ...session, deviceId: login.deviceId, user: remote.user, revision, profileFormat: PROFILE_FORMAT, hash, lastSynced: Date.now() };
       writePrivateJson(STATE_FILE, saved);
       this.saved = saved;
       return this.report("synced");
@@ -533,6 +651,8 @@ export class Accounts extends EventEmitter {
     if (!discard && profileHash(readAccountProfile(root)) !== saved.hash) throw new Error(LOGOUT_UNSYNCED);
     this.switching = true;
     try {
+      // A restored session may be the only remaining copy of the device ID.
+      if (isDeviceId(saved.deviceId)) writePrivateJson(path.join(this.localDirectory, "device-id.json"), { id: saved.deviceId });
       writePrivateJson(path.join(PROFILE_ROOT, saved.user.id, "device.json"), deviceSettings(root));
       await request("/v1/auth/logout", "POST", {}, this.token).catch(() => {});
       return this.signedOut(saved);
@@ -544,6 +664,7 @@ export class Accounts extends EventEmitter {
   private signedOut(saved: Session): AccountStatus {
     rmSync(STATE_FILE, { force: true });
     this.saved = null;
+    this.profileDevices = [];
     this.token = null;
     this.mode = "guest";
     selectProfile(GUEST, true);

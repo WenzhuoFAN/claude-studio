@@ -10,6 +10,141 @@ import { OAuth2Client } from "google-auth-library";
 import { createAccountServer } from "../server.mjs";
 import { listenForGoogleProof } from "../../desktop/src/main/googleLoopback.ts";
 
+async function deviceService(t) {
+  const dir = mkdtempSync(path.join(tmpdir(), "studio-device-test-"));
+  const db = path.join(dir, "accounts.sqlite");
+  const server = createAccountServer({ origin: "http://127.0.0.1", database: db, encryptionKey: randomBytes(32).toString("hex") }, {
+    allowHttp: true, sendCode: async () => {}, verificationCode: () => "31415926",
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => { server.close(); await once(server, "close"); rmSync(dir, { recursive: true, force: true }); });
+  const host = "http://127.0.0.1:" + server.address().port;
+  const request = token => async (route, data, method = "POST") => {
+    const res = await fetch(host + "/v1/" + route, { method, headers: { "Content-Type": "application/json", ...(token ? { Authorization: "Bearer " + token } : {}) },
+      ...(data ? { body: JSON.stringify(data) } : {}) });
+    return { status: res.status, ...await res.json() };
+  };
+  const guest = request();
+  async function login(email) {
+    const { challenge } = await guest("auth/email/start", { email });
+    const result = await guest("auth/email/finish", { challenge, code: "31415926" });
+    assert.equal(result.status, 200);
+    return request(result.token);
+  }
+  return { db, guest, login };
+}
+
+const deviceProfile = appearance => ({ schema: 1, settings: { appearance }, agents: [], keys: {}, avatars: {}, builtinKeys: {} });
+const device = name => ({ deviceId: randomUUID(), name });
+
+test("devices save independently, copy a single snapshot and retain their own names and revision histories", async t => {
+  const { login, db } = await deviceService(t);
+  const one = await login("work@example.test"), two = await login("work@example.test");
+  const mac = device("家用 Mac"), pc = device("办公室 Windows"), third = device("实验机");
+  const a = { ...deviceProfile("glass"), builtinKeys: { deepseek: "test-device-secret-514" } };
+  const b = deviceProfile("classic");
+  const opened = await one("devices/open", mac);
+  assert.equal(opened.status, 200);
+  assert.equal(opened.revision, 0);
+  assert.deepEqual(opened.devices, []);
+  assert.equal((await one("devices/profile", { ...mac, baseRevision: 0, profile: a }, "PUT")).revision, 1);
+  assert.equal((await two("devices/open", pc)).profile, null);
+  assert.equal((await two("devices/profile", { ...pc, baseRevision: 0, profile: b }, "PUT")).revision, 1);
+  assert.equal((await two("devices/profile", { ...third, baseRevision: 0, profile: b }, "PUT")).revision, 1);
+  const meta = await one("devices/open", { ...mac, revision: 1 });
+  assert.equal(meta.unchanged, true);
+  assert.equal(meta.profile, undefined);
+  assert.equal(meta.devices.length, 3);
+  for (const d of meta.devices) {
+    assert.deepEqual(Object.keys(d).sort(), ["id", "name", "revision", "updatedAt"]);
+    assert.ok(d.updatedAt > 0);
+    assert.equal(d.revision, 1);
+  }
+  const renamed = await two("devices/name", { ...pc, name: "  我的工作站  " }, "PUT");
+  assert.equal(renamed.devices.find(d => d.id === pc.deviceId).name, "我的工作站");
+  assert.deepEqual((await one("devices/open", mac)).profile, a);
+  assert.deepEqual((await two("devices/open", pc)).profile, b);
+  const copy = { sourceId: mac.deviceId, targetId: pc.deviceId, sourceRevision: 1, targetRevision: 1 };
+  const result = await one("devices/copy", copy);
+  assert.equal(result.status, 200);
+  assert.equal(result.revision, 2);
+  assert.equal(result.profile, undefined);
+  const target = await two("devices/open", { ...pc, revision: 1 });
+  assert.deepEqual(target.profile, a);
+  assert.equal(target.devices.find(d => d.id === pc.deviceId).name, "我的工作站");
+  assert.equal((await one("devices/open", mac)).revision, 1);
+  assert.equal((await one("devices/copy", copy)).status, 409);
+  assert.equal((await two("devices/profile", { ...pc, baseRevision: 1, profile: b }, "PUT")).status, 409);
+  assert.equal((await one("devices/profile", { ...mac, baseRevision: 1, profile: b }, "PUT")).revision, 2);
+  assert.equal((await one("devices/copy", { ...copy, targetRevision: 2 })).status, 409);
+  assert.deepEqual((await two("devices/open", pc)).profile, a);
+  assert.deepEqual((await two("devices/open", third)).profile, b);
+  assert.equal((await two("profile", null, "GET")).profile, null);
+  for (const file of [db, db + "-wal"]) {
+    const data = readFileSync(file);
+    for (const secret of [mac.name, "我的工作站", a.builtinKeys.deepseek]) assert.ok(!data.includes(Buffer.from(secret)));
+  }
+});
+
+test("device access is scoped to the authenticated account, including copies, renames and stale sessions", async t => {
+  const { guest, login } = await deviceService(t);
+  const alice = await login("a@example.test"), bob = await login("b@example.test");
+  const a = device("A"), b = device("B");
+  const copy = { sourceId: a.deviceId, targetId: b.deviceId, sourceRevision: 1, targetRevision: 1 };
+  assert.equal((await guest("devices/open", a)).status, 401);
+  assert.equal((await guest("devices/copy", copy)).status, 401);
+  assert.equal((await alice("devices/profile", { ...a, profile: deviceProfile("glass"), baseRevision: 0 }, "PUT")).status, 200);
+  assert.equal((await bob("devices/profile", { ...b, profile: deviceProfile("classic"), baseRevision: 0 }, "PUT")).status, 200);
+  assert.deepEqual((await bob("devices/open", a)).devices.map(d => d.id), [b.deviceId]);
+  assert.equal((await bob("devices/open", a)).profile, null);
+  assert.equal((await alice("devices/copy", copy)).status, 404);
+  assert.equal((await bob("devices/copy", copy)).status, 404);
+  assert.equal((await alice("devices/name", b, "PUT")).status, 404);
+  assert.equal((await alice("devices/copy", { ...copy, targetId: a.deviceId })).status, 400);
+  assert.equal((await alice("devices/copy", { ...copy, sourceRevision: 0 })).status, 400);
+  assert.equal((await alice("devices/open", { ...a, deviceId: "../bad" })).status, 400);
+  assert.equal((await alice("devices/name", { ...a, name: "  " }, "PUT")).status, 400);
+  assert.equal((await alice("devices/profile", { ...a, profile: {}, baseRevision: 1 }, "PUT")).status, 400);
+  assert.deepEqual((await bob("devices/open", b)).profile, deviceProfile("classic"));
+  await alice("auth/logout", {});
+  assert.equal((await alice("devices/open", a)).status, 401);
+});
+
+test("upgrading preserves the old shared revision once per device and later saves cannot cross the version boundary", async t => {
+  const { login } = await deviceService(t);
+  const api = await login("old@example.test");
+  const a = device("Mac"), b = device("PC"), c = device("新电脑");
+  const original = deviceProfile("classic"), next = deviceProfile("glass");
+  for (const baseRevision of [0, 1]) assert.equal((await api("profile", { profile: original, baseRevision }, "PUT")).status, 200);
+  const first = await api("devices/open", a);
+  assert.equal(first.revision, 2);
+  assert.deepEqual(first.profile, original);
+  assert.equal((await api("devices/open", { ...b, migrate: true, revision: 2 })).unchanged, true);
+  assert.equal((await api("devices/open", c)).profile, null);
+  assert.equal((await api("profile", { baseRevision: 2, profile: next }, "PUT")).revision, 3);
+  assert.deepEqual((await api("devices/open", { ...a, migrate: true })).profile, original);
+  assert.equal((await api("devices/profile", { ...a, profile: next, baseRevision: 2 }, "PUT")).revision, 3);
+  assert.deepEqual((await api("devices/open", b)).profile, original);
+  assert.equal((await api("profile", null, "GET")).revision, 3);
+});
+
+test("concurrent copies cannot overwrite the same target revision twice", async t => {
+  const { login } = await deviceService(t);
+  const api = await login("race@example.test");
+  const source = device("来源"), target = device("目标");
+  for (const d of [source, target]) {
+    const profile = deviceProfile(d === source ? "classic" : "glass");
+    assert.equal((await api("devices/profile", { ...d, profile, baseRevision: 0 }, "PUT")).revision, 1);
+  }
+  const copy = { sourceId: source.deviceId, sourceRevision: 1, targetId: target.deviceId, targetRevision: 1 };
+  const results = await Promise.all([api("devices/copy", copy), api("devices/copy", copy)]);
+  assert.deepEqual(results.map(r => r.status).sort(), [200, 409]);
+  const after = await api("devices/open", target);
+  assert.equal(after.revision, 2);
+  assert.deepEqual(after.profile, deviceProfile("classic"));
+});
+
 test("verified accounts, per-account encrypted profiles, optimistic updates, and revocation", async t => {
   const dir = mkdtempSync(path.join(tmpdir(), "studio-account-test-"));
   const messages = new Map();
@@ -164,13 +299,17 @@ test("devices are listed and signed out per account, sessions renew, and an acco
   assert.deepEqual(list.map(d => d.current), [true]);
   for (const gone of [old, third]) assert.equal((await req("GET", "/v1/profile", undefined, gone.token)).status, 401);
   assert.equal((await req("GET", "/v1/profile", undefined, b.token)).status, 200);
+  // Revoking a session stops access to saved device settings as well.
+  const savedDevice = { deviceId: randomUUID(), name: "Mac" };
+  assert.equal((await req("POST", "/v1/devices/open", savedDevice, old.token)).status, 401);
   // Deleting
   const profile = { schema: 1, settings: {}, agents: [], avatars: {}, keys: {}, builtinKeys: {} };
   assert.equal((await req("PUT", "/v1/profile", { baseRevision: 0, profile }, a.token)).status, 200);
+  assert.deepEqual((await req("POST", "/v1/devices/open", savedDevice, a.token)).body.profile, profile);
   assert.equal((await req("POST", "/v1/account/delete", { email: "b@example.com" }, a.token)).status, 400);
   assert.equal((await req("POST", "/v1/account/delete", { email: " A@example.com " }, a.token)).status, 200);
   assert.equal((await req("GET", "/v1/profile", undefined, a.token)).status, 401);
-  for (const table of ["profiles", "account_identity", "sessions"])
+  for (const table of ["profiles", "device_profiles", "account_identity", "sessions"])
     assert.equal(raw.prepare(`SELECT count(*) AS n FROM ${table} WHERE user_id=?`).get(a.user.id).n, 0);
   assert.equal(raw.prepare("SELECT count(*) AS n FROM session_info").get().n, 1);
   assert.equal((await req("GET", "/v1/profile", undefined, b.token)).status, 200);

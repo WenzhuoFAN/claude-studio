@@ -1,5 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ACCOUNT_NAME_MAX, LOGOUT_UNSYNCED, validAccountAvatar, type AccountConflict, type AccountDevice, type AccountIdentityPatch, type AccountStatus, type AccountUser, type SyncChoice } from "../../shared/account";
+import {
+  ACCOUNT_NAME_MAX, DEVICE_NAME_MAX, LOGOUT_UNSYNCED, validAccountAvatar, validDeviceName, type AccountConflict,
+  type AccountDevice, type AccountIdentityPatch,
+  type AccountStatus, type AccountUser, type DeviceCopy, type DeviceProfileInfo, type SyncChoice,
+} from "../../shared/account";
 import { cleanError } from "./display";
 import { APP_NAME } from "../../shared/brand";
 import googleMark from "./brand/google.svg";
@@ -83,11 +87,92 @@ function ConflictDetails({ conflict }: { conflict: AccountConflict }) {
 const RESEND_AFTER = 60;
 const savedEmail = () => { try { return localStorage.getItem("accountEmail") ?? ""; } catch { return ""; } };
 
-export function AccountPage({ status, onStatus }: { status: AccountStatus; onStatus: (s: AccountStatus) => void }) {
+const deviceLabel = (device: DeviceProfileInfo) => device.name + " · " + device.id.slice(0, 6).toUpperCase();
+
+function DeviceTransfer({ devices, current, disabled, copying, pendingSettings, onCopy }: {
+  devices: DeviceProfileInfo[];
+  current: DeviceProfileInfo;
+  disabled: boolean;
+  copying: boolean;
+  pendingSettings: boolean;
+  onCopy: (copy: DeviceCopy) => Promise<AccountStatus | undefined>;
+}) {
+  const [from, setFrom] = useState(() => devices.length === 2 ? devices.find(d => d.id !== current.id)?.id ?? "" : "");
+  const [to, setTo] = useState(current.id);
+  const [confirm, setConfirm] = useState<DeviceCopy | null>(null);
+  const [notice, setNotice] = useState("");
+  const source = devices.find(d => d.id === from), target = devices.find(d => d.id === to);
+  const hasDraft = pendingSettings && (from === current.id || to === current.id);
+  const stale = confirm && (confirm.sourceRevision !== source?.revision || confirm.targetRevision !== target?.revision);
+  const label = (d: DeviceProfileInfo) => d.id === current.id ? "本机 · " + d.name : deviceLabel(d);
+  const select = (a: string, b: string) => {
+    setFrom(a);
+    setTo(b);
+    setConfirm(null);
+    setNotice("");
+  };
+  const picker = (title: string, device: DeviceProfileInfo | undefined, change: (id: string) => void) => (
+    <label className="field">
+      <span>{title}</span>
+      <select aria-label={title} disabled={disabled || !!confirm} value={device?.id ?? ""} title={device && label(device)}
+        onChange={e => change(e.target.value)}>
+        <option value="" disabled>请选择设备</option>
+        {devices.map(d => <option key={d.id} value={d.id}>{label(d)}</option>)}
+      </select>
+      <small>{device ? "更新于 " + new Date(device.updatedAt).toLocaleString("zh-CN", { dateStyle: "short", timeStyle: "short" }) : "选择已保存的设置"}</small>
+    </label>
+  );
+  const apply = async () => {
+    if (!confirm || !target || stale) return;
+    const next = await onCopy(confirm);
+    setConfirm(null);
+    if (!next) return;
+    setNotice(target.id !== current.id
+      ? "已更新「" + label(target) + "」的云端设置，该设备下次同步时会收到。"
+      : next.sync === "synced" ? "已应用到本机。两台设备仍会各自保存设置。" : "本机的云端设置已更新，请查看上方同步状态。");
+  };
+  return (
+    <>
+      <p>只复制一次，之后各设备继续单独保存。</p>
+      <div className="account-device-pair">
+        {picker("来源设备", source, id => select(id, id === to ? from : to))}
+        <button className="btn small" disabled={disabled || !!confirm || !source || !target} onClick={() => select(to, from)}>
+          <WorkspaceIcon name="sorter" />交换方向
+        </button>
+        {picker("目标设备", target, id => select(id === from ? to : from, id))}
+      </div>
+      {hasDraft && <div role="status" className="account-warning">请先保存待修改的调度设置，再同步本机设置。</div>}
+      {confirm && source && target ? <>
+        <div role="alert" className="account-warning">
+          {stale ? "设备设置已更新，请取消后重新确认。" : <>
+            将用「{label(source)}」的设置覆盖「{label(target)}」的智能体、模型、工作组、偏好和已保存的 API Key。
+            目标设备的内置工具路径、CLI 登录和项目不变。
+          </>}
+        </div>
+        <div className="account-actions">
+          <button className="btn danger" disabled={disabled || !!stale || hasDraft} onClick={() => void apply()}>{copying ? "同步中…" : "确认覆盖"}</button>
+          <button className="btn" autoFocus disabled={copying} onClick={() => setConfirm(null)}>取消</button>
+        </div>
+      </> : <div className="account-actions">
+        <button className="btn primary" disabled={disabled || hasDraft || !source || !target || source.id === target.id} onClick={() => {
+          if (!source || !target) return;
+          setNotice("");
+          setConfirm({ sourceId: source.id, sourceRevision: source.revision, targetId: target.id, targetRevision: target.revision });
+        }}><WorkspaceIcon name="forward" />同步设置</button>
+      </div>}
+      {notice && <p role="status" className="account-device-notice">{notice}</p>}
+    </>
+  );
+}
+
+export function AccountPage({ status, onStatus, pendingSettings = false }: { status: AccountStatus; onStatus: (s: AccountStatus) => void; pendingSettings?: boolean }) {
   const [email, setEmail] = useState(() => status.user?.email ?? savedEmail());
   const [code, setCode] = useState("");
   const [challenge, setChallenge] = useState("");
-  const [busy, setBusy] = useState<"email" | "verify" | "google" | "sync" | "logout" | "identity" | "delete" | null>(null);
+  const [busy, setBusy] = useState<"email" | "verify" | "google" | "sync" | "logout" | "identity" | "delete" | "device" | "copy" | null>(null);
+  const [deviceName, setDeviceName] = useState<string | null>(null);
+  const devices = status.devices ?? [];
+  const current = devices.find(d => d.id === status.deviceId);
   const [error, setError] = useState("");
   const [resendAt, setResendAt] = useState(0);
   const [now, setNow] = useState(Date.now());
@@ -103,6 +188,7 @@ export function AccountPage({ status, onStatus }: { status: AccountStatus; onSta
   const [avatar, setAvatar] = useState<string | null | undefined>(undefined);
   const [cropSrc, setCropSrc] = useState<string | null>(null);
   useEffect(() => { setMigrate(status.legacyAvailable); }, [status.legacyAvailable]);
+  useEffect(() => { setDeviceName(null); }, [status.deviceId, status.sync === "expired"]);
   useEffect(() => { setError(""); setChallenge(""); setCode(""); setEditing(false); setAvatar(undefined); setCropSrc(null); setStuck(false); setDeleting(null); if (status.user) setEmail(status.user.email); }, [status.user?.id, status.mode, status.sync === "expired"]);
 
   useEffect(() => {
@@ -113,11 +199,11 @@ export function AccountPage({ status, onStatus }: { status: AccountStatus; onSta
   // Ready for typing after sending, and again after a wrong code
   useEffect(() => { if (challenge && !busy && !code) codeInput.current?.focus(); }, [challenge, busy, code]);
 
-  const act = async (kind: NonNullable<typeof busy>, work: () => Promise<void>) => {
+  const act = async <T,>(kind: NonNullable<typeof busy>, work: () => Promise<T>) => {
     if (busy) return;
     setBusy(kind);
     setError("");
-    try { await work(); }
+    try { return await work(); }
     catch (e) { setError(cleanError(e)); }
     finally { setBusy(null); }
   };
@@ -196,27 +282,58 @@ export function AccountPage({ status, onStatus }: { status: AccountStatus; onSta
               </div>
             </form>}
           </div>
-          <h3 className="set-title">跨设备同步</h3>
+          <h3 className="set-title">本机设置</h3>
           <div className="set-group">
             <div className="set-row">
-              <div className="set-label">
-                在另一台设备登录相同账号，即可恢复全部设置
-                <small>包括智能体、模型、工作组、保存的 API Key、头像和应用设置{status.lastSynced ? "。上次同步 " + new Date(status.lastSynced).toLocaleString("zh-CN", { hour12: false }) : ""}</small>
+              <div className="set-label account-profile-name">
+                {current ? deviceLabel(current) : "本机"}
+                <small>每台设备的设置单独保存，账号昵称和头像共用。</small>
               </div>
-              <button className="btn" disabled={!!busy} onClick={() => sync()}><WorkspaceIcon name="refresh" size={15} />{busy === "sync" ? "同步中…" : "立即同步"}</button>
+              {current && deviceName === null && <button className="btn small" disabled={!!busy} onClick={() => setDeviceName(current.name)}>重命名</button>}
+            </div>
+            {deviceName !== null && <form className="set-row account-device-name" onSubmit={e => {
+              e.preventDefault();
+              void act("device", async () => {
+                onStatus(await mao.renameAccountDevice(deviceName.trim()));
+                setDeviceName(null);
+              });
+            }}>
+              <label className="field"><input autoFocus required aria-label="本机名称" value={deviceName} maxLength={DEVICE_NAME_MAX}
+                disabled={!!busy} onChange={e => setDeviceName(e.target.value)} /></label>
+              <button className="btn small primary" type="submit" disabled={!!busy || !validDeviceName(deviceName)}>保存名称</button>
+              <button className="btn small" type="button" disabled={!!busy} onClick={() => setDeviceName(null)}>取消</button>
+            </form>}
+            <div className="set-row">
+              <div className="set-label">
+                自动同步到本机的云端副本
+                <small>{status.lastSynced ? "上次同步 " + new Date(status.lastSynced).toLocaleString("zh-CN", { hour12: false }) : "联网后自动同步"}</small>
+              </div>
+              <button className="btn small" disabled={!!busy} onClick={() => sync()}><WorkspaceIcon name="refresh" size={15} />{busy === "sync" ? "同步中…" : "立即同步"}</button>
             </div>
             {(status.error || status.sync === "conflict") && <div className="account-sync-note">
               {status.error && <div role="status" className="account-warning">{status.error}</div>}
               {status.conflict && <ConflictDetails conflict={status.conflict} />}
               {status.sync === "conflict" && <div className="account-actions">
                 <button className="btn small" disabled={!!busy} onClick={() => {
-                  if (window.confirm("使用这台设备的设置覆盖当前云端设置？")) void sync("local");
+                  if (window.confirm("用本机设置覆盖这台设备的云端副本？")) void sync("local");
                 }}>使用本机设置</button>
                 <button className="btn small" disabled={!!busy} onClick={() => {
                   if (window.confirm("将未同步的本机设置替换成云端版本？")) void sync("cloud");
                 }}>使用云端设置</button>
               </div>}
             </div>}
+          </div>
+          <h3 className="set-title">跨设备同步 <Help>这里列出保存过设置的设备。退出登录后，这台设备的云端设置仍会保留。</Help></h3>
+          <div className="set-group account-transfer">
+            {current && devices.length > 1 ? <DeviceTransfer key={current.id} current={current} devices={devices}
+              disabled={!!busy || status.sync !== "synced" || deviceName !== null || editing} copying={busy === "copy"} pendingSettings={pendingSettings}
+              onCopy={copy => act("copy", async () => {
+                const next = await mao.copyAccountSettings(copy);
+                onStatus(next);
+                return next;
+              })} /> : <p>{current
+                ? "在另一台电脑用同一账号登录新版应用，再点「立即同步」刷新设备列表。"
+                : "本机同步完成后即可查看设备列表。"}</p>}
           </div>
           <DeviceList disabled={!!busy} onError={setError} onLoad={setCanDelete} />
           <h3 className="set-title">账号</h3>
@@ -251,7 +368,7 @@ export function AccountPage({ status, onStatus }: { status: AccountStatus; onSta
           <h2>{status.sync === "expired" ? "重新登录" : "登录"} {APP_NAME}</h2>
           <p data-exact>{status.sync === "expired"
             ? <>登录已失效。重新登录 {user?.email} 后继续同步，这台设备上的设置还在。</>
-            : "注册或登录后，在不同设备使用同一套智能体和设置。"}</p>
+            : "登录后，每台设备可单独保存设置，也可以从另一台设备复制。"}</p>
           {status.legacyAvailable && (
             <label className="account-migrate">
               <input type="checkbox" checked={migrate} disabled={!!busy} onChange={e => setMigrate(e.target.checked)} />

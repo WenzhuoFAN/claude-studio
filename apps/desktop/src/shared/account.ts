@@ -15,9 +15,31 @@ export const ACCOUNT_NAME_MAX = 80;
 export const validAccountAvatar = (value: unknown): value is string =>
   typeof value === "string" && value.length <= 900_000 && /^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/=]+$/.test(value);
 
+/** A saved configuration can outlive any particular signed-in session. */
+export interface DeviceProfileInfo {
+  id: string;
+  name: string;
+  revision: number;
+  updatedAt: number;
+}
+
+/** Both snapshots must still be the ones shown in the confirmation. */
+export interface DeviceCopy {
+  sourceId: string;
+  sourceRevision: number;
+  targetId: string;
+  targetRevision: number;
+}
+
+export const DEVICE_NAME_MAX = 48;
+export const validDeviceName = (name: unknown): name is string =>
+  typeof name === "string" && !!name.trim() && name.length <= DEVICE_NAME_MAX && !/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(name);
+
 export interface AccountStatus {
   mode: "guest" | "legacy" | "account";
   user?: AccountUser;
+  deviceId?: string;
+  devices?: DeviceProfileInfo[];
   sync: "idle" | "syncing" | "synced" | "offline" | "conflict" | "expired" | "waiting";
   legacyAvailable: boolean;
   profileEpoch: number;

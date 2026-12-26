@@ -471,6 +471,8 @@ function registerIpc() {
   ipcMain.handle("loginAccountGoogle", (_e, migrate: boolean) => accounts.loginGoogle(migrate === true));
   ipcMain.handle("cancelAccountLogin", () => accounts.cancelLogin());
   ipcMain.handle("syncAccount", (_e, choice?: SyncChoice) => accounts.sync(choice));
+  ipcMain.handle("renameAccountDevice", (_e, name) => accounts.renameDevice(name));
+  ipcMain.handle("copyAccountSettings", (_e, copy) => accounts.copySettings(copy));
   ipcMain.handle("updateAccountIdentity", (_e, patch) => accounts.updateIdentity(patch));
   ipcMain.handle("logoutAccount", (_e, discard?: boolean) => accounts.logout(discard === true));
   ipcMain.handle("accountDevices", () => accounts.devices());

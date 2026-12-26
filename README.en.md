@@ -90,7 +90,7 @@ When ready to make changes, review the permission mode and switch to an appropri
 - **Built-in API profiles** include GLM and Kimi. You can also add OpenAI-compatible endpoints, local models and custom command-line programs.
 - **Capabilities** depend on the selected lead, the tools installed and the permission mode. Some edits go directly to the project. Isolated edits require review before they are applied.
 - **Model requests** may include project contents, conversation context and tool output. Choose services authorized to process your project.
-- **Account sync** covers agent configurations, saved API keys, team presets and settings. Projects, conversations, attachments, CLI credentials and system permissions stay on each device.
+- **Account sync** saves a separate configuration for each device. Under Settings → Account & Sync, choose a source and destination to copy agents, saved API keys, team presets and preferences once. Projects, conversations, attachments, CLI credentials and system permissions stay on each device.
 
 ## How a team handles a change
 
