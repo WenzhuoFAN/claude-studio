@@ -170,7 +170,7 @@ test("simple chat needs neither a manual directive nor a title model, even after
     finish(child);
   }
   assert.equal(app.meta(id).titleBy, "auto");
-  await app.fillTitles();
+  assert.equal(studio(cfg, team).meta(id).titleBy, "auto");
   assert.equal(calls.length, messages.length);
   assert.deepEqual(app.events(id).filter(e => e.k === "user").map(e => e.text), messages);
   assert.deepEqual(app.events(id).filter(e => e.k === "result").map(e => e.claudeMode), messages.map(() => "auto"));
@@ -545,4 +545,46 @@ test("attachments, permission approvals and established workflows keep the norma
   await app.send(m.id,q);
   assert.ok(calls.at(-1).args.includes("--mcp-config"));
   finish(calls.at(-1));
+});
+
+test("Claude uses only Read for a named document, preserves policy, then restores the complete team on the same session", async () => {
+  const app = studio({ ...settings, hardRules: { custom: ["file-policy"] } }, team, undefined, () => "own");
+  const { id } = await app.start("读取 note.txt，只返回代号", project, "p", opts);
+  const first = calls[0];
+  assert.equal(first.args[first.args.indexOf("--tools") + 1], "Read");
+  assert.ok(first.args.includes("--no-chrome") && !first.args.includes("--mcp-config"));
+  assert.match(first.args[first.args.indexOf("--append-system-prompt") + 1], /file-policy/);
+  first.line(session);
+  first.line({
+    type: "assistant",
+    message: { content: [{ type: "tool_use", id: "read", name: "Read", input: { file_path: "note.txt" } }] },
+  });
+  finish(first, { ...signalResult, result: "SUN42" });
+  await app.send(id, "刚才读到的代号是什么？");
+  assert.equal(calls[1].args[calls[1].args.indexOf("--tools") + 1], "");
+  calls[1].line(session);
+  finish(calls[1], { ...signalResult, result: "SUN42" });
+  await app.send(id, "接下来改一下");
+  assert.ok(calls[2].args.includes("auto-chat") && calls[2].args.includes("--chrome"));
+  assert.ok(request(calls[2]).message.includes(project));
+  finish(calls[2]);
+  assert.deepEqual(
+    app
+      .events(id)
+      .filter((e) => e.k === "result")
+      .map((e) => e.claudeMode),
+    ["files", "auto", "normal"],
+  );
+});
+
+test("a failed file request does not authorize recalling an unconfirmed answer", async () => {
+  const app = studio(settings, team);
+  const { id } = await app.start("读取 note.txt，只返回代号", project, "p", opts);
+  calls[0].line(session);
+  finish(calls[0], { ...signalResult, result: "missing", is_error: true, subtype: "error_during_execution" });
+  assert.equal(app.meta(id).status, "failed");
+  await app.send(id, "刚才读到的代号是什么？");
+  assert.ok(calls[1].args.includes("--mcp-config"));
+  assert.ok(request(calls[1]).message.includes(project));
+  finish(calls[1]);
 });

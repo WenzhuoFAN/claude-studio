@@ -135,6 +135,7 @@ export type RunEventBody =
       durationSec?: number;
       tokens?: number;
       cachedTokens?: number;
+      outputTokens?: number;
       missingUsage?: number;
       files: string[];
       error?: string;
@@ -156,8 +157,8 @@ export type RunEventBody =
   | { k: "notice"; text: string; warn?: boolean; quotaHandoff?: boolean }
   /** Claude costUsd is the increase since its previous known reading. Legacy events may contain session totals. */
   | { k: "result"; who?: string; ok: boolean; costUsd?: number; durationSec?: number; turns?: number; text: string;
-      replyMode?: "auto" | "explicit" | "normal" | "restored";
-      claudeMode?: "auto" | "explicit" | "normal" | "restored";
+      replyMode?: "auto" | "explicit" | "files" | "normal" | "restored";
+      claudeMode?: "auto" | "explicit" | "files" | "normal" | "restored";
       outputTokens?: number; tokens?: number; cachedTokens?: number; cacheCreationTokens?: number; missingUsage?: number }
   | { k: "exit"; code: number | null; stopped: boolean; /** stopped for 打断并改向 (the conversation continues) */ redirect?: boolean };
 
@@ -316,7 +317,7 @@ export interface Project {
 export interface RunMeta {
   id: string;
   title: string;
-  /** draft = made by rule, a model sums it up later; auto = summed up; user = renamed by hand (never changed by the app). Unset: from before 1.3.50 */
+  /** draft = legacy provisional title; auto = generated locally or explicitly regenerated; user = renamed by hand (never changed by the app). Unset: from before 1.3.50 */
   titleBy?: "draft" | "auto" | "user";
   /** Folder this conversation runs in (its project's folder; older runs keep their own). */
   workdir: string;
@@ -346,12 +347,14 @@ export interface RunMeta {
   /** delegations in this conversation that continued a member's earlier session (from sessions.json) */
   sessionResumed?: number;
   sessionId?: string;
-  /** The Claude transcript has only had text-only turns so far. */
+  /** Only lightweight chat or single-file reads so far, no team brief yet. */
   claudeTextOnly?: boolean;
   /** Non-Claude lead that has only received brief replies in this conversation. */
   replyLead?: string;
   /** Fingerprint of the original Studio rules recorded by Claude Code. */
   claudePromptHash?: string;
+  /** Last successful Codex or Gemini session that received the full dispatch instructions. */
+  nativeBrief?: { lead: string; session: string; hash: string };
   /** sessions of non-Claude leads (Codex thread id / Antigravity conversation id), by lead */
   leadSessions?: Record<string, string>;
   /** per lead: the last event seq it has seen (what came after is handed over when it leads again) */

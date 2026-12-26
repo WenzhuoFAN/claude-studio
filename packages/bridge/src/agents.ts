@@ -93,7 +93,7 @@ function nativeWorkerTask(a: {
   autoResume?: boolean; continuation?: WorkerContinuation;
 }, resumed: boolean) {
   const rules = hardRulesNote();
-  if (a.profile === "reply") return rules + a.task;
+  if (a.profile) return rules + a.task;
   const input = resumed && a.continuation ? a.continuation.delta : a.task;
   if (!resumed || a.refresh) return rules + grantsNote() + WORKER_PREAMBLE + input;
   if (a.continuation) return rules + input;
@@ -170,7 +170,7 @@ export async function delegateToClaude(a: { task: string; cwd: string; readOnly:
   // A model requested for this task overrides the desktop's choice without adding a second --model.
   const flags = [...permissions];
   if (a.profile || a.refresh) flags.push("--system-prompt-snapshot", "off");
-  if (a.profile) flags.push("--tools", a.profile === "files" ? "Read,Glob,Grep" : "");
+  if (a.profile) flags.push("--tools", a.profile === "files" ? "Read" : "");
   if (a.model) {
     const i = flags.indexOf("--model");
     if (i < 0) flags.push("--model", a.model);

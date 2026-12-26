@@ -472,17 +472,37 @@ test("title generation for a Codex-only group never forwards the first message o
   assert.equal(app.meta(m.id).titleBy, "auto");
 });
 
-test("an eligible title model still works but a manual rename always wins", async () => {
+test("long project requests start just one model and manual retitling still respects a concurrent rename", async () => {
   const app = studio();
   const m = await app.start("这是需要概括的长对话，请整理接口说明和使用方式", project, "p", opts);
   finish(calls[0]);
   await tick();
+  assert.equal(calls.length, 1);
+  assert.equal(app.meta(m.id).titleBy, "auto");
+  assert.match(app.meta(m.id).title, /整理接口说明/);
+  const pending = app.retitle(m.id);
+  await tick();
   assert.equal(calls[1].command, "fake-claude");
   app.rename(m.id, "用户指定的名字");
   finish(calls[1], { result: "整理接口说明" });
-  await tick();
+  await pending;
   assert.equal(app.meta(m.id).title, "用户指定的名字");
   assert.equal(app.meta(m.id).titleBy, "user");
+});
+
+test("the default group's selected lead and exclusions reach both the relay and the model", async () => {
+  for (const lead of ["api", "tool", "deepseek"]) {
+    const config = { ...settings, defaultGroup: { lead, without: ["codex"] } };
+    const app = studio(config, [...agents, ...custom]);
+    await app.start("检查目录", project, "p", opts);
+    const c = calls.at(-1);
+    finish(c, { type: "answer", text: "完成" });
+    const group = JSON.parse(c.env.MAO_GROUP || "null");
+    assert.equal(group?.lead, lead);
+    assert.ok(group.members.some((m) => m.id === "claude"));
+    assert.ok(!group.members.some((m) => m.id === "codex" || m.id === lead));
+    assert.doesNotMatch(c.input, /agentId=codex/);
+  }
 });
 
 test("a resumed lead receives this turn's members, permission, hard rules and split preference", async () => {

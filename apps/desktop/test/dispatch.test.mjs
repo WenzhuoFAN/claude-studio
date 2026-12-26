@@ -296,3 +296,16 @@ test("已知的零和未测量在对话与成员概览中可以区分", () => {
   const saved = dispatchUsage(model, [], { tokens: { gemini: 0 } }, false);
   assert.equal(saved.reported, true);
 });
+
+test("文件短答和委派明细保留回执的输出量，不影响总量和缓存", () => {
+  for (const field of ["claudeMode", "replyMode"]) {
+    const label = turnUsageDetails({ k: "result", tokens: 240, cachedTokens: 100, outputTokens: 9, [field]: "files" });
+    assert.match(label, /单文件只读/);
+    assert.match(label, /其中输出 9/);
+    assert.match(label, /缓存读取 100/);
+  }
+  const cards = derive(request("x"), result("x", { tokens: 240, cachedTokens: 100, outputTokens: 9 }));
+  const c = cards.byId.get("x").card;
+  assert.deepEqual([c.tokens, c.cachedTokens, c.outputTokens], [240, 100, 9]);
+  assert.equal(derive(request("y"), result("y", { tokens: 50 })).byId.get("y").card.outputTokens, undefined);
+});

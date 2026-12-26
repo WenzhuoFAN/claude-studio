@@ -26,6 +26,8 @@ const smallTalk = [
   /^(?:hi|hello(?: there)?|hey|good (?:morning|afternoon|evening|night)|how are you|who are you|thanks|thank you|bye)$/i,
 ];
 const chatFollowup = [
+  /^(?:刚才|刚刚)(?:读到|读取|得到|返回)的(代号|编号|数值|结果)是什么\??(?: *(?:请)?(?:只|仅)(?:回复|返回|输出)\1)?$/,
+  /^(?:只|仅)(?:回复|返回|输出)刚才(?:读到|算出|得到|返回)的(?:代号|编号|数字|数值|结果)$/,
   /^(?:再)?(?:举(?:一|两)?个例子|举例说明|举个例|换个(?:说法|例子)|展开讲讲|为什么)(?:吗|呢|吧)?$/,
   /^(?:再)?(?:说得?)?(?:简单|详细|通俗|简短)一?点(?:吗|呢|吧)?$/,
   /^(?:换成(?:中文|英文)|用(?:中文|英文)再说一遍|why|(?:one more|another) example|say that again|simpler)$/i,
@@ -40,6 +42,7 @@ function literalReply(line: string) {
 
 // Deliberately bounded, basic arithmetic only. Never evaluate the input.
 function simpleMath(line: string) {
+  line = line.replace(/[,。.?] *(?:(?:请)?(?:只|仅)(?:回复|输出|返回)(?:一个)?(?:结果|数字|答案)|(?:reply with|return|output) only (?:the )?(?:number|answer|result))$/i, "");
   // A bare date may refer to a schedule or an earlier conversation.
   if (/^(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{4})$/.test(line)) return false;
   const expr = line
@@ -70,10 +73,11 @@ const needsContext = [
 
 function standaloneQuestion(line: string) {
   const q = line
-    .replace(/^(?:用(?:一句话|简单的?语言|通俗易懂的?语言|通俗的话|大白话)|(?:简单|简要|通俗)地?) */, "")
+    .replace(/^(?:用(?:[一二两三123]句话|简单的?语言|通俗易懂的?语言|通俗的话|大白话)|(?:简单|简要|通俗)地?) */, "")
     .replace(/^(?:你知道|告诉我|说一下) */, "")
-    .replace(/, *请?(?:再|并)?举一?个例子$/, "");
-  if (!/^[\p{L}\p{N} +\-]{2,80}$/u.test(q) || needsContext.some(re => re.test(q))) return false;
+    .replace(/, *请?(?:(?:再|并)?举一?个例子|用[一二两三123]句话(?:回答|解释))$/, "");
+  const subject = q.replaceAll("二分查找", "二分法");
+  if (!/^[\p{L}\p{N} +\-]{2,80}$/u.test(q) || needsContext.some(re => re.test(subject))) return false;
   if (/^解释(?:一下|下)?(?:原因|细节|含义)?$/.test(q)) return false;
   return /^(?:什么是|什么叫|解释|介绍一下|如何理解|怎么理解|what (?:is|are) |why (?:is|are|do|does) |explain |define ).+$/i.test(q) ||
     /^为什么.+(?:会|是|能).+$/.test(q) && !/不|没/.test(q) ||
@@ -93,11 +97,42 @@ export function replyMode(text: string, inChat: boolean): ReplyMode {
   if (inChat && chatFollowup.some(re => re.test(line))) return "auto";
   if (literalReply(line) || simpleMath(line)) return "auto";
   if (/^(?:讲一?个(?:笑话|睡前故事|故事)|说个笑话|tell me a joke)(?:吗|吧)?$/i.test(line)) return "auto";
-  if (/^把[「“"][\p{L}\d '!,。]{1,60}[」”"]翻译?成(?:中文|英文)$/u.test(line)) return "auto";
+  if (/^[把将][「“"][\p{L}\d '!,。]{1,60}[」”"]翻译?成(?:中文|英文)$/u.test(line)) return "auto";
+  if (/^[把将]下面这句话翻译成(?:中文|英文) *: *[\p{L}\d ']{1,60}$/u.test(line)) return "auto";
   if (standaloneQuestion(line)) return "auto";
   if (needsContext.some(re => re.test(line))) return;
   if (/^翻译成(?:中文|英文) *: *[\p{L}\d ']{1,60}$/u.test(line)) return "auto";
   if (/^写一?首(?:(?:关于|有关)[\p{L}]{1,8}的)?(?:小诗|诗|五言绝句|七言绝句)$/u.test(line)) return "auto";
+}
+
+/** An entire, literal request for one relative text file. Never infer a file
+ * from a substring, a previous message or a path supplied in a tool result.
+ * Actual access is always checked by the native client or ApiWorkspace. */
+export function fileRequest(text: string): string | undefined {
+  if (text.length > 240 || /[\r\n]/.test(text)) return;
+  // Only remove redundant read-only/no-write wrappers. Never remove a
+  // prohibition on accessing files, using tools or sharing information.
+  const line = text.trim()
+    .replace(/^(?:(?:请)?只读(?:任务|模式)? *[:：]? *|read-only *: *)/i, "")
+    .replace(/[，,。;；] *(?:请)?(?:不要|禁止|不得)(?:修改|编辑)(?:任何)?文件[。.]?$/u, "")
+    .replace(/[.,;] +do not (?:modify|edit) (?:any )?files\.?$/i, "");
+  const cn = /^(?:请)?(?:帮我)?(读取|读一下|查看|概括(?:一下)?|总结(?:一下)?|根据)( *)([^ \t，,]+?)(?: *的?内容)?(?:( *计算(?:总价|总额|合计|总数|平均值))| *并(?:用一句话)?总结)?(?:[,，] *(?:请)?(?:仅|只)(?:返回|回复|输出)(?:其中的|里面的)?(?:代号|编号|数字|数值|内容|原文|结果))?[。.!]?$/u.exec(line);
+  if (cn?.[1] === "根据" && !cn[4]) return;
+  const token = cn?.[3] ?? /^(?:please +)?(?:read|summarize) +([^ \t,]+?)(?: +and +summarize(?: +it)?)?(?: +in +one +sentence)?[.!]?$/i.exec(line)?.[1];
+  if (!token) return;
+  // Without a delimiter, additional Chinese verbs might look like part of
+  // a filename. Only accept ASCII paths or an explicitly quoted name then.
+  const quoted = /^(?:`([^`]+)`|"([^"]+)"|“([^”]+)”|「([^」]+)」)$/.exec(token);
+  if (!quoted && ((cn && !cn[2] && /[^\x20-\x7e]/.test(token)) || /[.][a-z]+(?:并|再|且|然后|后)/i.test(token))) return;
+  const file = (quoted ? token.slice(1, -1) : token).replace(/^\.\//, "");
+  if (!/^(?:[\p{L}\d_-]+[\\/])*[\p{L}\d_-]+(?:\.[\p{L}\d_-]+)*\.(?:txt|md|csv|json|yaml|yml|ts|js|py|log)$/iu.test(file)) return;
+  if (/secret|credential|auth|token|password|passwd|key|cookie|id_(?:rsa|ed25519|ecdsa|dsa)|私钥|密钥|密码|令牌|凭据|口令|(?:^|[\\/])env\./i.test(file)) return;
+  return file;
+}
+
+export type LeadMode = ReplyMode | "files";
+export function leadMode(text: string, inChat: boolean): LeadMode {
+  return fileRequest(text) ? "files" : replyMode(text, inChat);
 }
 
 export const TOOLS_SIGNAL = "[[STUDIO_TOOLS]]";
@@ -107,7 +142,7 @@ export const TOOLS_SIGNAL = "[[STUDIO_TOOLS]]";
 export function replyInstruction(mode: NonNullable<ReplyMode>): string {
   return mode === "explicit"
     ? "本轮按用户要求仅用文字回答，不调用工具。"
-    : `本轮直接回答，不操作。需查证、工具、分工或不确定时只回复 ${TOOLS_SIGNAL}。勿猜测或虚报。`;
+    : `直接答。需查证、工具、分工或不确定时只回 ${TOOLS_SIGNAL}。`;
 }
 
 // A tool call in the model's own notation (DeepSeek, GLM and Qwen, Kimi) isn't a

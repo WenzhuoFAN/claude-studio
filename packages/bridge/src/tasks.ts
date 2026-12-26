@@ -1,5 +1,5 @@
 import { boundedText } from "./toolHistory.js";
-import { usageFields } from "./usage.js";
+import { resultFields, usageFields } from "./usage.js";
 import { conflict, intentKey, lockScope, mergeConflicts, reserve, writeTargets } from "./capacity.js";
 import { DispatchStore, type DiskBinding, type Lease, type StoredTask } from "./dispatchStore.js";
 import type { Candidate, Observation, TaskKind } from "./outcomes.js";
@@ -540,7 +540,7 @@ export class Scheduler {
       ok,
       status,
       durationSec: r?.durationSec,
-      ...(r ? usageFields(r.usage) : {}),
+      ...(r ? resultFields(r.usage) : {}),
       files,
       answer,
       error,

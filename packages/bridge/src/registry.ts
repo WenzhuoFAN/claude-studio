@@ -325,7 +325,7 @@ export async function runCliAgent(def: AgentDef, task: string, cwd: string, time
       timeoutSec: Math.max(1, remaining()),
       parser,
     });
-    return { ...r, model: (c.args ?? "").includes("{model}") ? useModel || "默认" : undefined, sessionId: r.sessionId ?? conversation, sessionTotal: parser.meter.checkpoint?.total, resumed: !!conversation };
+    return { ...r, model: (c.args ?? "").includes("{model}") ? useModel || "默认" : undefined, sessionId: r.sessionId ?? conversation, sessionTotal: parser.meter.checkpoint?.total, usageCheckpoint: parser.meter.checkpoint, resumed: !!conversation };
   };
   const r = await run(conversationId);
   const changes = r.filesChanged;

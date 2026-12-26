@@ -1156,7 +1156,6 @@ app.whenReady().then(async () => {
   } catch (e) {
     console.error("[groups] migration failed", e);
   }
-  setTimeout(() => runs.fillTitles().catch(() => {}), 20_000);
   presetEvents.on("changed", (ps) => win?.webContents.send("groupPresets", ps));
   migrateLegacyRuns();
   runs.on("event", (id, ev) => win?.webContents.send("runEvent", id, ev));

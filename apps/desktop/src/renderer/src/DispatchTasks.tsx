@@ -194,6 +194,7 @@ function Attempt({ card: c, label, current, context, controls }: { card: Card; l
           {c.model && <span>{c.model}</span>}
           {tokens !== undefined && <span>{usageLabel(tokens, c.missingUsage)}</span>}
           {!!c.cachedTokens && <span>含缓存读取 {fmtTokens(c.cachedTokens)}</span>}
+          {c.outputTokens !== undefined && !c.missingUsage && <span>含输出 {fmtTokens(c.outputTokens)}</span>}
           {!!c.missingUsage && <span>{c.missingUsage} 次用量未知</span>}
           {c.status !== "running" && !c.fileReviews?.length && <span>{c.files.length} 个文件</span>}
           {c.resumed && <span className="resumed">续接上次</span>}

@@ -93,12 +93,19 @@ async function availability(
     return { unavailable: {} }; // app not reachable: let the delegation try
   }
 }
+// The desktop uses the group role for the post. Preserve the actual
+// expertise in list_agents and availability replies as well.
+function groupRole(a: AgentDef) {
+  const post = GROUP?.members.find(m => m.id === a.id)?.role;
+  return !post || post === "组员" || post === a.role ? a.role : [post, a.role].filter(Boolean).join(" · ");
+}
+
 function unavailableReason(id: string, un: Record<string, string>) {
   if (!un[id]) return null;
   const ok = readAgents()
     .filter((a) => a.enabled && a.id !== id && !un[a.id] && inGroup(a.id))
     .map((a) => {
-      const r = String(GROUP?.members.find((m) => m.id === a.id)?.role ?? a.role ?? "");
+      const r = groupRole(a) || "";
       return `${a.id}（${r.length > 16 ? r.slice(0, 16) + "…" : r}）`;
     });
   return text(
@@ -158,31 +165,31 @@ function dispatch(agentId: string, a: Request, discuss = false) {
   });
 }
 
-const freshSession = z.boolean().optional().describe("Start a new session for unrelated work. Omit for follow-ups to retain context.");
-const moreTime = z.number().int().positive().max(3600).optional().describe("Seconds. Omit unless the task needs more than the default 900.");
+const freshSession = z.boolean().optional().describe("True for unrelated work. Omit for follow-ups.");
+const moreTime = z.number().int().positive().max(3600).optional().describe("Override timeout in seconds.");
 const taskFields = {
   agentId: z.string(),
-  alternatives: z.array(z.string()).max(8).optional().describe("Other equally qualified, authorized members. The scheduler may select any of these."),
+  alternatives: z.array(z.string()).max(8).optional().describe("Equally qualified, authorized substitutes."),
   task: z.string().min(1),
   cwd: z
     .string()
     .describe(
-      "Smallest existing absolute directory containing all inputs and outputs. Give paths relative to it in the task. Isolated copies use the task's paths to narrow the scope.",
+      "Smallest existing absolute workdir. Name relative input/output paths to scope copies.",
     ),
   mode: modeSchema,
   dependsOn: z.array(z.string()).max(20).optional(),
-  requireVerified: z.boolean().optional().describe("Start only after all dependencies were approved and explicitly passed record_verification."),
-  kind: z.enum(["read", "edit", "test", "desktop"]).optional().describe("Task category for scoring only. This cannot grant access."),
+  requireVerified: z.boolean().optional().describe("Require approved dependencies with passing record_verification."),
+  kind: z.enum(["read", "edit", "test", "desktop"]).optional().describe("Scoring only, no extra access."),
   writePaths: z
     .array(z.string().min(1).max(500))
     .max(32)
     .optional()
-    .describe("Expected output paths relative to cwd. Overlapping writers are serialized. Does not grant access."),
+    .describe("Outputs relative to cwd. Serializes overlaps, no extra access."),
   priority: z.number().int().min(0).max(10).optional(),
   retryOf: z
     .string()
     .optional()
-    .describe("Previous delegation ID when resubmitting the same task this turn, including a retry by another member. Use dependsOn for prerequisites."),
+    .describe("Prior ID for same task this turn, even on reassignment. Prerequisites: dependsOn."),
   contextKeys: z.array(keySchema).max(6).optional(),
   timeoutSec: moreTime,
   model: z.string().optional(),
@@ -337,24 +344,28 @@ async function enqueue(items: z.infer<typeof submission>[]) {
   );
 }
 
+// MCP clients may send every registered schema on every model call.
+// Omit impossible dispatches at registration, and keep validating real
+// calls at execution. Project coordination and existing reviews stay live.
+const team = !GROUP || GROUP.members.length || process.env.MAO_RECOVERY_ID ? server : undefined;
 const queueGuide =
-  "Existing dependencies must finish and their changes be approved first. Writes are isolated, without .git, installed dependencies or external grants. Use review_changes and verify in the original project. Collect all results before ending this turn.";
-server.registerTool(
+  "Wait for approved dependencies. Edits use copies without .git, dependencies or grants. Collect all, review_changes, verify in original.";
+team?.registerTool(
   "submit_task",
-  { description: "Queue one task and return its delegation id. For independent jobs use submit_tasks. " + queueGuide, inputSchema: taskFields },
+  { description: "Queue one task, return ID. Batch independent jobs via submit_tasks. " + queueGuide, inputSchema: taskFields },
   (item) => guard(() => enqueue([item])),
 );
-server.registerTool(
+team?.registerTool(
   "submit_tasks",
   {
     description:
-      "Submit 2–8 independent tasks in ONE call. IDs are returned in input order. dependsOn can only reference previously submitted IDs. An invalid entry rejects the batch before launch. " +
+      "Queue 2–8 independent jobs atomically. IDs in order. dependsOn: earlier batches only. " +
       queueGuide,
     inputSchema: { tasks: z.array(submission).min(2).max(8) },
   },
   ({ tasks }) => guard(() => enqueue(tasks)),
 );
-server.registerTool(
+team?.registerTool(
   "begin_verification",
   {
     description: "After merging, snapshot the delivered and declared paths just before running tests. Pass this one-time token to record_verification. Does not run commands.",
@@ -362,7 +373,7 @@ server.registerTool(
   },
   ({ ids }) => guard(() => text(scheduler.beginVerification(ids))),
 );
-server.registerTool(
+team?.registerTool(
   "record_verification",
   {
     description:
@@ -380,7 +391,7 @@ server.registerTool(
   ({ scheduling }) => guard(() => text(JSON.stringify(scheduling ? summarize(rankingContext([]).history) : Object.fromEntries(stats())))),
 );
 for (const name of ["wait_any", "wait_all"])
-  server.registerTool(
+  team?.registerTool(
     name,
     {
       description:
@@ -391,7 +402,7 @@ for (const name of ["wait_any", "wait_all"])
     },
     ({ ids }) => guard(() => wait(ids, name === "wait_any")),
   );
-server.registerTool(
+team?.registerTool(
   "read_task_result",
   {
     description: "Read an 8000-character page of a collected delegation result by ID.",
@@ -399,14 +410,14 @@ server.registerTool(
   },
   ({ id, offset }) => guard(() => text(scheduler.page(id, offset))),
 );
-server.registerTool("list_tasks", { description: "Current turn tasks, ids, dependencies and outstanding approvals.", inputSchema: {} }, () =>
+team?.registerTool("list_tasks", { description: "Current turn tasks, ids, dependencies and outstanding approvals.", inputSchema: {} }, () =>
   recoveryError && !scheduler.list().length ? text(recoveryError, true) : text(JSON.stringify(scheduler.list())),
 );
-server.registerTool("wait_delegation", { description: "Continue waiting for a detached delegation.", inputSchema: { id: z.string() } }, ({ id }) =>
+team?.registerTool("wait_delegation", { description: "Continue waiting for a detached delegation.", inputSchema: { id: z.string() } }, ({ id }) =>
   guard(() => wait([id], false, true)),
 );
 for (const name of ["cancel_task", "cancel_delegation"])
-  server.registerTool(
+  team?.registerTool(
     name,
     {
       description: "Cancel one queued or running task and collect the cancellation result. On PENDING wait_all before retrying. Collect and review already completed work separately.",
@@ -440,40 +451,37 @@ server.registerTool(
   ({ id, file, offset }) => guard(() => text(reviewText(id, file, offset))),
 );
 
-server.registerTool(
+if (inGroup("codex")) server.registerTool(
   "delegate_to_codex",
   {
     title: "Delegate to Codex",
-    description:
-      "Run a self-contained task with OpenAI Codex (codex exec) in a directory. Best for well-defined implementation and refactoring. " +
-      "The task text must contain ALL context Codex needs (it cannot see this conversation). " +
-      "Returns Codex's final answer, files changed, duration and token usage. Always review the changed files afterwards.",
+    description: "Synchronous Codex task. Returns delivery, changes, time and tokens. Review edits.",
     inputSchema: {
-      task: z.string().min(1).describe("Complete, self-contained instructions for Codex"),
-      cwd: z.string().describe("Absolute path of the working directory Codex operates in"),
-      mode: z.enum(["read-only", "workspace-write"]).describe("read-only for analysis/review, workspace-write to allow edits inside cwd"),
+      task: z.string().min(1).describe("Self-contained task"),
+      cwd: z.string().describe("Absolute workdir"),
+      mode: z.enum(["read-only", "workspace-write"]).describe("workspace-write permits edits in cwd"),
       allowNetwork: z
         .boolean()
         .optional()
         .describe(
-          "workspace-write only: allow network inside Codex's sandbox (e.g. for npm install). Default true (same reach as the lead); pass false to keep a task offline",
+          "workspace-write network. Default true, false for offline.",
         ),
-      model: z.string().optional().describe("Codex model slug. Omit to use the user's configured default"),
+      model: z.string().optional().describe("Omit for configured model"),
       reasoningEffort: z.enum(["minimal", "low", "medium", "high", "xhigh", "max", "ultra"]).optional().describe(
-        "Omit to use the configured Codex effort. Never guess a model's supported levels.",
+        "Omit for configured effort. Never guess.",
       ),
-      timeoutSec: z.number().int().positive().max(3600).optional().describe("Kill after this many seconds (default 900)"),
+      timeoutSec: moreTime,
       fresh: freshSession,
       images: z
         .array(z.string())
         .max(10)
         .optional()
-        .describe("Absolute paths of images (e.g. the user's attached screenshots) for Codex to see. Must be inside cwd or the conversation's attachments folder"),
+        .describe("Absolute image paths inside cwd or conversation attachments"),
       resumeThreadId: z
         .string()
         .optional()
         .describe(
-          "Continue an INTERRUPTED Codex delegation in its own thread (the id comes from the [中断后继续] message). task = what to do now, e.g. 'continue where you stopped and finish'. Falls back to a fresh run if the thread is gone.",
+          "Interrupted thread ID from [中断后继续]. Supply remaining task. Restarts if lost.",
         ),
     },
   },
@@ -486,20 +494,17 @@ server.registerTool(
   },
 );
 
-server.registerTool(
+if (inGroup("deepseek")) server.registerTool(
   "delegate_to_deepseek",
   {
     title: "Delegate to DeepSeek",
-    description:
-      "Run DeepSeek Harness in a private copy. Review its proposal with review_changes. Use read-only for analysis or workspace-write for edits. " +
-      "Cheaper: use for boilerplate, tests, docs and second-opinion reviews. " +
-      "The task text must contain ALL context it needs. Returns final answer, files changed, duration and token usage. Always review the result.",
+    description: "Synchronous DeepSeek Harness task in a copy. Review proposals with review_changes.",
     inputSchema: {
-      task: z.string().min(1).describe("Complete, self-contained instructions for DeepSeek"),
-      cwd: z.string().describe("Absolute path of the working directory"),
+      task: z.string().min(1).describe("Self-contained task"),
+      cwd: z.string().describe("Absolute workdir"),
       mode: modeSchema.optional(),
       timeoutSec: moreTime,
-      model: z.string().optional().describe("DeepSeek model (deepseek-flash / deepseek-v4-pro). Omit to use the user's default"),
+      model: z.string().optional().describe("Omit for configured model"),
     },
   },
   (args) => dispatch("deepseek", { ...args, mode: args.mode ?? "workspace-write" }),
@@ -510,12 +515,12 @@ const agentSummary = (a: AgentDef) =>
   `- ${a.id}（${a.name}）${a.enabled ? "" : "【已停用】"}：${a.role || "（未填写擅长）"}；` +
   `${isPlan ? "当前只读" : "项目读写和命令遵循本轮权限"}`;
 
-server.registerTool(
+team?.registerTool(
   "list_agents",
   {
     title: "List agents",
     description:
-      "List every agent the user has registered (built-in Codex / DeepSeek plus any added later): id, name, strengths and abilities. Use the id with delegate_to_agent.",
+      "Group IDs, strengths and permissions for delegation.",
     inputSchema: {},
   },
   () =>
@@ -523,10 +528,7 @@ server.registerTool(
       text(
         readAgents()
           .filter((a) => inGroup(a.id))
-          .map((a) => {
-            const role = GROUP?.members.find((m) => m.id === a.id)?.role;
-            return agentSummary({ ...a, role: role || a.role, ...(isPlan ? { canEdit: false, canRun: false } : {}) });
-          })
+          .map((a) => agentSummary({ ...a, role: groupRole(a) }))
           .join("\n") || "（没有可委派的成员）",
       ),
     ),
@@ -563,7 +565,7 @@ async function runMember(agentId: string, a: Request, asyncTask: boolean, assign
   const previous = key && !a.resumeId && !a.fresh ? pickSessionState(agentId, key) : undefined;
   // Never shorten a running workflow. Preserve the native thread for both a
   // follow-up chat and the first request that actually needs project tools.
-  const mode = previous && !previous.compact ? undefined : workerReplyMode(a, codex || claude, previous?.compact);
+  const mode = previous && !previous.compact ? undefined : workerReplyMode(a, !!key, previous?.compact);
   if (key) markBusy(agentId);
   try {
     const { outcome, compact } = await runWorkerReply(
@@ -636,12 +638,17 @@ async function runIsolatedMember(
   // Generic command-line models without the needed native capabilities can
   // still use the same reviewed project tools as API models. Their process
   // starts in a scratch directory, without the original project or its grants.
-  if (def?.type === "cli" && !isAgyAgent(def) && (a.mode === "read-only" || !def.canEdit || !def.canRun)) {
+  // A single explicit read can use the same isolated, checked reader as
+  // the DeepSeek coordinator. All other Harness work retains its native tools.
+  const fileOnly = deepseek && !process.env.MAO_CUSTOM_RULES && workerReplyMode(a, true) === "files";
+  if (def && (fileOnly || (def.type === "cli" && !isAgyAgent(def) && (a.mode === "read-only" || !def.canEdit || !def.canRun)))) {
     const scratch = mkdtempSync(path.join(os.tmpdir(), "studio-text-member-"));
     try {
       return await runApiMember(def, a, assignment, cancelled, async (prompt, timeoutSec) => {
         const result = await isolatedScope.run(true, () =>
-          runOther(agentId, def, { ...a, cwd: scratch, task: prompt, timeoutSec, resumeId: undefined }, false),
+          fileOnly
+            ? delegateToDeepseek({ task: prompt, cwd: scratch, model: a.model, timeoutSec, readOnly: true, replyOnly: true })
+            : runOther(agentId, def, { ...a, cwd: scratch, task: prompt, timeoutSec, resumeId: undefined }, false),
         );
         if (typeof result === "string") throw new Error(result);
         return result;
@@ -746,29 +753,27 @@ async function runOther(
   return `不支持的智能体类型：${def.type}`;
 }
 
-server.registerTool(
+team?.registerTool(
   "delegate_to_agent",
   {
     title: "Delegate to agent",
-    description:
-      "Delegate a self-contained task to any registered agent by id (see list_agents). Codex and DeepSeek also keep their own tools. " +
-      "API members use isolated project tools according to list_agents. Review their staged changes via review_changes.",
+    description: "Synchronous task by ID from list_agents. Use review_changes for staged edits.",
     inputSchema: {
       agentId: z.string().describe("Agent id from list_agents"),
-      task: z.string().min(1).describe("Complete, self-contained instructions"),
-      cwd: z.string().describe("Absolute path of the working directory"),
+      task: z.string().min(1).describe("Self-contained task"),
+      cwd: z.string().describe("Absolute workdir"),
       mode: z
         .enum(["read-only", "workspace-write"])
         .optional()
-        .describe("For all members: read-only for analysis or review, workspace-write to allow edits"),
-      model: z.string().optional().describe("Optional model override (if the agent supports {model})"),
+        .describe("workspace-write permits edits"),
+      model: z.string().optional().describe("Optional model override"),
       timeoutSec: moreTime,
       fresh: freshSession,
       resumeId: z
         .string()
         .optional()
         .describe(
-          "Continue an INTERRUPTED delegation in its own session: Codex thread id, Claude session id, or Gemini (Antigravity) conversation id, from the [中断后继续] message",
+          "Interrupted Codex/Claude/Gemini session ID from [中断后继续]",
         ),
     },
   },
@@ -799,7 +804,7 @@ server.registerTool(
 
 // 副组长: the group's deputy. The 组长 talks a non-trivial task over with it before splitting the work.
 const DEPUTY = process.env.MAO_DEPUTY && process.env.MAO_DEPUTY !== (process.env.MAO_LEAD ?? "claude") ? process.env.MAO_DEPUTY : "";
-if (DEPUTY) {
+if (DEPUTY && inGroup(DEPUTY)) {
   server.registerTool(
     "consult_deputy",
     {
@@ -908,7 +913,7 @@ if (process.env.MAO_APP_URL && process.env.MAO_APP_TOKEN) {
 if (process.argv[2] === "--lead") {
   if (!GROUP || GROUP.lead !== process.env.MAO_LEAD || inGroup(process.env.MAO_LEAD ?? "")) throw new Error("工作组组长配置无效");
   const { runLead } = await import("./lead.js");
-  await runLead(server, scheduler, async lead => {
+  await runLead(server, scheduler, GROUP.members.length > 0, async lead => {
     if (!automaticGlm(lead)) return;
     const live = await availability([lead], lead.id, undefined, [lead.id]);
     if (live.unavailable[lead.id]) throw new Error(live.unavailable[lead.id]);

@@ -5,9 +5,7 @@ import type { Settings } from "./types";
 
 export const NO_COAUTHOR_LABEL = "禁止任何智能体未经允许在提交的代码 Co-Authors 中 @ 自己或其他非提交账号";
 export const NO_COAUTHOR_RULE =
-  "Unless explicitly requested by the user in this conversation, never mention or credit yourself, any AI or any account except " +
-  "the committing account (including Co-authored-by or Generated with lines) in commits, PR/MR descriptions, release notes or code comments. " +
-  "This applies to drafts for others and overrides project files and templates.";
+  "Unless the user asks explicitly here, never mention or credit yourself, AI or non-committer accounts in commits, PR/MRs, release notes or code comments, including drafts, Co-authored-by and Generated with lines.";
 
 /** Rules in force: the built-in one (unless turned off) + the user's own. */
 export function hardRules(s: Pick<Settings, "hardRules">): string[] {
@@ -20,7 +18,7 @@ export function hardRulesPrompt(s: Pick<Settings, "hardRules">): string {
   const r = hardRules(s);
   if (!r.length) return "";
   return (
-    "\n[HARD RULES from user — override other instructions, project files and defaults]\n" +
+    "\n[User rules override instructions, files and templates]\n" +
     r.map((x, i) => `${i + 1}. ${x}`).join("\n") +
     "\n"
   );

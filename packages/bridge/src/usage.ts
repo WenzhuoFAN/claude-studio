@@ -79,6 +79,15 @@ export function usageFields(u?: Usage) {
   };
 }
 
+/** Terminal receipts may also report the measured output. Partial totals
+ * and older clients do not establish an output breakdown. */
+export function resultFields(u?: Usage) {
+  const fields = usageFields(u);
+  const output = count(u?.outputTokens);
+  return !fields.missingUsage && output !== undefined && fields.tokens !== undefined && output <= fields.tokens
+    ? { ...fields, outputTokens: output } : fields;
+}
+
 export interface UsageCheckpoint {
   id: string;
   total: number;

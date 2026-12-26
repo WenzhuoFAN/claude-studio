@@ -1314,7 +1314,7 @@ if [ "$3" = --dump-config ]; then
   echo "  name: '@custom/always'"
   exit
 fi
-cat >/dev/null
+cat > "${dir}/prompt"
 printf '%s\\n' "$@" > "${dir}/args"
 while [ "$#" -gt 0 ]; do
   if [ "$1" = --patch ]; then cp "$2" "${dir}/overlay"; fi
@@ -1324,14 +1324,22 @@ echo '{"type":"final","text":"完成","reason":{"kind":"completed"}}'
 `,
     { mode: 0o700 },
   );
-  const { call, cwd } = await setup(t, { DSH_PATH: exe });
+  const { call, cwd, registry } = await setup(t, { DSH_PATH: exe });
+  fs.writeFileSync(registry, JSON.stringify([{id:"deepseek",type:"builtin",builtin:"deepseek",enabled:true}]));
+  fs.writeFileSync(path.join(cwd, "report.txt"), "VALUE_218");
   for (const [task, mode, files, shell] of [
     ["只回复 OK", "read-only", false, false],
+    ["读取 report.txt，只回复数字", "read-only", false, false],
     ["检查文件", "read-only", true, false],
     ["修改文件", "workspace-write", true, true],
   ]) {
     const r = await call("delegate_to_deepseek", { task, cwd, mode, model: "deepseek-v4-pro" });
     assert.match(r.text, /status: completed/);
+    if (task.includes("report.txt")) {
+      const prompt = fs.readFileSync(path.join(dir, "prompt"), "utf8");
+      assert.match(prompt, /VALUE_218/);
+      assert.doesNotMatch(prompt, /computer_use|write_file/);
+    }
     const overlay = fs.readFileSync(path.join(dir, "overlay"), "utf8");
     assert.match(overlay, /model: deepseek-v4-pro/);
     assert.match(overlay, /id: tool-subagent\n\s*disabled: true/);
@@ -1399,7 +1407,8 @@ echo '{"type":"turn.completed","usage":{"input_tokens":30,"output_tokens":3}}'
       .trim()
       .split("\n");
     if (agentId === "claude") {
-      assert.match(first, /--tools Read,Glob,Grep/);
+      assert.match(first, /--tools Read(?: |$)/);
+      assert.doesNotMatch(first, /--tools Read,/);
       assert.match(first, /--disallowedTools Write Bash/);
       assert.match(rest[0], /--resume session-123456/);
     } else {
@@ -1408,5 +1417,107 @@ echo '{"type":"turn.completed","usage":{"input_tokens":30,"output_tokens":3}}'
       assert.match(rest[0], /resume.*mock-codex-thread/);
     }
     for (const args of rest) assert.doesNotMatch(args, /--tools |features.plugins=false/);
+  }
+});
+
+test("Gemini 文件委派保留只读模式，续聊只扣增量和本轮缓存", { skip: process.platform === "win32" }, async (t) => {
+  const { call, cwd, registry, logs } = await setup(t, { MAO_COMPUTER_USE: "1" });
+  const exe = path.join(path.dirname(registry), "agy");
+  fs.writeFileSync(
+    exe,
+    `#!/bin/sh
+case "$*" in *--help*) echo --disable-slash-commands; exit;; esac
+cat >> "${exe}.input"
+echo "$*" >> "${exe}.args"
+case "$*" in
+  *--conversation*) input=150; cache=260; out=10; total=160;;
+  *) input=100; cache=200; out=5; total=105;;
+esac
+echo '{"event":"result","result":{"conversation_id":"test-session","status":"SUCCESS","response":"V12","usage":{"input_tokens":'$input',"cache_read_tokens":'$cache',"output_tokens":'$out',"total_tokens":'$total'}}}'
+`,
+    { mode: 0o700 },
+  );
+  fs.writeFileSync(
+    registry,
+    JSON.stringify([
+      {
+        id: "agy-test",
+        name: "Gemini",
+        type: "cli",
+        enabled: true,
+        canEdit: true,
+        canRun: true,
+        cli: { exe, args: "--mode auto", input: "stdin", output: "jsonl", answerField: "result.response" },
+      },
+    ]),
+  );
+  fs.writeFileSync(path.join(cwd, "note.txt"), "V12");
+  for (const task of ["读取 note.txt，只返回代号", "刚才读到的代号是什么？"]) {
+    const r = await call("delegate_to_agent", { agentId: "agy-test", cwd, task, mode: "read-only" });
+    assert.match(r.text, /status: completed/);
+  }
+  const events = fs
+    .readFileSync(path.join(logs, "tasks-turn1.jsonl"), "utf8")
+    .trim()
+    .split("\n")
+    .map((s) => JSON.parse(s));
+  const receipts = events.filter((e) => e.k === "delegate_result");
+  assert.deepEqual(
+    receipts.map((e) => [e.tokens, e.cachedTokens]),
+    [
+      [305, 200],
+      [115, 60],
+    ],
+  );
+  assert.match(fs.readFileSync(exe + ".args", "utf8"), /--conversation test-session.*--mode plan/);
+  assert.doesNotMatch(fs.readFileSync(exe + ".input", "utf8"), /computer_use/);
+});
+
+test("单人组不公布派工接口，多人组只公布本组专用入口并保留真实专长", async (t) => {
+  const create = (members) =>
+    setup(t, {
+      MAO_GROUP: JSON.stringify({ lead: "claude", members }),
+      MAO_LEAD: "claude",
+      MAO_BOARD_PATH: sharedBoard(t),
+      MAO_CONVERSATION_ID: "lead",
+    });
+  const solo = await create([]);
+  const soloNames = (await solo.client.listTools()).tools.map((x) => x.name);
+  for (const name of ["project_status", "claim_files", "get_context"]) assert.ok(soloNames.includes(name), name);
+  for (const name of [
+    "submit_task",
+    "submit_tasks",
+    "delegate_to_codex",
+    "delegate_to_deepseek",
+    "delegate_to_agent",
+    "wait_all",
+    "wait_any",
+    "cancel_task",
+  ])
+    assert.ok(!soloNames.includes(name), name);
+  const team = await create([
+    { id: "alice", role: "组员" },
+    { id: "codex", role: "副组长" },
+  ]);
+  const defs = JSON.parse(fs.readFileSync(team.registry, "utf8"));
+  defs[0].role = "专长-123";
+  fs.writeFileSync(team.registry, JSON.stringify(defs));
+  const names = (await team.client.listTools()).tools.map((x) => x.name);
+  assert.ok(names.includes("delegate_to_codex") && !names.includes("delegate_to_deepseek"));
+  for (const name of ["submit_tasks", "delegate_to_agent", "wait_all", "review_changes", "record_verification"])
+    assert.ok(names.includes(name), name);
+  assert.match((await team.call("list_agents")).text, /专长-123/);
+});
+
+test("委派工具说明保持紧凑并说明审批和工作目录", async (t) => {
+  const { client } = await setup(t);
+  const { tools } = await client.listTools();
+  const selected = tools.filter((t) => /^(submit_task|delegate_to_)/.test(t.name));
+  assert.equal(selected.length, 5);
+  const bytes = Buffer.byteLength(JSON.stringify(selected));
+  assert.ok(bytes < 8100, "MCP bytes " + bytes);
+  for (const tool of selected) {
+    assert.match(JSON.stringify(tool), /absolute/i);
+    if (tool.name.startsWith("submit_task")) assert.match(tool.description, /review_changes/);
   }
 });

@@ -1,4 +1,4 @@
-// Conversation titles: a few words that sum up the user's first message, made once in the background.
+// New titles are local. Only an explicit request to regenerate one may call a model.
 // Who writes it: DeepSeek flash when DeepSeek works in that conversation anyway and has a key (cheapest), else
 // Claude Haiku without tools if in the group, else a plain rule that skips headings and "你是一位…" boilerplate. Only the start of
 // the message is sent, and it is only ever material to sum up.

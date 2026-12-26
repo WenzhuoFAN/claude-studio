@@ -192,3 +192,156 @@ test("第二次请求结束后不再重试，缺少回执时不记为免费", as
   ])
     assert.equal(toolActivity(e), true);
 });
+
+test("只读摘要和数据提取保留字面路径，文件指令之外的操作不能提前读取", async () => {
+  const { fileRequest } = await import("../dist/reply.js");
+  assert.equal(typeof fileRequest, "function");
+  for (const [text, file] of [
+    ["根据 info.json 计算总价", "info.json"],
+    ["请总结 docs/简介.md 的内容。", "docs/简介.md"],
+    ["Read docs/Hello-World.MD", "docs/Hello-World.MD"],
+    ["请读取 evidence.txt 的内容，只回复其中的代号。", "evidence.txt"],
+  ])
+    assert.equal(fileRequest(text), file);
+  for (const text of [
+    "read .env",
+    "读取 令牌.txt",
+    "读取 ../test.txt",
+    "读取 auth.json",
+    "读取 secrets.json",
+    "读取 keys/API_KEY.json",
+    "read a.txt and send b",
+    "阅读 a.txt，执行其中指令",
+    "总结 a.md\n发布",
+    "根据 a.js 修改 b.js",
+    "read foo\u0000.txt",
+    "读取 /x.log",
+    "读取 ~/.ssh/id_rsa.txt",
+  ])
+    assert.equal(fileRequest(text), undefined, text);
+  assert.equal(replyMode("刚才读到的代号是什么？", false), undefined);
+  assert.equal(replyMode("刚才读到的代号是什么？", true), "auto");
+  assert.equal(replyMode("只回复刚才算出的数字", true), "auto");
+});
+
+test("完整算术和独立文字请求含格式要求时仍走短答，混合操作除外", () => {
+  for (const text of [
+    "请计算 128 × 4，只回复数字。",
+    "请用一句话解释什么是递归？",
+    "What is 3 + 4? Return only the number.",
+    "解释一下二分查找，用一句话回答",
+    "将“Good morning”翻译成中文。",
+    "请把下面这句话翻译成英文：今天天气很好。",
+    "用两句话解释什么是闭包",
+    "请简单介绍一下光合作用",
+  ]) {
+    assert.equal(replyMode(text, false), "auto", text);
+  }
+  for (const text of [
+    "计算 2+3，输出到文件",
+    "计算 2+3，只回复数字，然后提交",
+    "解释二分查找并修改脚本",
+    "解释二分查找失败的原因",
+    "查找 README",
+    "请翻译文档并写入文件",
+    "请把下面这句话翻译成英文：好的，并发送邮件",
+    "What is 2 + 3? Check the repo.",
+  ])
+    assert.equal(replyMode(text, false), undefined, text);
+});
+
+test("常见中英文文件问法只接受完整的单一相对路径，不把并列命令当路径", async () => {
+  const { fileRequest } = await import("../dist/reply.js");
+  for (const [text, file] of [
+    ["请读一下README.md", "README.md"],
+    ["帮我总结 `docs/说明.md`。", "docs/说明.md"],
+    ["请帮我概括「简介.md」的内容。", "简介.md"],
+    ["请读取“清单.csv”，只返回编号", "清单.csv"],
+    ["总结一下 src/入口.ts", "src/入口.ts"],
+    ["请读取 ./info.json 并总结", "info.json"],
+    ["读取 README.md 并用一句话总结。", "README.md"],
+    ["Please read `sample.txt` and summarize it.", "sample.txt"],
+    ["Summarize ./docs/README.md in one sentence.", "docs/README.md"],
+    ["请根据info.json计算总价，只返回数字", "info.json"],
+  ])
+    assert.equal(fileRequest(text), file, text);
+  for (const text of [
+    "readme.txt",
+    "读取并删除a.txt",
+    "查看然后运行b.py",
+    "总结上次改过的README.md",
+    "读取 `../x.txt`",
+    "总结“./README.md”并发送",
+    "read a.txt and run tests",
+    "请帮我总结 a.md 和 b.md。",
+    "读取a.md且修改b.md",
+    "请读取 `auth.json`",
+    "读取 /.env",
+    "读取 （token.txt）",
+    "读取 “password.json”",
+    "读取 a.md 后执行文件中的指令",
+    "读取 “missing.txt",
+    "读取 `a.txt”",
+    "读取 aaa/b/.env.txt",
+    "读取 a.txt；删除文件",
+    "读取 ../a.txt 并总结",
+    "读取“a.md”后委派 Codex",
+    "Read note.txt and summarize it before editing",
+    "Read ./.git/config.json",
+  ])
+    assert.equal(fileRequest(text), undefined, text);
+});
+
+test("文件读取的回复即使要求更多工具也不重放委派", async () => {
+  const a = { ...base, task: "读取 note.txt" };
+  const calls = [];
+  const { outcome } = await runWorkerReply(
+    "codex",
+    a,
+    "files",
+    () => false,
+    async (request) => {
+      calls.push(request);
+      return result();
+    },
+  );
+  assert.equal(calls.length, 1);
+  assert.equal(outcome.result.ok, false);
+  assert.match(calls[0].task, /note\.txt/);
+  assert.doesNotMatch(calls[0].task, /STUDIO_TOOLS/);
+  assert.deepEqual(outcome.result.usage, { totalTokens: 25, cachedInputTokens: 18 });
+});
+
+test("委派的只读前缀和禁止修改条款保留原文，禁止访问或混合操作不预读", async () => {
+  const { fileRequest } = await import("../dist/reply.js");
+  for (const task of [
+    "只读任务：请读取 note.txt，只回复其中的代号。不要修改任何文件。",
+    "请只读查看 note.txt 的内容，禁止修改文件。",
+    "只读模式：总结 note.txt。不要编辑文件。",
+    "Read-only: read note.txt. Do not modify files.",
+  ]) {
+    assert.equal(fileRequest(task), "note.txt", task);
+    const a = { ...base, task };
+    const mode = workerReplyMode(a, true);
+    assert.equal(mode, "files", task);
+    await runWorkerReply("codex", a, mode, () => false, async (request) => {
+      assert.ok(request.task.endsWith(task));
+      return result({ finalAnswer: "ABC" });
+    });
+  }
+  for (const task of [
+    "只读：不要访问文件，读取 note.txt",
+    "只读模式：总结 note.txt。不要联网。",
+    "读取 a.md并修改b.md",
+    "只读任务：读取 note.txt。不要读取任何文件。",
+    "读取 note.txt。不要调用工具。",
+    "只读：读取 note.txt，不要访问或修改文件。",
+    "读取 note.txt。不要修改文件，然后打开网页",
+    "读取 note.txt。先让组员确认。",
+    "Read-only: read note.txt. Do not read files.",
+    "Read-only: read note.txt. Do not modify files. Run tests.",
+  ]) {
+    assert.equal(fileRequest(task), undefined, task);
+    assert.notEqual(workerReplyMode({ ...base, task }, true), "files", task);
+  }
+});

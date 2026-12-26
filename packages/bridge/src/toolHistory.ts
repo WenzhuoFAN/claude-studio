@@ -9,6 +9,7 @@ function pageKey(tool?: string, args?: Record<string, unknown>) {
   if (tool !== "read_file" && tool !== "list_files") return;
   const name = typeof args?.path === "string" ? path.posix.normalize(args.path.replaceAll("\\", "/")) : ".";
   const offset = typeof args?.offset === "number" && Number.isSafeInteger(args.offset) && args.offset > 0 ? args.offset : 0;
+  if (tool === "read_file" && Array.isArray(args?.also)) return JSON.stringify([tool, name, args.also]);
   if (tool === "read_file" && (args?.find !== undefined || args?.length !== undefined))
     return JSON.stringify([tool, name, offset, args.find ?? null, args.length ?? (args.find ? 512 : 16000)]);
   return JSON.stringify([tool, name, offset]);

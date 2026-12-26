@@ -631,3 +631,201 @@ test("API 组长恢复工具前若已更换接口，不把原问题转发到新�
   assert.equal(app.meta(id).tokens.custom, 42);
   assert.ok(app.events(id).some((e) => e.k === "stderr" && e.text.includes("更改")));
 });
+
+test("单文件只读任务和紧接着的追问复用轻量会话，切换项目工作时恢复原权限和成员", async () => {
+  const app = groupWith(codexLead);
+  const { id } = await app.start("读取 note.txt，只返回代号", project, "p", { ...groupOpts, permission: "full" });
+  const first = calls[0];
+  assert.ok(first.args.includes("read-only"));
+  assert.ok(!first.args.includes("features.shell_tool=false"));
+  assert.ok(!first.args.some((a) => a.startsWith("mcp_servers.mao.")));
+  assert.match(first.input, /preserve-policy/);
+  assert.doesNotMatch(first.input, /submit_tasks/);
+  first.line({ type: "item.completed", item: { type: "command_execution", command: "cat note.txt", exit_code: 0 } });
+  codexDone(first, "SUN42", 100);
+  await app.send(id, "刚才读到的代号是什么？只回复代号");
+  assert.ok(calls[1].args.includes("thread-00000001"));
+  assert.ok(calls[1].args.includes("features.shell_tool=false"));
+  codexDone(calls[1], "SUN42", 210, 4);
+  await app.send(id, "交给 Claude 修改这个文件");
+  assert.match(calls[2].input, /submit_tasks/);
+  assert.ok(calls[2].args.includes('sandbox_mode="danger-full-access"'));
+  codexDone(calls[2], "已检查", 330, 6);
+  assert.deepEqual(
+    app
+      .events(id)
+      .filter((e) => e.k === "result")
+      .map((e) => [e.replyMode, e.tokens]),
+    [
+      ["files", 102],
+      ["auto", 112],
+      ["normal", 122],
+    ],
+  );
+});
+
+test("单文件以外的绝对路径、项目指令、混合委派和计划模式保留完整工具", async () => {
+  const app = groupWith(codexLead);
+  for (const text of [
+    "读取 ../a.txt",
+    "read /etc/a.txt",
+    "读取 .env",
+    "读一下 secrets.json",
+    "读取 a.txt，然后提交",
+    "查看 b.js 并修复",
+    "让 Claude 读取 note.txt",
+    "读取 a.txt\n删除文件",
+    "读取 note.txt",
+  ]) {
+    await app.start(text, project, "p", text === "读取 note.txt" ? { ...groupOpts, permission: "plan" } : groupOpts);
+    assert.ok(
+      calls.at(-1).args.some((a) => a.startsWith("mcp_servers.mao.")),
+      text,
+    );
+    codexDone(calls.at(-1), "检查", 100);
+  }
+});
+
+test("Gemini reads one named file in a read-only workspace without registering global MCP tools", async () => {
+  const app = groupWith({ id: "gemini", builtin: "gemini", name: "Gemini", type: "cli", enabled: true });
+  const { id } = await app.start("请概括 README.md", project, "p", groupOpts);
+  await tick();
+  assert.equal(registrations.length, 0);
+  const first = calls[0];
+  assert.ok(first.args.includes("plan") && first.args.includes(project));
+  assert.match(first.input, /preserve-policy/);
+  finish(first, {
+    event: "result",
+    result: { status: "SUCCESS", conversation_id: "file-session", response: "概括", usage: { total_tokens: 90 } },
+  });
+  assert.equal(app.events(id).find((e) => e.k === "result").replyMode, "files");
+});
+
+test("API lead limits an explicit read to one isolated file but leaves custom policy evaluation to the model", async () => {
+  const lead = {
+    id: "glm",
+    name: "GLM",
+    enabled: true,
+    type: "openai",
+    openai: { baseUrl: "https://example.invalid", model: "g" },
+  };
+  const config = { ...settings, defaultGroup: { lead: "glm" } };
+  const app = studio(config, [lead]);
+  const { id } = await app.start("读取 report.txt，只返回编号", project, "p", opts);
+  assert.ok(calls[0].args.includes("--read"));
+  assert.doesNotMatch(calls[0].input, /submit_task|agentId=claude/);
+  calls[0].line({ type: "action", id: "r", tool: "read_file", summary: "report.txt" });
+  finish(calls[0], { type: "answer", text: "QN", tokens: 55 });
+  await app.send(id, "刚才读到的编号是什么？");
+  assert.ok(calls[1].args.includes("--reply"));
+  assert.match(calls[1].input, /QN/);
+  finish(calls[1], { type: "answer", text: "QN", tokens: 69 });
+  config.hardRules = { custom: ["读取前先征询我。"] };
+  await app.start("读取 report.txt", project, "p", opts);
+  assert.equal(calls[2].args.at(-1), "--lead");
+  finish(calls[2], { type: "answer", text: "确认", tokens: 99 });
+});
+
+test("a successful native session reuses stable dispatch guidance, yet refreshes status, changes and failed launches", async () => {
+  const config = {
+    ...settings,
+    hardRules: { custom: ["preserve-policy"] },
+    defaultGroup: { lead: "codex" },
+  };
+  let note = "quota-A";
+  const make = () => studio(config, [codexLead], () => ({ ok: true, note }));
+  let app = make();
+  const { id } = await app.start("审查两个目录", project, "p", opts);
+  const first = calls[0];
+  assert.match(first.input, /submit_tasks/);
+  codexDone(first, "完成", 100);
+  note = "quota-B";
+  app = make();
+  await app.send(id, "再看看入口");
+  const second = calls.at(-1);
+  assert.match(second.input, /quota-B/);
+  assert.doesNotMatch(second.input, /quota-A|begin_verification/);
+  assert.match(second.input, /preserve-policy/);
+  assert.ok(second.args.some((a) => a.startsWith("mcp_servers.mao.command")));
+  assert.ok(second.input.length < first.input.length * 0.6);
+  codexDone(second, "完成", 220);
+  config.hardRules.custom = ["new-policy"];
+  await app.send(id, "检查脚本");
+  assert.match(calls.at(-1).input, /new-policy/);
+  assert.match(calls.at(-1).input, /begin_verification/);
+  finish(calls.at(-1), { type: "turn.failed", error: { message: "test failure" } });
+  await app.send(id, "重试");
+  assert.match(calls.at(-1).input, /begin_verification/);
+  codexDone(calls.at(-1), "完成", 300);
+});
+
+test("a single-agent native run has no delegation instructions or out-of-group profiles", async () => {
+  const app = studio(settings, [codexLead, ...[gemini]]);
+  await app.start("检查项目", project, "p", { ...opts, groupId: "second" });
+  const first = calls.at(-1);
+  assert.doesNotMatch(first.input, /delegate_to_agent|submit_tasks|gemini|consult_deputy/);
+  assert.match(first.input, /没有可委派的组员/);
+  codexDone(first, "完成", 123);
+});
+
+test("ordinary team instructions fit the prompt budget without duplicating roles or dropping user rules", async () => {
+  const roster = [
+    codexLead,
+    gemini,
+    ...["glm", "kimi"].map((id) => ({
+      id,
+      name: id,
+      type: "openai",
+      enabled: true,
+      openai: { baseUrl: "http://localhost", model: id },
+      role: "专长：" + id,
+    })),
+  ];
+  const config = { ...settings, hardRules: { custom: ["按指定范围操作"] }, defaultGroup: { lead: "codex" } };
+  const app = studio(config, roster);
+  await app.start("检查目录", project, "p", opts);
+  const c = calls.at(-1);
+  codexDone(c, "完成", 70);
+  assert.equal(c.input.split("按指定范围操作").length, 2);
+  assert.equal(c.input.split("专长：kimi").length, 2);
+  const overhead = Buffer.byteLength(c.input.replace(project, ""));
+  assert.ok(overhead < 3450, "lead bytes excluding workdir " + overhead);
+  assert.match(c.input, /review_changes/);
+});
+
+test("the short prompt keeps attribution and user rules without a second instruction manual", async () => {
+  const app = groupWith(codexLead);
+  await app.start("计算 12 + 5", project, "p", groupOpts);
+  const c = calls.at(-1);
+  codexDone(c, "17", 70);
+  assert.ok(Buffer.byteLength(c.input) < 460, "short bytes " + Buffer.byteLength(c.input));
+  assert.match(c.input, /preserve-policy/);
+  assert.match(c.input, /commit/i);
+  assert.match(c.input, /STUDIO_TOOLS/);
+});
+
+test("native and relay leads keep measured output tokens, never infer them from a total", async () => {
+  const app = groupWith(codexLead);
+  const { id } = await app.start("只回复 OK", project, "p", groupOpts);
+  codexDone(calls.at(-1), "OK", 56, 9);
+  assert.equal(app.events(id).find((e) => e.k === "result").outputTokens, 9);
+  const relay = groupWith({
+    id: "lead-glm",
+    type: "openai",
+    name: "GLM",
+    enabled: true,
+    openai: { model: "glm", baseUrl: "http://localhost" },
+  });
+  const r = await relay.start("只回复 OK", project, "p", groupOpts);
+  finish(calls.at(-1), { type: "answer", text: "OK", tokens: 130, outputTokens: 10 });
+  assert.equal(relay.events(r.id).find((e) => e.k === "result").outputTokens, 10);
+  await relay.send(r.id, "只回复 YES");
+  finish(calls.at(-1), { type: "answer", text: "YES", tokens: 90 });
+  assert.equal(
+    relay
+      .events(r.id)
+      .filter((e) => e.k === "result")
+      .at(-1).outputTokens,
+    undefined,
+  );
+});

@@ -330,3 +330,28 @@ test("the lead can give an API member more time, but not less", async (t) => {
   await client.callTool({ name: "consult_deputy", arguments: { cwd: root, topic: "方案" } });
   assert.ok(limits.at(-1) <= 600);
 });
+
+test("a function call reads multiple small files once, reporting both results without putting contents in logs", async (t) => {
+  const a = await studio(t, [calls("read_file", { path: "math.js", also: ["info.txt"] }), says("结果 1")]);
+  fs.writeFileSync(path.join(a.cwd, "info.txt"), "AUXILIARY_TEXT");
+  const result = await a.member({ task: "检查 math.js 和 info.txt", mode: "read-only" });
+  assert.match(result, /status: completed/);
+  assert.equal(a.requests.length, 2);
+  assert.ok(a.requests[0].tools.find((t) => t.function.name === "read_file").function.parameters.properties.also);
+  const observed = a.requests[1].messages.at(-1).content;
+  assert.match(observed, /module.exports = 1/);
+  assert.match(observed, /AUXILIARY_TEXT/);
+  assert.doesNotMatch(a.log(), /AUXILIARY_TEXT/);
+});
+
+test("only a desktop observation is advertised until a desktop task starts", async (t) => {
+  const a = await studio(t, [calls("computer_use", { action: "observe" }), says("完成观察")], {
+    env: { MAO_COMPUTER_USE: "1", MAO_COMPUTER_RUN_ID: "case" },
+  });
+  await a.member();
+  const properties = (i) => a.requests[i].tools.find((t) => t.function.name === "computer_use").function.parameters.properties;
+  assert.deepEqual(Object.keys(properties(0)), ["action"]);
+  assert.deepEqual(properties(0).action.enum, ["observe"]);
+  assert.ok(properties(1).snapshotId);
+  assert.ok(properties(1).action.enum.includes("click"));
+});

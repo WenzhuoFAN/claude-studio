@@ -28,6 +28,7 @@ export interface Card {
   durationSec?: number;
   tokens?: number;
   cachedTokens?:number;
+  outputTokens?:number;
   missingUsage?:number;
   files: string[];
   error?: string;
@@ -304,6 +305,7 @@ export function deriveCards(events: RunEvent[]): Card[] {
         durationSec: ev.durationSec,
         tokens: ev.tokens,
         cachedTokens: ev.cachedTokens,
+        outputTokens: ev.outputTokens,
         missingUsage: ev.missingUsage,
         files: ev.files,
         error: ev.error,
@@ -531,6 +533,7 @@ export function turnUsageDetails({ tokens, cachedTokens, cacheCreationTokens, ou
   const mode = choice && {
     auto: replyMode ? "自动识别为文字问答，省去工作室的工具说明。" : "自动识别为文字问答，未加载工具。",
     explicit: replyMode ? "按你的要求使用文字回答，省去工作室的工具说明。" : "按你的要求，未加载工具。",
+    files: "单文件只读请求，省去工作室的分工说明。",
     normal: "工具按当前工作组和权限配置。",
     restored: "组长已恢复工具，两个阶段的用量合并显示。",
   }[choice];

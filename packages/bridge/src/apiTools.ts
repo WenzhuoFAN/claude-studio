@@ -35,12 +35,13 @@ const tool = (name: string, description: string, properties: Record<string, obje
   function: { name, description, parameters: { type: "object", properties, required } },
 });
 
-export function memberTools(allow: { edit: boolean; run: boolean; computer: boolean; programs: string[] }): ApiTool[] {
+export function memberTools(allow: { edit: boolean; run: boolean; computer: boolean; desktopStarted?: boolean; programs: string[] }): ApiTool[] {
   const file = text("副本内的相对路径，用 / 分隔");
   const tools = [
     tool("list_files", "列出一层目录", { path: text("相对目录，根目录填 ."), offset: int("分页起点") }, ["path"]),
     tool("read_file", "分页读取文本文件。填 find 时只取命中片段", {
-      path: file, offset: int("分页起点"), length: int("最多读取的字符数，1 到 16000"), find: text("要定位的原文"),
+      path: file, also: { type: "array", items: { type: "string" }, maxItems: 5, description: "同时读取的其他小文件，不能与分页或查找参数合用" },
+      offset: int("分页起点"), length: int("最多读取的字符数，1 到 16000"), find: text("要定位的原文"),
     }, ["path"]),
   ];
   if (allow.edit)
@@ -57,7 +58,11 @@ export function memberTools(allow: { edit: boolean; run: boolean; computer: bool
         cwd: text("相对目录，默认为根目录"),
       }, ["program"]),
     );
-  if (allow.computer)
+  if (allow.computer && !allow.desktopStarted) {
+    tools.push(tool("computer_use", "仅桌面任务。先观察，获准后才能交互。", {
+      action: { type: "string", enum: ["observe"] },
+    }, ["action"]));
+  } else if (allow.computer)
     tools.push(
       tool("computer_use", "观察或操作用户的真实桌面。文件操作用其他函数", {
         action: { type: "string", enum: ["observe", "click", "type", "key", "scroll", "release"], description: "先 observe，用完 release" },
