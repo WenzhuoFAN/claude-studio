@@ -302,11 +302,15 @@ export function createAccountServer(config, test = {}) {
   }
 
   /** A device in use stays signed in: every use, noted at most once in five minutes, moves the expiry. */
-  function touch(user, hash, req) {
+  function touch(user, hash, req, binding) {
     const now = Date.now();
     const row = db.prepare("SELECT cipher,seen FROM session_info WHERE hash=?").get(hash);
     const saved = row ? decrypt(key, user.id, sessionContext(hash), row.cipher) : null;
-    const device = deviceOf(req) ?? saved;
+    // The session ID changes on login. Only a successful open/save can link
+    // it to a durable profile. Host names and client headers are not unique.
+    const info = deviceOf(req) ?? saved;
+    const profileId = binding === undefined ? saved?.profileId : binding;
+    const device = info || profileId ? { ...info, profileId: profileId ?? undefined } : null;
     if (row && now - row.seen < 5 * MINUTE && JSON.stringify(device) === JSON.stringify(saved)) return;
     db.prepare("INSERT INTO session_info(hash,cipher,created,seen) VALUES(?,?,NULL,?) ON CONFLICT(hash) DO UPDATE SET cipher=excluded.cipher,seen=excluded.seen")
       .run(hash, crypt(key, user.id, sessionContext(hash), device), now);
@@ -344,7 +348,7 @@ export function createAccountServer(config, test = {}) {
       }));
   }
 
-  function deviceRequest(user, route, body) {
+  function deviceRequest(user, hash, route, body) {
     const owner = user.id;
     const revisionOf = id => db.prepare("SELECT revision FROM device_profiles WHERE user_id=? AND device_id=?").get(owner, id)?.revision ?? 0;
     const label = id => crypt(key, owner + ":" + id, "name", deviceName(body.name));
@@ -365,11 +369,22 @@ export function createAccountServer(config, test = {}) {
       }
     }
     if (route === "POST /v1/devices/copy") {
-      const { sourceId, targetId, sourceRevision, targetRevision } = body;
+      const { sourceId, targetId, sourceRevision, targetRevision, peerSessionId } = body;
       checkDeviceId(sourceId);
       checkDeviceId(targetId);
       if (sourceId === targetId || ![sourceRevision, targetRevision].every(n => Number.isSafeInteger(n) && n > 0))
         throw new HttpError(400, "请选择两台不同的设备和有效的配置版本");
+      // Row shortcuts refer to a particular sign-in. The general picker
+      // intentionally also supports saved profiles that are signed out.
+      if (peerSessionId !== undefined) {
+        if (typeof peerSessionId !== "string" || !/^[a-f0-9]{32}$/.test(peerSessionId))
+          throw new HttpError(400, "请选择已登录的设备");
+        const sessions = devices(user, hash);
+        const local = sessions.find(d => d.current)?.profileId;
+        const peer = sessions.find(d => !d.current && d.id === peerSessionId)?.profileId;
+        if (!((sourceId === local && targetId === peer) || (sourceId === peer && targetId === local)))
+          throw new HttpError(409, "登录设备已变化，请刷新设备列表后重新确认");
+      }
       const source = revisionOf(sourceId), target = revisionOf(targetId);
       if (!source || !target) throw new HttpError(404, "找不到所选设备");
       if (source !== sourceRevision || target !== targetRevision)
@@ -544,7 +559,7 @@ export function createAccountServer(config, test = {}) {
         return respond(res, 200, { ok: true });
       }
       rate("profile", user.id, MINUTE, 120);
-      touch(user, hash, req);
+      if (!deviceRoutes.has(route)) touch(user, hash, req);
       if (route === "GET /v1/devices") return respond(res, 200, { devices: devices(user, hash) });
       if (route === "POST /v1/devices/revoke") {
         const { id, others } = await jsonBody(req);
@@ -571,7 +586,9 @@ export function createAccountServer(config, test = {}) {
         db.exec("BEGIN IMMEDIATE");
         let result;
         try {
-          result = { ...deviceRequest(active, route, body), devices: profileDevices(active.id) };
+          result = { ...deviceRequest(active, hash, route, body), devices: profileDevices(active.id) };
+          const ownProfile = route === "POST /v1/devices/open" || route === "PUT /v1/devices/profile";
+          touch(active, hash, req, ownProfile ? (result.revision ? body.deviceId : null) : undefined);
           db.exec("COMMIT");
         } catch (error) {
           db.exec("ROLLBACK");

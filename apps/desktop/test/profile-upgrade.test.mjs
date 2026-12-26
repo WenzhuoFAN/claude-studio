@@ -130,6 +130,29 @@ function savedDevice() {
   return { app: new Accounts(), user, profile, folder, devices, receive };
 }
 
+test("设备行按有效的配置标识匹配，并在复制时提交选中的登录标识", async t => {
+  const { app, user, devices } = savedDevice();
+  const peerSessionId = "b".repeat(32);
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (url.endsWith("/devices/open")) return Response.json({ user, revision: 3, devices, unchanged: true });
+    if (url.endsWith("/devices")) return Response.json({ devices: [
+      { id: "a".repeat(32), current: true, profileId: devices[0].id },
+      { id: peerSessionId, name: "同名", profileId: devices[1].id },
+      { id: "c".repeat(32), name: "同名", profileId: "bad" },
+    ] });
+    calls.push(JSON.parse(options.body));
+    return Response.json({ revision: 5, devices: [devices[0], { ...devices[1], revision: 5 }] });
+  });
+  await app.sync();
+  const rows = await app.devices();
+  assert.deepEqual(rows.map(d => d.profileId), [devices[0].id, devices[1].id, undefined]);
+  const copy = { sourceId: devices[0].id, sourceRevision: 3, targetId: devices[1].id, targetRevision: 4, peerSessionId };
+  await assert.rejects(app.copySettings({ ...copy, peerSessionId: "bad" }), /登录设备/);
+  await app.copySettings(copy);
+  assert.deepEqual(calls, [copy]);
+});
+
 test("本机任务进行时不能手动覆盖，其他设备发来的设置等本机空闲后再应用", async t => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   const { app, user, profile, folder, devices, receive } = savedDevice();

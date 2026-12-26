@@ -30,6 +30,7 @@ const GUEST = path.join(PROFILE_ROOT, "guest");
 const idPattern = /^[a-f0-9-]{36}$/i;
 const isDeviceId = (id: unknown): id is string =>
   typeof id === "string" && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id);
+const isSessionId = (id: unknown): id is string => typeof id === "string" && /^[a-f0-9]{32}$/.test(id);
 const platformName = process.platform === "darwin" ? "Mac" : process.platform === "win32" ? "Windows" : "Linux";
 const validHash = /^[a-f0-9]{64}$/;
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
@@ -83,8 +84,9 @@ const deviceHeader = () => Buffer.from(JSON.stringify({
 function checkedDevices(value: any): AccountDevice[] {
   const time = (v: unknown) => Number.isSafeInteger(v) ? v as number : null;
   if (!Array.isArray(value?.devices)) throw new Error("账号服务返回的设备列表无效");
-  return value.devices.filter((d: any) => /^[a-f0-9]{32}$/.test(d?.id)).slice(0, 200).map((d: any) => ({
+  return value.devices.filter((d: any) => isSessionId(d?.id)).slice(0, 200).map((d: any) => ({
     id: d.id, current: d.current === true, created: time(d.created), seen: time(d.seen),
+    ...(isDeviceId(d.profileId) ? { profileId: d.profileId } : {}),
     ...(typeof d.name === "string" ? { name: d.name.slice(0, 80) } : {}),
     ...(["darwin", "win32", "linux"].includes(d.platform) ? { platform: d.platform } : {}),
     ...(typeof d.version === "string" ? { version: d.version.slice(0, 30) } : {}),
@@ -378,7 +380,9 @@ export class Accounts extends EventEmitter {
     return this.accountAction(async (session, token) => {
       if (!copy || !session.deviceId || !isDeviceId(copy.sourceId) || !isDeviceId(copy.targetId) || copy.sourceId === copy.targetId)
         throw new Error("请选择两台不同的设备");
-      const { sourceId, targetId, sourceRevision, targetRevision } = copy;
+      const { sourceId, targetId, sourceRevision, targetRevision, peerSessionId } = copy;
+      if (peerSessionId !== undefined && (!isSessionId(peerSessionId) || (sourceId !== session.deviceId && targetId !== session.deviceId)))
+        throw new Error("请选择要与本机同步的已登录设备");
       const source = this.profileDevices.find(d => d.id === sourceId), target = this.profileDevices.find(d => d.id === targetId);
       if (!source || !target || source.revision !== sourceRevision || target.revision !== targetRevision)
         throw new Error("设备设置已更新，请重新确认同步方向");
@@ -389,7 +393,7 @@ export class Accounts extends EventEmitter {
             profileHash(readAccountProfile(profileDirectory())) !== session.hash)
           throw new Error("本机设置尚未同步，请先点「立即同步」再重试");
       }
-      const result = await request("/v1/devices/copy", "POST", { sourceId, targetId, sourceRevision, targetRevision }, token)
+      const result = await request("/v1/devices/copy", "POST", { sourceId, targetId, sourceRevision, targetRevision, peerSessionId }, token)
         .catch(async error => {
           if (error instanceof AccountError && error.code === 409) await this.doSync();
           throw error;

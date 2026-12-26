@@ -6,7 +6,7 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
   const click=async el=>{check(el,"Missing account control");el.click();await wait()};
   const original={getAccount:api.getAccount,pickImage:api.pickImage,updateAccountIdentity:api.updateAccountIdentity,
     accountDevices:api.accountDevices,revokeAccountDevices:api.revokeAccountDevices,logoutAccount:api.logoutAccount,deleteAccount:api.deleteAccount,
-    requestAccountEmail:api.requestAccountEmail,loginAccountEmail:api.loginAccountEmail};
+    requestAccountEmail:api.requestAccountEmail,loginAccountEmail:api.loginAccountEmail,copyAccountSettings:api.copyAccountSettings};
   const confirm=window.confirm;
   const type=async(el,value)=>{check(el,"Missing account field");Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(el,value);el.dispatchEvent(new Event("input",{bubbles:true}));await wait()};
   const originalStatus=await api.getAccount();
@@ -67,11 +67,13 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     // Devices
     const rows=()=>[...page.querySelectorAll("[data-device]")];
     check(rows().length===3&&rows()[1].innerText.includes("Windows · v2.4.1 · 最近使用 3 天前")&&rows()[0].innerText.includes("这台设备")&&!rows()[0].querySelector("button"),"Device list is wrong: "+rows().map(r=>r.innerText).join("|"));
+    const pull="同步设置到本机",push="将本机设置同步到目标设备";
+    check(button(pull,rows()[1])?.disabled&&button(push,rows()[1])?.disabled,"An unlinked session can overwrite settings");
     window.confirm=()=>false;
-    await click(rows()[1].querySelector("button"));
+    await click(button("退出",rows()[1]));
     check(rows().length===3,"A device was signed out without confirmation");
     window.confirm=()=>true;
-    await click(rows()[1].querySelector("button"));
+    await click(button("退出",rows()[1]));
     check(rows().length===2&&calls.at(-1)==="2".repeat(32),"The chosen device was not signed out");
     // A conflict says what differs
     status={...status,sync:"conflict",error:"两边都有修改",conflict:{local:["工作组「甲」"],cloud:[],both:["外观"]}};
@@ -125,6 +127,56 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     window.accountChanged(status);await wait();
     check(button("确认覆盖",page)?.disabled,"Changing the source after preview must invalidate confirmation");
     await click(button("取消",page));
+    // The same account has two computers with identical system and profile names.
+    devices=[{...devices[0],profileId:profiles[0].id},...[2,1].map(i=>({
+      id:String(i+3).repeat(32),current:false,name:"同名电脑",profileId:profiles[i].id,platform:"darwin",version:"2.5.3",seen:Date.now(),
+    }))];
+    status={...status,lastSynced:Date.now()};window.accountChanged(status);await wait(200);
+    const copies=[];
+    api.copyAccountSettings=async copy=>{copies.push(copy);return status};
+    check(rows().length===3&&!button(pull,rows()[0])&&!button(push,rows()[0]),"Current device cannot copy to itself");
+    check(rows()[1].innerText.includes("333333")&&rows()[2].innerText.includes("222222"),"Device rows use the wrong profiles");
+    await click(button(pull,rows()[1]));
+    const warningForRow=()=>rows()[1].querySelector('[role="alert"]')?.innerText??"";
+    check(warningForRow().includes("333333")&&warningForRow().includes("API Key")&&!warningForRow().includes("222222"),"Row pull confirmation is missing or ambiguous");
+    check(document.activeElement===button("取消",rows()[1])&&!copies.length,"Row copy started without deliberate confirmation");
+    await click(button("取消",rows()[1]));
+    check(!copies.length,"Cancelled device row copy wrote settings");
+    await click(button(push,rows()[2]));
+    await click(button("确认覆盖",rows()[2]));
+    check(copies.length===1&&copies[0].peerSessionId===devices[2].id&&copies[0].sourceId===profiles[0].id&&copies[0].targetId===profiles[1].id&&copies[0].targetRevision===3,"Row push selected the wrong device, direction or revision");
+    await click(button(pull,rows()[1]));
+    await click(button("确认覆盖",rows()[1]));
+    check(copies.length===2&&copies[1].peerSessionId===devices[1].id&&copies[1].sourceId===profiles[2].id&&copies[1].targetId===profiles[0].id,"Row pull selected the wrong device or direction");
+    await click(button(push,rows()[1]));
+    status={...status,devices:status.devices.map(d=>d.id===profiles[2].id?{...d,revision:d.revision+1}:d)};
+    window.accountChanged(status);await wait();
+    check(button("确认覆盖",rows()[1])?.disabled,"Row confirmation allows a stale target");
+    await click(button("取消",rows()[1]));
+    const refreshRows=async list=>{
+      devices=list;
+      status={...status,lastSynced:Date.now()};window.accountChanged(status);await wait();
+    };
+    const all=devices;
+    await click(button(pull,rows()[1]));
+    await refreshRows([all[0],all[2]]);
+    const signedIn=page.querySelector(".account-devices");
+    check(button("确认覆盖",signedIn)?.disabled&&button("取消",signedIn),"A vanished device moved the pending row action out of the device list");
+    await click(button("取消",signedIn));
+    check(!button(push,rows()[1]).disabled&&copies.length===2,"A vanished device blocked or redirected subsequent copies");
+    await refreshRows(all);
+    await click(button(push,rows()[1]));
+    await refreshRows([{...all[0],profileId:profiles[1].id},...all.slice(1)]);
+    check(button("确认覆盖",rows()[1])?.disabled,"Changed local session still allows confirmation");
+    await click(button("取消",rows()[1]));
+    check(button(pull,rows()[1]).disabled&&button(push,rows()[1]).disabled,"Mismatched local sign-in allows copies");
+    await refreshRows(all);
+    api.copyAccountSettings=async()=>{throw new Error("登录设备已变化，请刷新设备列表后重新确认")};
+    await click(button(push,rows()[1]));
+    await click(button("确认覆盖",rows()[1]));
+    check(warningForRow().includes("登录设备已变化")&&!button(push,rows()[1]).disabled,"Server refusal not reported on the device row");
+    status={...status,sync:"conflict"};window.accountChanged(status);await wait();
+    check(button(pull,rows()[1]).disabled&&button(push,rows()[2]).disabled,"Unresolved edits allow device row copies");
     check(page.scrollWidth<=page.clientWidth,"Long names force horizontal scrolling");
   } finally {
     window.confirm=confirm;

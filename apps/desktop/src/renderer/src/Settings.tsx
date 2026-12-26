@@ -500,7 +500,7 @@ export function SettingsPage({
             </section> : s && <AgentSettings key={account.user?.id ?? "legacy"} agents={agents} quota={quota} settings={s} saveSettings={saveNow} initialAgent={initialAgent} />}
           </div>
         )}
-        {visited.includes("account") && <div className="settings-page" hidden={page !== "account"}><AccountPage status={account} onStatus={onAccount} pendingSettings={dirty || saving} /></div>}
+        {visited.includes("account") && <div className="settings-page" hidden={page !== "account"}><AccountPage active={page === "account"} status={account} onStatus={onAccount} pendingSettings={dirty || saving} /></div>}
         {visited.includes("groups") && (
           <div className="settings-page" hidden={page !== "groups"}>
             <GroupPresetsSection agents={agents} presets={presets} />

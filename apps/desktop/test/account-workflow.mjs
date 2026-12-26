@@ -175,7 +175,12 @@ test("legacy import, independent device settings, confirmed pull, offline push, 
     check(page.textContent.includes("API Key") && page.textContent.includes("覆盖"),"Missing overwrite warning");
     await click("取消");
     check(!(await mao.listAgents()).some(a=>a.id==="glm-test"),"Cancelled sync changed device B");
-    await click("同步设置");
+    const sessions=await mao.accountDevices();
+    const remote=sessions.find(d=>!d.current);
+    check(remote?.profileId===from.value && sessions.find(d=>d.current)?.profileId===status.deviceId,"Sign-ins did not resolve to the right settings");
+    const row=page.querySelector('[data-device="'+remote.id+'"]');
+    await click("同步设置到本机");
+    check(row.querySelector('[role="alert"]')?.innerText.includes("工作室 Mac")&&row.innerText.includes("家用电脑"),"Pull is not confirmed on the chosen row");
     await click("确认覆盖");
     for(let i=0;i<30&&!(await mao.listAgents()).some(a=>a.id==="glm-test");i++) await wait(100);
     check((await mao.getSettings()).trayHintShown,"Device-local settings were overwritten");
@@ -218,7 +223,16 @@ test("legacy import, independent device settings, confirmed pull, offline push, 
     const a=s.devices.find(d=>d.id===s.deviceId),b=s.devices.find(d=>d.id===${JSON.stringify(idB)});
     check(a.name==="工作室 Mac"&&b.name==="家用电脑","Names did not survive restart");
     const copy={sourceId:a.id,targetId:b.id,sourceRevision:a.revision,targetRevision:b.revision};
-    const sent=await mao.copyAccountSettings(copy);
+    document.querySelector(".side-account").click();
+    const peer=(await mao.accountDevices()).find(d=>d.profileId===b.id);
+    const button=label=>[...document.querySelectorAll('[data-device="'+peer.id+'"] button')].find(el=>el.textContent.trim()===label);
+    for(let i=0;i<30&&!button("将本机设置同步到目标设备");i++) await wait(100);
+    const push=button("将本机设置同步到目标设备");
+    check(push&&!push.disabled,"Cannot push settings to a signed-in offline device");
+    push.click();await wait(100);
+    button("确认覆盖").click();
+    for(let i=0;i<30&&(await mao.getAccount()).devices.find(d=>d.id===b.id).revision===b.revision;i++) await wait(100);
+    const sent=await mao.getAccount();
     check(sent.devices.find(d=>d.id===b.id).revision===b.revision+1,"Offline device B was not updated");
     let stale=false;
     try{await mao.copyAccountSettings(copy)}catch{stale=true}

@@ -20,8 +20,8 @@ async function deviceService(t) {
   await once(server, "listening");
   t.after(async () => { server.close(); await once(server, "close"); rmSync(dir, { recursive: true, force: true }); });
   const host = "http://127.0.0.1:" + server.address().port;
-  const request = token => async (route, data, method = "POST") => {
-    const res = await fetch(host + "/v1/" + route, { method, headers: { "Content-Type": "application/json", ...(token ? { Authorization: "Bearer " + token } : {}) },
+  const request = token => async (route, data, method = "POST", extraHeaders = {}) => {
+    const res = await fetch(host + "/v1/" + route, { method, headers: { "Content-Type": "application/json", ...extraHeaders, ...(token ? { Authorization: "Bearer " + token } : {}) },
       ...(data ? { body: JSON.stringify(data) } : {}) });
     return { status: res.status, ...await res.json() };
   };
@@ -37,6 +37,65 @@ async function deviceService(t) {
 
 const deviceProfile = appearance => ({ schema: 1, settings: { appearance }, agents: [], keys: {}, avatars: {}, builtinKeys: {} });
 const device = name => ({ deviceId: randomUUID(), name });
+
+test("signed-in rows bind to saved profiles, never to names, headers or the most recent copy", async t => {
+  const { login } = await deviceService(t);
+  const here = await login("rows@example.test"), there = await login("rows@example.test");
+  const a = device("Mac"), b = device("Mac");
+  const headers = { "X-Studio-Device": Buffer.from(JSON.stringify({
+    name: "同名电脑", platform: "darwin", version: "2.5.3", profileId: a.deviceId,
+  })).toString("base64url") };
+  const list = async api => (await api("devices", null, "GET", headers)).devices;
+  assert.equal((await list(there))[0].profileId, undefined);
+  await here("devices/profile", { ...a, profile: deviceProfile("classic"), baseRevision: 0 }, "PUT");
+  await there("devices/open", b);
+  assert.equal((await list(there))[0].profileId, undefined, "no copy target before first successful save");
+  await there("devices/profile", { ...b, profile: deviceProfile("glass"), baseRevision: 0 }, "PUT");
+  const [local, peer] = await list(here);
+  assert.equal(local.name, peer.name);
+  assert.equal(local.profileId, a.deviceId);
+  assert.equal(peer.profileId, b.deviceId);
+  assert.notEqual(peer.id, peer.profileId);
+  const copy = { peerSessionId: peer.id, sourceId: b.deviceId, sourceRevision: 1, targetId: a.deviceId, targetRevision: 1 };
+  assert.equal((await here("devices/copy", copy)).revision, 2);
+  assert.deepEqual((await here("devices/open", a)).profile, deviceProfile("glass"));
+  await here("devices/profile", { ...a, profile: deviceProfile("classic"), baseRevision: 2 }, "PUT");
+  assert.equal((await here("devices/copy", { peerSessionId: peer.id,
+    sourceId: a.deviceId, sourceRevision: 3, targetId: b.deviceId, targetRevision: 1 })).revision, 2);
+  assert.deepEqual((await there("devices/open", b)).profile, deviceProfile("classic"));
+  assert.equal((await list(here))[0].profileId, a.deviceId);
+  assert.equal((await list(there))[0].profileId, b.deviceId);
+});
+
+test("device-row copies stop when the indicated login expires, is revoked or changes its saved profile", async t => {
+  const { login, db } = await deviceService(t);
+  const here = await login("peer@example.test"), there = await login("peer@example.test");
+  const other = await login("other@example.test");
+  const [a, b, c] = [device("A"), device("B"), device("C")];
+  const list = async api => (await api("devices", null, "GET")).devices;
+  for (const [api, d] of [[here,a], [there,b], [other,b]])
+    await api("devices/profile", { ...d, profile: deviceProfile("classic"), baseRevision: 0 }, "PUT");
+  const [local, peer] = await list(here);
+  const copy = { sourceId: a.deviceId, sourceRevision: 1, targetId: b.deviceId, targetRevision: 1 };
+  for (const peerSessionId of [local.id, (await list(other))[0].id])
+    assert.equal((await here("devices/copy", { ...copy, peerSessionId })).status, 409);
+  assert.equal((await here("devices/copy", { ...copy, peerSessionId: "" })).status, 400);
+  await there("devices/profile", { ...c, profile: deviceProfile("glass"), baseRevision: 0 }, "PUT");
+  const row = { ...copy, peerSessionId: peer.id };
+  assert.equal((await here("devices/copy", row)).status, 409);
+  assert.equal((await there("devices/open", { ...b, revision: 1 })).unchanged, true);
+  assert.equal((await list(here))[1].profileId, b.deviceId);
+  const expiring = await login("peer@example.test");
+  await expiring("devices/open", b);
+  const expiredId = (await list(expiring))[0].id;
+  const raw = new DatabaseSync(db);
+  raw.exec("UPDATE sessions SET expires=1 WHERE rowid=(SELECT max(rowid) FROM sessions)");
+  raw.close();
+  assert.equal((await here("devices/copy", { ...copy, peerSessionId: expiredId })).status, 409);
+  await here("devices/revoke", { id: peer.id });
+  assert.equal((await here("devices/copy", row)).status, 409);
+  assert.equal((await here("devices/copy", copy)).revision, 2, "the separate saved-profile picker still works");
+});
 
 test("devices save independently, copy a single snapshot and retain their own names and revision histories", async t => {
   const { login, db } = await deviceService(t);

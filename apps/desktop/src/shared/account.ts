@@ -29,6 +29,8 @@ export interface DeviceCopy {
   sourceRevision: number;
   targetId: string;
   targetRevision: number;
+  /** Set only for a shortcut in the signed-in devices list. */
+  peerSessionId?: string;
 }
 
 export const DEVICE_NAME_MAX = 48;
@@ -59,6 +61,8 @@ export interface AccountConflict {
 export interface AccountDevice {
   id: string;
   current: boolean;
+  /** ID of the saved settings linked by this session's last successful sync. */
+  profileId?: string;
   /** Missing for a device that has not been online since its app learned to say it. */
   name?: string;
   platform?: "darwin" | "win32" | "linux";
