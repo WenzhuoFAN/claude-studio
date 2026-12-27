@@ -14,8 +14,9 @@ export class SnapshotLimitError extends Error {
   }
 }
 
+export const MAX_FILE_BYTES = 32 * 1024 ** 2;
 function checkSize(rel: string, size: number, total: number) {
-  if (size > 32 * 1024 ** 2) throw new SnapshotLimitError(`${rel} 单文件超过 32 MiB`);
+  if (size > MAX_FILE_BYTES) throw new SnapshotLimitError(`${rel} 单文件超过 32 MiB`);
   if (total > 1024 ** 3) throw new SnapshotLimitError(`总计超过 1 GiB（${rel}）`);
 }
 

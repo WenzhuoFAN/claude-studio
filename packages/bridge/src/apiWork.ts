@@ -10,7 +10,7 @@ import { computerActionLabel, COMPUTER_OFFER, COMPUTER_ACTIONS } from "./compute
 import { DEFAULT_TIMEOUT_SEC } from "./agents.js";
 import { runOpenAiAgent, type AgentDef } from "./registry.js";
 import { memberTools, nativeTools } from "./apiTools.js";
-import { discardStage, review, stageAfter, stageBefore } from "./review.js";
+import { discardStage, review, stageAfter, stageBefore, stageNote } from "./review.js";
 import { delegationScope, LOG_DIR, reportTask, type AgentResult, type Usage } from "./runner.js";
 import { workerReplyMode } from "./workerReply.js";
 import { skipEntry } from "./snapshot.js";
@@ -103,6 +103,8 @@ function readText(file: string) {
 export class ApiWorkspace {
   private singlePath?: string;
   private stage?: Stage;
+  /** the note on a reduced copy goes to the member once, not with every result */
+  private noted = false;
   readonly commands: CmdRecord[] = [];
   private readonly edit: boolean;
   private readonly run: boolean;
@@ -143,11 +145,11 @@ export class ApiWorkspace {
       access, computerAvailable() && COMPUTER_OFFER,
     ].filter(Boolean).join("\n");
   }
+  private get focusNote() {
+    return this.stage?.focus ? "工作目录为 " + this.stage.focus + "，路径可相对该目录。" : "";
+  }
   get scope() {
-    return (
-      (this.stage?.focus ? "工作目录为 " + this.stage.focus + "，路径可相对该目录。" : "") +
-      (this.stage?.narrowed ? "副本超限后已自动缩小范围重试。" : "")
-    );
+    return this.focusNote + stageNote(this.stage);
   }
   /** Use exactly the normal isolated reader. Only a complete first page can
    * replace a model-driven read. Never turn the reply into another action. */
@@ -199,7 +201,9 @@ export class ApiWorkspace {
       const output = await this.perform(this.stage, tool, args, deadline);
       // Keep file content and raw test output out of activity logs.
       const result = typeof output === "string" ? { data: output, failed: false, status: undefined } : output;
-      return { ...result, data: this.scope + "\n" + result.data };
+      const scope = this.noted ? this.focusNote : this.scope;
+      this.noted = true;
+      return { ...result, data: scope + "\n" + result.data };
     } catch (err) {
       return error("操作失败：" + (err instanceof Error ? err.message : String(err)).replaceAll(this.stage.cwd, ".").slice(0, 1000));
     }

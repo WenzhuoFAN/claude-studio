@@ -695,6 +695,66 @@ echo '{"type":"result","subtype":"success","result":"done"}'
   assert.doesNotMatch(args, /--add-dir|skip-permissions/);
 });
 
+test("a deputy discusses a project that is too large for a copy", { skip: process.platform === "win32" }, async (t) => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "studio-deputy-")));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  // Each fake client reports where it runs, its arguments and its task.
+  const fake = (name, reply) => {
+    const exe = path.join(dir, name);
+    fs.writeFileSync(exe, `#!/bin/sh
+if [ "$1" = login ]; then exit; fi
+if [ "$1" = --help ]; then echo; exit; fi
+{ pwd -P; echo "$*"; cat; } > "${dir}/${name}-call"
+${reply}
+`, { mode: 0o700 });
+    return exe;
+  };
+  const claude = fake("claude", `echo '{"type":"result","subtype":"success","result":"agreed"}'`);
+  const codex = fake("codex", `echo '{"type":"item.completed","item":{"type":"agent_message","text":"agreed"}}'
+echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'`);
+  const agy = fake("agy", `echo '{"event":"result","result":{"status":"SUCCESS","response":"agreed"}}'`);
+  const config = path.join(dir, "config.json");
+  fs.writeFileSync(config, JSON.stringify({ exe: claude, read: ["--read-flags"], edit: ["--edit-flags"], isolated: ["--isolated-flags"] }));
+  const topic = "目标是整理这个项目。\n计划先核对全部资料，再决定保留哪些内容。";
+  const readOnly = { claude: /--read-flags/, codex: /-s read-only/, gemini: /--mode plan/ };
+  for (const deputy of ["claude", "codex", "gemini", "alice"]) {
+    const { call, cwd, registry } = await setup(t, {
+      MAO_CLAUDE_MEMBER: config, CODEX_PATH: codex, CODEX_HOME: dir, MAO_LOGIN_WAIT_SEC: "0", MAO_PERMISSION: "full", MAO_LEAD: "lead", MAO_DEPUTY: deputy, HOME: dir,
+    });
+    const list = JSON.parse(fs.readFileSync(registry, "utf8"));
+    list.push({ id: "gemini", name: "Gemini", type: "cli", enabled: true, canEdit: true, canRun: true, cli: { exe: agy, args: "--mode auto", input: "stdin", output: "jsonl", answerField: "result.response" } });
+    fs.writeFileSync(registry, JSON.stringify(list));
+    fs.writeFileSync(path.join(cwd, "notes.md"), "notes");
+    const small = await call("consult_deputy", { topic, cwd });
+    assert.match(small.text, /status: completed/, deputy);
+    assert.doesNotMatch(small.text, /超过副本限制/);
+    fs.writeFileSync(path.join(cwd, "movie.mov"), "");
+    fs.truncateSync(path.join(cwd, "movie.mov"), 33 * 1024 ** 2);
+    if (deputy === "alice") {
+      // No enforced read-only mode: this member gets a copy without the large file.
+      const r = await call("consult_deputy", { topic, cwd });
+      assert.match(r.text, /status: completed/);
+      assert.match(r.text, /副本未包含 movie\.mov/);
+      assert.match(r.text, /\[隔离任务\]/);
+      continue;
+    }
+    const before = fs.readFileSync(path.join(dir, (deputy === "gemini" ? "agy" : deputy) + "-call"), "utf8");
+    assert.doesNotMatch(before, readOnly[deputy]);
+    assert.notEqual(before.split("\n")[0], fs.realpathSync(cwd));
+    const r = await call("consult_deputy", { topic, cwd });
+    assert.equal(r.error, false, r.text);
+    assert.match(r.text, /status: completed/);
+    assert.match(r.text, /agreed/);
+    assert.match(r.text, /直接只读查看了原项目/);
+    const started = fs.readFileSync(path.join(dir, (deputy === "gemini" ? "agy" : deputy) + "-call"), "utf8");
+    assert.equal(started.split("\n")[0], fs.realpathSync(cwd), deputy);
+    assert.match(started, readOnly[deputy]);
+    assert.doesNotMatch(started, /--edit-flags|--isolated-flags|danger/);
+    assert.match(started, /只读讨论/);
+    assert.match(started, /先核对全部资料/);
+  }
+});
+
 test("a subdirectory proposal detects claims relative to the project and marks its logs as isolated", async (t) => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "studio-board-"));
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));

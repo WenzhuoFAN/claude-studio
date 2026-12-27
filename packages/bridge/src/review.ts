@@ -6,7 +6,7 @@ import { mkdtemp, readFile, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { digest, diffSnapshots, snapshot, SnapshotLimitError, type Snapshot } from "./snapshot.js";
-import { planWorkspace } from "./workspace.js";
+import { planPartial, planWorkspace } from "./workspace.js";
 import { underLock } from "./board.js";
 import { removeFolder } from "./removeFolder.js";
 import type { FileReview } from "./delivery.js";
@@ -16,6 +16,8 @@ interface Stage {
   cwd: string;
   focus: string;
   narrowed: boolean;
+  /** Largest items left out of a partial copy, empty for a complete one. */
+  omitted: string;
   before: Snapshot;
   allowed?: (rel: string) => boolean;
 }
@@ -60,27 +62,38 @@ function cleanup() {
 process.once("exit", cleanup);
 process.once("SIGTERM", () => process.exit(143));
 
-export async function stageBefore(dir: string, task = "", cancelled = () => false, allowed?: (rel: string) => boolean): Promise<Stage> {
+/** Try the task's scope, then only its named paths, then as much of that as
+ * fits. With shrink off, the first limit is reported to the caller instead. */
+export async function stageBefore(dir: string, task = "", cancelled = () => false, allowed?: (rel: string) => boolean, shrink = true): Promise<Stage> {
   const root = realpathSync(dir);
   const plan = planWorkspace(dir, task);
-  const prepare = async (narrowed: boolean): Promise<Stage> => {
+  const prepare = async (step: "scope" | "named" | "partial"): Promise<Stage> => {
     if (cancelled()) throw new Error("已取消");
     const cwd = realpathSync(await mkdtemp(path.join(os.tmpdir(), "studio-work-")));
     copies.add(cwd);
     try {
       if (!path.relative(root, cwd).startsWith(".." + path.sep) && !path.isAbsolute(path.relative(root, cwd)))
         throw new Error("工作目录不能包含系统临时目录，请选择项目子目录");
-      const includes = narrowed ? plan.narrower : plan.includes;
-      const before = await snapshot(root, cwd, true, (rel, dir) => (!allowed || allowed(rel)) && includes(rel, dir));
-      return { root, cwd, before, focus: plan.focus, narrowed, allowed };
+      const scope = step === "scope" ? plan.includes : plan.narrower;
+      const wanted = (rel: string, dir: boolean) => (!allowed || allowed(rel)) && scope(rel, dir);
+      const partial = step === "partial" ? await planPartial(root, wanted, plan.named) : undefined;
+      if (cancelled()) throw new Error("已取消");
+      const before = await snapshot(root, cwd, true, (rel, dir) => !partial?.omitted.has(rel) && wanted(rel, dir));
+      return { root, cwd, before, focus: plan.focus, narrowed: step !== "scope", omitted: partial?.summary ?? "", allowed };
     } catch (e) {
       await discardStage({ cwd });
-      if (!(e instanceof SnapshotLimitError)) throw e;
-      if (narrowed) throw new Error("自动缩小范围后仍" + e.message);
-      return prepare(true);
+      if (!(e instanceof SnapshotLimitError) || !shrink) throw e;
+      if (step === "partial") throw new Error("自动缩小范围后仍" + e.message);
+      return prepare(step === "scope" ? "named" : "partial");
     }
   };
-  return prepare(false);
+  return prepare("scope");
+}
+
+/** Tell both the member and the lead what a reduced copy lacks. */
+export function stageNote(s?: Pick<Stage, "narrowed" | "omitted">) {
+  if (s?.omitted) return `项目超过副本限制，副本未包含 ${s.omitted}。需要其中的内容时，在任务里写明具体路径。`;
+  return s?.narrowed ? "副本超限后已自动缩小范围重试。" : "";
 }
 
 export async function stageAfter(s: Stage) {

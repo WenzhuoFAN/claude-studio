@@ -21,7 +21,8 @@ import { registerComputerUse } from "./computer.js";
 import { runWorkerReply, workerReplyMode, type WorkerProfile } from "./workerReply.js";
 import { runComputerWorker } from "./computerWorker.js";
 import { Scheduler, type Request, type Outcome } from "./tasks.js";
-import { discardStage, review, reviewText, stageAfter, stageBefore } from "./review.js";
+import { discardStage, review, reviewText, stageAfter, stageBefore, stageNote } from "./review.js";
+import { SnapshotLimitError } from "./snapshot.js";
 import path from "node:path";
 import os from "node:os";
 
@@ -626,6 +627,16 @@ async function runTextMember(agentId: string, def: AgentDef | undefined, a: Requ
   }
 }
 
+async function readInPlace(agentId: string, def: AgentDef | undefined, a: Request): Promise<Outcome> {
+  const task =
+    "[只读讨论] 项目较大，未制作副本。当前目录就是原项目，只读取和搜索，不要修改文件或运行有副作用的命令。先看与问题有关的目录，不要遍历整个项目。\n" + a.task;
+  const result = await runComputerWorker(agentId, { ...a, mode: "read-only", task, resumeId: undefined }, false, (request, resume, next) =>
+    runOther(agentId, def, request, resume, next),
+  );
+  if (typeof result === "string") throw new Error(result);
+  return { result, workspace: "项目超过副本限制，副组长直接只读查看了原项目，未做运行验证。" };
+}
+
 async function runIsolatedMember(
   agentId: string,
   def: AgentDef | undefined,
@@ -657,11 +668,21 @@ async function runIsolatedMember(
       rmSync(scratch, { recursive: true, force: true, maxRetries: 3 });
     }
   }
-  const stage = await stageBefore(a.cwd, assignment, cancelled);
+  // A discussion only needs to look at the project. These clients enforce
+  // read-only themselves, so a project too large for a copy is read in place.
+  const inPlace = !!a.discussion && (agentId === "claude" || agentId === "codex" || def?.builtin === "codex" || (!!def && isAgyAgent(def)));
+  let stage: Awaited<ReturnType<typeof stageBefore>>;
+  try {
+    stage = await stageBefore(a.cwd, assignment, cancelled, undefined, !inPlace);
+  } catch (err) {
+    if (!inPlace || !(err instanceof SnapshotLimitError)) throw err;
+    if (cancelled()) throw new Error("已取消");
+    return readInPlace(agentId, def, a);
+  }
   const cwd = path.join(stage.cwd, stage.focus);
   const scope = stage.focus ? `工作目录为 ${stage.focus}。` : "";
   const relative = stage.focus ? `任务中以 ${stage.focus}/ 开头的相对路径请去掉此前缀。` : "";
-  const retry = stage.narrowed ? "副本超限后已自动缩小范围重试。" : "";
+  const retry = stageNote(stage);
   let r: AgentResult | string;
   try {
     if (cancelled()) throw new Error("已取消");

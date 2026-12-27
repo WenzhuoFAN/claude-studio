@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import * as reviews from "../dist/review.js";
 import { snapshot, diffSnapshots } from "../dist/snapshot.js";
+import { planPartial } from "../dist/workspace.js";
 import * as board from "../dist/board.js";
 
 function folder(t) {
@@ -106,6 +107,84 @@ test("an unscoped oversized copy retries without caches, but never drops a named
   assert.deepEqual([...s.before.keys()], ["index.js"]);
   await assert.rejects(reviews.stageBefore(root, "Edit cache/model.bin"), /自动缩小范围后仍.*model\.bin.*32 MiB/);
   await assert.rejects(reviews.stageBefore(root, "Read weights.safetensors"), /weights\.safetensors.*32 MiB/);
+});
+
+test("a project that stays too large is copied without its largest folders, which are named", async (t) => {
+  const root = folder(t);
+  const put = (rel, size = 0) => {
+    const file = path.join(root, rel);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, rel);
+    if (size) fs.truncateSync(file, size);
+  };
+  put("README.md");
+  put("src/app/main.ts");
+  put("work/notes/plan.md");
+  put("work/movie.mov", 33 * 1024 ** 2);
+  // 1.2 GiB of ordinary files, without disk space for them
+  for (let i = 0; i < 40; i++) put("work/dump/" + i + ".dat", 31 * 1024 ** 2);
+  for (const task of ["Discuss the plan", "Check work"]) {
+    await assert.rejects(reviews.stageBefore(root, task, undefined, undefined, false), /超过隔离副本限制/);
+  }
+  const s = await reviews.stageBefore(root, "Discuss the plan");
+  t.after(() => reviews.discardStage(s));
+  for (const file of ["README.md", "src/app/main.ts", "work/notes/plan.md"]) assert.ok(s.before.has(file), file);
+  assert.equal(s.before.has("work/movie.mov"), false);
+  assert.match(s.omitted, /work\/movie\.mov/);
+  assert.match(s.omitted, /work\/dump\/ 下的 \d+ 个文件/);
+  assert.match(reviews.stageNote(s), /副本未包含/);
+
+  // An omitted file is neither a deletion nor open to an unseen overwrite.
+  fs.writeFileSync(path.join(s.cwd, "README.md"), "new");
+  fs.writeFileSync(path.join(s.cwd, "work/movie.mov"), "made up");
+  const p = await reviews.stageAfter(s);
+  assert.deepEqual([p.files.deleted, p.files.modified], [[], ["README.md"]]);
+  assert.deepEqual((await reviews.review(p.id, "approve")).conflicts, ["work/movie.mov"]);
+  assert.equal(fs.statSync(path.join(root, "work/movie.mov")).size, 33 * 1024 ** 2);
+  await reviews.review(p.id, "reject");
+});
+
+test("the named folder exists in the copy even if nothing in it fits", async (t) => {
+  const root = folder(t);
+  fs.mkdirSync(path.join(root, "videos"));
+  largeFile(path.join(root, "videos", "one.mov"));
+  const s = await reviews.stageBefore(root, "Work in ./videos/");
+  t.after(() => reviews.discardStage(s));
+  assert.equal(s.focus, "videos");
+  assert.ok(fs.statSync(path.join(s.cwd, s.focus)).isDirectory());
+  assert.match(s.omitted, /videos\/one\.mov/);
+});
+
+test("a partial plan keeps named files and small folders within its limits", async (t) => {
+  const root = folder(t);
+  const put = (rel, n) => {
+    fs.mkdirSync(path.join(root, rel), { recursive: true });
+    for (let i = 0; i < n; i++) fs.writeFileSync(path.join(root, rel, i + ".txt"), "x");
+  };
+  put("aaa/deep/er", 60);
+  put("aaa/deep/named", 40);
+  put("src", 20);
+  put("zzz", 5);
+  const all = () => true;
+  const limits = { files: 50, bytes: 1e6, entries: 1e6, ms: 1e6 };
+  const named = new Set(["aaa/deep/named/7.txt"]);
+  const count = async (omitted) => {
+    const copy = folder(t);
+    return [...(await snapshot(root, copy, true, (rel) => !omitted.has(rel))).keys()];
+  };
+  const kept = await count((await planPartial(root, all, named, limits)).omitted);
+  assert.ok(kept.length <= 50, String(kept.length));
+  assert.ok(kept.includes("aaa/deep/named/7.txt"));
+  assert.equal(kept.filter((f) => f.startsWith("src/")).length, 20);
+  assert.equal(kept.filter((f) => f.startsWith("zzz/")).length, 5);
+
+  // Reading stops at the entry limit. Unread folders are left out as a whole, except on the way to a named file.
+  const cut = await planPartial(root, all, named, { ...limits, entries: 3 });
+  assert.match(cut.summary, /src\//);
+  assert.ok((await count(cut.omitted)).includes("aaa/deep/named/7.txt"));
+  const none = await planPartial(root, all, new Set(), { ...limits, files: 0 });
+  assert.deepEqual(await count(none.omitted), []);
+  assert.equal(none.summary.split("、").length, 3);
 });
 
 test("path hints cannot enter skipped directories or follow a symlink outside the project", async (t) => {
