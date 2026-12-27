@@ -37,6 +37,7 @@ import { ActivityIcon, Avatar, Brand, IS_MAC, PresenceAvatar, STUDIO_ICON, STATU
 import { DispatchPanel } from "./DispatchPanel";
 import { reveal } from "./DispatchTasks";
 import { ActionCenter, useActions } from "./ActionCenter";
+import { LEAD, PORTRAIT, teamPicture } from "./teamPicture";
 import { deniedCommand as isDenied, type ActionItem } from "../../shared/actions";
 import { PresenceContext, presence } from "./presence";
 import { AgentLogo } from "./AgentLogo";
@@ -1163,34 +1164,24 @@ function UpdateBanner() {
   );
 }
 
-/** Where the members stand around their lead, for one, two or three of them on a side. */
-const WEAVE = [[], [[150, 0]], [[122, -36], [146, 37]], [[100, -49], [162, -1], [104, 49]]];
-
-/** The chosen work group: the lead in the middle and a thread to every member. */
+/** The chosen work group: the lead in the middle and a thread to every member, a stronger one to the deputy. */
 function Weave({ group }: { group: WorkGroup }) {
-  const ids = group.members.map((m) => m.id).filter((id) => id !== group.lead);
-  const shown = ids.slice(0, 6);
-  const left = Math.ceil(shown.length / 2);
-  const nodes = shown.map((id, i) => {
-    const [x, y] = i < left ? WEAVE[left][i] : WEAVE[shown.length - left][i - left];
-    return { id, x: 190 + (i < left ? -x : x), y: 74 + (i < left ? y : -y) };
-  });
+  const { nodes, more, shift } = teamPicture(group);
   return (
-    <div className="weave" aria-hidden="true">
+    <div className="weave" aria-hidden="true" style={{ translate: shift + "px" }}>
       <svg viewBox="0 0 380 148">
         <linearGradient id="weave-bands" gradientUnits="userSpaceOnUse" x1="60" y1="0" x2="330" y2="148">
           <stop stopColor="var(--band-1)" />
           <stop offset=".5" stopColor="var(--band-2)" />
           <stop offset="1" stopColor="var(--band-3)" />
         </linearGradient>
-        {["strand", "light"].map((kind) => nodes.map(({ id, x, y }, i) => (
-          <path key={kind + id} className={kind} style={{ animationDelay: i * 0.55 + "s" }}
-            d={`M190 74C${(190 + x) / 2} 74 ${(190 + x) / 2} ${y} ${x} ${y}`} />
-        )))}
+        {["strand", "light"].map((kind) => nodes.map(({ id, post, threads }, i) => threads.map((d) => (
+          <path key={kind + id + d} className={kind + " " + post} style={{ animationDelay: i * 0.55 + "s" }} d={d} />
+        ))))}
       </svg>
-      <span className="weave-node" style={{ left: 190, top: 74 }}><Avatar who={group.lead} size={58} /></span>
-      {nodes.map(({ id, x, y }) => <span key={id} className="weave-node" style={{ left: x, top: y }}><Avatar who={id} size={34} /></span>)}
-      {ids.length > shown.length && <span className="weave-more" style={{ left: 190, top: 134 }}>+{ids.length - shown.length}</span>}
+      <span className="weave-node" style={{ left: LEAD.x, top: LEAD.y }}><Avatar who={group.lead} size={PORTRAIT.lead} /></span>
+      {nodes.map(({ id, post, x, y }) => <span key={id} className="weave-node" style={{ left: x, top: y }}><Avatar who={id} size={PORTRAIT[post]} /></span>)}
+      {more > 0 && <span className="weave-more" style={{ left: LEAD.x, top: 134 }}>+{more}</span>}
     </div>
   );
 }
@@ -1205,6 +1196,12 @@ export interface WelcomeProps {
 }
 
 function Welcome({ projects, project, group, onPick, onNewProject }: WelcomeProps) {
+  const others = group.members.length - (group.deputy ? 1 : 0);
+  const team = [
+    who(group.lead).name + " 带队",
+    group.deputy && who(group.deputy).name + " 任副组长",
+    others > 0 && (group.deputy ? "另有 " : "") + others + " 位成员待命",
+  ].filter(Boolean).join("，");
   return (
     <div className="chat empty">
       <div className="welcome-min">
@@ -1212,7 +1209,7 @@ function Welcome({ projects, project, group, onPick, onNewProject }: WelcomeProp
         <h1>{project ? "开始新对话" : projects.length ? "选择一个项目" : `欢迎来到 ${APP_NAME}`}</h1>
         <p className="whint">
           {project
-            ? who(group.lead).name + " 带队" + (group.members.length ? "，" + group.members.length + " 位成员待命" : "") + "。在下方输入任务，或换个工作目录"
+            ? <>{team}。{group.deputy && <br />}在下方输入任务，或换个工作目录</>
             : projects.length
               ? "选择工作目录后，就可以和团队一起开始任务"
               : "为第一个项目选择一个文件夹，保存这次工作的文件"}
