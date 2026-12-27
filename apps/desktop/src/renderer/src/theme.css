@@ -42,7 +42,8 @@
   --round-l: 14px;
   --head: 46px;
   --inset: 8px;
-  --gutter: clamp(18px, 2vw, 32px);
+  /* A share of the column, not of the window: the browser keeps the text being read in place on a resize only while this value stays the same. */
+  --gutter: clamp(18px, 3.5%, 32px);
   --pop: 0 0 0 1px rgba(255, 255, 255, .1), 0 18px 48px rgba(0, 0, 0, .45), 0 3px 10px rgba(0, 0, 0, .28);
   --ease: cubic-bezier(.2, .8, .25, 1);
 

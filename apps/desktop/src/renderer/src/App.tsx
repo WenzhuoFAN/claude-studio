@@ -1066,17 +1066,13 @@ function toolElapsed(items: ChatTool[]): string {
   return `${estimated ? "用时约" : "用时"} ${duration}`;
 }
 
-function ToolLog({ items, live, onToggle }: { items: ChatTool[]; live: boolean; onToggle: () => void }) {
+function ToolLog({ items, live }: { items: ChatTool[]; live: boolean }) {
   const [open, setOpen] = useState(false);
   const failed = items.filter(({ result }) => result?.isError).length;
   const progress = toolProgress(items, live);
   const count = `${items.length} 次工具调用`;
   return (
-    <details className="tool-log" data-live={live || undefined} onToggle={e => {
-      setOpen(e.currentTarget.open);
-      // Let the new height settle before deciding whether the reader is still at the end.
-      requestAnimationFrame(onToggle);
-    }}>
+    <details className="tool-log" data-live={live || undefined} onToggle={e => setOpen(e.currentTarget.open)}>
       <summary title={live ? undefined : count}>
         {live && <WorkspaceIcon name="terminal" size={15} />}
         <span className={"tool-log-description" + (live ? " tool-live-status" : "")} title={progress} aria-live={live ? "polite" : undefined}>{progress}</span>
@@ -1329,31 +1325,56 @@ function Attachments({ list, onRemove }: { list: Attachment[]; onRemove?: (a: At
 }
 
 type EarlierPage = { cursor: number; state: "ready" | "loading" | "failed" };
+/** For whoever inserts older records (`keep` the messages in view in their place) or scrolls to a message (`hold` off new records). */
+type ChatPlace = { keep: () => void; hold: (ms: number) => void };
 
-function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (trigger: HTMLButtonElement) => void; refreshTail: (stillFollowing: () => boolean) => void; earlier: EarlierPage | null; loadEarlier: () => void; historyAnchor: React.Ref<() => void>; assignments: ReturnType<typeof deriveTasks>["byId"]; events: RunEvent[]; running: boolean; meta: RunMeta | null; project: Project | null; welcome: Omit<WelcomeProps, "project">; authWait?: (id: string) => boolean; annots?: Annot[]; onAnnotate?: (a: { seq: number; quote: string; note: string }) => void }) {
+function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (trigger: HTMLButtonElement) => void; refreshTail: (stillFollowing: () => boolean) => void; earlier: EarlierPage | null; loadEarlier: () => void; place: React.Ref<ChatPlace>; assignments: ReturnType<typeof deriveTasks>["byId"]; events: RunEvent[]; running: boolean; meta: RunMeta | null; project: Project | null; welcome: Omit<WelcomeProps, "project">; authWait?: (id: string) => boolean; annots?: Annot[]; onAnnotate?: (a: { seq: number; quote: string; note: string }) => void }) {
   const items = useMemo(() => buildChat(props.events), [props.events]);
   const resolved = useMemo(() => new Set(props.events.flatMap(e => e.k === "action_resolved" ? [e.key] : [])), [props.events]);
   const hasPendingTools = useMemo(() => props.running && items.some(group => group.type === "tools" && group.items.some(item => item.pending)), [items, props.running]);
   const ref = useRef<HTMLDivElement>(null);
+  // The view follows the newest record until the reader moves up, however little, or opens something large. Back at the end it follows again.
   const stick = useRef(true);
-  const [readingHistory, setReadingHistory] = useState(false);
-  const follow = (enabled: boolean) => {
-    if (stick.current === enabled) return;
-    stick.current = enabled;
-    setReadingHistory(!enabled);
-  };
+  const lastTop = useRef(0);
+  const held = useRef(0);
+  const [endHidden, setEndHidden] = useState(false);
+  const below = () => ref.current!.scrollHeight - ref.current!.scrollTop - ref.current!.clientHeight;
   const following = () => {
     const selection = window.getSelection();
-    return stick.current && !!ref.current && !(selection && !selection.isCollapsed && ref.current.contains(selection.anchorNode));
+    return stick.current && !held.current && !!ref.current && !(selection && !selection.isCollapsed && ref.current.contains(selection.anchorNode));
+  };
+  const look = () => {
+    const step = ref.current!.scrollTop - lastTop.current;
+    lastTop.current += step;
+    // New rows push the end away while the reader is still coming down: within five such steps of it counts as arrived.
+    if (below() < Math.max(2, Math.min(80, step * 5))) stick.current = true;
+    else if (step < 0) stick.current = false;
+  };
+  const toEnd = () => {
+    ref.current!.scrollTop = ref.current!.scrollHeight;
+    lastTop.current = ref.current!.scrollTop;
+  };
+  const settle = () => {
+    look();
+    if (following() && below() >= 2) toEnd();
+    setEndHidden(below() >= 80);
+  };
+  /** Leave the view alone until something has opened to its full height, or a message is on its way into view. */
+  const hold = (ms: number) => {
+    clearTimeout(held.current);
+    held.current = window.setTimeout(() => {
+      held.current = 0;
+      if (!ref.current) return;
+      if (below() >= 80) stick.current = false;
+      settle();
+    }, ms);
   };
   // The viewport shrinks when a draft expands, a banner appears or a side pane
   // opens. Only readers already following the tail should move with it.
   useLayoutEffect(() => {
     const chat = ref.current;
     if (!chat) return;
-    const observer = new ResizeObserver(() => {
-      if (following()) chat.scrollTop = chat.scrollHeight;
-    });
+    const observer = new ResizeObserver(settle);
     observer.observe(chat);
     return () => observer.disconnect();
   }, [props.meta?.id]);
@@ -1370,28 +1391,36 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
   const anchor = useRef<{ node?: Element; top: number; height: number } | null>(null);
   // Both the conversation and dispatch panel can request an earlier page.
   // Save the chat anchor just before inserting it, after any live traffic.
-  useImperativeHandle(props.historyAnchor, () => () => {
-    const el = ref.current;
-    if (!el) return;
-    const top = el.getBoundingClientRect().top;
-    const node = Array.from(el.children).find((c) => c.hasAttribute("data-seq") && c.getBoundingClientRect().bottom >= top);
-    anchor.current = { node, top: node?.getBoundingClientRect().top ?? 0, height: el.scrollHeight };
-  }, []);
+  useImperativeHandle(props.place, () => ({
+    keep() {
+      const el = ref.current;
+      if (!el) return;
+      const top = el.getBoundingClientRect().top;
+      const node = Array.from(el.children).find((c) => c.hasAttribute("data-seq") && c.getBoundingClientRect().bottom >= top);
+      anchor.current = { node, top: node?.getBoundingClientRect().top ?? 0, height: el.scrollHeight };
+    },
+    hold,
+  }), []);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
     const saved = anchor.current;
     if (saved) {
       anchor.current = null;
-      follow(false);
+      stick.current = false;
       // Keep the first visible message in place. A grouped tool row may
       // merge across the boundary, so also support a height-based fallback.
       el.scrollTop += saved.node?.isConnected ? saved.node.getBoundingClientRect().top - saved.top : el.scrollHeight - saved.height;
-    } else if (following()) el.scrollTop = el.scrollHeight;
+    }
+    settle();
   }, [items]);
   const onScroll = () => {
-    const el = ref.current;
-    if (el) follow(el.scrollHeight - el.scrollTop - el.clientHeight < 80);
+    look();
+    setEndHidden(below() >= 80);
+  };
+  // Opening pushes the end away without a scroll event, and a tool log renders its rows only once it is open.
+  const onClick = (e: React.MouseEvent) => {
+    if ((e.target as Element).closest("summary")) hold(30);
   };
 
   // 局部标注: select text in a reply → 复制 / 标注; annotations are highlighted in the reply
@@ -1432,7 +1461,7 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
   // One turn is one thread: only the first reply of a lead carries the portrait and the name.
   let speaker: string | undefined;
   const conversation = (
-    <div className="chat" ref={ref} onScroll={onScroll} onMouseUp={onMouseUp}>
+    <div className="chat" ref={ref} onScroll={onScroll} onClick={onClick} onMouseUp={onMouseUp}>
       {props.earlier && (
         <button className="history-older linkbtn" disabled={props.earlier.state === "loading"} onClick={() => props.loadEarlier()}>
           {props.earlier.state === "loading" ? "正在读取…" : props.earlier.state === "failed" ? "读取失败，点此重试" : "加载更早的消息"}
@@ -1487,8 +1516,7 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
                 {toolSections(it.items).map((section, index, sections) => {
                   if (section.kind === "log") return (
                     <ToolLog key={section.items[0].ev.seq} items={section.items}
-                      live={props.running && (section.items.some(item => item.pending) || (!hasPendingTools && it === items.at(-1) && index === sections.length - 1))}
-                      onToggle={onScroll} />
+                      live={props.running && (section.items.some(item => item.pending) || (!hasPendingTools && it === items.at(-1) && index === sections.length - 1))} />
                   );
                   const { ev, result } = section.item;
                   if (section.kind === "mac") {
@@ -1678,14 +1706,12 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
           )}
         </div>
       )}
-      {readingHistory && (
+      {endHidden && (
         <button
           className="jump-latest"
           onClick={() => {
-            const chat = ref.current;
-            if (!chat) return;
-            follow(true);
-            chat.scrollTop = chat.scrollHeight;
+            stick.current = true;
+            toEnd();
           }}
         >
           <WorkspaceIcon name="down" size={14} />回到最新
@@ -2140,7 +2166,7 @@ function AppInner() {
   /** Delegated work from before the loaded messages, for the dispatch panel. Undefined until it has been read. */
   const [before, setBefore] = useState<RunEvent[] | "failed">();
   const [wanted, setWanted] = useState<{ id: string }>();
-  const historyAnchor = useRef<() => void>(null);
+  const chatPlace = useRef<ChatPlace>(null);
   const refreshing = useRef<symbol | null>(null);
   // Captured keys keep asynchronous attachments and send completions in the originating conversation.
   type Draft = {
@@ -2464,7 +2490,7 @@ function AppInner() {
         older.unshift(...page.events);
         cursor = page.olderCursor;
       } while (cursor !== undefined && until !== undefined && older[0].seq > until);
-      historyAnchor.current?.();
+      chatPlace.current?.keep();
       setEvents((live) => {
         // Pending delegations can be present on both sides of the cursor.
         const all = new Map(older.map((e) => [e.seq, e]));
@@ -2483,7 +2509,9 @@ function AppInner() {
   };
   useEffect(() => {
     const message = wanted && document.getElementById("del-" + wanted.id);
-    if (message) reveal(message);
+    if (!message) return;
+    chatPlace.current?.hold(400);
+    reveal(message);
   }, [wanted]);
   const newConversation = (projectId: string) => {
     setActionsOpen(false);
@@ -2700,7 +2728,7 @@ function AppInner() {
         }}
         refreshTail={refreshTail}
         earlier={earlier}
-        historyAnchor={historyAnchor}
+        place={chatPlace}
         loadEarlier={loadEarlier}
         assignments={dispatch.byId}
         events={events}

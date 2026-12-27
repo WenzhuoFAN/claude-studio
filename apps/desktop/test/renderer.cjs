@@ -105,6 +105,7 @@ app
     await require("./agent-settings-check.cjs")(win);
     await require("./navigation-check.cjs")(win);
     await require("./history-check.cjs")(win);
+    await require("./scroll-check.cjs")(win);
     await require("./attachment-check.cjs")(win);
     await require("./effort-check.cjs")(win);
     if (process.env.STUDIO_TEST_CAPTURE) {
