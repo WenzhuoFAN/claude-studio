@@ -244,7 +244,7 @@ export async function runAgent(spec: RunSpec): Promise<AgentResult> {
     child.stdin.end(spec.task, "utf8");
   });
 
-  const after = before ? await snapshot(spec.cwd) : undefined;
+  const after = before ? await snapshot(spec.cwd, undefined, false, undefined, before) : undefined;
   const durationSec = Math.round((Date.now() - started.getTime()) / 100) / 10;
   const errors = spec.parser.errors().map(scrub);
   if (exit.spawnError) errors.push(`spawn error: ${exit.spawnError}`);

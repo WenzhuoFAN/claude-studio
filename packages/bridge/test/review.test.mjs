@@ -289,6 +289,39 @@ test("large equal-size edits with restored mtime are not hidden by the file cach
   assert.deepEqual(diffSnapshots(old, await snapshot(f)).modified, ["large"]);
 });
 
+test("a change report on a huge project reads limited contents and still finds every change", async (t) => {
+  const root = folder(t);
+  // 1.2 GiB of ordinary files without disk space for them, and one large file
+  for (let i = 0; i < 40; i++) {
+    const file = path.join(root, String(i).padStart(2, "0") + ".dat");
+    fs.writeFileSync(file, "");
+    fs.truncateSync(file, 31 * 1024 ** 2);
+  }
+  largeFile(path.join(root, "movie.mov"));
+  fs.writeFileSync(path.join(root, "zz-last.txt"), "old");
+  const before = await snapshot(root);
+  const byMetadata = [...before.values()].filter((v) => v.startsWith("stat:")).length;
+  assert.ok(byMetadata >= 8 && byMetadata < 42, String(byMetadata));
+  assert.match(before.get("movie.mov"), /^stat:/);
+  const again = await snapshot(root, undefined, false, undefined, before);
+  assert.deepEqual(diffSnapshots(before, again), { added: [], modified: [], deleted: [] });
+  // The limits cover the same files next time, so nothing more is read.
+  assert.equal([...(await snapshot(root)).values()].filter((v) => v.startsWith("stat:")).length, byMetadata);
+
+  const changed = [...before].filter(([, v]) => v.startsWith("stat:")).slice(0, 2).map(([rel]) => rel);
+  const hashed = [...before].find(([, v]) => !v.startsWith("stat:"))[0];
+  for (const rel of [...changed, hashed]) {
+    const file = fs.openSync(path.join(root, rel), "r+");
+    fs.writeSync(file, "x", 0);
+    fs.closeSync(file);
+  }
+  const gone = [...before.keys()].find((rel) => ![...changed, hashed].includes(rel));
+  fs.unlinkSync(path.join(root, gone));
+  fs.writeFileSync(path.join(root, "new.txt"), "new");
+  const after = await snapshot(root, undefined, false, undefined, before);
+  assert.deepEqual(diffSnapshots(before, after), { added: ["new.txt"], modified: [...changed, hashed].sort(), deleted: [gone] });
+});
+
 test("copy excludes symlinks and dependencies, rejects new links instead of interpreting them as deletes", async (t) => {
   const root = folder(t);
   fs.mkdirSync(path.join(root, "node_modules"));
