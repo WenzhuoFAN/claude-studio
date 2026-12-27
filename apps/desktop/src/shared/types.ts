@@ -60,7 +60,12 @@ export interface Settings {
   geminiBackground?: boolean;
   /** Keep the Claude Code and Codex the app installed up to date by itself (default on). Not synced: it depends on this computer's connection. */
   autoUpdateTools?: boolean;
+  /** 「独立登录」: the app signs in to these with an account of its own (default: shares the computer's sign-in). Not synced. */
+  ownLogins?: Partial<Record<LoginId, boolean>>;
 }
+
+/** Programs with a subscription sign-in the app can keep apart. */
+export type LoginId = "claude" | "codex";
 
 export type AgentPathId = "claude" | "codex" | "dsh";
 
@@ -473,6 +478,8 @@ export interface SetupTool {
   managed: boolean;
   /** login state (claude / codex) */
   auth?: AuthStatus;
+  /** 「独立登录」: that login belongs to the app alone (claude / codex) */
+  ownLogin?: boolean;
   /** API key (deepseek via dsh): stored in the app / found in the environment */
   key?: { stored: boolean; env: boolean };
   /** gemini (Antigravity CLI): Google sign-in state */
@@ -518,7 +525,8 @@ export interface MaoApi {
   installTool(id: ToolId): Promise<boolean>;
   cancelInstall(id: ToolId): Promise<void>;
   /** "login" | "relogin" | "logout" for claude / codex */
-  loginAction(id: "claude" | "codex", action: "login" | "relogin" | "logout"): Promise<void>;
+  loginAction(id: LoginId, action: "login" | "relogin" | "logout"): Promise<void>;
+  setOwnLogin(id: LoginId, on: boolean): Promise<void>;
   /** store (or with "" remove) an API key; the value never comes back */
   setApiKey(id: "deepseek", key: string): Promise<void>;
   /** open agy in a terminal window for the Google sign-in (the page shows a code to paste there) */

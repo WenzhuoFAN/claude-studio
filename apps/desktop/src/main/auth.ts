@@ -265,6 +265,13 @@ export class AuthManager extends EventEmitter {
     this.finish(agent, still ? { state: "ok", at: Date.now() } : { state: "signed_out", reason: "已退出登录", at: Date.now() });
   }
 
+  /** 「独立登录」 was switched: another sign-in counts from now on. Never opens a browser by itself. */
+  async homeChanged(agent: "claude" | "codex") {
+    if (!this.installed(agent)) return this.missing(agent);
+    this.finish(agent, { state: "cancelled", reason: "需要登录", at: Date.now() });
+    await this.checkOne(agent, false);
+  }
+
   /** 登录 / 重新登录 from Settings. 重新登录 signs out first (a logged-in CLI would finish its login at once). */
   async login(agent: "claude" | "codex", relogin: boolean) {
     if (relogin) await this.logout(agent);

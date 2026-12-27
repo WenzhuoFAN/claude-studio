@@ -39,6 +39,7 @@ import { addNote, findConflicts, normPath, outside, overlaps, underLock, updateB
 import type { AgentDef } from "../../../../packages/bridge/src/registry";
 import type { Settings } from "../shared/types";
 import { codexEnvironment, memberEnvironment, modelArgs, type ModelEfforts } from "../shared/models";
+import { loginHomeEnv } from "./loginHomes";
 import { hardRulesPrompt } from "../shared/hardrules";
 import { splitSuggestions, SUGGEST_RULES } from "../shared/suggestions";
 import { CLAUDE_NO_ATTRIBUTION, attributionGitEnv } from "./attribution";
@@ -135,10 +136,15 @@ function startError(name: string, e: NodeJS.ErrnoException, workdir: string): st
   return `启动 ${name} 失败：程序已不在原来的位置，可能刚更新过。请再发一次消息，工作室会重新查找。\n${e.message}`;
 }
 
+/** Codex keeps its reasoning encrypted for the account that produced it. Another account cannot continue the thread. */
+const otherAccount = (error: string) => /invalid_encrypted_content|encrypted content/i.test(error);
+
 /** Supplied by index.ts: registry, settings and the local app endpoint for API agents. */
 export interface RunContext {
   agents: () => AgentDef[];
   settings: () => Settings;
+  /** called before a turn looks for its lead */
+  beforeTurn?: () => void;
   modelEfforts?: ModelEfforts;
   agentsFile: string;
   dispatchDirectory?: string;
@@ -1138,6 +1144,7 @@ export class RunManager extends EventEmitter {
       ...(process.env.DSH_PATH ? { DSH_PATH: process.env.DSH_PATH } : {}),
       ...(process.platform !== "win32" && process.env.PATH ? { PATH: process.env.PATH } : {}),
       ...(process.env.MAO_TOOLS_DIR ? { MAO_TOOLS_DIR: process.env.MAO_TOOLS_DIR } : {}),
+      ...loginHomeEnv(),
       MAO_LOG_DIR: runDir,
       MAO_TURN_ID: this.handoffs.get(meta.id)?.turn ?? newId(),
       ...(this.handoffs.has(meta.id) ? { MAO_RECOVERY_ID: this.handoffs.get(meta.id)!.job } : {}),
@@ -1189,6 +1196,7 @@ export class RunManager extends EventEmitter {
 
   /** One turn of a conversation, by the lead of its work group. */
   private turn(id: string, text: string, first: boolean, files: Attachment[] = [], steer?: SteerTurn, silent = false) {
+    this.ctx.beforeTurn?.();
     const meta = this.meta(id)!;
     const g = this.ctx.group?.(meta) ?? { id: "default", name: "默认", lead: "claude", members: [] };
     const handoff = first || meta.turnLead === g.lead ? "" : this.handoff(id, g.lead, silent);
@@ -2143,7 +2151,7 @@ export class RunManager extends EventEmitter {
             addUsage(usage, codexMeter.finish(ev.usage, this.meta(id)?.leadSessions?.[g.lead]));
           }
           leadErrors.push(String(ev.error?.message ?? ev.message ?? "error"));
-          this.push(id, { k: "stderr", text: clip(leadErrors[leadErrors.length - 1], 500) });
+          if (!session || !otherAccount(leadErrors.at(-1)!)) this.push(id, { k: "stderr", text: clip(leadErrors.at(-1)!, 500) });
         }
       } else {
         const su = ev.step_update;
@@ -2227,6 +2235,20 @@ export class RunManager extends EventEmitter {
       if (kind !== "coordinator") current.leadUsage = { ...current.leadUsage, [g.lead]: checkpoint };
       // A full launch, even one following a compact native session, must get
       // the complete role, roster and permissions. Do not replay work.
+      const refused = session && kind === "codex" ? leadErrors.find(otherAccount) : undefined;
+      if (refused && !lastAnswer && !usedTools && !deliveredFiles && !act.stopped) {
+        // Refused before any work was done: the same request goes to a new thread, with what was said so far.
+        const { [g.lead]: _thread, ...leadSessions } = current.leadSessions ?? {};
+        const { [g.lead]: _meter, ...leadUsage } = current.leadUsage ?? {};
+        this.saveMeta({ ...current, leadSessions, leadUsage, nativeBrief: undefined });
+        this.push(id, { k: "notice", text: `${name} 换了登录账号，原来的会话不能直接接续，已带上最近的对话记录重新开始。` });
+        if (restore) addUsage(restore.usage, usage);
+        act.child = undefined;
+        void this.spawnLead(id, g, text, this.leadHistory(current, g.lead) + handoff, files, undefined, true, undefined,
+          { active: act, options: meta.options, usage: restore?.usage ?? usage, startedAt }).catch(error => fail(String(error), usage));
+        return;
+      }
+      if (refused) this.push(id, { k: "stderr", text: clip(refused, 500) });
       current.replyLead = mode && ok && code === 0 && lastAnswer && (!usedTools || mode === "files") && !act.stopped ? g.lead : undefined;
       if (requested && !lastAnswer) {
         const limit = this.leadLimit(meta, g.lead);

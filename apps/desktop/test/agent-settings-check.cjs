@@ -27,7 +27,7 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     {id:"gemini",path:"/demo/agy",managed:true,agy:{loggedIn:true},version:"1.5"},
     {id:"browser",path:null,chrome:{mode:"own",host:true,extension:true}}
   ]};
-  const saved = [], probes = [], tested = [], catalogs = [], balances = [], installs = [];
+  const saved = [], probes = [], tested = [], catalogs = [], balances = [], installs = [], ownLogins = [];
   original.claudeModelLabels = api.claudeModelLabels;
   let kimiStatus = "listed";
   const saveSettings = api.saveSettings;
@@ -78,6 +78,7 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     agentPresets:async()=>[{key:"dafeiyu",label:"本地大肥鱼",def:{id:"",name:"本地大肥鱼",type:"openai",role:"本地模型",color:"#4FB6D8",enabled:true,openai:{baseUrl:"http://127.0.0.1:18141/v1",model:"local"}}}],
     pickImage:async()=>"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aLMsAAAAASUVORK5CYII=",
     detectAgentPath:async id=>"/demo/"+id,
+    setOwnLogin:async (id,on)=>{ ownLogins.push([id,on]); push({...setup,tools:setup.tools.map(t=>t.id===id?{...t,ownLogin:on}:t)}); },
     testAgentPath:async id=>({ok:true,text:id+" works"})
   };
   for (const [k,v] of Object.entries(mocks)) { original[k]=api[k]; api[k]=v; }
@@ -88,6 +89,11 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     check(one(".browser-settings") && !card("browser"),"Browser must be a separate tool");
     check(card("codex").innerText.includes("小助手") && card("codex").innerText.includes("0.172.0") && button("重新登录",card("codex")),"Renamed Codex lost its login or version");
     check(one(".mpick",card("codex")).offsetWidth && button("编辑资料",card("codex")),"Setup, model and profile not together");
+    const own=()=>all(".agent-switch",card("codex")).find(l=>/登录|不影响/.test(l.innerText));
+    check(own().innerText.includes("共用登录") && !one("input",own()).checked,"Codex should share the computer's sign-in by default");
+    await click(one("input",own()));
+    check(JSON.stringify(ownLogins)==='[["codex",true]]' && one("input",own()).checked && own().innerText.includes("只用于本应用"),"The app's own sign-in was not switched on");
+    push(setup); await wait();
     await click(button("程序路径",card("codex")));
     check(one(".ap-row input",card("codex")).placeholder.includes("/demo/codex"),"Wrong executable target");
     await click(button("测试",card("codex")));
@@ -262,7 +268,7 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     await click(button("装最新版到应用里",card("claude")));
     check(installs.at(-1)==="claude" && !hint() && button("更新 Claude Code",card("claude")),"The app's own copy did not replace the old one");
     // From then on the app keeps it up to date. Its new version and models show up without a click.
-    const auto = id => one(".agent-special .agent-switch input",card(id));
+    const auto = id => all(".agent-special .agent-switch",card(id)).find(l=>l.innerText.includes("自动更新"))?.querySelector("input");
     const families = () => all(".mpick option",card("claude")).map(o => o.value);
     check(auto("claude").checked && !families().includes("saga"),"The app's own Claude Code must be kept up to date by default");
     Object.assign(setup.tools[0],{version:"2.1.356",update:"2.2.0"});

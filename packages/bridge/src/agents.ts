@@ -270,7 +270,7 @@ export async function delegateToCodex(a: Parameters<typeof delegateToCodexOnce>[
   let runArgs = a;
   let fallbackNote: string | undefined;
   let r = await delegateToCodexOnce(runArgs);
-  if (a.resumeThreadId && !r.ok && r.status !== "timeout" && r.status !== "cancelled" && !r.filesChanged.modified.length && !r.filesChanged.added.length && !r.filesChanged.deleted.length && /session|thread|not found|no such|resume/i.test(r.errors.join("\n") + r.stderrTail)) {
+  if (a.resumeThreadId && !r.ok && r.status !== "timeout" && r.status !== "cancelled" && !r.filesChanged.modified.length && !r.filesChanged.added.length && !r.filesChanged.deleted.length && /session|thread|not found|no such|resume|encrypted.content/i.test(r.errors.join("\n") + r.stderrTail)) {
     runArgs = { ...a, resumeThreadId: undefined };
     r = afterRetry(r, await delegateToCodexOnce(runArgs));
     fallbackNote = `（原来的 Codex 线程 ${a.resumeThreadId} 无法继续，已重新开始）`;

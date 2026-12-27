@@ -197,6 +197,7 @@ export function deviceSettings(dir: string): Partial<Settings> {
     ...(safeRecord(s.agentPaths) ? { agentPaths: s.agentPaths } : {}),
     ...(s.trayHintShown ? { trayHintShown: true } : {}),
     ...(s.autoUpdateTools === false ? { autoUpdateTools: false } : {}),
+    ...(safeRecord(s.ownLogins) ? { ownLogins: s.ownLogins } : {}),
   };
 }
 

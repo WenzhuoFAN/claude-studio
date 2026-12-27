@@ -248,7 +248,7 @@ test("GLM opt-out survives editing and profile sync, old profiles keep the same 
 
 test("choices made for this computer stay here when a synced profile is applied", () => {
   const folder = path.join(tmp, "device"), settings = path.join(folder, "settings.json");
-  const local = { agentPaths: { codex: "/opt/codex" }, trayHintShown: true, autoUpdateTools: false };
+  const local = { agentPaths: { codex: "/opt/codex" }, trayHintShown: true, autoUpdateTools: false, ownLogins: { claude: true } };
   fs.mkdirSync(folder);
   fs.writeFileSync(settings, JSON.stringify({ ...local, claudeModel: "opus" }));
   assert.deepEqual(readAccountProfile(folder).settings, { claudeModel: "opus" }, "Uploaded with the profile");

@@ -52,6 +52,22 @@ function transcript(text) {
   return log;
 }
 
+test("after a switch of the sign-in, a reading of the previous Claude account is dropped", async () => {
+  const tracker = new QuotaTracker();
+  tracker.fromClaudeEvent(info(0.7));
+  void tracker.refreshClaude();
+  const before = registrations.length;
+  const late = tracker.reading.claude;
+  tracker.loginChanged("claude");
+  assert.equal(tracker.q.claude, undefined);
+  assert.notEqual(tracker.reading.claude, late, "The new account is read at once");
+  assert.ok(registrations.length + calls.length > before);
+  for (const r of registrations.slice(0, before)) r.finish?.(null, "");
+  await late;
+  assert.equal(tracker.q.claude, undefined);
+  assert.ok(tracker.reading.claude, "The late answer must not end the new reading");
+});
+
 test("an old Claude limit keeps its original time on disk, on screen and after restart", async () => {
   const tracker = new QuotaTracker();
   let shown;

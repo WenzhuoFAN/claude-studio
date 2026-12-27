@@ -72,6 +72,7 @@ const api: MaoApi = {
   installTool: (id) => ipcRenderer.invoke("installTool", id),
   cancelInstall: (id) => ipcRenderer.invoke("cancelInstall", id),
   loginAction: (id, action) => ipcRenderer.invoke("loginAction", id, action),
+  setOwnLogin: (id, on) => ipcRenderer.invoke("setOwnLogin", id, on),
   setApiKey: (id, key) => ipcRenderer.invoke("setApiKey", id, key),
   agyLogin: () => ipcRenderer.invoke("agyLogin"),
   openExternal: (url) => ipcRenderer.invoke("openExternal", url),

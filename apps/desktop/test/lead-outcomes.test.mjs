@@ -463,6 +463,32 @@ test("Codex 主动恢复只运行一次，保留本轮权限及排队消息，�
   assert.equal(events.filter((e) => e.k === "exit").length, 2);
 });
 
+test("Codex 换了登录账号，旧线程被拒时带上历史重新开始，用户只看到说明", async () => {
+  const app = groupWith(codexLead);
+  const { id } = await app.start("检查项目里的星图模块", project, "p", groupOpts);
+  codexDone(calls[0], "星图模块检查完毕", 60);
+  await tick();
+  await app.send(id, "接着改名称");
+  await tick();
+  assert.ok(calls[1].args.includes("resume"));
+  const error = '{"error":{"message":"Encrypted content organization_id did not match the target organization.","code":"invalid_encrypted_content"}}';
+  calls[1].line({ type: "error", message: error });
+  finish(calls[1], { type: "turn.failed", error: { message: error } });
+  await tick();
+  assert.equal(calls.length, 3);
+  assert.ok(!calls[2].args.includes("resume"));
+  assert.match(calls[2].input, /星图模块检查完毕/);
+  assert.match(calls[2].input, /接着改名称/);
+  codexDone(calls[2], "名称已改", 80);
+  await tick();
+  assert.equal(calls.length, 3);
+  const events = app.events(id);
+  assert.equal(app.meta(id).status, "done");
+  assert.ok(!events.some((e) => e.k === "stderr"));
+  assert.equal(events.filter((e) => e.k === "notice" && e.text.includes("换了登录账号")).length, 1);
+  assert.deepEqual(events.filter((e) => e.k === "user").map((e) => e.text), ["检查项目里的星图模块", "接着改名称"]);
+});
+
 test("Gemini 闲聊无需全局注册 MCP，主动恢复后用同一会话取得工具", async () => {
   const app = groupWith(gemini);
   const { id } = await app.start("什么是星图？", project, "p", groupOpts);

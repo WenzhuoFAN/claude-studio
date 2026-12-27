@@ -62,9 +62,10 @@ export async function setupInfo(
   const ds = keyInfo("deepseek");
   // Gemini (built in) = Antigravity CLI on the Google subscription: the app's own copy, else ~/.local/bin/agy
   const agy = safe(locateAgy) ?? null;
+  const own = loadSettings().ownLogins;
   const tools: SetupTool[] = [
-    { id: "claude", path: claude, managed: !!claude && claude === managedClaude(), auth: ctx.auth.info.claude },
-    { id: "codex", path: codex, managed: !!codex && codex === managedCodex(), auth: ctx.auth.info.codex },
+    { id: "claude", path: claude, managed: !!claude && claude === managedClaude(), auth: ctx.auth.info.claude, ownLogin: !!own?.claude },
+    { id: "codex", path: codex, managed: !!codex && codex === managedCodex(), auth: ctx.auth.info.codex, ownLogin: !!own?.codex },
     // Windows: a DEEPSEEK_API_KEY set in the user environment after the app started is found too.
     { id: "dsh", path: dsh, managed: false, key: { stored: ds.stored, env: ds.env || (!ds.stored && !!safe(deepseekKey)) } },
     { id: "gemini", path: agy, managed: !!agy && agy === safe(managedAgy) },
