@@ -4,6 +4,9 @@ if (location.hash === "#blocked") {
     Object.defineProperty(window, name, { configurable: true, get() { throw new DOMException("Blocked", "SecurityError"); } });
   }
 }
+// Every machine checks the window frames of both systems.
+const platform = { "#mac": "MacIntel", "#win": "Win32" }[location.hash];
+if (platform) Object.defineProperty(navigator, "platform", { value: platform });
 const runs = ["a", "b"].map((id, i) => ({
   id,
   title: i ? "补充开发文档" : "接口与回归测试",

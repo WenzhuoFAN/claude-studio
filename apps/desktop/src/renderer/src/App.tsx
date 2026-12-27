@@ -33,7 +33,7 @@ import type {
   RunOptions,
   PathCheck,
 } from "../../shared/types";
-import { ActivityIcon, Avatar, PresenceAvatar, STUDIO_ICON, STATUS_TEXT, Ticking, acc, cleanError, useQuotaExpiry } from "./display";
+import { ActivityIcon, Avatar, Brand, IS_MAC, PresenceAvatar, STUDIO_ICON, STATUS_TEXT, Ticking, acc, cleanError, useQuotaExpiry } from "./display";
 import { DispatchPanel } from "./DispatchPanel";
 import { reveal } from "./DispatchTasks";
 import { ActionCenter, useActions } from "./ActionCenter";
@@ -272,7 +272,6 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { err: Error | nu
 }
 
 /** macOS shows ⌘ where Windows shows Ctrl (the key handlers accept both). */
-export const IS_MAC = /Mac/i.test(navigator.platform || navigator.userAgent);
 const MOD = IS_MAC ? "⌘" : "Ctrl";
 const SEND_KEYS = "Enter 发送，Shift + Enter 换行";
 
@@ -649,10 +648,7 @@ function Sidebar(props: {
   const selNewPid = props.sel?.kind === "new" ? props.sel.projectId : null;
   return (
     <aside className="sidebar" aria-label="项目与对话">
-      <div className="brand">
-        <img className="brand-mark" src={STUDIO_ICON} alt="" width={22} height={22} draggable={false} />
-        <span className="brand-title">{APP_NAME}</span>
-      </div>
+      <div className="brand">{!IS_MAC && <Brand />}</div>
       <div className="project-search">
         <WorkspaceIcon name="search" size={15} />
         <input

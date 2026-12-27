@@ -35,9 +35,6 @@ app
       draft().dispatchEvent(new Event("input",{bubbles:true}));
     };
     await wait();
-    const studioIcon = document.querySelector(".brand-mark");
-    check(document.querySelector(".brand-title")?.textContent==="Starweave Studio","Missing studio name");
-    check(studioIcon?.naturalWidth===256 && studioIcon.naturalHeight===256,"Could not load the studio icon");
     window.choose("a");await wait();
     type("请重点检查空输入。");await wait();
     window.choose("b");await wait();
@@ -184,6 +181,7 @@ app
       await new Promise(r => setTimeout(r, 120));
       if (!document.querySelector(".task-detail")) throw new Error("The task list must work with browser storage blocked");
     })()`);
+    await require("./brand-check.cjs")(win);
     console.log("Renderer smoke passed");
   })
   .then(
