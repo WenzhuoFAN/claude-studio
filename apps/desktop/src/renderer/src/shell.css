@@ -64,7 +64,10 @@
 .new-project { display: inline-flex; align-items: center; gap: 3px; height: 24px; padding: 0 7px 0 5px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font-size: 12px; font-weight: 400; }
 .new-project:hover { background: var(--fill2); color: var(--text); }
 
-.history { flex: 1 1 0; min-height: clamp(62px, 11vh, 104px); overflow-y: auto; margin: 0 -10px; padding: 0 10px 10px; animation: more-below linear both; animation-timeline: scroll(self); }
+/* The scrollbar lies in the margin beside the rows, so that they keep their width when a list begins to scroll. */
+.history { flex: 1 1 0; min-height: clamp(62px, 11vh, 104px); overflow-y: auto; scrollbar-gutter: stable; margin: 0 -10px; padding: 0 0 10px 10px; animation: more-below linear both; animation-timeline: scroll(self); }
+.history::-webkit-scrollbar { width: 10px; }
+.history::-webkit-scrollbar-thumb { border-width: 3px; }
 /* Projects in progress take the height they need. The others keep two or three rows. */
 .history.ahead { flex: 0 1 auto; min-height: 0; padding-bottom: 0; }
 .history.ahead + .projects-head { flex: none; margin-top: 10px; height: 24px; }

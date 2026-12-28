@@ -144,6 +144,7 @@ module.exports = async (win) => {
           await wait();
           const list = document.querySelector(".ahead").getBoundingClientRect(), last = row("第 8 个任务").getBoundingClientRect();
           same([last.top >= list.top, last.bottom <= list.bottom, document.querySelector(".history:not(.ahead)").clientHeight > 60], [true, true, true], "The open conversation is out of view, or the other projects are");
+          same([document.querySelector(".ahead").scrollHeight > list.height, edges(".side-pages, .history .proj", "right")], [true, 1], "The rows get narrower when their list begins to scroll");
           localStorage.removeItem("collapsed");
           localStorage.removeItem("unseenRuns");
         }).toString() +
