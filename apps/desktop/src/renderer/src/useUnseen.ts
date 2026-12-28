@@ -12,7 +12,7 @@ const read = (): string[] => {
 };
 
 /** Conversations that ended while the user was elsewhere and have not been opened since. onScreen: the one the window shows. */
-export function useUnseen(runs: RunMeta[], onScreen: string | null): string[] {
+export function useUnseen(runs: RunMeta[], onScreen: string | null) {
   const [unseen, setUnseen] = useState(read);
   const before = useRef<RunMeta[]>([]);
   useLayoutEffect(() => {
@@ -43,5 +43,7 @@ export function useUnseen(runs: RunMeta[], onScreen: string | null): string[] {
       /* ignore */
     }
   }, [unseen]);
-  return unseen;
+  /** The user has read it, or waved it away, without opening the conversation. */
+  const markSeen = (id: string) => setUnseen((ids) => ids.filter((x) => x !== id));
+  return { unseen, markSeen };
 }

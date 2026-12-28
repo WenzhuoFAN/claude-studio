@@ -37,6 +37,7 @@ import { ActivityIcon, Avatar, Brand, IS_MAC, PresenceAvatar, STUDIO_ICON, STATU
 import { DispatchPanel } from "./DispatchPanel";
 import { reveal } from "./DispatchTasks";
 import { ActionCenter, duration, useActions } from "./ActionCenter";
+import { ControlCenter } from "./ControlCenter";
 import { LEAD, PORTRAIT, teamPicture } from "./teamPicture";
 import { deniedCommand as isDenied, type ActionItem, type ActionKind } from "../../shared/actions";
 import { PresenceContext, presence } from "./presence";
@@ -492,6 +493,8 @@ function Sidebar(props: {
   unseen: string[];
   actionsOpen: boolean;
   onActions: (runId?: string) => void;
+  controlOpen: boolean;
+  onControl: () => void;
   projects: Project[];
   runs: RunMeta[];
   boards: Record<string, Board>;
@@ -801,7 +804,11 @@ function Sidebar(props: {
           <kbd>{MOD} K</kbd>
         )}
       </div>
-      <button className="action-entry" aria-pressed={props.actionsOpen} onClick={() => props.onActions()}
+      <button className="action-entry" data-page="control" aria-pressed={props.controlOpen} onClick={props.onControl}
+        title="所有项目的进度，也可以在这里回复、停止和派新任务">
+        <WorkspaceIcon name="control" size={16} />控制中心
+      </button>
+      <button className="action-entry" data-page="actions" aria-pressed={props.actionsOpen} onClick={() => props.onActions()}
         title="查看各项目需要你处理的事项和已归档记录">
         <WorkspaceIcon name="inbox" size={16} />待处理
         {props.items.length > 0 && <span className="action-badge" aria-live="polite">{props.items.length}</span>}
@@ -2331,11 +2338,18 @@ function AppInner() {
   const [account, setAccount] = useState<AccountStatus>({ mode: "legacy", sync: "idle", legacyAvailable: false, profileEpoch: 0 });
   const [accountLoaded, setAccountLoaded] = useState(false);
   const [actionsOpen, setActionsOpen] = useState<boolean | string>(false);
+  const [controlOpen, setControlOpen] = useState(false);
+  /** A page over all projects lies where the conversation would be. */
+  const pageOpen = controlOpen || !!actionsOpen;
+  const { unseen, markSeen } = useUnseen(runs, pageOpen || showSettings || sel?.kind !== "run" ? null : sel.id);
+  const openActions = (id?: string) => {
+    setControlOpen(false);
+    setActionsOpen(id ?? true);
+  };
   const [actionFocus, setActionFocus] = useState<ActionItem>();
   const actionAccount = account.mode + ":" + account.user?.id + ":" + account.profileEpoch;
   const modelCatalogs = useModelCatalogs(accountLoaded && account.mode !== "guest" ? actionAccount : "", agents, env, auth);
   const actions = useActions(projects, actionAccount);
-  const unseen = useUnseen(runs, actionsOpen || showSettings || sel?.kind !== "run" ? null : sel.id);
   const permissionTrigger = useRef<HTMLButtonElement | null>(null);
   const [presets, setPresets] = useState<GroupPresets | null>(null);
   // Keep separate preferences for compact and wide windows.
@@ -2531,6 +2545,7 @@ function AppInner() {
     if (request === navigation.current) setBefore(work);
   };
   const selectRun = async (id: string, target?: ActionItem) => {
+    setControlOpen(false);
     setActionsOpen(false);
     setActionFocus(undefined);
     refreshing.current = null;
@@ -2623,6 +2638,7 @@ function AppInner() {
     reveal(message);
   }, [wanted]);
   const newConversation = (projectId: string) => {
+    setControlOpen(false);
     setActionsOpen(false);
     setActionFocus(undefined);
     navigation.current++;
@@ -2649,7 +2665,7 @@ function AppInner() {
   const projectId = meta?.projectId ?? (sel?.kind === "new" ? sel.projectId : null);
   trayProject.current = projectId ?? projects.find((p) => !p.removed)?.id ?? null;
   const project = projects.find((p) => p.id === projectId) ?? null;
-  const showRight = !actionsOpen && !!(project || meta) && (narrow ? narrowRightOpen : rightOpen);
+  const showRight = !pageOpen && !!(project || meta) && (narrow ? narrowRightOpen : rightOpen);
   const board = projectId ? boards[projectId] : undefined;
   const running = meta?.status === "running";
   const isNew = !meta;
@@ -2711,7 +2727,9 @@ function AppInner() {
     if (cur.length !== grants.length) setGrants(cur);
   };
   const hasAnnots = !!meta && annots.some((a) => a.runId === meta.id && !a.sent);
-  const liveLead = (meta?.turnLead ?? resolveGroup(presets, meta?.options?.groupId, agents).lead) === "claude";
+  /** Only Claude takes a message in the middle of a turn. */
+  const ledByClaude = (run: RunMeta | null) => (run?.turnLead ?? resolveGroup(presets, run?.options?.groupId, agents).lead) === "claude";
+  const liveLead = ledByClaude(meta);
   const delivery = current.delivery === "redirect" ? "redirect" : !liveLead || current.delivery === "queue" ? "queue" : "steer";
   const send = async () => {
     // queued 局部标注 go first, as quotes, so the lead knows which part each comment is about
@@ -2796,7 +2814,7 @@ function AppInner() {
   };
   // Reading and clicking in the reply takes the focus out of the field. The key shown beside a suggestion works then as well.
   useEffect(() => {
-    if (!suggestions.length || showSettings || actionsOpen || modal) return;
+    if (!suggestions.length || showSettings || pageOpen || modal) return;
     const tab = (e: KeyboardEvent) => {
       if (e.key !== "Tab" || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey || e.defaultPrevented || document.activeElement !== document.body) return;
       e.preventDefault();
@@ -2830,7 +2848,7 @@ function AppInner() {
     () => (
       <ChatView
         key={navigation.current}
-        onRecovery={setActionsOpen}
+        onRecovery={openActions}
         onMacPermissions={trigger => {
           permissionTrigger.current = trigger;
           setShowSettings("permissions");
@@ -2890,7 +2908,12 @@ function AppInner() {
         items={actions.items}
         unseen={unseen}
         actionsOpen={!!actionsOpen}
-        onActions={id => setActionsOpen(id ?? true)}
+        onActions={openActions}
+        controlOpen={controlOpen}
+        onControl={() => {
+          setActionsOpen(false);
+          setControlOpen(true);
+        }}
         projects={projects}
         runs={runs}
         boards={boards}
@@ -2898,7 +2921,7 @@ function AppInner() {
         activity={activity}
         quota={quota}
         auth={auth}
-        sel={actionsOpen ? null : sel}
+        sel={pageOpen ? null : sel}
         onSelectRun={selectRun}
         onNewConversation={newConversation}
         onNewProject={openNewProject}
@@ -2910,7 +2933,7 @@ function AppInner() {
         env={env}
       />
     ),
-    [projects, runs, boards, usage.total, usage.reported, usage.missing, activity, quota, auth, sel, env, projectId, regVer, account, actions.items, actionsOpen, unseen],
+    [projects, runs, boards, usage.total, usage.reported, usage.missing, activity, quota, auth, sel, env, projectId, regVer, account, actions.items, actionsOpen, controlOpen, unseen],
   );
 
   const workspace = (
@@ -2919,7 +2942,13 @@ function AppInner() {
       {actionsOpen && <ActionCenter key={actionAccount + ":" + actionsOpen} account={actionAccount}
         focusRun={typeof actionsOpen === "string" ? actionsOpen : undefined} items={actions.items} error={actions.error} projects={projects}
         jump={item => void selectRun(item.runId, item)} close={() => setActionsOpen(false)} />}
-      <main className={"center" + (actionsOpen ? " action-hidden" : "")} inert={!!actionsOpen}>
+      {controlOpen && <PresenceContext.Provider value={{ env, activity, quota, auth, agents }}><ControlCenter key={actionAccount} account={actionAccount} projects={projects} runs={runs} boards={boards} items={actions.items}
+        unseen={unseen} agents={agents} takesSteering={ledByClaude}
+        reply={(text, runId) => <Md text={text} runId={runId} />}
+        start={(text, p) => mao.startRun(text, p.id, { ...opts, permission: p.permission ?? "whitelist", groupId: newGroupId(presets) })}
+        seen={markSeen} open={id => void selectRun(id)} jump={item => void selectRun(item.runId, item)}
+        openActions={() => openActions()} newProject={openNewProject} close={() => setControlOpen(false)} /></PresenceContext.Provider>}
+      <main className={"center" + (pageOpen ? " action-hidden" : "")} inert={pageOpen}>
         <header className="topbar">
           <button
             className="side-toggle"

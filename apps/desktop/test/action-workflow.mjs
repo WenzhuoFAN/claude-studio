@@ -26,7 +26,7 @@ async function inspect(shot, redispatch, archiveShot) {
   try {
     console.log("__SIZE__:1380,1050");
     await until(() => q(".action-badge")?.textContent === "6", "inbox");
-    q(".action-entry").click();
+    q('.action-entry[data-page=actions]').click();
     await until(() => document.querySelectorAll(".action-card").length === 6, "actions");
     report.actions = (await window.mao.listActions()).map(a => a.kind);
     if (shot) {
@@ -57,7 +57,7 @@ async function inspect(shot, redispatch, archiveShot) {
       const cards = () => [...document.querySelectorAll(".action-card")];
       const count = n => q(".action-badge")?.textContent === String(n);
       const home = async () => {
-        q(".action-entry").click();
+        q('.action-entry[data-page=actions]').click();
         await until(() => q(".action-heading h1")?.textContent === "待处理", "pending heading");
       };
       const pick = (name, value) => {
@@ -65,7 +65,7 @@ async function inspect(shot, redispatch, archiveShot) {
         select.value = value;
         select.dispatchEvent(new Event("change", { bubbles: true }));
       };
-      if (!q(".action-entry").textContent.includes("待处理")) throw new Error("missing pending entry");
+      if (!q('.action-entry[data-page=actions]').textContent.includes("待处理")) throw new Error("missing pending entry");
       await home();
       q("[data-kind=approval] .action-jump").click();
       await until(() => !!q(".denycard button"), "permission decision");

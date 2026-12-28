@@ -104,6 +104,7 @@ app
     await require("./mac-permissions-check.cjs")(win);
     await require("./agent-settings-check.cjs")(win);
     await require("./navigation-check.cjs")(win);
+    await require("./control-check.cjs")(win);
     await require("./history-check.cjs")(win);
     await require("./scroll-check.cjs")(win);
     await require("./attachment-check.cjs")(win);
