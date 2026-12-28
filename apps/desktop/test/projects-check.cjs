@@ -58,6 +58,18 @@ module.exports = async (win) => {
           window.projectsChanged(projects);
           await update();
           same([layout(), all(".hist").length], [{ ahead: [], rest: ["旧博客", "海岛小镇", "天气看板"] }, 2], "With nothing in progress the project used last comes first, open");
+          // The open project is a block of its own, the folded ones are plain rows, and all names and buttons keep their line.
+          const block = (name) => getComputedStyle(project(name)).backgroundColor !== "rgba(0, 0, 0, 0)";
+          const edges = (css, side = "left") => new Set(all(css).map((el) => Math.round(el.getBoundingClientRect()[side]))).size;
+          same([block("旧博客"), block("海岛小镇"), edges(".proj-name, .hist-title"), edges(".proj-new")], [true, false, 1, 1], "An open project does not stand out, or its rows are out of line");
+          // The two pages over all projects share one line, also in the narrowest column with a count of two digits.
+          window.mao.listActions = async () => Array.from({ length: 28 }, (_, i) => ({ key: "k" + i, runId: "x" + i, projectId: "p1", kind: "review", title: "", detail: "", thread: "", since: start, seq: 1, blocked: 0 }));
+          await focus(true);
+          await wait();
+          same([all(".action-badge")[0]?.innerText, edges(".action-entry", "top"), edges(".project-search, .action-entry:last-child", "right")], ["28", 1, 1], "The entries above the projects do not fit side by side");
+          window.mao.listActions = async () => [];
+          await focus(true);
+          await wait();
           const footer = () => document.querySelector(".sidebar-team").offsetTop;
           const bottom = footer();
 

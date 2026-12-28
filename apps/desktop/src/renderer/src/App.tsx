@@ -702,7 +702,8 @@ function Sidebar(props: {
       archived.length > 0 && (
         <>
           <button className="arch-head" onClick={() => (term ? toggleResult(key) : setShowArch((x) => ({ ...x, [p.id]: !x[p.id] })))} aria-expanded={open}>
-            <span className={"caret" + (open ? " open" : "")}><WorkspaceIcon name="right" size={13} /></span>已归档 {archived.length}
+            <WorkspaceIcon name="archive" size={14} />已归档 {archived.length}
+            <span className={"caret" + (open ? " open" : "")}><WorkspaceIcon name="right" size={12} /></span>
           </button>
           {open && archived.map((r) => conv(p, r))}
         </>
@@ -804,15 +805,17 @@ function Sidebar(props: {
           <kbd>{MOD} K</kbd>
         )}
       </div>
-      <button className="action-entry" data-page="control" aria-pressed={props.controlOpen} onClick={props.onControl}
-        title="所有项目的进度，也可以在这里回复、停止和派新任务">
-        <WorkspaceIcon name="control" size={16} />控制中心
-      </button>
-      <button className="action-entry" data-page="actions" aria-pressed={props.actionsOpen} onClick={() => props.onActions()}
-        title="查看各项目需要你处理的事项和已归档记录">
-        <WorkspaceIcon name="inbox" size={16} />待处理
-        {props.items.length > 0 && <span className="action-badge" aria-live="polite">{props.items.length}</span>}
-      </button>
+      <nav className="side-pages" aria-label="总览">
+        <button className="action-entry" data-page="control" aria-pressed={props.controlOpen} onClick={props.onControl}
+          title="所有项目的进度，也可以在这里回复、停止和派新任务">
+          <WorkspaceIcon name="control" size={16} />控制中心
+        </button>
+        <button className="action-entry" data-page="actions" aria-pressed={props.actionsOpen} onClick={() => props.onActions()}
+          title="查看各项目需要你处理的事项和已归档记录">
+          <WorkspaceIcon name="inbox" size={16} />待处理
+          {props.items.length > 0 && <span className="action-badge" aria-live="polite">{props.items.length}</span>}
+        </button>
+      </nav>
       <div className="projects-head">
         <span>{term ? "搜索结果" : grouped ? "正在推进 " + ahead.length : "项目"}</span>
         <button

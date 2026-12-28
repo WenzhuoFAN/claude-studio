@@ -58,8 +58,10 @@
 .project-search button:hover { background: var(--fill2); color: var(--text); }
 .project-search kbd { font: inherit; font-size: 11px; white-space: nowrap; }
 
-.projects-head { display: flex; align-items: center; justify-content: space-between; margin: 16px 0 4px; padding-left: 10px; color: var(--dim); font-size: 12px; }
-.new-project { display: inline-flex; align-items: center; gap: 3px; height: 24px; padding: 0 7px 0 5px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font-size: 12px; }
+/* The two pages over all projects stand side by side, so that they never read as projects. */
+.side-pages { display: grid; flex: none; grid-template-columns: repeat(2, minmax(max-content, 1fr)); gap: 6px; }
+.projects-head { display: flex; align-items: center; justify-content: space-between; margin: 16px 0 4px; padding-left: 10px; color: var(--muted); font-size: 12px; font-weight: 600; }
+.new-project { display: inline-flex; align-items: center; gap: 3px; height: 24px; padding: 0 7px 0 5px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font-size: 12px; font-weight: 400; }
 .new-project:hover { background: var(--fill2); color: var(--text); }
 
 .history { flex: 1 1 0; min-height: clamp(62px, 11vh, 104px); overflow-y: auto; margin: 0 -10px; padding: 0 10px 10px; animation: more-below linear both; animation-timeline: scroll(self); }
@@ -72,21 +74,25 @@
   .5%, 99.5% { mask-image: linear-gradient(transparent, #000 18px calc(100% - 18px), transparent); }
   to { mask-image: linear-gradient(transparent, #000 18px); }
 }
-.proj { min-width: 0; margin-bottom: 1px; }
-.proj.open { margin-bottom: 10px; }
-.ahead > .proj.open { margin-bottom: 7px; }
-.proj-row { display: flex; align-items: center; height: 30px; padding-right: 4px; border-radius: 9px; }
+/* A folded project is a plain row. An open one is a soft surface around everything that belongs to it. Its rows lie --in
+   further inside, but their icons and names keep the place they have in a plain row. */
+.proj { --in: 0px; min-width: 0; margin-bottom: 1px; }
+.proj.open { --in: 4px; margin-bottom: 6px; padding: var(--in); border-radius: var(--round-l); background: var(--block); }
+.proj:not(.open) + .proj.open { margin-top: 6px; }
+@media (prefers-contrast: more) { :is(.proj.open, .action-entry) { box-shadow: inset 0 0 0 1px var(--line); } }
+.proj-row { display: flex; align-items: center; height: 30px; padding-right: calc(4px - var(--in)); border-radius: 9px; }
 .proj-row:hover { background: var(--fill); }
 .proj-row.active { background: var(--fill2); }
-.proj-main { position: relative; flex: 1; display: flex; align-items: center; gap: 8px; min-width: 0; height: 100%; padding: 0 6px 0 10px; border: 0; border-radius: 9px; background: none; text-align: left; }
+.proj-main { position: relative; flex: 1; display: flex; align-items: center; gap: 8px; min-width: 0; height: 100%; padding: 0 6px 0 calc(10px - var(--in)); border: 0; border-radius: 9px; background: none; text-align: left; }
 .proj-main > .workspace-icon { color: var(--dim); }
 /* The folder turns into an arrow under the pointer. */
-.proj-main .caret { position: absolute; left: 10px; display: grid; place-items: center; width: 16px; height: 16px; color: var(--muted); opacity: 0; }
-.proj-main:is(:hover, :focus-visible) .caret, .proj:not(.open) .proj-main .caret { opacity: 1; }
-.proj-main[aria-expanded]:is(:hover, :focus-visible) > .workspace-icon, .proj:not(.open) .proj-main > .workspace-icon { opacity: 0; }
+.proj-main .caret { position: absolute; left: calc(10px - var(--in)); display: grid; place-items: center; width: 16px; height: 16px; color: var(--muted); opacity: 0; }
+.proj-main:is(:hover, :focus-visible) .caret { opacity: 1; }
+.proj-main[aria-expanded]:is(:hover, :focus-visible) > .workspace-icon { opacity: 0; }
 .caret > .workspace-icon { transition: rotate .16s var(--ease); }
 .caret.open > .workspace-icon { rotate: 90deg; }
-.proj-name { overflow: hidden; font-size: 13px; font-weight: 620; white-space: nowrap; text-overflow: ellipsis; }
+.proj-name { overflow: hidden; color: color-mix(in srgb, var(--text) 88%, transparent); font-size: 13px; font-weight: 500; white-space: nowrap; text-overflow: ellipsis; }
+:is(.proj.open, .proj-row.active) .proj-name { color: var(--text); font-weight: 620; }
 .proj-running { flex: none; min-width: 18px; padding: 0 5px; border-radius: 6px; background: color-mix(in srgb, var(--band-2) 22%, transparent); color: #a9ccff; font-size: 11px; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
 .proj-more { flex: none; color: var(--dim); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 .proj-actions { display: none; }
@@ -94,10 +100,10 @@
 .proj-actions button, .proj-new { display: grid; place-items: center; flex: none; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 7px; background: none; color: var(--dim); }
 :is(.proj-actions button, .proj-new):hover { background: var(--fill2); color: var(--text); }
 .convs { display: flex; flex-direction: column; gap: 1px; }
-.empty-small { padding: 5px 10px 5px 34px; color: var(--dim); font-size: 12.5px; }
+.empty-small { padding: 5px 10px 5px 30px; color: var(--dim); font-size: 12.5px; }
 .history > .empty-small { padding-left: 10px; }
 
-.hist { position: relative; display: block; width: 100%; scroll-margin: 32px 0 20px; padding: 6px 10px 7px 34px; border: 0; border-radius: 9px; background: none; text-align: left; transition: background-color .1s; }
+.hist { position: relative; display: block; width: 100%; scroll-margin: 36px 0 24px; padding: 5px 10px 6px 30px; border: 0; border-radius: 9px; background: none; text-align: left; transition: background-color .1s; }
 .hist:hover { background: var(--fill); }
 .hist.active { background: var(--fill2); }
 .hist-main { display: flex; flex-direction: column; min-width: 0; }
@@ -119,19 +125,22 @@
 .hist-now.waittext { color: var(--wait); }
 .hist.archived { opacity: .62; }
 .hist.archived:is(:hover, .active) { opacity: 1; }
-.hist-edit { position: absolute; right: 7px; top: 5px; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; color: var(--muted); opacity: 0; }
+.hist-edit { position: absolute; right: 7px; top: 4px; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; color: var(--muted); opacity: 0; }
 .hist-arch { right: 30px; }
 .hist:hover .hist-edit { opacity: 1; }
 .hist:hover .hist-title { padding-right: 46px; }
 .hist-edit:hover { background: var(--fill3); color: var(--text); }
 .hist .hist-rename { width: 100%; height: 24px; padding: 0 7px; border-radius: 6px; }
-.arch-head { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; border: 0; border-radius: 9px; background: none; color: var(--dim); font-size: 12px; text-align: left; }
+/* A fine line sets the archive apart from the conversations above it. */
+.arch-head { position: relative; display: flex; align-items: center; gap: 8px; height: 28px; margin-top: 6px; padding: 0 10px 0 6px; border: 0; border-radius: 9px; background: none; color: var(--dim); font-size: 12px; text-align: left; }
+.arch-head::before { content: ""; position: absolute; inset: -4px 6px auto; height: 1px; background: var(--line); }
 .arch-head:hover { background: var(--fill); color: var(--text); }
-.arch-head .caret { display: grid; place-items: center; width: 16px; }
+.arch-head > .workspace-icon { width: 16px; }
+.arch-head .caret { margin-left: -3px; }
 
 /* One dot per conversation. A finished one stays quiet. */
 .sdot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--dim); }
-.hist > .sdot { position: absolute; left: 14px; top: 12px; }
+.hist > .sdot { position: absolute; left: 10px; top: 11px; }
 .sdot.done { background: none; box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, .2); }
 .sdot.stopped { background: none; box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, .2); }
 .sdot.running { background: linear-gradient(140deg, var(--band-1), var(--band-2) 50%, var(--band-3)); }
