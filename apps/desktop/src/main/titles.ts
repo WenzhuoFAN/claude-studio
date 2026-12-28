@@ -47,6 +47,13 @@ export function plainTitle(text: string): string {
   return t.length > 24 ? t.slice(0, 24) + "…" : t;
 }
 
+/** A conversation that starts with files alone takes the name of the first one. */
+export function attachmentTitle(names: string[]): string {
+  const file = (names[0] ?? "").trim();
+  const name = (/\.(png|jpe?g|gif|webp|bmp|heic|svg)$/i.test(file) ? "图片：" : "") + file.replace(/(?<=.)\.[a-z0-9]{1,8}$/i, "");
+  return (name.length > 60 ? name.slice(0, 60) + "…" : name) + (names.length > 1 ? ` 等 ${names.length} 个文件` : "");
+}
+
 async function byDeepseek(text: string): Promise<string> {
   const key = process.env.DEEPSEEK_API_KEY;
   if (!key) return "";

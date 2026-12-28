@@ -183,6 +183,7 @@ app
       if (!document.querySelector(".task-detail")) throw new Error("The task list must work with browser storage blocked");
     })()`);
     await require("./brand-check.cjs")(win);
+    await require("./projects-check.cjs")(win);
     console.log("Renderer smoke passed");
   })
   .then(

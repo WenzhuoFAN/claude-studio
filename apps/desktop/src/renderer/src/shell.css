@@ -62,10 +62,19 @@
 .new-project { display: inline-flex; align-items: center; gap: 3px; height: 24px; padding: 0 7px 0 5px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font-size: 12px; }
 .new-project:hover { background: var(--fill2); color: var(--text); }
 
-.history { flex: 1; min-height: 0; overflow-y: auto; margin: 0 -10px; padding: 0 10px 10px; animation: more-below linear both; animation-timeline: scroll(self); }
-/* The list fades at its lower edge only while there is more to scroll to. */
-@keyframes more-below { from, 99.5% { mask-image: linear-gradient(#000 calc(100% - 18px), transparent); } to { mask-image: none; } }
-.proj { min-width: 0; margin-bottom: 12px; }
+.history { flex: 1 1 0; min-height: clamp(62px, 11vh, 104px); overflow-y: auto; margin: 0 -10px; padding: 0 10px 10px; animation: more-below linear both; animation-timeline: scroll(self); }
+/* Projects in progress take the height they need. The others keep two or three rows. */
+.history.ahead { flex: 0 1 auto; min-height: 0; padding-bottom: 0; }
+.history.ahead + .projects-head { flex: none; margin-top: 10px; height: 24px; }
+/* A list fades at an edge only while there is more to scroll to. */
+@keyframes more-below {
+  from { mask-image: linear-gradient(#000 calc(100% - 18px), transparent); }
+  .5%, 99.5% { mask-image: linear-gradient(transparent, #000 18px calc(100% - 18px), transparent); }
+  to { mask-image: linear-gradient(transparent, #000 18px); }
+}
+.proj { min-width: 0; margin-bottom: 1px; }
+.proj.open { margin-bottom: 10px; }
+.ahead > .proj.open { margin-bottom: 7px; }
 .proj-row { display: flex; align-items: center; height: 30px; padding-right: 4px; border-radius: 9px; }
 .proj-row:hover { background: var(--fill); }
 .proj-row.active { background: var(--fill2); }
@@ -73,12 +82,13 @@
 .proj-main > .workspace-icon { color: var(--dim); }
 /* The folder turns into an arrow under the pointer. */
 .proj-main .caret { position: absolute; left: 10px; display: grid; place-items: center; width: 16px; height: 16px; color: var(--muted); opacity: 0; }
-.proj-main:is(:hover, :focus-visible) .caret, .proj-main[aria-expanded="false"] .caret { opacity: 1; }
-.proj-main:is(:hover, :focus-visible) > .workspace-icon, .proj-main[aria-expanded="false"] > .workspace-icon { opacity: 0; }
+.proj-main:is(:hover, :focus-visible) .caret, .proj:not(.open) .proj-main .caret { opacity: 1; }
+.proj-main[aria-expanded]:is(:hover, :focus-visible) > .workspace-icon, .proj:not(.open) .proj-main > .workspace-icon { opacity: 0; }
 .caret > .workspace-icon { transition: rotate .16s var(--ease); }
 .caret.open > .workspace-icon { rotate: 90deg; }
 .proj-name { overflow: hidden; font-size: 13px; font-weight: 620; white-space: nowrap; text-overflow: ellipsis; }
 .proj-running { flex: none; min-width: 18px; padding: 0 5px; border-radius: 6px; background: color-mix(in srgb, var(--band-2) 22%, transparent); color: #a9ccff; font-size: 11px; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
+.proj-more { flex: none; color: var(--dim); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 .proj-actions { display: none; }
 .proj-row:is(:hover, :focus-within) .proj-actions { display: flex; }
 .proj-actions button, .proj-new { display: grid; place-items: center; flex: none; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 7px; background: none; color: var(--dim); }
@@ -87,7 +97,7 @@
 .empty-small { padding: 5px 10px 5px 34px; color: var(--dim); font-size: 12.5px; }
 .history > .empty-small { padding-left: 10px; }
 
-.hist { position: relative; display: block; width: 100%; padding: 6px 10px 7px 34px; border: 0; border-radius: 9px; background: none; text-align: left; transition: background-color .1s; }
+.hist { position: relative; display: block; width: 100%; scroll-margin: 32px 0 20px; padding: 6px 10px 7px 34px; border: 0; border-radius: 9px; background: none; text-align: left; transition: background-color .1s; }
 .hist:hover { background: var(--fill); }
 .hist.active { background: var(--fill2); }
 .hist-main { display: flex; flex-direction: column; min-width: 0; }
@@ -95,10 +105,18 @@
 .hist:is(.active, :hover) .hist-title { color: var(--text); }
 .hist.active .hist-title { font-weight: 550; }
 .hist-meta { display: flex; align-items: center; gap: 6px; min-width: 0; height: 18px; color: var(--dim); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.hist-meta b { color: var(--ok); font-weight: 550; }
+.sdot:is(.failed, .interrupted) ~ .hist-main b { color: var(--bad); }
+/* What a running conversation does now. */
+.hist-now { display: flex; align-items: center; gap: 6px; height: 20px; color: var(--muted); font-size: 12px; }
+.hist-now > span:last-child { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.hist-now.ask { color: var(--claude); }
+.hist-who { flex: none; display: flex; }
+.hist-who .avatar + .avatar { margin-left: -5px; }
 .hist-meta > span:first-child { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .hist-resume { flex: none; margin-left: auto; padding: 0 8px; border-radius: 6px; background: var(--fill2); color: var(--text); font-size: 11.5px; line-height: 18px; }
 .hist-resume:hover { background: var(--claude); color: var(--accent-ink); }
-.waittext { color: var(--wait); }
+.hist-now.waittext { color: var(--wait); }
 .hist.archived { opacity: .62; }
 .hist.archived:is(:hover, .active) { opacity: 1; }
 .hist-edit { position: absolute; right: 7px; top: 5px; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; color: var(--muted); opacity: 0; }
@@ -121,9 +139,11 @@
 @keyframes ripple { from { opacity: .55; } 50%, to { opacity: 0; transform: scale(2.4); } }
 .sdot:is(.failed, .interrupted) { background: var(--bad); }
 .sdot.waiting { background: var(--wait); animation: pulse 1.6s infinite; }
+.sdot.ask { background: var(--claude); box-shadow: 0 0 0 3px color-mix(in srgb, var(--claude) 22%, transparent); }
+.sdot.fresh { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 20%, transparent); }
 @keyframes pulse { 50% { opacity: .45; } }
 
-.sidebar-team { flex: none; padding: 9px 0 7px; container: sidebar-team / inline-size; }
+.sidebar-team { flex: none; margin-top: auto; padding: 9px 0 7px; container: sidebar-team / inline-size; }
 /* The live status summary remains available to screen readers. */
 .team-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .presence {

@@ -18,7 +18,7 @@ import { codexReplyArgs, leadMode, replyInstruction, requestsTools, toolActivity
 import type { Activity, Attachment, RunEvent, RunEventBody, RunMeta, RunOptions, WorkGroup, Worker } from "../shared/types";
 import { locateAgy, locateCodex, resetLocateCache } from "../../../../packages/bridge/src/locate";
 import { isRateLimit, isUsageLimit } from "./memberstatus";
-import { modelTitle, plainTitle } from "./titles";
+import { attachmentTitle, modelTitle, plainTitle } from "./titles";
 import { CLAUDE_MEMBER, claudeMemberProfile, canLeadPlan, leadKind, leadName } from "../shared/groups";
 import { resumeMessage } from "./resume";
 import { ActionJournal } from "./actionJournal";
@@ -674,6 +674,11 @@ export class RunManager extends EventEmitter {
         !["running", "done", "failed", "stopped", "interrupted"].includes(m.status)
       )
         return null;
+      // Up to 2.5.7 a title made of files began with 附件：, which pushed the names themselves out of the list.
+      if (m.titleBy === "auto" && m.title.startsWith("附件：")) {
+        const first = edgeEvent(path.join(this.dir(id), "events.jsonl"), "firstUser");
+        if (first?.k === "user" && !first.text.trim() && first.attachments?.length) m.title = attachmentTitle(first.attachments.map((a) => a.name));
+      }
       this.metas.set(id, m);
       return m;
     } catch {
@@ -812,7 +817,7 @@ export class RunManager extends EventEmitter {
     const meta: RunMeta = {
       id,
       usageVersion: 2,
-      title: task ? plainTitle(task) : clip(`附件：${(attachments ?? []).map((a) => a.name).join("、")}`, 60),
+      title: task ? plainTitle(task) : attachmentTitle((attachments ?? []).map((a) => a.name)),
       titleBy: "auto",
       workdir,
       projectId,

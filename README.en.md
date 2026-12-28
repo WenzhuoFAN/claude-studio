@@ -52,6 +52,7 @@ Expand a task to see which files were written and which still need review. A com
 | Control parallel work, scheduling and task splitting | Settings → Task scheduling (任务调度) |
 | Follow dependencies, retries and file changes | Task panel → Progress (任务进度) |
 | Compare available subscription quotas and API balances | Remaining quota (剩余额度), where supported by the provider |
+| Follow several projects at once | In progress (正在推进) in the sidebar shows each conversation's current step and which one waits for you |
 | Resume a blocked conversation or review a request | Pending items (待处理) in the sidebar |
 
 <details>

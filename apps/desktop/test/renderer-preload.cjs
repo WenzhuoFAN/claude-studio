@@ -25,6 +25,8 @@ const runs = ["a", "b"].map((id, i) => ({
     agentModels: { gemini: { model: "custom-g", effort: "high" } },
   },
 }));
+// So many conversations that the sidebar folds its projects.
+if (location.search === "?test=large") runs.push(...Array.from({ length: 14 }, (_, i) => ({ ...runs[0], id: "old" + i, title: "旧对话 " + i, status: "done" })));
 const events = [
   { k: "user", text: "检查接口并补回归测试" },
   { k: "delegate", who: "codex", id: "d0000000000000001", task: "检查接口的边界条件", blocking: false, queued: true },
@@ -116,6 +118,10 @@ window.mao = new Proxy(
     },
     onBoardChanged: (fn) => {
       window.boardChanged = fn;
+      return () => {};
+    },
+    onProjectsChanged: (fn) => {
+      window.projectsChanged = fn;
       return () => {};
     },
     onRunsChanged: (fn) => {

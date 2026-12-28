@@ -472,6 +472,27 @@ test("title generation for a Codex-only group never forwards the first message o
   assert.equal(app.meta(m.id).titleBy, "auto");
 });
 
+test("a conversation that starts with files alone is called like the first one, also one from an older version", async () => {
+  const { attachmentTitle } = await import(new URL("titles.ts", main).href);
+  assert.deepEqual([["P01-海岛小镇.md"], ["截屏 2026-12-28 20.46.PNG"], ["Makefile"], [".env"], ["地图.v2.json", "b.md", "c.md"], ["长".repeat(70) + ".md"]].map(attachmentTitle),
+    ["P01-海岛小镇", "图片：截屏 2026-12-28 20.46", "Makefile", ".env", "地图.v2 等 3 个文件", "长".repeat(60) + "…"]);
+  const app = studio();
+  const files = await Promise.all(["P01-海岛小镇.md", "地图、标注.txt"].map(async (name) => (await stageBlob(name, "text/plain", Buffer.from("x"))).files[0]));
+  const m = await app.start("", project, "p", opts, files);
+  assert.equal(m.title, "P01-海岛小镇 等 2 个文件");
+  finish(calls[0]);
+  const file = path.join(app.runDir(m.id), "meta.json");
+  const reopened = (change) => {
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), ...change }));
+    return studio().meta(m.id).title;
+  };
+  assert.equal(reopened({ title: "附件：P01-海岛小镇.md、地图、标注.txt" }), "P01-海岛小镇 等 2 个文件");
+  assert.equal(reopened({ title: "附件：我自己起的", titleBy: "user" }), "附件：我自己起的");
+  const typed = await app.start("附件：第一版说明", project, "p", opts);
+  finish(calls[1]);
+  assert.deepEqual([typed.title, studio().meta(typed.id).title], ["附件：第一版说明", "附件：第一版说明"]);
+});
+
 test("long project requests start just one model and manual retitling still respects a concurrent rename", async () => {
   const app = studio();
   const m = await app.start("这是需要概括的长对话，请整理接口说明和使用方式", project, "p", opts);
