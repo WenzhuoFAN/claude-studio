@@ -14,6 +14,7 @@ export interface MemberState {
   /** Only a specifically assigned Codex delegation may wait for an active sign-in. */
   waitingForLogin?: boolean;
   quotaRetryAt?: number;
+  estimatedReset?: boolean;
 }
 
 interface Limit {
@@ -21,6 +22,7 @@ interface Limit {
   until: number;
   reason: string;
   throttled: boolean;
+  estimatedReset: boolean;
 }
 /** members that just reported a usage limit / no balance (until their reset) */
 const limited = new Map<string, Limit>();
@@ -91,12 +93,14 @@ export function noteDelegationError(who: string, text: string) {
   const throttled = isRateLimit(text);
   if (!text || !(isUsageLimit(text) || throttled)) return;
   const at = Date.now();
-  const until = resetFrom(text, at, throttled ? 60_000 : 3600_000);
+  const reset = resetFrom(text, at, NaN);
+  const estimatedReset = !Number.isFinite(reset);
+  const until = estimatedReset ? at + (throttled ? 60_000 : 3600_000) : reset;
   const reason = throttled
     ? (/overload|访问量过大/i.test(text) ? "服务商繁忙，请稍后重试" : "请求过于频繁，请稍后重试")
     // Zhipu names the empty purse beside a used-up window. The window is what blocks.
     : /balance|余额/i.test(text) && !/额度用尽/.test(text) ? "余额不足" : `额度用尽，${approxRecovery(until)}`;
-  limited.set(who, { at, until, reason, throttled });
+  limited.set(who, { at, until, reason, throttled, estimatedReset });
 }
 
 /** A member needs every blocking window to reopen. Different members are alternatives. */
@@ -182,7 +186,18 @@ export function clearRecoveredBalance(id: string, src: StatusSources) {
 /** Status of one member (ids as in the agent registry). */
 export function memberState(id: string, src: StatusSources): MemberState {
   const lim = limited.get(id);
-  if (lim && lim.until > Date.now()) return { ok: false, note: lim.reason, quotaRetryAt: lim.reason === "余额不足" ? undefined : lim.until };
+  // The legacy one-hour cooldown is not a reset time. Prefer a fresh,
+  // exhausted subscription window if the provider subsequently reports it.
+  if (lim?.estimatedReset && !lim.throttled && lim.reason !== "余额不足" &&
+      (id === "claude" || id === "codex" || id === "gemini")) {
+    const sub = subState(src.quota()[id]);
+    if (sub.quotaRetryAt) {
+      lim.until = sub.quotaRetryAt;
+      lim.reason = sub.note;
+      lim.estimatedReset = false;
+    }
+  }
+  if (lim && lim.until > Date.now()) return { ok: false, note: lim.reason, estimatedReset: lim.estimatedReset, quotaRetryAt: lim.reason === "余额不足" ? undefined : lim.until };
   if (lim) limited.delete(id);
   if (!src.installed(id)) return { ok: false, note: "未安装" };
   if (id === "claude") {

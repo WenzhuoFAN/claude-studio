@@ -45,9 +45,9 @@ function portableSettings(v: unknown): Partial<Settings> {
     if (s[key] != null) out[key] = str(s[key], 160);
   }
   validateModelOptions(out as Settings);
-  for (const key of ["smartSplit", "dshCommands", "minimizeToTray", "keepAwake", "geminiBackground", "browserHeadless"] as const)
+  for (const key of ["smartSplit", "dshCommands", "minimizeToTray", "keepAwake", "geminiBackground", "browserHeadless", "deliveryRanking"] as const)
     if (typeof s[key] === "boolean") out[key] = s[key];
-  for (const [key, min, max] of [["parallelTasks", 1, 8], ["delegateTimeoutSec", 60, 3600], ["loginWaitSec", 30, 3600]] as const)
+  for (const [key, min, max] of [["maxAutoRework", 0, 5], ["parallelTasks", 1, 8], ["delegateTimeoutSec", 60, 3600], ["loginWaitSec", 30, 3600]] as const)
     if (Number.isFinite(s[key])) out[key] = Math.max(min, Math.min(max, Math.round(s[key])));
   if (["balanced", "speed", "economy"].includes(s.strategy)) out.strategy = s.strategy;
   if (["glass", "classic"].includes(s.appearance)) out.appearance = s.appearance;
@@ -55,9 +55,10 @@ function portableSettings(v: unknown): Partial<Settings> {
   if (typeof s.defaultGroupId === "string" && idPattern.test(s.defaultGroupId)) out.defaultGroupId = s.defaultGroupId;
   if (Array.isArray(s.defaultMemberOrder)) out.defaultMemberOrder = s.defaultMemberOrder.filter((id: unknown) => typeof id === "string" && idPattern.test(id)).slice(0, 80);
   if (safeRecord(s.defaultGroup)) {
-    const { index, name, lead, deputy, without } = s.defaultGroup;
+    const { index, name, lead, deputy, without, migratedId } = s.defaultGroup;
     const isId = (id: unknown): id is string => typeof id === "string" && idPattern.test(id);
     out.defaultGroup = {
+      ...(isId(migratedId) ? { migratedId } : {}),
       ...(Number.isInteger(index) && index > 0 ? { index: Math.min(index, 100) } : {}),
       ...(typeof name === "string" && name ? { name: name.slice(0, 40) } : {}),
       ...(isId(lead) ? { lead } : {}),
@@ -69,7 +70,9 @@ function portableSettings(v: unknown): Partial<Settings> {
     noCoAuthor: s.hardRules.noCoAuthor !== false,
     custom: Array.isArray(s.hardRules.custom) ? s.hardRules.custom.filter((r: unknown) => typeof r === "string").map((r: string) => r.slice(0, 2000)).slice(0, 30) : [],
   };
-  if (Array.isArray(s.groupPresets)) out.groupPresets = s.groupPresets.slice(0, 100).map((item: unknown) => {
+  // The former built-in group occupied a separate slot in full profiles.
+  const groupLimit = out.defaultGroup?.migratedId ? 101 : 100;
+  if (Array.isArray(s.groupPresets)) out.groupPresets = s.groupPresets.slice(0, groupLimit).map((item: unknown) => {
     const g = obj(item);
     const id = str(g.id, 41), lead = str(g.lead, 41);
     if (!idPattern.test(id) || !idPattern.test(lead) || !Array.isArray(g.members)) return fail() as never;
@@ -193,7 +196,12 @@ export function readAccountProfile(dir: string): AccountProfile {
 
 export function deviceSettings(dir: string): Partial<Settings> {
   const s = obj(read(dir, "settings.json", {}));
+  // Local workspace IDs cannot be resolved on another device.
+  const budgets = safeRecord(s.projectTokenBudgets)
+    ? Object.fromEntries(Object.entries(s.projectTokenBudgets).filter(([, n]) => Number.isSafeInteger(n) && n > 0))
+    : undefined;
   return {
+    ...(budgets ? { projectTokenBudgets: budgets } : {}),
     ...(safeRecord(s.agentPaths) ? { agentPaths: s.agentPaths } : {}),
     ...(s.trayHintShown ? { trayHintShown: true } : {}),
     ...(s.autoUpdateTools === false ? { autoUpdateTools: false } : {}),

@@ -53,6 +53,7 @@ export function saveSettings(s: Partial<Settings>): Settings {
   const next: Settings = { ...cur, ...s };
   if (Object.hasOwn(s, "claudeProfile")) next.claudeProfile = normalizeClaudeProfile(s.claudeProfile);
   next.parallelTasks = Math.max(1, Math.min(8, Math.round(Number(next.parallelTasks) || 3)));
+  next.maxAutoRework = Number.isSafeInteger(next.maxAutoRework) ? Math.max(0, Math.min(5, next.maxAutoRework!)) : 2;
   next.delegateTimeoutSec = Math.min(3600, Math.max(60, Math.round(Number(next.delegateTimeoutSec) || 900)));
   next.loginWaitSec = Math.min(3600, Math.max(30, Math.round(Number(next.loginWaitSec) || 600)));
   if (next.hardRules)

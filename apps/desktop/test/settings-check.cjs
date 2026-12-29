@@ -81,6 +81,10 @@ module.exports = (win) =>
       const lead = one('.gp-editor select[aria-label="组长"]');
       const values = [...lead.options].map(o=>o.value);
       check(["custom-api","custom-cli","deepseek"].every(id=>values.includes(id)) && !values.includes("off"), "Incorrect custom leads");
+      check(lead.value === "" && !one(".gp-editor input:checked"), "New groups must start empty");
+      const name = one(".gp-editor input");
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(name,"自选组");
+      name.dispatchEvent(new Event("input",{bubbles:true}));
       lead.value="custom-api";
       lead.dispatchEvent(new Event("change",{bubbles:true}));
       await wait();
@@ -96,18 +100,18 @@ module.exports = (win) =>
       check(button(rows[0],"上移").disabled && !button(rows[0],"下移").disabled && !button(rows[1],"上移").disabled, "The first work group cannot be moved");
       button(rows[1],"上移").click();
       await wait();
-      check(order?.join()==="other,default", "A preset cannot come before the built-in work group");
-      check(button(rows[0],"恢复").disabled && !button(rows[0],"删除"), "The untouched built-in work group offers to delete or restore it");
+      check(order?.join()==="other,team", "A preset cannot come before the preferred group");
+      check(!button(rows[0],"恢复") && button(rows[0],"删除"), "A user preset must be removable");
       button(rows[0],"编辑").click();
       await wait();
       const newLead = one('.gp-editor select[aria-label="组长"]');
-      check(newLead.value==="claude", "The built-in work group starts with the wrong lead");
+      check(newLead.value==="claude", "The saved work group starts with the wrong lead");
       newLead.value="codex";
       newLead.dispatchEvent(new Event("change",{bubbles:true}));
       await wait();
       one(".gp-editor .wg-actions .primary").click();
       await wait();
-      check(savedGroup.id==="default" && savedGroup.lead==="codex" && savedGroup.members[0].id==="claude", "The new lead of the built-in work group did not change places with Claude");
+      check(savedGroup.id==="team" && savedGroup.lead==="codex" && savedGroup.members[0].id==="claude", "The new lead of the saved work group did not change places with Claude");
     } finally {
       window.mao.saveGroupPreset = oldSave;
       delete window.mao.orderGroupPresets;

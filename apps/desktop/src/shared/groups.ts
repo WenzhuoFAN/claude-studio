@@ -1,12 +1,9 @@
-// 工作组: who leads a conversation (组长), who discusses plans with it (副组长) and who else it may delegate
-// to (组员). The built-in group is the app's usual setup (Claude 组长, Gemini 副组长, everyone else 组员) until the
-// user changes it, and the user can add others. Work is split by each member's strengths and live status, not by
-// fixed posts.
+// Selectable work groups are user presets. The legacy roster is also used by managed projects.
 import type { AgentDef } from "../../../../packages/bridge/src/registry";
 import type { DefaultGroup, GroupPresets, WorkGroup } from "./types";
 import { DEFAULT_CLAUDE_PROFILE, effectiveClaudeProfile, type ClaudeProfile } from "./claudeProfile.ts";
 
-export const DEFAULT_GROUP_ID = "default";
+export const LEGACY_GROUP_ID = "default";
 export const MEMBER_ROLE = "组员";
 export const DEPUTY_ROLE = "副组长";
 
@@ -46,16 +43,13 @@ function posts(members: { id: string }[], deputy?: string) {
   return members.map((m) => ({ id: m.id, role: m.id === deputy ? DEPUTY_ROLE : MEMBER_ROLE }));
 }
 
-/**
- * The built-in group: Claude 组长, Gemini 副组长 (when it is on), the rest 组员, in the saved order. `own` holds what
- * the user changed. Conversations fall back to this group, so Claude leads again while the chosen lead is off.
- */
+/** Reconstruct the historical roster for display and managed project sessions. */
 export function defaultGroup(agents: AgentDef[], order: string[] = [], own: DefaultGroup = {}): WorkGroup {
   const lead = leadChoices(agents).find((x) => x.id === own.lead)?.id ?? "claude";
   const on = memberPool(agents, lead).filter((a) => !own.without?.includes(a.id));
   const deputy = deputyChoices(agents, lead).find((x) => x.id === (own.deputy ?? "gemini") && on.some((a) => a.id === x.id))?.id;
   const rank = (id: string) => (order.includes(id) ? order.indexOf(id) : order.length + on.findIndex((a) => a.id === id));
-  return { id: DEFAULT_GROUP_ID, name: own.name || "默认", lead, deputy, members: posts([...on].sort((a, b) => rank(a.id) - rank(b.id)), deputy) };
+  return { id: LEGACY_GROUP_ID, name: own.name || "默认", lead, deputy, members: posts([...on].sort((a, b) => rank(a.id) - rank(b.id)), deputy) };
 }
 
 /** A saved group as it runs now: members that were removed or switched off are left out, posts filled in. */
@@ -66,20 +60,27 @@ function normalize(g: WorkGroup, agents: AgentDef[]): WorkGroup {
   return { ...g, deputy, members: posts(members, deputy) };
 }
 
-/** Every preset in the order of the list. The built-in 默认 comes first until the user moves it. */
+export function savedGroups(ps: GroupPresets | null | undefined) {
+  return (ps?.groupPresets ?? []).filter(g => g.id && g.id !== LEGACY_GROUP_ID);
+}
+
 export function allGroups(ps: GroupPresets | null | undefined, agents: AgentDef[]): WorkGroup[] {
-  const list = (ps?.groupPresets ?? []).map((g) => normalize(g, agents));
-  list.splice(ps?.defaultGroup?.index ?? 0, 0, defaultGroup(agents, ps?.defaultMemberOrder, ps?.defaultGroup));
-  return list;
+  return savedGroups(ps).map(g => normalize(g, agents));
 }
 
-/** The group with this id (the built-in one when there is no id, or the preset was deleted). */
-export function resolveGroup(ps: GroupPresets | null | undefined, groupId: string | undefined, agents: AgentDef[]): WorkGroup {
-  const g = groupId && groupId !== DEFAULT_GROUP_ID ? ps?.groupPresets?.find((x) => x.id === groupId) : undefined;
-  return g ? normalize(g, agents) : defaultGroup(agents, ps?.defaultMemberOrder, ps?.defaultGroup);
+export function savedGroup(ps: GroupPresets | null | undefined, id: string | undefined, agents: AgentDef[]) {
+  const group = savedGroups(ps).find(g => g.id === id);
+  return group && normalize(group, agents);
 }
 
-/** Preset new conversations use: the one picked last. */
-export const newGroupId = (ps: GroupPresets | null | undefined) => ps?.defaultGroupId || DEFAULT_GROUP_ID;
+/** Old conversations may lack an ID. Never substitute a deleted or unselected preset. */
+export function resolveGroup(ps: GroupPresets | null | undefined, id: string | undefined, agents: AgentDef[]) {
+  return id === undefined || id === LEGACY_GROUP_ID
+    ? defaultGroup(agents, ps?.defaultMemberOrder, ps?.defaultGroup)
+    : savedGroup(ps, id, agents);
+}
+
+export const newGroupId = (ps: GroupPresets | null | undefined) =>
+  savedGroups(ps).find(g => g.id === ps?.defaultGroupId)?.id ?? "";
 
 export const leadName = (lead: string, agents: AgentDef[], profile?: ClaudeProfile | null) => (lead === "claude" ? effectiveClaudeProfile(profile).name : (agents.find((a) => a.id === lead)?.name ?? lead));

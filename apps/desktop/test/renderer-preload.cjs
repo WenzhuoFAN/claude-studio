@@ -69,7 +69,9 @@ const data = {
   agentAvatars: {},
   getActivity: {},
   toolDefaults: {codex:{model:"gpt-lite"}},
-  getGroupPresets: { groupPresets: [{ id: "other", name: "Codex 组长", lead: "codex", members: [{ id: "gemini" }] }] },
+  getGroupPresets: { defaultGroupId: "team", groupPresets: [
+    { id: "team", name: "工程组", lead: "claude", deputy: "gemini", members: agents.map(a => ({ id: a.id })) },
+    { id: "other", name: "Codex 组长", lead: "codex", members: [{ id: "gemini" }] }] },
   appInfo: { home: "", user: "" },
   getBoard: { conversations: {}, notes: [] },
 };

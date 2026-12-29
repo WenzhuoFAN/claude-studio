@@ -18,7 +18,8 @@ import { supportsAgyNoSlash } from "./cliOptions.js";
 import { agyWorkspaceArgs } from "./agyPermissions.js";
 import type { ComputerReply } from "./computer.js";
 import { freshUserEnv, locateAgy } from "./locate.js";
-import { isolatedScope, delegationScope, cancellers, preCancelled, reportTask, runAgent, type AgentResult, type Parser, type Usage, type WorkerContinuation } from "./runner.js";
+import { heartbeat } from "./stall.js";
+import { isolatedScope, delegationScope, LOG_DIR, cancellers, preCancelled, reportTask, runAgent, type AgentResult, type Parser, type Usage, type WorkerContinuation } from "./runner.js";
 import { attachDir, claudeMember, grantDir, grantsNote, hardRulesNote, pathGrants } from "./agents.js";
 
 export type ApiBuiltin = "glm" | "kimi";
@@ -387,7 +388,10 @@ export async function runOpenAiAgent(def: AgentDef, task: string | { brief: stri
   if (id && preCancelled.has(id)) return { ...base, status: "cancelled" };
   if (id) {
     cancellers.set(id, () => abort.abort());
-    reportTask({ k: "log", id, who: def.id, file: id + "_" + def.id + ".jsonl" });
+    const file = id + "_" + def.id + ".jsonl";
+    reportTask({ k: "log", id, who: def.id, file });
+    // The desktop writes progress during long streams, including the first call.
+    heartbeat(id, "output", undefined, path.join(LOG_DIR, file));
   }
   try {
     const res = await fetch(`${url}/agent/run`, {

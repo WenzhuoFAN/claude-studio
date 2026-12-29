@@ -230,7 +230,7 @@ export function updateModules(c: Plan, runs: Pick<RunMeta, "id" | "status" | "en
     if (previous === stamp) continue;
     c.observed[m.id] = stamp;
     changes.push(m.id);
-    if (plan.verdict && (m.status === "running" || previous !== undefined || (m.endedAt ?? 0) > (plan.reviewedAt ?? 0)))
+    if (plan.verdict && (m.status === "running" || m.status === "waiting" || previous !== undefined || (m.endedAt ?? 0) > (plan.reviewedAt ?? 0)))
       forgetReview(plan);
   }
   for (const id of Object.keys(c.observed)) {
@@ -272,7 +272,7 @@ export function eligible(c: Plan) {
       m.verdict !== "passed" ||
       !m.commit ||
       !m.base ||
-      c.observed[id]?.startsWith("running-")
+      /^(running|waiting)-/.test(c.observed[id] ?? "")
     )
       return false;
     covered.add(m.commit);

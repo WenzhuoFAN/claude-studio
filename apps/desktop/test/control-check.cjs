@@ -38,18 +38,22 @@ module.exports = (win) =>
     check(stopped === "b", "stopped the wrong conversation");
 
     const started = [];
-    window.mao.startRun = async (text, project, options) => { started.push([text, project, options.permission]); throw new Error("暂时无法启动"); };
+    window.mao.startRun = async (text, project, options) => { started.push([text, project, options.permission, options.groupId]); throw new Error("暂时无法启动"); };
     const task = page().querySelector(".cc-assign textarea");
     task.focus();
     await wait();
     await type(task, "更新依赖");
     const send = () => page().querySelector(".cc-send .primary");
     check(send().disabled, "a task without a project must not start");
+    const group = page().querySelector('[aria-label="派工工作组"]');
+    check(group.value === "team", "Missing explicit default preset");
+    group.value = "other";
+    group.dispatchEvent(new Event("change", { bubbles: true }));
     page().querySelector(".cc-targets button").click();
     await wait();
     send().click();
     await wait();
-    check(started.length === 1 && started[0][0] === "更新依赖" && started[0][2] === "whitelist", "wrong start " + JSON.stringify(started));
+    check(started.length === 1 && started[0][0] === "更新依赖" && started[0][2] === "whitelist" && started[0][3] === "other", "wrong start " + JSON.stringify(started));
     check(page().querySelector(".cc-error").innerText.includes("暂时无法启动") && task.value === "更新依赖" && !send().disabled, "a failed start must keep the task");
     window.mao.startRun = async () => ({ id: "a" });
     send().click();

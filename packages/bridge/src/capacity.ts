@@ -12,6 +12,7 @@ function activeLeases(dir = process.env.MAO_CAPACITY_DIR) {
     const store = new DispatchStore(dir);
     try {
       for (const job of store.active()) if (job.lease && alive(job.pid)) leases.push(job.lease);
+      leases.push(...store.resumeLeases());
     } finally {
       store.close();
     }
@@ -83,7 +84,7 @@ export function conflict(a: { desktop: boolean; writes: string[] }, b: { desktop
 export function mergeConflicts(store: DispatchStore, dir: string, id: string, paths: string[]) {
   const job = store.get(id);
   if (!job?.lease?.review || job.pid !== process.pid) throw new Error("审查租约已失效");
-  const blockers = legacyLeases(dir).flatMap(l => l.writes);
+  const blockers = [...legacyLeases(dir), ...store.resumeLeases(job.runId)].flatMap(l => l.writes);
   const priorProposals: string[] = [];
   const declared = writeTargets(job.cwd, job.writePaths);
   for (const other of store.active()) {
@@ -115,7 +116,7 @@ export function reserve(store: DispatchStore, dir: string, job: StoredTask, leas
     if (duplicate && duplicate.taskId !== job.id) {
       return { conflict: { kind: "duplicate", holder: duplicate, completed: !first } };
     }
-    const active = [...legacyLeases(dir), ...tasks.flatMap((t) => t.lease ? [t.lease] : [])];
+    const active = [...legacyLeases(dir), ...store.resumeLeases(job.runId), ...tasks.flatMap((t) => t.lease ? [t.lease] : [])];
     const running = active.filter((l) => !l.review);
     const writer = active.find((l) => conflict(l, { ...lease, desktop: false }));
     const claim = board && findConflicts(board, job.runId, lease.writes.map(w => normPath(w, canonical(job.project))))[0];

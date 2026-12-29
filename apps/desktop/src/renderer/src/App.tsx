@@ -11,7 +11,7 @@ import { shown } from "./privacy";
 import { renderMarkdown } from "./markdown";
 import { previewOf, stageInput } from "./attachments";
 import { MAX_COUNT } from "../../shared/attachmentLimits";
-import { newGroupId, resolveGroup } from "../../shared/groups";
+import { LEGACY_GROUP_ID, newGroupId, resolveGroup, savedGroups } from "../../shared/groups";
 import type {
   Permission,
   WorkGroup,
@@ -456,6 +456,7 @@ function AuthBanner({ auth }: { auth: AuthInfo | null }) {
 }
 
 
+
 type Selection = { kind: "run"; id: string } | { kind: "new"; projectId: string } | null;
 
 function Elapsed({ since }: { since: number }) {
@@ -566,7 +567,9 @@ function Sidebar(props: {
       // A lead at work picks up interrupted tasks by itself, and an interrupted conversation says so below.
       const need = item && (item.kind !== "interrupted" || r.status === "done" || r.status === "stopped") ? item : undefined;
       const fresh = props.unseen.includes(r.id);
-      const result = r.status === "done" ? fresh && "已完成" : STATUS_TEXT[r.status];
+      const result = r.status === "done" ? fresh && "已完成" :
+        r.quotaPause?.state === "scheduled" ? "等待额度恢复" :
+        r.quotaPause?.state === "saving" ? "保存续做进度" : STATUS_TEXT[r.status];
       const usage = r.id === selRunId ? props.currentUsage : savedUsageLabel(r);
       const waiting = r.status === "running" && bc?.status === "waiting";
       const asking = need && <span className="hist-now ask"><span title={need.title}>{NEEDS[need.kind]}：{need.title}</span></span>;
@@ -643,7 +646,7 @@ function Sidebar(props: {
                 {asking}
                 <span className="hist-meta">
                   <span>
-                    {result && <>{fresh || pending.has(r.id) ? <b>{result}</b> : result} · </>}
+                    {result && <>{fresh || pending.has(r.id) ? <b className={r.status === "waiting" ? "hist-paused" : undefined}>{result}</b> : result} · </>}
                     {[timeLabel(r.lastAt ?? r.startedAt), usage].filter(Boolean).join(" · ")}
                   </span>
                   {r.status === "interrupted" && (
@@ -932,14 +935,19 @@ function Sidebar(props: {
 }
 
 // ------------------------------------------------------------------ env banner
-function EnvBanner({ env, onRefresh, onOpenPaths }: { env: EnvStatus | null; onRefresh: () => void; onOpenPaths: () => void }) {
+function EnvBanner({ env, group, onRefresh, onOpenPaths }: {
+  env: EnvStatus | null; group?: WorkGroup; onRefresh: () => void; onOpenPaths: (target: true | "claude" | "codex" | "deepseek") => void;
+}) {
   const [building, setBuilding] = useState(false);
   const [out, setOut] = useState<string | null>(null);
   const [copied, setCopied] = useState<"" | "busy" | "ok" | "fail">("");
   if (!env) return null;
   const fix = "点下面的「一键安装 / 登录…」：应用会自动安装到自己的文件夹，不用打开终端";
   const problems: ReactNode[] = [];
-  if (!env.claude)
+  const needs = (id: string) => group?.lead === id || group?.members.some(m => m.id === id);
+  const claude = needs("claude") && !env.claude;
+  const codex = needs("codex") && !env.codex;
+  if (claude)
     problems.push(
       <li key="c">
         <b>Claude Code 未安装</b>（找不到 {IS_MAC ? "claude" : "claude.exe"}）。{fix}。
@@ -964,19 +972,19 @@ function EnvBanner({ env, onRefresh, onOpenPaths }: { env: EnvStatus | null; onR
         </button>
       </li>,
     );
-  if (!env.codex)
+  if (codex)
     problems.push(
       <li key="x">
         <b>ChatGPT（Codex 命令行）未安装</b>（委派给 ChatGPT 会失败）。{fix}。
       </li>,
     );
-  if (!env.dsh)
+  if (needs("deepseek") && !env.dsh)
     problems.push(
       <li key="d">
         <b>DeepSeek Harness 未安装</b>（委派给 DeepSeek 会失败，不用 DeepSeek 可以忽略）。从官网下载安装后点「重新检测」，或在设置里指定程序路径。
       </li>,
     );
-  else if (!env.deepseekKey) problems.push(<li key="k">还没有 DeepSeek API Key（委派给 DeepSeek 会失败）。在「设置 → 智能体 → DeepSeek」里填入即可。</li>);
+  else if (needs("deepseek") && !env.deepseekKey) problems.push(<li key="k">还没有 DeepSeek API Key（委派给 DeepSeek 会失败）。在「设置 → 智能体 → DeepSeek」里填入即可。</li>);
   if (!problems.length) return null;
   const copy = async () => {
     setCopied("busy");
@@ -996,7 +1004,8 @@ function EnvBanner({ env, onRefresh, onOpenPaths }: { env: EnvStatus | null; onR
         <button className="linkbtn" onClick={onRefresh}>
           重新检测
         </button>
-        <button className="linkbtn" onClick={onOpenPaths}>
+        <button className="linkbtn" onClick={() => onOpenPaths(claude ? "claude" : codex ? "codex" :
+          needs("deepseek") && (!env.dsh || !env.deepseekKey) ? "deepseek" : true)}>
           一键安装 / 登录…
         </button>
         <button className="linkbtn" disabled={copied === "busy"} onClick={copy} title="复制查找过程（PATH、查找过的位置、版本号）到剪贴板，不含任何 Key">
@@ -1303,14 +1312,14 @@ function Weave({ group }: { group: WorkGroup }) {
 export interface WelcomeProps {
   projects: Project[];
   project: Project | null;
-  group: WorkGroup;
+  group?: WorkGroup;
   onPick: (projectId: string) => void;
   onNewProject: () => void;
 }
 
 function Welcome({ projects, project, group, onPick, onNewProject }: WelcomeProps) {
-  const others = group.members.length - (group.deputy ? 1 : 0);
-  const team = [
+  const others = group ? group.members.length - (group.deputy ? 1 : 0) : 0;
+  const team = group && [
     who(group.lead).name + " 带队",
     group.deputy && who(group.deputy).name + " 任副组长",
     others > 0 && (group.deputy ? "另有 " : "") + others + " 位成员待命",
@@ -1318,11 +1327,11 @@ function Welcome({ projects, project, group, onPick, onNewProject }: WelcomeProp
   return (
     <div className="chat empty">
       <div className="welcome-min">
-        {project && group.members.length ? <Weave group={group} /> : <img className="studio-mark" src={STUDIO_ICON} alt="" draggable={false} />}
+        {project && group?.members.length ? <Weave group={group} /> : <img className="studio-mark" src={STUDIO_ICON} alt="" draggable={false} />}
         <h1>{project ? "开始新对话" : projects.length ? "选择一个项目" : `欢迎来到 ${APP_NAME}`}</h1>
         <p className="whint">
           {project
-            ? <>{team}。{group.deputy && <br />}在下方输入任务，或换个工作目录</>
+            ? group ? <>{team}。{group.deputy && <br />}在下方输入任务，或换个工作目录</> : "选择或创建工作组，指定这次任务的组长和成员"
             : projects.length
               ? "选择工作目录后，就可以和团队一起开始任务"
               : "为第一个项目选择一个文件夹，保存这次工作的文件"}
@@ -1580,6 +1589,12 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
 
   // One turn is one thread: only the first reply of a lead carries the portrait and the name.
   let speaker: string | undefined;
+  const pause = props.meta.status !== "waiting" ? undefined
+    : props.meta.quotaPause?.state === "scheduled" ? "等待额度恢复"
+    : props.meta.quotaPause?.state === "saving" ? "正在保存进度" : "等待人工核对";
+  // Only the current turn is paused. Keep previous failures visible in history.
+  const pausedResult = pause ? [...items].reverse().find(it => it.type === "result" || it.type === "user") : undefined;
+  const pausedExit = pause ? [...items].reverse().find(it => it.type === "exit" || it.type === "user") : undefined;
   const conversation = (
     <div className="chat" ref={ref} onScroll={onScroll} onClick={onClick} onMouseUp={onMouseUp}>
       {props.earlier && (
@@ -1668,7 +1683,8 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
             if (!card) return null;
             const state = taskState(card);
             const review = reviewSummary(card);
-            const label = it.ended ?? (r && !r.ok ? DELEGATE_STATUS[r.status] : undefined) ?? state.label;
+            const label = card.suspended || card.rework?.state === "held" ? state.label
+              : it.ended ?? (r && !r.ok ? DELEGATE_STATUS[r.status] : undefined) ?? state.label;
             const elapsed = r?.durationSec ?? (it.endedT ? (it.endedT - it.ev.t) / 1000 : undefined);
             return (
               <div key={seq} data-seq={seq} id={"del-" + it.ev.id} className={"delegate thread " + it.ev.who} data-state={state.tone} style={acc(it.ev.who)}
@@ -1737,8 +1753,8 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
           case "result":
             speaker = undefined;
             return (
-              <div key={seq} data-seq={seq} title={turnUsageDetails(it.ev)} className={"resultbar " + (it.ev.ok ? "ok" : "bad")}>
-                {it.ev.ok ? "本轮完成" : "本轮出错"} · 用时 {fmtSec(it.ev.durationSec ?? 0)} · {it.ev.turns ?? 0} 轮{it.ev.tokens !== undefined || it.ev.missingUsage ? ` · ${who(it.ev.who ?? "claude").name} ${usageLabel(it.ev.tokens, it.ev.missingUsage)}` : ""}
+              <div key={seq} data-seq={seq} title={turnUsageDetails(it.ev)} className={"resultbar " + (it === pausedResult ? "steer" : it.ev.ok ? "ok" : "bad")}>
+                {it === pausedResult ? pause : it.ev.ok ? "本轮完成" : "本轮出错"} · 用时 {fmtSec(it.ev.durationSec ?? 0)} · {it.ev.turns ?? 0} 轮{it.ev.tokens !== undefined || it.ev.missingUsage ? ` · ${who(it.ev.who ?? "claude").name} ${usageLabel(it.ev.tokens, it.ev.missingUsage)}` : ""}
               </div>
             );
           case "notice":
@@ -1758,10 +1774,11 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
             );
           case "exit":
             speaker = undefined;
+            if (it === pausedExit && pausedResult?.type === "result") return null;
             return (
               <div key={seq} data-seq={seq} className="exitbox">
-                <div className={"resultbar " + (it.ev.redirect ? "steer" : "bad")}>
-                  {it.ev.redirect
+                <div className={"resultbar " + (it.ev.redirect || it === pausedExit ? "steer" : "bad")}>
+                  {it === pausedExit ? pause : it.ev.redirect
                     ? "已打断这一轮，按你的新消息继续"
                     : it.ev.stopped
                       ? "已手动停止（整个进程树已结束）"
@@ -1866,7 +1883,7 @@ function OptionsChips({
   setOpts: (o: RunOptions) => void;
   midway?: boolean;
   agents: AgentDef[];
-  group: WorkGroup;
+  group?: WorkGroup;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState<null | string>(null);
@@ -1910,7 +1927,7 @@ function OptionsChips({
   const awide = level >= 2;
   const toggle = (w: string) => setOpen((o) => (o === w ? null : w));
   // the work group's agents, lead first, in group order
-  const memberIds = [group.lead, ...group.members.map((m) => m.id)].filter(
+  const memberIds = (group ? [group.lead, ...group.members.map((m) => m.id)] : []).filter(
     (x, i, l) => l.indexOf(x) === i && (x === "claude" || agents.some((a) => a.id === x && a.enabled)),
   );
   const other = (id: string) => agents.find((a) => a.id === id);
@@ -1952,7 +1969,7 @@ function OptionsChips({
   };
   const agentChip = (id: string) => {
     const custom = choice(id).custom;
-    const label = agentName(id) + (id === group.lead ? "（组长）" : "") + " · " + (custom ? "" : "默认 · ") + describe(id);
+    const label = agentName(id) + (id === group?.lead ? "（组长）" : "") + " · " + (custom ? "" : "默认 · ") + describe(id);
     return (
       <button
         key={id}
@@ -1991,7 +2008,7 @@ function OptionsChips({
         <div className="model-head">
           <span className="pop-title">
             {agentName(id)}
-            {group.lead === id ? "（组长）" : ""}
+            {group?.lead === id ? "（组长）" : ""}
           </span>
           {(v.modelOk || v.effortOk) && (
             <button
@@ -2294,6 +2311,7 @@ function AppInner() {
     files: Attachment[];
     paths: PathGrant[];
     height?: number;
+    groupId?: string;
     delivery?: "queue" | "steer" | "redirect";
     sending?: boolean;
     staging?: number;
@@ -2730,8 +2748,17 @@ function AppInner() {
   };
   const hasAnnots = !!meta && annots.some((a) => a.runId === meta.id && !a.sent);
   /** Only Claude takes a message in the middle of a turn. */
-  const ledByClaude = (run: RunMeta | null) => (run?.turnLead ?? run?.managedLead ?? resolveGroup(presets, run?.options?.groupId, agents).lead) === "claude";
-  const liveLead = ledByClaude(meta);
+  const ledByClaude = (run: RunMeta | null) => (run?.turnLead ?? run?.managedLead ?? resolveGroup(presets, run?.options?.groupId, agents)?.lead) === "claude";
+  const selectedGroup = meta ? meta.options?.groupId : current.groupId ?? newGroupId(presets);
+  const group = useMemo(() => meta?.managedLead ? managedGroup(agents, meta.managedLead, meta.coordinator)
+    : resolveGroup(presets, selectedGroup, agents), [presets, selectedGroup, agents, meta?.managedLead, meta?.coordinator]);
+  const needsGroup = !meta?.managedLead && (!group || group.id === LEGACY_GROUP_ID);
+  const choices = useMemo(() => savedGroups(presets), [presets]);
+  const pickGroup = (groupId: string) => {
+    editDraft(d => ({ ...d, groupId: meta ? undefined : groupId, sendError: undefined }));
+    if (meta) changeOpts({ ...shownOpts, groupId });
+  };
+  const liveLead = (meta?.turnLead ?? group?.lead) === "claude";
   const delivery = current.delivery === "redirect" ? "redirect" : !liveLead || current.delivery === "queue" ? "queue" : "steer";
   const send = async () => {
     // queued 局部标注 go first, as quotes, so the lead knows which part each comment is about
@@ -2741,6 +2768,11 @@ function AppInner() {
       : "";
     const text = (quoted + draft.trim()).trim();
     if ((!text && !att.length) || busy) return;
+    if (project && !running && needsGroup) {
+      if (!choices.length) setShowSettings("groups");
+      else editDraft(d => ({ ...d, sendError: "请先选择工作组，草稿已保留" }));
+      return;
+    }
     setError(null);
     const origin = navigation.current;
     editDraft((d) => ({ ...d, sending: true, sendError: undefined }));
@@ -2754,7 +2786,7 @@ function AppInner() {
         const m = await mao.startRun(
           text,
           project.id,
-          { ...opts, paths: current.paths, permission: project.permission ?? "whitelist", groupId: newGroupId(presets) },
+          { ...opts, paths: current.paths, permission: project.permission ?? "whitelist", groupId: group?.id ?? "" },
           att,
         );
 
@@ -2765,6 +2797,7 @@ function AppInner() {
         text: d.text === draft ? "" : d.text,
         files: d.files.filter((x) => !att.includes(x)),
         paths: d.paths === current.paths ? [] : d.paths,
+        groupId: d.groupId === current.groupId ? undefined : d.groupId,
       }));
       if (pending.length) setAnnots((l) => l.map((a) => (pending.some((p) => p.id === a.id) ? { ...a, sent: true } : a)));
     } catch (e) {
@@ -2797,11 +2830,11 @@ function AppInner() {
       </ConfirmModal>,
     );
 
-  const groupId = (meta ? meta.options?.groupId : newGroupId(presets)) || undefined;
-  const group = useMemo(() => meta?.managedLead ? managedGroup(agents, meta.managedLead, meta.coordinator)
-    : resolveGroup(presets, groupId, agents), [presets, groupId, agents, meta?.managedLead, meta?.coordinator]);
-  const leadNow = !project ? "组长"
-    : group.lead === "claude" ? ` ${who(group.lead).name} ` : ` ${agents.find((a) => a.id === group.lead)?.name ?? group.lead}（组长）`;
+  const leadNow = project ? (() => {
+    const l = (running && meta?.turnLead) || group?.lead;
+    if (!l || needsGroup && !running) return "选定的组长";
+    return l === "claude" ? ` ${who(l).name} ` : ` ${agents.find((a) => a.id === l)?.name ?? l}（组长）`;
+  })() : "组长";
   // Offered only while the box is empty or holds an unedited one of several, so Tab can never replace the user's own words.
   const suggested = useMemo(() => (running ? undefined : latestSuggestions(events)), [events, running]);
   const suggestionKey = meta && suggested ? meta.id + ":" + suggested.seq : "";
@@ -2898,12 +2931,14 @@ function AppInner() {
         auth={auth}
         agents={agents}
         presets={presets}
+        group={group}
+        onPickGroup={pickGroup}
         onManageGroups={() => setShowSettings("groups")}
         onOpenRun={selectRun}
       />
       </PresenceContext.Provider>
     ),
-    [env, activity, panelScope, showRight, showSettings, earlier, before, records, dispatch, shownOpts.agentModels, usage, meta, project, running, board, runs, quota, auth, agents, presets, focusTask],
+    [env, activity, panelScope, showRight, showSettings, earlier, before, records, dispatch, shownOpts.agentModels, usage, meta, project, running, board, runs, quota, auth, agents, presets, group, focusTask],
   );
   const sidebar = useMemo(
     () => (
@@ -2942,7 +2977,8 @@ function AppInner() {
         page={page} navigate={setPage} coordination={coordination} initialProject={project?.id} items={pending} error={actions.error}
         unseen={unseen} agents={agents} takesSteering={ledByClaude}
         reply={(text, runId) => <Md text={text} runId={runId} />}
-        start={(text, p) => mao.startRun(text, p.id, { ...opts, permission: p.permission ?? "whitelist", groupId: newGroupId(presets) })}
+        groups={choices} preferredGroup={newGroupId(presets)} manageGroups={() => setShowSettings("groups")}
+        start={(text, p, groupId) => mao.startRun(text, p.id, { ...opts, permission: p.permission ?? "whitelist", groupId })}
         seen={markSeen} open={id => void selectRun(id)} jump={item => void selectRun(item.runId, item)}
         newProject={openNewProject} close={() => setPage(undefined)} /></PresenceContext.Provider>}
       <main className={"center" + (pageOpen ? " action-hidden" : "")} inert={pageOpen}>
@@ -2992,7 +3028,8 @@ function AppInner() {
         <EnvBanner
           env={env}
           onRefresh={() => mao.status(true).then(setEnv)}
-          onOpenPaths={() => setShowSettings(!env?.claude ? "claude" : !env.codex ? "codex" : !env.dsh || !env.deepseekKey ? "deepseek" : true)}
+          group={needsGroup && !running ? undefined : group}
+          onOpenPaths={setShowSettings}
         />
         <AuthBanner auth={auth} />
         <UpdateBanner />
@@ -3062,6 +3099,18 @@ function AppInner() {
               <div className="composer-warn">
                 这个项目里还有 {othersRunning.length} 个对话正在运行（{othersRunning.map((r) => `「${r.title}」`).join("、")}），它们和这里共用同一个文件夹。
                 组长会先查看项目看板，登记要改的文件。遇到冲突时，组长会决定排队、先做其他任务或协商，处理结果显示在右侧「项目动态」里。
+              </div>
+            )}
+            {project && !running && needsGroup && presets && (
+              <div className="group-prompt">
+                <span>{choices.length ? (meta ? "继续前请重新选择工作组" : "本次对话的工作组") : "请先创建工作组，选择组长和成员"}</span>
+                {choices.length > 0 && (
+                  <select value="" aria-label="本次工作组" onChange={e => pickGroup(e.target.value)}>
+                    <option value="" disabled>选择工作组</option>
+                    {choices.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
+                  </select>
+                )}
+                <button type="button" className="linkbtn" onClick={() => setShowSettings("groups")}>{choices.length ? "管理预设" : "创建工作组"}</button>
               </div>
             )}
             <GrantChips list={grants} onChange={setGrants} />

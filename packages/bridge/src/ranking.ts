@@ -15,6 +15,7 @@ export interface RankingContext {
   history: Observation[];
   stats: Map<string, Stats>;
   now: number;
+  deliveryRanking?: boolean;
 }
 
 export function taskKind(a: { task: string; kind?: TaskKind; mode?: string; discussion?: boolean }): TaskKind {
@@ -28,7 +29,7 @@ export function taskKind(a: { task: string; kind?: TaskKind; mode?: string; disc
 const valid = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && n >= 0;
 const cannotJudge = (o: Observation) => !!o.reason && o.reason !== "execution";
 const verdict = (o: Observation) => {
-  if (cannotJudge(o)) return;
+  if (cannotJudge(o) || o.stale) return;
   if (o.firstFailed || o.verified === false || o.verdict === false || o.approved === false || o.ok === false) return 1;
   if (o.verdict === true || o.verified === true) return 0;
   // No verification is unknown. Approval alone means permission to merge.
@@ -49,6 +50,9 @@ function* chains(history: Observation[]) {
     }
   for (const first of history) {
     if (first.retryOf || !first.who || cannotJudge(first)) continue;
+    let repairs = 0;
+    let raw = valid(first.tokens) ? first.tokens : 0;
+    let incomplete = first.partial || !valid(first.tokens) ? 1 : 0;
     let cost = proxy(first),
       runtime = valid(first.seconds) ? first.seconds : undefined;
     const pending = [...(children.get(first.id) ?? [])];
@@ -59,13 +63,19 @@ function* chains(history: Observation[]) {
       if (seen.has(child.id)) continue;
       seen.add(child.id);
       const next = proxy(child);
+      if (!cannotJudge(child)) {
+        repairs++;
+        if (child.partial || !valid(child.tokens)) incomplete++;
+        if (!valid(child.seconds)) runtime = undefined;
+      }
+      if (valid(child.tokens)) raw += child.tokens;
       if (next === undefined && !cannotJudge(child)) cost = undefined;
       else if (cost !== undefined) cost += next ?? 0;
       if (valid(child.seconds) && runtime !== undefined) runtime += child.seconds;
       if (child.at >= last.at && !cannotJudge(child)) last = child;
       pending.push(...(children.get(child.id) ?? []));
     }
-    yield { first, cost, runtime, decision: verdict({ ...last, firstFailed: false }) };
+    yield { first, cost, runtime, repairs, raw, incomplete, decision: verdict({ ...last, firstFailed: false }) };
   }
 }
 
@@ -112,6 +122,82 @@ export function summarize(history: Observation[]) {
   };
 }
 
+
+export const deliveryLabels = { code: "编程", test: "测试", docs: "文档", review: "审查", desktop: "电脑操作" } as const;
+export type DeliveryKind = keyof typeof deliveryLabels;
+
+// Delivery labels affect statistics only. They must never change the worker's
+// sandbox mode, membership, desktop permission or file reservations.
+export function deliveryKind(a: { task?: string; kind?: TaskKind; category?: DeliveryKind; mode?: string; discussion?: boolean }): DeliveryKind {
+  if (a.category && Object.hasOwn(deliveryLabels, a.category)) return a.category;
+  const text = a.task ?? "";
+  if (a.kind === "desktop" || /操作桌面|电脑操作|屏幕操作|computer[_ ]use/i.test(text)) return "desktop";
+  if (a.kind === "test") return "test";
+  if (/^\s*(审查|评审|审核|review|audit|检查风险)|代码审查|code review/i.test(text)) return "review";
+  if (/文档|说明书|\b(?:readme|docs?|documentation|changelog)\b|\.md\b/i.test(text)) return "docs";
+  if (/测试|验证用例|\b(?:tests?|testing|pytest|jest|vitest|spec)\b/i.test(text)) return "test";
+  if (a.discussion || a.kind === "discussion" || a.kind === "read" || a.mode === "read-only") return "review";
+  return "code";
+}
+
+export interface DeliveryFilter {
+  projectId?: string;
+  since?: number;
+  category?: DeliveryKind;
+}
+export interface ProjectHistory {
+  id: string;
+  rows: Observation[];
+  lifetimeTokens?: number;
+  unknownCalls?: number;
+  budget?: number;
+}
+
+// Count each original choice once, including the actual spent tokens and
+// runtime of later repairs (even by a replacement). A missing measurement
+// cannot be treated as a free delivery. The first attempt sets the cohort.
+export function deliveryReport(histories: ProjectHistory[], filter: DeliveryFilter) {
+  const stats = new Map<string, {
+    who: string; tasks: number; samples: number; first: number; passed: number; repairs: number;
+    timed: number; seconds: number; cost: number; measured: number;
+  }>();
+  const projects = [];
+  for (const p of histories) {
+    if (filter.projectId && filter.projectId !== p.id) continue;
+    let tokens = 0, missing = 0, tasks = 0, passed = 0;
+    for (const chain of chains(p.rows)) {
+      const { first, runtime, decision, repairs, raw, incomplete } = chain;
+      if ((filter.since && first.at < filter.since) || (filter.category && filter.category !== deliveryKind(first))) continue;
+      const a = stats.get(first.who) ?? { who: first.who, tasks: 0, samples: 0, first: 0, passed: 0,
+        repairs: 0, timed: 0, seconds: 0, cost: 0, measured: 0 };
+      stats.set(first.who, a);
+      a.tasks++; tasks++;
+      a.repairs += repairs;
+      const outcome = verdict(first);
+      if (outcome !== undefined) { a.samples++; if (outcome === 0 && !repairs) a.first++; }
+      if (runtime !== undefined) { a.seconds += runtime; a.timed++; }
+      tokens += raw;
+      missing += incomplete;
+      if (decision === 0) {
+        a.passed++; passed++;
+        if (!incomplete) { a.cost += raw; a.measured++; }
+      }
+    }
+    projects.push({ id: p.id, tasks, passed, tokens, missing, lifetimeTokens: p.lifetimeTokens ?? tokens,
+      unknownCalls: p.unknownCalls ?? missing, budget: p.budget, limited: p.rows.length >= 1024 });
+  }
+  const agents = [...stats.values()].map(a => ({
+    who: a.who, tasks: a.tasks, samples: a.samples, first: a.first, passed: a.passed, measured: a.measured,
+    firstPassRate: a.samples ? a.first / a.samples : undefined,
+    averageReworks: a.repairs / a.tasks,
+    averageSeconds: a.timed ? a.seconds / a.timed : undefined,
+    tokensPerPass: a.measured ? a.cost / a.measured : undefined,
+  })).sort((a, b) => (b.firstPassRate ?? -1) - (a.firstPassRate ?? -1) || a.averageReworks - b.averageReworks ||
+    b.samples - a.samples || (a.averageSeconds ?? Infinity) - (b.averageSeconds ?? Infinity) || a.who.localeCompare(b.who));
+  return { agents, projects };
+}
+export type DeliveryReport = ReturnType<typeof deliveryReport>;
+
 export function estimate(c: Candidate, env: RankingContext) {
   // Five virtual observations anchor cold starts. A task without an outcome
   // updates time and usage but cannot improve estimated first-pass quality.
@@ -129,8 +215,11 @@ export function estimate(c: Candidate, env: RankingContext) {
     known = 0;
   let accepted = 3.75,
     decided = 5;
-  for (const { first: o, runtime, cost, decision } of chains(env.history)) {
+  let repairCount = 0;
+  const useDelivery = env.deliveryRanking && !!c.category;
+  for (const { first: o, runtime, cost, decision, repairs } of chains(env.history)) {
     if (!comparable(o, c) || (o.who === c.who && o.model !== c.model)) continue;
+    if (useDelivery && deliveryKind(o) !== c.category) continue;
     const w = decay(o, env.now);
     const own = o.who === c.who && o.model === c.model;
     const feedback = verdict(o);
@@ -142,6 +231,7 @@ export function estimate(c: Candidate, env: RankingContext) {
       trials += w;
       rejected += w * feedback;
     }
+    if (useDelivery && own && feedback !== undefined) repairCount += repairs * w;
     if (own && decision !== undefined) {
       decided += w;
       if (!decision) accepted += w;
@@ -173,7 +263,10 @@ export function estimate(c: Candidate, env: RankingContext) {
     spend = old.uncachedTokens + (old.failedUncachedTokens ?? 0);
     known = old.measured + (old.failedMeasured ?? 0);
   }
-  const risk = (bad + (5 * rejected) / trials) / (actual + 5);
+  // Retain the five virtual samples and strategy weights. Repeated rework
+  // raises risk within the remaining headroom; no samples add no penalty.
+  const baseRisk = (bad + (5 * rejected) / trials) / (actual + 5);
+  const risk = baseRisk + (1 - baseRisk) * 0.25 * repairCount / (actual + 5 + repairCount);
   const time = (duration + (5 * seconds) / times) / (elapsed + 5);
   // Effective usage per accepted chain. A successful retry can resolve a
   // first-pass failure but cannot erase the tokens spent on it.
@@ -199,7 +292,7 @@ export function assign(jobs: Job[], env: RankingContext) {
   const cache = new Map<string, ReturnType<typeof estimate>>();
   const rows = jobs.map((j, i) => {
     const candidates = j.choices.map((c) => {
-      const key = JSON.stringify([c.who, c.adapter, c.kind, c.model]);
+      const key = JSON.stringify([c.who, c.adapter, c.kind, c.model, c.category]);
       if (!cache.has(key)) cache.set(key, estimate(c, env));
       return cache.get(key)!;
     });

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { actionLabels, filterActions, type ActionItem } from "../../shared/actions";
 import { latestSuggestions } from "../../shared/suggestions";
-import type { AgentDef, Board, Project, RunMeta } from "../../shared/types";
+import type { AgentDef, Board, Project, RunMeta, WorkGroup } from "../../shared/types";
 import { Avatar, PresenceAvatar, STATUS_TEXT, Ticking, cleanError } from "./display";
 import { who } from "./derive";
 import { progress } from "./progress";
@@ -10,6 +10,7 @@ import { ActionCenter } from "./ActionCenter";
 import { Field, Reply } from "./ControlReply";
 import { coordinatorItem, type CoordinationState } from "./useCoordination";
 import { CoordinationPanel, ExecutionHistory } from "./CoordinationPanel";
+import { EfficiencyView } from "./EfficiencyView";
 import "./control.css";
 
 const api = window.mao;
@@ -17,7 +18,7 @@ const api = window.mao;
 /** What the user typed for several projects at once. It survives a look into a conversation, until the account changes. */
 let kept = { account: "", text: "", to: [] as string[] };
 
-const tabs = { overview: "项目总览", coordination: "项目统筹", actions: "待我处理", history: "执行记录" };
+const tabs = { overview: "项目总览", coordination: "项目统筹", actions: "待我处理", history: "执行记录", efficiency: "效率与预算" };
 export interface ControlPage {
   tab: keyof typeof tabs;
   focusRun?: string;
@@ -40,7 +41,10 @@ export interface ControlProps {
   /** the lead of a conversation takes messages in the middle of a turn */
   takesSteering: (run: RunMeta) => boolean;
   reply: (text: string, runId: string) => ReactNode;
-  start: (text: string, project: Project) => Promise<unknown>;
+  groups: WorkGroup[];
+  preferredGroup: string;
+  manageGroups: () => void;
+  start: (text: string, project: Project, groupId: string) => Promise<unknown>;
   seen: (runId: string) => void;
   open: (runId: string) => void;
   jump: (item: ActionItem) => void;
@@ -158,10 +162,13 @@ export function ago(t: number, now = Date.now()) {
 }
 
 /** One task for as many projects as are ticked. Each gets a conversation of its own. */
-function Assign({ projects, account, start, wanted }: { projects: Project[]; account: string; start: ControlProps["start"]; wanted?: { id: string } }) {
+function Assign({ projects, account, start, groups, preferredGroup, manageGroups, wanted }:
+  Pick<ControlProps, "projects" | "account" | "start" | "groups" | "preferredGroup" | "manageGroups"> & { wanted?: { id: string } }) {
   if (kept.account !== account) kept = { account, text: "", to: [] };
   const [text, setText] = useState(kept.text);
   const [to, setTo] = useState(kept.to);
+  const [picked, setPicked] = useState<string>();
+  const group = groups.find(g => g.id === (picked ?? preferredGroup));
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   const [errors, setErrors] = useState<string[]>([]);
@@ -178,11 +185,11 @@ function Assign({ projects, account, start, wanted }: { projects: Project[]; acc
   const chosen = projects.filter(p => to.includes(p.id));
   const send = async () => {
     const task = text.trim();
-    if (busy || !task || !chosen.length) return;
+    if (busy || !task || !chosen.length || !group) return;
     setBusy(true);
     setNote("");
     setErrors([]);
-    const results = await Promise.allSettled(chosen.map(p => start(task, p)));
+    const results = await Promise.allSettled(chosen.map(p => start(task, p, group.id)));
     const failed = chosen.filter((_, i) => results[i].status === "rejected");
     setErrors(results.flatMap((r, i) => r.status === "rejected" ? [chosen[i].name + "：" + cleanError(r.reason)] : []));
     if (failed.length < chosen.length) setNote("已派给 " + (chosen.length - failed.length) + " 个项目");
@@ -199,8 +206,14 @@ function Assign({ projects, account, start, wanted }: { projects: Project[]; acc
           onClick={() => setTo(ids => ids.includes(p.id) ? ids.filter(id => id !== p.id) : [...ids, p.id])}>{p.name}</button>)}
       </div>
       <div className="cc-send">
+        {groups.length ? <label>工作组
+          <select aria-label="派工工作组" value={group?.id ?? ""} disabled={busy} onChange={e => setPicked(e.target.value)}>
+            <option disabled value="">请选择工作组</option>
+            {groups.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
+          </select>
+        </label> : <button className="linkbtn" onClick={manageGroups}>先创建工作组</button>}
         <span role="status">{note || (chosen.length > 1 ? "每个项目各开一个新对话，同时开始" : "")}</span>
-        <button className="btn small primary" disabled={busy || !text.trim() || !chosen.length} onClick={() => void send()}>
+        <button className="btn small primary" disabled={busy || !text.trim() || !chosen.length || !group} onClick={() => void send()}>
           {busy ? "正在派出" : chosen.length > 1 ? "派给 " + chosen.length + " 个项目" : "派出任务"}
         </button>
       </div></>}
@@ -268,7 +281,7 @@ export function ControlCenter(props: ControlProps) {
   const asked = new Set(pending.map(a => a.runId));
   const known = (r: RunMeta) => !r.archivedAt && names.has(r.projectId ?? "");
   const running = runs.filter(r => r.status === "running" && known(r)).sort((a, b) => a.startedAt - b.startedAt);
-  const results = runs.filter(r => r.status !== "running" && known(r) && !asked.has(r.id) && (unseen.includes(r.id) || reading.includes(r.id)))
+  const results = runs.filter(r => r.status !== "running" && r.status !== "waiting" && known(r) && !asked.has(r.id) && (unseen.includes(r.id) || reading.includes(r.id)))
     .sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0));
   const active = new Set([...pending, ...running, ...results].map(x => x.projectId));
   const idle = recent.filter(p => !active.has(p.id));
@@ -301,6 +314,7 @@ export function ControlCenter(props: ControlProps) {
         {coordination.error && <div role="alert" className="action-warning">无法读取统筹记录 · {coordination.error}
           <button className="btn small" onClick={coordination.refresh}>重新加载</button>
         </div>}
+        {page.tab === "efficiency" && <EfficiencyView projects={projects} />}
         {page.tab === "actions" && <ActionCenter key={page.entry} account={props.account} focusRun={page.focusRun} items={items}
           projects={projects} error={props.error} jump={jump} runs={byId} takesSteering={props.takesSteering} />}
         {page.tab === "coordination" && (selected
@@ -311,7 +325,7 @@ export function ControlCenter(props: ControlProps) {
         {page.tab === "history" && <ExecutionHistory plans={coordination.plans} projects={projects}
           runs={byId} open={props.open} initialProject={selection} />}
         {page.tab === "overview" && <>
-          {projects.length > 0 ? <Assign projects={recent} account={props.account} start={props.start} wanted={wanted} />
+          {projects.length > 0 ? <Assign projects={recent} account={props.account} start={props.start} groups={props.groups} preferredGroup={props.preferredGroup} manageGroups={props.manageGroups} wanted={wanted} />
             : <div className="action-empty"><WorkspaceIcon name="folder" size={38} /><h2>先建一个项目，再从这里派任务</h2>
               <button className="btn small primary" onClick={props.newProject}>新项目</button></div>}
           {projects.length > 0 && <Team agents={props.agents} running={running} names={names} />}

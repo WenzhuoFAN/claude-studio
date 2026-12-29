@@ -3,6 +3,8 @@ import { actionLabels, filterActions, type ActionCommand, type ActionItem, type 
 import type { Project, RunMeta } from "../../shared/types";
 import { cleanError } from "./display";
 import { waitReasonText } from "./derive";
+import { affectedTasks } from "../../shared/actions";
+import { ResumeControls } from "./QuotaResume";
 import { WorkspaceIcon } from "./WorkspaceIcon";
 import { Reply } from "./ControlReply";
 import { coordinatorItem } from "./useCoordination";
@@ -110,6 +112,7 @@ function ActionCard({ item, project, jump, now, run, takesSteering }: {
           <b>{coordinatorItem(item) ? "项目统筹" : archived ? archiveLabels[kind] : actionLabels[kind]}</b>
           <span className="action-project" title={project}>{project}</span>
           <span className="action-thread" title={item.thread}>{item.thread}</span>
+          {!!item.suspended && <span className="action-blocked">挂起 {item.suspended} 项</span>}
         </div>
         <h2 title={item.title}>{item.title}</h2>
         {(!archived || kind === "failed" || kind === "verification") && <div className="action-detail">{item.detail}</div>}
@@ -146,6 +149,15 @@ function ActionCard({ item, project, jump, now, run, takesSteering }: {
       </div>
       {replying && run && <div className="cc-more"><Reply run={run} steer={takesSteering(run)}
         placeholder={run.status === "running" && !takesSteering(run) ? "本轮结束后交给组长处理" : "回复组长"} done={() => setReplying(false)} /></div>}
+      {(item.quotaPause || !!item.related?.length) && <div className="action-extra">
+        {item.quotaPause && <ResumeControls runId={runId} pause={item.quotaPause} />}
+        {!!item.related?.length && <details className="related-alerts">
+          <summary>另有 {item.related.length} 项相同提醒</summary>
+          {item.related.map(other => <button key={other.runId + other.key} className="action-jump" onClick={() => jump(other)}>
+            {other.thread} · {other.title}<WorkspaceIcon name="forward" size={14} />
+          </button>)}
+        </details>}
+      </div>}
       {(error || abandoning || warning) && <div className="action-warning" role="alert">
         {error && <div>{error}</div>}
         {abandoning ? <>
@@ -186,7 +198,7 @@ export function ActionCenter({ items: pending, projects, runs, takesSteering, ju
   const names = useMemo(() => new Map(projects.map(p => [p.id, p.name])), [projects]);
   const results = useMemo(() => filterActions(items, filter, names), [items, filter, names]);
   const unique = new Set(items.map(a => a.projectId));
-  const blocked = items.reduce((n, a) => n + a.blocked, 0);
+  const blocked = items.reduce((n, a) => n + affectedTasks(a), 0);
   const active = !!(filter.projectId || filter.kind);
   return (
     <section className="action-inbox" aria-label={heading} data-archived={archived}>

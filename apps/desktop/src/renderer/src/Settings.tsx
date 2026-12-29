@@ -11,7 +11,7 @@ import { MacPermissionsPage } from "./MacPermissions";
 import { Help } from "./Help";
 import { who } from "./derive";
 
-import { DEFAULT_GROUP_ID, allGroups, defaultGroup, deputyChoices, leadChoices, leadKind, memberPool, newGroupId } from "../../shared/groups";
+import { allGroups, deputyChoices, leadChoices, leadKind, memberPool, newGroupId } from "../../shared/groups";
 import { NO_COAUTHOR_LABEL } from "../../shared/hardrules";
 const mao = (window as unknown as { mao: MaoApi }).mao;
 
@@ -39,50 +39,42 @@ function GroupPresetsSection({ agents, presets }: { agents: AgentDef[]; presets:
     setErr("");
     f().catch((e) => setErr(cleanError(e)));
   };
-  const fallback = groups.find((g) => g.id === DEFAULT_GROUP_ID)!;
-  const untouched = JSON.stringify(fallback) === JSON.stringify(defaultGroup(agents));
+  const preferred = newGroupId(presets);
   const move = (n: number, d: number) => {
     const ids = groups.map((g) => g.id);
     [ids[n], ids[n + d]] = [ids[n + d], ids[n]];
     run(() => mao.orderGroupPresets(ids));
   };
-  const firstLead = leadChoices(agents).some(a => a.id === "codex") ? "codex" : "claude";
-  const fresh = (): WorkGroup => ({
-    id: "",
-    name: "",
-    lead: firstLead,
-    deputy: agents.some((a) => a.enabled && a.id === "gemini") ? "gemini" : undefined,
-    members: memberPool(agents, firstLead).map((a) => ({ id: a.id, role: "组员" })),
-  });
+  const fresh = (): WorkGroup => ({ id: "", name: "", lead: "", members: [] });
   return (
     <section className="s-groups">
       <header className="page-head sec-head">
         <h2>
           工作组
           <Help>
-            预设在所有项目里通用。对话右侧的「工作组」只用来选择预设，新对话默认用你上次选的那个。
+            各项目共用工作组。可以在新对话里逐次选择，也可以在这里设为默认，随时取消。
             <br />
             组长负责规划、委派与审查。副组长参与风险讨论和复核。所有成员遵循当前对话权限。
             <br />
-            任务做到一半组长的额度用完时，会自动换到列表里的下一个工作组接着做（组长也没额度的会跳过）。用上移、下移调整先后，内置的「{fallback.name}」也可以移动和修改。
+            任务做到一半组长的额度用完时，会自动换到列表里的下一个工作组接着做（组长也没额度的会跳过）。用上移、下移调整先后。
           </Help>
         </h2>
         <button className="btn primary agent-add" onClick={() => setEdit(fresh())}>
           <WorkspaceIcon name="plus" />新建预设
         </button>
       </header>
-      {edit && <GroupPresetEditor key={edit.id || "new"} agents={agents} group={edit} builtin={edit.id === DEFAULT_GROUP_ID} onClose={() => setEdit(null)} />}
+      {!groups.length && !edit && <p className="page-note">还没有工作组。新建预设，选择组长和参与协作的成员。</p>}
+      {edit && <GroupPresetEditor key={edit.id || "new"} agents={agents} group={edit} onClose={() => setEdit(null)} />}
       <div className="set-group gp-list">
         {groups.map((g, n) => {
-          const isDefault = g.id === DEFAULT_GROUP_ID;
+          const isDefault = g.id === preferred;
           return (
-            <div key={g.id} className={"set-row gp-row" + (newGroupId(presets) === g.id ? " cur" : "")}>
+            <div key={g.id} className={"set-row gp-row" + (isDefault ? " cur" : "")}>
               <span className="gp-rank" title={"第 " + (n + 1) + " 顺位。组长额度用完时，按这个顺序换到下一个工作组"}>{n + 1}</span>
               <div className="gp-main">
                 <div className="gp-top">
                   <b title={g.name}>{g.name}</b>
-                  {isDefault && <span className="tag">内置</span>}
-                  {newGroupId(presets) === g.id && <span className="tag ok">新对话使用</span>}
+                  {isDefault && <span className="tag ok">新对话使用</span>}
                 </div>
                 <div className="gp-members">
                   <span className="wg-m lead">
@@ -96,11 +88,10 @@ function GroupPresetsSection({ agents, presets }: { agents: AgentDef[]; presets:
                 </div>
               </div>
               <div className="gp-actions">
-                {newGroupId(presets) !== g.id && (
-                  <button className="btn small" onClick={() => run(() => mao.setDefaultGroup(g.id))} title="新对话默认用这个工作组">
-                    设为默认
-                  </button>
-                )}
+                <button className="btn small" onClick={() => run(() => mao.setDefaultGroup(isDefault ? "" : g.id))}
+                  title={isDefault ? "新对话时再选择工作组" : "新对话默认用这个工作组"}>
+                  {isDefault ? "取消默认" : "设为默认"}
+                </button>
                 <button className="btn small icon ghost" disabled={n === 0} onClick={() => move(n, -1)} title="上移" aria-label="上移">
                   <WorkspaceIcon name="send" size={14} />
                 </button>
@@ -110,17 +101,10 @@ function GroupPresetsSection({ agents, presets }: { agents: AgentDef[]; presets:
                 <button className="btn small icon ghost" onClick={() => setEdit(presets?.groupPresets?.find((x) => x.id === g.id) ?? g)} title="编辑" aria-label={"编辑 " + g.name}>
                   <WorkspaceIcon name="edit" size={14} />
                 </button>
-                {!isDefault ? (
-                  <button className="btn small icon ghost danger" onClick={() => confirm(`删除工作组预设「${g.name}」？用它的对话会改用内置的「${fallback.name}」。`) && run(() => mao.saveGroupPreset(null, g.id))}
-                    title="删除" aria-label={"删除 " + g.name}>
-                    <WorkspaceIcon name="trash" size={14} />
-                  </button>
-                ) : (
-                  <button className="btn small icon ghost" disabled={untouched} onClick={() => confirm(`把「${g.name}」恢复成最初的样子？由 ${nameOf("claude")} 带队，启用的智能体都在里面。`) && run(() => mao.saveGroupPreset(null, g.id))}
-                    title={untouched ? "内置的工作组不能删除" : "恢复成最初的样子"} aria-label={"恢复 " + g.name}>
-                    <WorkspaceIcon name="refresh" size={14} />
-                  </button>
-                )}
+                <button className="btn small icon ghost danger" onClick={() => confirm(`删除工作组预设「${g.name}」？已有对话会保留，继续时需要重新选择工作组。`) && run(() => mao.saveGroupPreset(null, g.id))}
+                  title="删除" aria-label={"删除 " + g.name}>
+                  <WorkspaceIcon name="trash" size={14} />
+                </button>
               </div>
             </div>
           );
@@ -131,13 +115,13 @@ function GroupPresetsSection({ agents, presets }: { agents: AgentDef[]; presets:
   );
 }
 
-function GroupPresetEditor({ agents, group, builtin, onClose }: { agents: AgentDef[]; group: WorkGroup; builtin: boolean; onClose: () => void }) {
+function GroupPresetEditor({ agents, group, onClose }: { agents: AgentDef[]; group: WorkGroup; onClose: () => void }) {
   const [g, setG] = useState<WorkGroup>(group);
   const [err, setErr] = useState("");
   const leads = leadChoices(agents);
   const leader = agents.find(a => a.id === g.lead);
   const missing = !leads.some(l => l.id === g.lead);
-  const pool = memberPool(agents, g.lead);
+  const pool = g.lead ? memberPool(agents, g.lead) : [];
   const isIn = (id: string) => g.members.some((m) => m.id === id);
   const toggle = (id: string, on: boolean) =>
     setG({ ...g, deputy: !on && g.deputy === id ? undefined : g.deputy, members: on ? [...g.members.filter((m) => m.id !== id), { id, role: "组员" }] : g.members.filter((m) => m.id !== id) });
@@ -151,7 +135,7 @@ function GroupPresetEditor({ agents, group, builtin, onClose }: { agents: AgentD
   /** A member that becomes the lead changes places with the lead before it. */
   const setLead = (id: string) =>
     setG({ ...g, lead: id, deputy: g.deputy === id ? undefined : g.deputy, members: g.members.flatMap((m) => (m.id !== id ? [m] : missing ? [] : [{ id: g.lead, role: "组员" }])) });
-  const deps = deputyChoices(agents, g.lead);
+  const deps = g.lead ? deputyChoices(agents, g.lead) : [];
   const nameOf = (id: string) => (id === "claude" ? who(id).name : (agents.find((a) => a.id === id)?.name ?? id));
   const save = async () => {
     setErr("");
@@ -164,13 +148,14 @@ function GroupPresetEditor({ agents, group, builtin, onClose }: { agents: AgentD
   };
   return (
     <div className="set-group gp-editor">
-      <h3 className="set-title">{builtin ? "编辑内置工作组" : group.id ? "编辑预设" : "新建预设"}</h3>
+      <h3 className="set-title">{group.id ? "编辑预设" : "新建预设"}</h3>
       <Row label="名字">
         <input value={g.name} onChange={(e) => setG({ ...g, name: e.target.value })} placeholder="例如：Gemini 带队" autoFocus />
       </Row>
       <Row label="组长">
         <select aria-label="组长" value={g.lead} onChange={(e) => setLead(e.target.value)}>
-          {missing && <option disabled value={g.lead}>{nameOf(g.lead)}（已停用或移除）</option>}
+          {!g.lead && <option value="" disabled>请选择组长</option>}
+          {g.lead && missing && <option disabled value={g.lead}>{nameOf(g.lead)}（已停用或移除）</option>}
           {leads.map((l) => (
             <option key={l.id} value={l.id}>
               {nameOf(l.id)}
@@ -178,7 +163,7 @@ function GroupPresetEditor({ agents, group, builtin, onClose }: { agents: AgentD
           ))}
         </select>
       </Row>
-      {missing ? <div className="gp-note bad-text">请更换组长，或在「智能体」里重新启用它。</div> :
+      {!g.lead ? null : missing ? <div className="gp-note bad-text">请更换组长，或在「智能体」里重新启用它。</div> :
         leadKind(leader) === "coordinator" ? (
           <div className="gp-note" role="note">
             {nameOf(g.lead)} 负责回复、分工和审查。
@@ -191,6 +176,7 @@ function GroupPresetEditor({ agents, group, builtin, onClose }: { agents: AgentD
       <Row label="副组长">
         <select
           aria-label="副组长"
+          disabled={!g.lead}
           value={g.deputy ?? ""}
           onChange={(e) => {
             const d = e.target.value || undefined;
@@ -206,14 +192,14 @@ function GroupPresetEditor({ agents, group, builtin, onClose }: { agents: AgentD
         </select>
       </Row>
       <div className="set-row stacked">
-        <span className="set-label">成员{builtin && <small>以后启用的智能体会自动加入</small>}</span>
+        <span className="set-label">成员</span>
         <div className="gp-pool">
           {pool.map((a) => (
             <label key={a.id} className="check">
-              <input type="checkbox" checked={isIn(a.id)} disabled={a.id === g.deputy} onChange={(e) => toggle(a.id, e.target.checked)} /> {nameOf(a.id)}
+              <input type="checkbox" value={a.id} checked={isIn(a.id)} disabled={a.id === g.deputy} onChange={(e) => toggle(a.id, e.target.checked)} /> {nameOf(a.id)}
             </label>
           ))}
-          {!pool.length && <span className="muted small">没有其他启用的智能体</span>}
+          {!pool.length && <span className="muted small">{g.lead ? "没有其他启用的智能体" : "请先选择组长"}</span>}
         </div>
       </div>
       <div className="set-row stacked">
@@ -528,6 +514,11 @@ export function SettingsPage({
                       <span className="set-number">
                         <input type="number" min={1} max={8} value={s.parallelTasks ?? 3} onChange={(e) => upd({ parallelTasks: Number(e.target.value) })} />项
                       </span>
+                    </Row>
+                    <Row label="每项任务自动返工上限" hint="同一错误连续出现两次时提前停止，修改仍须审查和复验">
+                      <select value={s.maxAutoRework ?? 2} onChange={e => upd({ maxAutoRework: Number(e.target.value) })}>
+                        {[0, 1, 2, 3, 4, 5].map(n => <option key={n} value={n}>{n ? n + " 次" : "关闭"}</option>)}
+                      </select>
                     </Row>
                   </div>
                   <h3 className="set-title">等待时间</h3>

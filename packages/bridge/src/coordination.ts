@@ -116,6 +116,7 @@ export function record(who: string, r?: AgentResult, approval?: boolean, signal?
 export function rankingContext(queue: string[], live?: Record<string, string>): RankingContext {
   const result: RankingContext = {
     strategy: process.env.MAO_STRATEGY ?? "balanced",
+    deliveryRanking: process.env.MAO_DELIVERY_RANKING !== "0",
     quota: {},
     queue,
     history: observations(directory),

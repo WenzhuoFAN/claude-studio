@@ -3,7 +3,7 @@
 // that used them keep their group).
 import { EventEmitter } from "node:events";
 import type { AgentDef, GroupPresets, WorkGroup } from "../shared/types";
-import { DEFAULT_GROUP_ID, defaultGroup, memberPool } from "../shared/groups";
+import { LEGACY_GROUP_ID, memberPool, newGroupId, savedGroups } from "../shared/groups";
 import { loadSettings, saveSettings } from "./settings";
 import type { ProjectStore } from "./projects";
 
@@ -12,29 +12,49 @@ export const presetEvents = new EventEmitter();
 
 export function getPresets(): GroupPresets {
   const s = loadSettings();
-  return { groupPresets: s.groupPresets ?? [], defaultGroupId: s.defaultGroupId, defaultMemberOrder: s.defaultMemberOrder ?? [], defaultGroup: s.defaultGroup };
+  return { groupPresets: savedGroups(s), defaultGroupId: newGroupId(s) || undefined, defaultMemberOrder: s.defaultMemberOrder ?? [], defaultGroup: s.defaultGroup };
 }
 const changed = () => presetEvents.emit("changed", getPresets());
 
-/**
- * Create / update a preset (by id), or delete one (projects and the default that used it go back to 默认). The
- * built-in 默认 cannot be deleted: it goes back to its first state and stays at its place.
+/** Freeze a customized built-in roster as an ordinary preset once per profile.
+ * Keep old metadata for conversation history even after this preset is removed.
  */
-export function savePreset(g: WorkGroup | null, deleteId: string | undefined, projects: ProjectStore, agents: AgentDef[]): WorkGroup | null {
+export function migrateCustomGroup(agents: AgentDef[]) {
   const s = loadSettings();
-  const list = [...(s.groupPresets ?? [])];
+  // Earlier releases saved the member order before the roster was editable.
   const own = s.defaultGroup ?? {};
-  if (deleteId === DEFAULT_GROUP_ID) {
-    saveSettings({ defaultGroup: { index: own.index }, defaultMemberOrder: undefined });
-    changed();
-    return null;
-  }
+  if (own.migratedId || !(own.name || own.lead || own.deputy !== undefined || own.without?.length || s.defaultMemberOrder?.length)) return;
+  const list = savedGroups(s);
+  let id = "previous-default";
+  for (let n = 2; list.some(g => g.id === id); n++) id = "previous-default-" + n;
+  // A disabled lead or member may be re-enabled on another device. Preserve
+  // explicit choices before adding agents that used to join automatically.
+  const lead = own.lead || "claude";
+  const roster = [...(s.defaultMemberOrder ?? []), ...memberPool(agents, lead).map(a => a.id)];
+  if (own.deputy) roster.push(own.deputy);
+  const ids = [...new Set(roster)]
+    .filter(id => id !== lead && !own.without?.includes(id));
+  const choice = own.deputy ?? "gemini";
+  const deputy = choice && ids.includes(choice) ? choice : undefined;
+  list.splice(own.index ?? 0, 0, {
+    id, name: own.name || "原默认工作组", lead, deputy,
+    members: ids.map(id => ({ id, role: id === deputy ? "副组长" : "组员" })),
+  });
+  saveSettings({
+    groupPresets: list,
+    defaultGroup: { ...own, migratedId: id },
+    defaultGroupId: !s.defaultGroupId || s.defaultGroupId === LEGACY_GROUP_ID ? id : s.defaultGroupId,
+  });
+}
+
+/** Deleting a preset clears its preference without changing historical conversations. */
+export function savePreset(g: WorkGroup | null, deleteId: string | undefined, projects: ProjectStore, _agents: AgentDef[]): WorkGroup | null {
+  if (g?.id === LEGACY_GROUP_ID || deleteId === LEGACY_GROUP_ID) throw new Error("请使用自建工作组");
+  const s = loadSettings();
+  const list = savedGroups(s);
   if (deleteId) {
-    const place = own.index ?? 0;
-    const above = list.slice(0, place).some((x) => x.id === deleteId);
     saveSettings({
       groupPresets: list.filter((x) => x.id !== deleteId),
-      ...(above ? { defaultGroup: { ...own, index: place - 1 } } : {}),
       ...(s.defaultGroupId === deleteId ? { defaultGroupId: undefined } : {}),
     });
     projects.forgetGroup(deleteId);
@@ -50,22 +70,6 @@ export function savePreset(g: WorkGroup | null, deleteId: string | undefined, pr
     .map((m) => String(m?.id ?? ""))
     .filter((id, i, a) => ID.test(id) && id !== lead && a.indexOf(id) === i);
   const deputy = typeof g.deputy === "string" && members.includes(g.deputy) ? g.deputy : undefined;
-  if (g.id === DEFAULT_GROUP_ID) {
-    // Only what differs from the built-in group is kept, so that agents switched on later still join it.
-    const first = defaultGroup(agents, [], { lead });
-    const pool = memberPool(agents, lead).map((a) => a.id);
-    const off = own.without?.filter((id) => id !== lead && !pool.includes(id)) ?? [];
-    const next = {
-      index: own.index,
-      name: name === first.name ? undefined : name,
-      lead: lead === "claude" ? undefined : lead,
-      deputy: deputy === first.deputy ? undefined : (deputy ?? ""),
-      without: [...off, ...pool.filter((id) => !members.includes(id))],
-    };
-    saveSettings({ defaultGroup: next, defaultMemberOrder: members });
-    changed();
-    return defaultGroup(agents, members, next);
-  }
   const clean: WorkGroup = {
     id: g.id && ID.test(g.id) ? g.id : "g" + Date.now().toString(36),
     name,
@@ -81,23 +85,17 @@ export function savePreset(g: WorkGroup | null, deleteId: string | undefined, pr
   return clean;
 }
 
-/** Order of the list in 设置, the built-in 默认 included. */
 export function orderPresets(ids: string[]) {
-  const s = loadSettings();
-  const list = s.groupPresets ?? [];
+  const list = savedGroups(loadSettings());
   const rank = (id: string) => (ids.includes(id) ? ids.indexOf(id) : ids.length);
-  saveSettings({
-    groupPresets: [...list].sort((a, b) => rank(a.id) - rank(b.id)),
-    defaultGroup: { ...s.defaultGroup, index: list.filter((g) => rank(g.id) < rank(DEFAULT_GROUP_ID)).length },
-  });
+  saveSettings({ groupPresets: list.sort((a, b) => rank(a.id) - rank(b.id)) });
   changed();
 }
 
-/** Preset for new conversations (the one picked last in the right panel). */
+/** An empty ID lets the user choose each time. */
 export function setDefaultPreset(id: string) {
-  const ok = !id || id === DEFAULT_GROUP_ID || (loadSettings().groupPresets ?? []).some((g) => g.id === id);
-  if (!ok) throw new Error("没有这个工作组预设");
-  saveSettings({ defaultGroupId: !id || id === DEFAULT_GROUP_ID ? undefined : id });
+  if (id && !savedGroups(loadSettings()).some(g => g.id === id)) throw new Error("没有这个工作组预设");
+  saveSettings({ defaultGroupId: id || undefined });
   changed();
 }
 
