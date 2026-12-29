@@ -82,7 +82,7 @@ class BackwardLines {
 }
 
 /** An append during a read is delivered by live IPC and cannot shift an older page. */
-export async function readHistoryPage(file: string, before?: number): Promise<{ events: RunEvent[]; olderCursor?: number }> {
+export async function readHistoryPage(file: string, before?: number, fits?: (event: RunEvent) => boolean): Promise<{ events: RunEvent[]; olderCursor?: number }> {
   let fd;
   const events: RunEvent[] = [];
   try {
@@ -108,7 +108,8 @@ export async function readHistoryPage(file: string, before?: number): Promise<{ 
         // Prefer complete turns. A single long turn can span several pages, but
         // always admit at least one record, even if it exceeds the byte budget.
         const boundary = event.k === "exit" && (events.length >= MAX_EVENTS / 2 || end - cursor >= MAX_BYTES / 2);
-        if (events.length && (boundary || events.length >= MAX_EVENTS || end - start > MAX_BYTES)) return { events: events.reverse(), olderCursor: cursor };
+        if ((events.length && (boundary || events.length >= MAX_EVENTS || end - start > MAX_BYTES)) || (fits && !fits(event)))
+          return { events: events.reverse(), olderCursor: cursor };
         events.push(event);
         cursor = start;
       }

@@ -102,7 +102,9 @@ export interface AgentTestResult {
 /** Normalized events. The main process parses claude's stream-json into these. */
 export type RunEventBody =
   /** steer: sent while Claude was working (live = straight into the running turn, queued = after the turn, redirect = turn interrupted for it) */
-  | { k: "user"; text: string; attachments?: Attachment[]; steer?: "live" | "queued" | "redirect"; sid?: string }
+  | { k: "user"; text: string; attachments?: Attachment[]; steer?: "live" | "queued" | "redirect"; sid?: string;
+      /** Same-project instructions use the input queue but carry no user approval. */
+      projectFrom?: { id: string; title: string } }
   /** Claude has received the steering message sid. */
   | { k: "steer_ack"; sid: string }
   /** A delegation was moved to the background so Claude could read a steering message (bridge id bg). */
@@ -154,7 +156,7 @@ export type RunEventBody =
   | { k: "worker_tokens"; id: string; tokens: number }
   | { k: "stderr"; text: string }
   /** Something the app did by itself (e.g. switched the work group because the lead ran out of quota). */
-  | { k: "notice"; text: string; warn?: boolean; quotaHandoff?: boolean }
+  | { k: "notice"; text: string; warn?: boolean; quotaHandoff?: boolean; projectSid?: string }
   /** Claude costUsd is the increase since its previous known reading. Legacy events may contain session totals. */
   | { k: "result"; who?: string; ok: boolean; costUsd?: number; durationSec?: number; turns?: number; text: string;
       replyMode?: "auto" | "explicit" | "files" | "normal" | "restored";

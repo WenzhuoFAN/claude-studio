@@ -1297,19 +1297,22 @@ function Lightbox({ src, onClose }: { src: string; onClose: () => void }) {
   );
 }
 
-/** Attachments of a message; removable chips in the composer when onRemove is given. */
-/** Label on a message sent while the lead was working. */
-function SteerTag({ mode, acked, live }: { mode: "live" | "queued" | "redirect"; acked: boolean; live: boolean }) {
+/** Show the originating conversation independently of delivery state. */
+function MessageTag({ ev, acked, live }: { ev: Extract<RunEvent, { k: "user" }>; acked: boolean; live: boolean }) {
+  const { steer: mode, projectFrom } = ev;
   const kind = mode === "redirect" ? "打断并改向" : "任务中引导";
   const state = acked ? "已送达" : !live ? "未送达" : mode === "live" ? "等组长做完当前这一步" : mode === "redirect" ? "正在停止当前这一轮" : "排队中，本轮结束后送达";
   return (
     <div className={"steer-tag" + (acked ? " ok" : "")}>
-      <span className="steer-kind">{kind}</span>
-      <span className="steer-state">{state}</span>
+      {projectFrom ? (
+        <span className="project-source" title={`${projectFrom.title} · ${projectFrom.id}`}>同项目指令 · 来自「{projectFrom.title}」</span>
+      ) : <span className="steer-kind">{kind}</span>}
+      {mode && <span className="steer-state">{state}</span>}
     </div>
   );
 }
 
+/** Attachments of a message; removable chips in the composer when onRemove is given. */
 function Attachments({ list, onRemove }: { list: Attachment[]; onRemove?: (a: Attachment) => void }) {
   const [big, setBig] = useState<string | null>(null);
   return (
@@ -1453,7 +1456,7 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
             return (
               <div key={seq} data-seq={seq} className={"msg user" + (it.ev.steer ? " steer" : "")}>
                 <div className="bubble">
-                  {it.ev.steer && <SteerTag mode={it.ev.steer} acked={!!it.acked} live={props.running} />}
+                  {(it.ev.steer || it.ev.projectFrom) && <MessageTag ev={it.ev} acked={!!it.acked} live={props.running} />}
                   {it.ev.attachments?.length ? <Attachments list={it.ev.attachments} /> : null}
                   {it.ev.text}
                 </div>

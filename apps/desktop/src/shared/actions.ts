@@ -91,6 +91,8 @@ export class ActionIndex {
   accept(e: RunEvent) {
     if (e.seq <= this.lastSeq) return;
     this.lastSeq = e.seq;
+    // A peer cannot answer a question or dismiss a pending permission request.
+    if (e.k === "user" && e.projectFrom) return;
     // A new turn supersedes old failures and permission errors, including
     // redirects and silent retries that do not start with a user message.
     if (this.betweenTurns && ["user", "init", "tool", "delegate", "text", "result", "exit"].includes(e.k)) {

@@ -70,7 +70,10 @@ else if (program === "codex" && verb === "exec") {
   console.log(JSON.stringify({ type: "system", subtype: "init", session_id: "chat-session" }));
   console.log(JSON.stringify({ ...request, isReplay: true }));
   console.log(JSON.stringify({ type: "result", subtype: "success", result: "[[STUDIO_TOOLS]]", usage: { input_tokens: 15, output_tokens: 5 } }));
-} else if (program === "claude" && verb === "-p") {
+} else if (program === "claude" && verb === "-p") await runClaude();
+else process.exitCode = 1;
+
+async function runClaude() {
   const require = createRequire(new URL("../../../packages/bridge/package.json", import.meta.url));
   const { Client } = require("@modelcontextprotocol/sdk/client/index.js");
   const { StdioClientTransport } = require("@modelcontextprotocol/sdk/client/stdio.js");
@@ -78,18 +81,43 @@ else if (program === "codex" && verb === "exec") {
   const line = (ev) => console.log(JSON.stringify(ev));
   const cwd = process.cwd();
   try {
-    const request = JSON.parse(await new Promise((r) => createInterface({ input: process.stdin }).once("line", r)));
-    line({ ...request, isReplay: true });
+    const messages = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
+    const receive = async () => {
+      const request = JSON.parse((await messages.next()).value);
+      line({ ...request, isReplay: true });
+      return request.message.content.at(-1).text;
+    };
+    const prompt = await receive();
     const args = process.argv;
-    if (request.message.content.at(-1).text.endsWith("什么是星图？")) {
+    if (prompt.endsWith("什么是星图？")) {
       assert.equal(args[args.indexOf("--resume") + 1], "chat-session");
       line({ type: "system", subtype: "init", session_id: "chat-session" });
+    }
+    const mcp = JSON.parse(fs.readFileSync(args[args.indexOf("--mcp-config") + 1], "utf8")).mcpServers["mao-bridge"];
+    if (prompt.endsWith("乙组推进到第二步") || args.includes("finished-session")) {
+      const live = !args.includes("finished-session");
+      const name = live ? "乙组" : "甲组";
+      if (live) line({ type: "assistant", message: { content: [{ type: "text", text: name + "完成第二步" }] } });
+      const timer = setTimeout(() => process.stdin.destroy(), 12000);
+      const instruction = live ? await receive() : prompt;
+      clearTimeout(timer);
+      assert.ok(instruction.includes("[同项目指令]") && instruction.includes(name + "请推进到第三步"), instruction);
+      return line({ type: "result", subtype: "success", result: name + "完成第三步" });
+    }
+    await client.connect(new StdioClientTransport(mcp));
+    const call = async (name, params) => {
+      const r = await client.callTool({ name, arguments: params }, undefined, { timeout: 8000 });
+      const t = r.content.map((x) => x.text).join("\n");
+      assert.ok(!r.isError, t);
+      return t;
+    };
+    if (prompt.endsWith("监督另外两个窗口的任务，并推进到第三步后汇总")) {
+      await supervise(client, call);
+      return line({ type: "result", subtype: "success", result: "甲乙两组均已完成第三步" });
     }
     assert.ok(args.includes("sonnet") && args.includes("high"));
     assert.ok(args.find((a) => a.includes("[按需拆分]")));
     assert.ok(args.some(a => a.includes("retryOf") && a.includes("上一次委派") && a.includes("dependsOn")));
-    const mcp = JSON.parse(fs.readFileSync(args[args.indexOf("--mcp-config") + 1], "utf8")).mcpServers["mao-bridge"];
-    await client.connect(new StdioClientTransport(mcp));
     const tools = (await client.listTools()).tools;
     const submitSchema = tools.find(t => t.name === "submit_task").inputSchema;
     assert.match(submitSchema.properties.retryOf.description, /same task/i);
@@ -103,12 +131,6 @@ else if (program === "codex" && verb === "exec") {
       assert.match(summary, /屏幕录制.*辅助功能.*模拟输入/);
       assert.equal(!!preflight.isError, (summary.match(/已授权/g) || []).length !== 3);
     }
-    const call = async (name, params) => {
-      const r = await client.callTool({ name, arguments: params }, undefined, { timeout: 8000 });
-      const t = r.content.map((x) => x.text).join("\n");
-      assert.ok(!r.isError, t);
-      return t;
-    };
     const submit = async (task, mode, dependsOn = [], retryOf) =>
       (await call("submit_task", { agentId: "codex", task, cwd, mode, dependsOn, retryOf, allowNetwork: false })).match(/delegation: (d[\w-]+)/)[1];
     await call("post_note", { to: "all", text: "开始本轮检查", kind: "decision" });
@@ -136,4 +158,35 @@ else if (program === "codex" && verb === "exec") {
   } finally {
     await client.close();
   }
-} else process.exitCode = 1;
+}
+
+async function supervise(client, call) {
+  const list = "list_project_conversations", read = "read_project_conversation", send = "send_project_instruction";
+  for (const tool of [list, read, send]) assert.ok(process.argv.includes("mcp__mao-bridge__" + tool));
+  const { conversations } = JSON.parse(await call(list, {}));
+  assert.deepEqual(conversations.map(c => c.title).sort(), ["乙组推进到第二步", "甲组"]);
+  for (const name of [read, send]) {
+    const result = await client.callTool({ name, arguments: { id: "outside", ...(name === send ? { text: "禁止跨项目" } : {}) } });
+    assert.ok(result.isError, name);
+  }
+  // A live read can wake on the input acknowledgement before the answer.
+  const readUntil = async (id, text, afterSeq) => {
+    for (let i = 0; i < 5; i++) {
+      const page = JSON.parse(await call(read, afterSeq === undefined ? { id } : { id, afterSeq, waitSec: 3 }));
+      if (page.messages.some(m => m.text === text)) return page.lastSeq;
+      if (page.lastSeq === afterSeq) break;
+      afterSeq = page.lastSeq;
+    }
+    assert.fail("未读到进度：" + text);
+  };
+  for (const [name, status, delivery] of [["甲组", "done", "started"], ["乙组", "running", "live"]]) {
+    const peer = conversations.find(c => c.title.startsWith(name));
+    assert.equal(peer.status, status);
+    const id = peer.id;
+    const before = await readUntil(id, name + "完成第二步");
+    const receipt = JSON.parse(await call(send, { id, text: name + "请推进到第三步" }));
+    assert.equal(receipt.delivery, delivery);
+    assert.ok(receipt.seq > before);
+    await readUntil(id, name + "完成第三步", receipt.seq);
+  }
+}

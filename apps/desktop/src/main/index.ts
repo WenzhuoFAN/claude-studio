@@ -1048,7 +1048,7 @@ app.whenReady().then(async () => {
   }, (caller, action) => computer.run(caller, action), {
     read: (id) => quota.q.apiBalances?.[id],
     refused: (id, model) => quota.packRefused(id, model),
-  });
+  }, (request, signal) => runs.projectConversations(request, signal));
   agents.on("changed", (list) => win?.webContents.send("agentsChanged", list));
   // live member availability (login / key / quota / usage limits reported by delegations), for the lead and the bridge
   // Focus and dispatch can arrive in the same event loop. Avoid re-running
@@ -1141,6 +1141,11 @@ app.whenReady().then(async () => {
     },
     appUrl: appSrv.url,
     appToken: appSrv.token,
+    requireProject: (pid) => {
+      accounts.requireWorkspace();
+      const project = projects.get(pid);
+      if (!project || project.removed) throw new Error("项目已不可用。");
+    },
     projectRules: (pid) => projects.get(pid)?.allowRules ?? [],
     group: (m) => resolveGroup(getPresets(), m.options?.groupId, agents.all()),
     memberState: (id, model) => memberState(id, { ...statusSrc, model: () => effectiveModel(id, model) }),

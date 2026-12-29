@@ -101,6 +101,20 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     await wait();
     const interrupted = groups().at(-1);
     check(!progress(interrupted) && interrupted.querySelector(".tool-log-elapsed").innerText === "用时 3 秒", "An interrupted tool lost its known elapsed time");
+
+    const projectFrom = { id:"b", title:"同项目协调窗口" };
+    window.liveEvent("a", event({ k:"user", projectFrom, text:"核对进度" }, 518000));
+    window.liveEvent("a", event({ k:"user", projectFrom, text:"请继续第三步", steer:"queued", sid:"p1" }, 519000));
+    await wait();
+    const [direct, queued] = [...chat().querySelectorAll(".project-source")].map(el => el.closest(".bubble"));
+    check(direct?.innerText.includes("同项目指令 · 来自「同项目协调窗口」") && direct.innerText.includes("核对进度") &&
+      !direct.querySelector(".steer-state"), "Direct project instructions should show their source without a queue state");
+    check(queued?.innerText.includes("请继续第三步") && queued.querySelector(".steer-state")?.innerText.includes("排队中"),
+      "Project instructions lost their queued delivery state");
+    window.liveEvent("a", event({ k:"steer_ack", sid:"p1" }, 520000));
+    await wait();
+    check(queued.querySelector(".steer-state").innerText === "已送达" &&
+      queued.querySelector(".project-source").innerText.includes(projectFrom.title), "The delivery receipt lost its project source");
   } finally {
     window.mao.getRun = original;
     window.choose("b");
