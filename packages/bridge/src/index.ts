@@ -567,7 +567,8 @@ async function runMember(agentId: string, a: Request, asyncTask: boolean, assign
   const previous = key && !a.resumeId && !a.fresh ? pickSessionState(agentId, key) : undefined;
   // Never shorten a running workflow. Preserve the native thread for both a
   // follow-up chat and the first request that actually needs project tools.
-  const mode = previous && !previous.compact ? undefined : workerReplyMode(a, !!key, previous?.compact);
+  const apiText = def?.type === "openai" && (def.builtin === "glm" || def.builtin === "kimi");
+  const mode = previous && !previous.compact ? undefined : workerReplyMode(a, !!key, previous?.compact, apiText);
   if (key) markBusy(agentId);
   try {
     const { outcome, compact } = await runWorkerReply(
@@ -576,7 +577,10 @@ async function runMember(agentId: string, a: Request, asyncTask: boolean, assign
       mode,
       cancelled,
       async (request, profile, prior) => {
-        if (profile && !key) return runTextMember(agentId, def, request, deepseek);
+        if (profile && !key) {
+          const question = profile === "reply" && !a.discussion ? a.task : undefined;
+          return runTextMember(agentId, def, request, deepseek, question);
+        }
         if (isolate) return runIsolatedMember(agentId, def, request, assignment, cancelled, deepseek);
         const resumeId = prior?.sessionId ?? request.resumeId;
         const invoke = (task: Request, resume: boolean, next?: WorkerContinuation) =>
@@ -609,9 +613,10 @@ async function runMember(agentId: string, a: Request, asyncTask: boolean, assign
 
 /** Text-only adapters and consultations need no project copy. Give the CLI
  * a private, empty directory until an ordinary project call is requested. */
-async function runTextMember(agentId: string, def: AgentDef | undefined, a: Request, deepseek: boolean): Promise<Outcome> {
+async function runTextMember(agentId: string, def: AgentDef | undefined, a: Request, deepseek: boolean, question?: string): Promise<Outcome> {
   if (def?.type === "openai") {
-    const result = await runOpenAiAgent(def, a.task, a.cwd, a.timeoutSec ?? DEFAULT_TIMEOUT_SEC, a.model, false, true, undefined, true);
+    const task = question ? { brief: a.task, chat: { question, history: [] } } : a.task;
+    const result = await runOpenAiAgent(def, task, a.cwd, a.timeoutSec ?? DEFAULT_TIMEOUT_SEC, a.model, false, true, undefined, true);
     return { result };
   }
   const cwd = mkdtempSync(path.join(os.tmpdir(), "studio-reply-"));

@@ -31,7 +31,7 @@ const hook = registerHooks({
       if (id === "./secretstore") return { url: moduleText("export const decryptSecret=()=>null, encryptSecret=()=>null"), shortCircuit: true };
       if (id === "./quota") return { url: moduleText("export const CODEX_FRESH_MS=600000"), shortCircuit: true };
       if (id === "node:child_process" || id.endsWith("bridge/src/locate")) return { url: fake, shortCircuit: true };
-      if (id.startsWith(".")) return { url: new URL(id + ".ts", parent).href, shortCircuit: true };
+      if (id.startsWith(".") && !id.endsWith(".ts")) return { url: new URL(id + ".ts", parent).href, shortCircuit: true };
     }
     return next(id, context);
   },

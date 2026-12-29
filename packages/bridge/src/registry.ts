@@ -5,6 +5,7 @@
 //               output plain text or JSONL (answerField = dotted path of the final answer)
 //   openai   -> OpenAI-compatible chat API. Run by the desktop app (it holds the encrypted key); the bridge
 //               calls the app over 127.0.0.1 with a per-session token, so keys never reach this process.
+import type { ApiChat } from "./apiChat.js";
 import type { ApiTool } from "./apiTools.js";
 import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -363,7 +364,7 @@ export const automaticGlm = (a: AgentDef) => a.openai?.autoGlmPacks !== false
   && a.openai?.baseUrl?.trim().replace(/\/+$/, "") === "https://open.bigmodel.cn/api/paas/v4";
 
 /** Ask the desktop app to run an OpenAI-compatible agent (the app holds the key). */
-export async function runOpenAiAgent(def: AgentDef, task: string, cwd: string, timeoutSec: number, model?: string, asLead = false, projectTools = false, image?: ComputerReply["image"], replyOnly = false, tools?: ApiTool[]): Promise<AgentResult> {
+export async function runOpenAiAgent(def: AgentDef, task: string | { brief: string; chat: ApiChat }, cwd: string, timeoutSec: number, model?: string, asLead = false, projectTools = false, image?: ComputerReply["image"], replyOnly = false, tools?: ApiTool[]): Promise<AgentResult> {
   const url = process.env.MAO_APP_URL;
   const token = process.env.MAO_APP_TOKEN;
   const started = Date.now();
@@ -397,7 +398,7 @@ export async function runOpenAiAgent(def: AgentDef, task: string, cwd: string, t
       body: JSON.stringify({
         agentId: def.id,
         delegationId: id,
-        task,
+        ...(typeof task === "string" ? { task } : { task: task.brief, chat: task.chat }),
         cwd,
         timeoutSec,
         model: model || def.openai?.model,
