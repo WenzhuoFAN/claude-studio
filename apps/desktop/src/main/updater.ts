@@ -2,10 +2,14 @@
 // electron-updater. macOS uses the same metadata and our verified ZIP installer.
 import { app, shell } from "electron";
 import { EventEmitter } from "node:events";
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { autoUpdater } from "electron-updater";
 import type { UpdateStatus } from "../shared/types";
-import { RELEASES, cannotSelfUpdate, MacUpdateIdentityError, pickZip, prepareMacUpdate, spawnMacInstaller, type MacFile } from "./macupdate";
-import { markQuitting } from "./tray";
+import { RELEASES, cannotSelfUpdate, MacUpdateIdentityError, pickZip, prepareMacUpdate, spawnMacInstaller, verifyMacUpdate, type MacFile } from "./macupdate";
+import { isQuitting, markQuitting, resetQuitting } from "./tray";
+
+type Approved = { version: string; sha512: string };
 
 const EVERY_HOURS = 4;
 const MAC = process.platform === "darwin";
@@ -18,8 +22,9 @@ export class Updater extends EventEmitter {
   status: UpdateStatus = { state: "idle", current: app.getVersion() };
   private started = false;
   private active: Promise<UpdateStatus> | null = null;
-  private macReady: string | null = null;
-  private macInstalling = false;
+  private pending?: { path: string; version: string; sha512?: string };
+  private installing = false;
+  private protectedVersion: (version?: string) => boolean = () => false;
 
   constructor() {
     super();
@@ -30,24 +35,55 @@ export class Updater extends EventEmitter {
     autoUpdater.on("download-progress", (p) => this.progress(Math.round(p.percent)));
     autoUpdater.on("update-downloaded", () => {
       // BaseUpdater registers its install-on-quit handler immediately after this event.
-      if (!MAC && this.status.state === "downloading") autoUpdater.autoInstallOnAppQuit = true;
+      if (!MAC && this.status.state === "downloading") autoUpdater.autoInstallOnAppQuit = !this.protectedVersion(this.status.version);
     });
     autoUpdater.on("error", (e) => {
       // Check/download failures also reject the active promise. Its error handler
       // knows which previous package (if any) can still be installed.
-      if (!this.active) this.set({ state: "error", error: message(e) });
+      if (this.installing) {
+        this.installing = false;
+        resetQuitting();
+        this.set({ state: "error", version: this.status.version, error: message(e) });
+      } else if (!this.active) this.set({ state: "error", error: message(e) });
     });
-    if (MAC)
-      app.on("will-quit", () => {
-        if (this.macReady && !this.macInstalling) {
-          this.macInstalling = true;
-          try {
-            spawnMacInstaller(this.macReady, false);
-          } catch {
-            /* the next start checks again */
-          }
+    app.on("will-quit", () => {
+      if (this.protectedVersion(this.pending?.version ?? this.status.version)) {
+        autoUpdater.autoInstallOnAppQuit = false;
+      } else if (MAC && this.pending && !this.installing) {
+        this.installing = true;
+        try {
+          spawnMacInstaller(this.pending.path, false);
+        } catch {
+          /* the next start checks again */
         }
-      });
+      }
+    });
+  }
+
+  get quitting() {
+    return isQuitting();
+  }
+
+  setInstallGuard(guard: (version?: string) => boolean) {
+    this.protectedVersion = guard;
+    if (guard(this.pending?.version ?? this.status.version)) autoUpdater.autoInstallOnAppQuit = false;
+  }
+
+  matches(g: Approved) {
+    return this.status.state === "ready" && this.status.version === g.version && this.pending?.version === g.version && this.pending.sha512 === g.sha512;
+  }
+
+  async verify(g: Approved) {
+    const staged = this.pending;
+    if (!staged || !this.matches(g)) throw new Error("下载的版本或摘要不符合授权");
+    if (MAC) {
+      await verifyMacUpdate(staged.path, g.version);
+    } else {
+      const hash = createHash("sha512");
+      for await (const chunk of createReadStream(staged.path)) hash.update(chunk);
+      if (hash.digest("base64") !== g.sha512) throw new Error("安装包摘要与授权不一致");
+    }
+    if (staged !== this.pending || !this.matches(g)) throw new Error("校验期间安装包已变化");
   }
 
   private set(next: Omit<UpdateStatus, "current">) {
@@ -67,8 +103,8 @@ export class Updater extends EventEmitter {
     // CI self-test: install from a local ZIP in an isolated copy.
     if (MAC && process.env.MAO_MAC_UPDATE_ZIP) {
       this.download(app.getVersion(), undefined, process.env.MAO_MAC_UPDATE_ZIP).then(() => {
-        console.log("[update-test] prepared=" + !!this.macReady + " state=" + this.status.state + " " + (this.status.reason ?? ""));
-        if (this.macReady) this.install();
+        console.log("[update-test] prepared=" + !!this.pending + " state=" + this.status.state + " " + (this.status.reason ?? ""));
+        if (this.pending) this.install();
         else app.exit(1);
       });
       return;
@@ -78,6 +114,7 @@ export class Updater extends EventEmitter {
   }
 
   check(): Promise<UpdateStatus> {
+    if (this.installing) return Promise.resolve(this.status);
     if (!app.isPackaged) return Promise.resolve(this.set({ state: "error", error: "开发版不检查更新（只有安装版会自动更新）" }));
     // A ready installer is not a live check. Only coalesce work still in flight.
     if (!this.active) {
@@ -97,15 +134,16 @@ export class Updater extends EventEmitter {
       const result = await autoUpdater.checkForUpdates();
       if (!result) throw new Error("更新服务暂不可用");
       const { version, files } = result.updateInfo;
+      const file = MAC ? pickZip(files) : files?.find((f) => /\.exe$/i.test(f.url));
       // GitHub publishes stable x.y.z releases. A stale mirror may report an
       // older build. Rechecking a manual fallback may retry the same release.
       if (previous?.version) {
         const cmp = version.localeCompare(previous.version, "en", { numeric: true });
-        if (!result.isUpdateAvailable || cmp < 0 || (cmp === 0 && previous.state === "ready"))
+        if (!result.isUpdateAvailable || cmp < 0 || (cmp === 0 && previous.state === "ready" && file?.sha512 === this.pending?.sha512))
           return this.set({ ...previous, checkedAt: Date.now(), error: undefined });
       }
       if (!result.isUpdateAvailable) return this.set({ state: "latest", checkedAt: Date.now() });
-      return this.download(version, MAC ? pickZip(files) : undefined, undefined, previous);
+      return this.download(version, file, undefined, previous);
     } catch (e) {
       const error = message(e);
       return this.set(previous ? { ...previous, error } : { state: "error", error });
@@ -117,25 +155,25 @@ export class Updater extends EventEmitter {
     const url = RELEASES + "/tag/v" + version;
     const why = MAC && cannotSelfUpdate();
     if (why) {
-      this.macReady = null;
+      this.pending = undefined;
       return this.set({ state: "available", version, url, reason: why, checkedAt });
     }
-    const oldMac = this.macReady;
-    this.macReady = null;
+    const oldMac = MAC && this.pending;
+    this.pending = undefined;
     if (!MAC) autoUpdater.autoInstallOnAppQuit = false;
     this.set({ state: "downloading", version, percent: 0, checkedAt });
     try {
-      if (MAC) {
-        this.macReady = await prepareMacUpdate(version, file, (percent) => this.progress(percent), undefined, zipFile);
-      } else {
-        await autoUpdater.downloadUpdate();
-        autoUpdater.autoInstallOnAppQuit = true;
-      }
+      const path = MAC
+        ? await prepareMacUpdate(version, file, (percent) => this.progress(percent), undefined, zipFile)
+        : (await autoUpdater.downloadUpdate())[0];
+      if (!path) throw new Error("找不到下载的安装包");
+      this.pending = { path, version, sha512: file?.sha512 };
+      if (!MAC) autoUpdater.autoInstallOnAppQuit = !this.protectedVersion(version);
       return this.set({ state: "ready", version, checkedAt });
     } catch (e) {
       const error = "下载 v" + version + " 失败，" + message(e);
       if (oldMac && previous?.state === "ready") {
-        this.macReady = oldMac;
+        this.pending = oldMac;
         return this.set({ ...previous, error, checkedAt });
       }
       if (e instanceof MacUpdateIdentityError) return this.set({ state: "error", version, error, checkedAt });
@@ -149,23 +187,25 @@ export class Updater extends EventEmitter {
   }
 
   /** Restart now and install the downloaded version (macOS without self-update: open the download page). */
-  install() {
+  install(approved?: Approved): boolean {
+    if (this.installing || isQuitting() || (approved && !this.matches(approved))) return false;
     if (this.status.state === "available") shell.openExternal(this.status.url ?? RELEASES);
-    else if (this.status.state === "ready") {
-      if (!MAC) {
-        markQuitting();
-        return autoUpdater.quitAndInstall(true, true);
-      }
-      if (!this.macReady || this.macInstalling) return;
+    else if (this.status.state === "ready" && this.pending && (approved || !this.protectedVersion(this.status.version))) {
       try {
-        spawnMacInstaller(this.macReady, process.env.MAO_MAC_UPDATE_NO_RELAUNCH !== "1");
-        this.macInstalling = true;
+        if (MAC) spawnMacInstaller(this.pending.path, process.env.MAO_MAC_UPDATE_NO_RELAUNCH !== "1");
+        this.installing = true;
         markQuitting();
-        app.quit();
+        if (MAC) app.quit();
+        else autoUpdater.quitAndInstall(true, true);
+        return this.installing;
       } catch (e) {
-        this.macReady = null;
-        this.set({ state: "available", version: this.status.version, url: RELEASES + "/tag/v" + this.status.version, reason: message(e) });
+        this.installing = false;
+        resetQuitting();
+        this.pending = undefined;
+        if (MAC) this.set({ state: "available", version: this.status.version, url: RELEASES + "/tag/v" + this.status.version, reason: message(e) });
+        else this.set({ state: "error", version: this.status.version, error: message(e) });
       }
     }
+    return false;
   }
 }

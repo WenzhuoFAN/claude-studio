@@ -18,6 +18,7 @@ import { activeWorkers } from "./capacity.js";
 import { previousChoice, rankingContext, getContext, setContext, stats } from "./coordination.js";
 import { registerDesktopGuard } from "./desktopGuard.js";
 import { registerComputerUse } from "./computer.js";
+import { registerProjectConversations } from "./projectConversations.js";
 import { runWorkerReply, workerReplyMode, type WorkerProfile } from "./workerReply.js";
 import { runComputerWorker } from "./computerWorker.js";
 import { Scheduler, type Request, type Outcome } from "./tasks.js";
@@ -849,6 +850,7 @@ if (DEPUTY && inGroup(DEPUTY)) {
   );
 }
 
+registerProjectConversations(server);
 if (collabEnabled()) {
   server.registerTool(
     "project_status",

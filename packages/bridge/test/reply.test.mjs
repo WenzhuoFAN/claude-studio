@@ -67,6 +67,15 @@ test("短答只用于独立问题，保留上下文、依赖、测试、桌面�
   assert.equal(replyMode("再举个例子", true), "auto");
 });
 
+test("同项目窗口和对话查询保留工具", () => {
+  for (const task of [
+    "监督另外两个窗口的任务，并推进，推进到第三步之后给我一个汇总报告",
+    "另一个窗口的结论是什么？",
+    "其他对话的结论是什么？",
+    "What are the other conversations doing?",
+  ]) assert.equal(replyMode(task, false), undefined, task);
+});
+
 test("文件读取限定在明确的单一相对路径，跟进问题只在同一精简会话中使用", () => {
   for (const task of ["read src/test.ts", "请读取 evidence.txt 的内容，只回复其中的代号。", "查看 信息.csv"]) {
     assert.equal(workerReplyMode({ ...base, task }, true), "files");

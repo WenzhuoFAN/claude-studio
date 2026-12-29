@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { actionLabels, filterActions, type ActionCommand, type ActionItem, type ActionKind, type ActionFilter, type ActionResult, type ActionView } from "../../shared/actions";
-import type { Project } from "../../shared/types";
+import type { Project, RunMeta } from "../../shared/types";
 import { cleanError } from "./display";
 import { waitReasonText } from "./derive";
 import { WorkspaceIcon } from "./WorkspaceIcon";
+import { Reply } from "./ControlReply";
+import { coordinatorItem } from "./useCoordination";
 import "./actions.css";
 
 const api = window.mao;
@@ -69,7 +71,10 @@ export function duration(ms: number) {
 
 type Jump = (item: ActionItem) => void;
 
-function ActionCard({ item, project, jump, now }: { item: ActionItem; project: string; jump: Jump; now: number }) {
+function ActionCard({ item, project, jump, now, run, takesSteering }: {
+  item: ActionItem; project: string; jump: Jump; now: number; run?: RunMeta; takesSteering: (run: RunMeta) => boolean;
+}) {
+  const [replying, setReplying] = useState(false);
   const [busy, setBusy] = useState(false);
   const [abandoning, setAbandoning] = useState(false);
   const [warning, setWarning] = useState<ActionResult>();
@@ -94,15 +99,15 @@ function ActionCard({ item, project, jump, now }: { item: ActionItem; project: s
   const reason = item.waitReason && waitReasonText(item.waitReason,
     "taskId" in item.waitReason && item.waitReason.taskId === taskId ? item.taskNumber : undefined);
   const icon = kind === "approval" ? "permissions" : kind === "verification" ? "verify" : kind;
-  const label = archived ? "查看原对话" : kind === "review" ? "前往审查" : kind === "verification" ? "查看验证" : kind === "question" ? "去回复" :
+  const label = coordinatorItem(item) ? "查看统筹" : archived ? "查看原对话" : kind === "review" ? "前往审查" : kind === "verification" ? "查看验证" : kind === "question" ? "去回复" :
     kind === "approval" && !item.native ? "前往审批" : taskId ? "查看任务" : "查看对话";
-  const markHandled = !archived && !blocked && (kind === "failed" || kind === "verification" || kind === "question");
+  const markHandled = !coordinatorItem(item) && !archived && !blocked && (kind === "failed" || kind === "verification" || kind === "question");
   return (
     <article className="action-card" data-kind={kind} data-run={runId} aria-label={project + " · " + item.title}>
       <div className="action-glyph"><WorkspaceIcon name={icon} size={21} /></div>
       <div className="action-copy">
         <div className="action-source">
-          <b>{archived ? archiveLabels[kind] : actionLabels[kind]}</b>
+          <b>{coordinatorItem(item) ? "项目统筹" : archived ? archiveLabels[kind] : actionLabels[kind]}</b>
           <span className="action-project" title={project}>{project}</span>
           <span className="action-thread" title={item.thread}>{item.thread}</span>
         </div>
@@ -130,6 +135,8 @@ function ActionCard({ item, project, jump, now }: { item: ActionItem; project: s
             </>
           )}
           {!archived && kind === "conflict" && <button className="action-minor" data-command="cancel" disabled={busy} onClick={() => void act("cancel")}>取消本次派工</button>}
+          {!archived && kind === "question" && run && <button className="action-minor" data-command="reply"
+            aria-expanded={replying} disabled={busy} onClick={() => setReplying(!replying)}>{replying ? "收起" : "直接回复"}</button>}
           {markHandled && <button className="action-minor" data-command="resolve" disabled={busy} onClick={() => void act("resolve")}
             title="将此事项归档，保留原对话和任务状态">标为已处理</button>}
           <button className="action-jump" disabled={busy} onClick={() => jump(item)}>
@@ -137,6 +144,8 @@ function ActionCard({ item, project, jump, now }: { item: ActionItem; project: s
           </button>
         </div>
       </div>
+      {replying && run && <div className="cc-more"><Reply run={run} steer={takesSteering(run)}
+        placeholder={run.status === "running" && !takesSteering(run) ? "本轮结束后交给组长处理" : "回复组长"} done={() => setReplying(false)} /></div>}
       {(error || abandoning || warning) && <div className="action-warning" role="alert">
         {error && <div>{error}</div>}
         {abandoning ? <>
@@ -149,8 +158,8 @@ function ActionCard({ item, project, jump, now }: { item: ActionItem; project: s
   );
 }
 
-export function ActionCenter({ items: pending, projects, jump, close, error: pendingError, focusRun, account }: {
-  items: ActionItem[]; projects: Project[]; jump: Jump; close: () => void; error: string; focusRun?: string; account: string;
+export function ActionCenter({ items: pending, projects, runs, takesSteering, jump, error: pendingError, focusRun, account }: {
+  items: ActionItem[]; projects: Project[]; jump: Jump; runs: Map<string, RunMeta>; takesSteering: (r: RunMeta) => boolean; error: string; focusRun?: string; account: string;
 }) {
   const [archived, setArchived] = useState(false);
   const history = useActions(projects, account, archived ? "archived" : null);
@@ -163,7 +172,7 @@ export function ActionCenter({ items: pending, projects, jump, close, error: pen
   const [archiveFilter, setArchiveFilter] = useState<ActionFilter>({});
   const filter = archived ? archiveFilter : pendingFilter;
   const setFilter = archived ? setArchiveFilter : setPendingFilter;
-  const heading = archived ? "已归档" : "待处理";
+  const heading = archived ? "已归档" : "待我处理";
   const labels = archived ? archiveLabels : actionLabels;
   useEffect(() => {
     if (!focusRun) return;
@@ -174,73 +183,60 @@ export function ActionCenter({ items: pending, projects, jump, close, error: pen
     const timer = window.setInterval(() => setNow(Date.now()), 15_000);
     return () => clearInterval(timer);
   }, []);
-  useEffect(() => {
-    const back = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.defaultPrevented) close(); };
-    window.addEventListener("keydown", back);
-    return () => window.removeEventListener("keydown", back);
-  }, [close]);
   const names = useMemo(() => new Map(projects.map(p => [p.id, p.name])), [projects]);
   const results = useMemo(() => filterActions(items, filter, names), [items, filter, names]);
   const unique = new Set(items.map(a => a.projectId));
   const blocked = items.reduce((n, a) => n + a.blocked, 0);
   const active = !!(filter.projectId || filter.kind);
   return (
-    <main className="action-center" aria-label={heading} data-archived={archived}>
-      <div className="action-content">
-        <header className="action-heading">
-          <div>
-            <h1>{heading}</h1>
-            <p aria-live="polite">{loading ? "正在读取归档记录…" : items.length
-              ? <>{unique.size} 个项目 · {items.length} 项{heading}{blocked > 0 && <> · <strong>{blocked} 项下游任务受阻</strong></>}</>
-              : archived ? "在这里查找已处理的事项" : "汇总所有项目中需要你确认的事项"}</p>
-          </div>
-          <div className="action-nav">
-            <button className="action-back action-switch" data-view={archived ? "pending" : "archived"} onClick={() => setArchived(!archived)}>
-              <WorkspaceIcon name={archived ? "inbox" : "archive"} size={16} />{archived ? "返回待处理" : "已归档"}
-            </button>
-            <button className="action-back" onClick={close}>返回工作区 <kbd>Esc</kbd></button>
-          </div>
-        </header>
-        {archived ? <p className="action-info">这里保存你标为「已处理」的事项和权限审批记录。原对话保持不变。</p> :
-          <details className="action-info fold">
-            <summary>哪些事项会显示在这里？</summary>
-            <p>这里列出需要审查、答复、授权、复验或恢复的事项，以及阻塞后续任务的问题。</p>
-            <p>已完成、已停止或已归档对话中的旧错误不会计入。普通失败只显示最近 24 小时内未解决的记录，重试后移除旧错误。</p>
-            <p>标为已处理后可在「已归档」查看。归档不会改变原对话、文件审查或验证结果。</p>
-          </details>}
-        <div className="action-toolbar">
-          <label><WorkspaceIcon name="folder" /><select aria-label="筛选项目" value={filter.projectId ?? ""}
-            onChange={e => setFilter({ ...filter, projectId: e.target.value })}>
-            <option value="">全部项目</option>
-            {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-            {unique.has(undefined) && <option value="legacy">未归类</option>}
-          </select></label>
-          <label><WorkspaceIcon name="inbox" /><select aria-label="筛选事项类型" value={filter.kind ?? ""}
-            onChange={e => setFilter({ ...filter, kind: e.target.value as ActionKind })}>
-            <option value="">全部类型</option>
-            {kinds.map(k => <option value={k} key={k}>{labels[k]}</option>)}
-          </select></label>
-          {active && <button className="action-minor" onClick={() => setFilter({ sort: filter.sort })}>清除筛选</button>}
-          <label className="action-sort"><WorkspaceIcon name="sorter" /><select aria-label="排序方式" value={filter.sort ?? (archived ? "newest" : "priority")}
-            onChange={e => setFilter({ ...filter, sort: e.target.value as ActionFilter["sort"] })}>
-            {!archived && <option value="priority">阻塞与优先级</option>}
-            <option value="oldest">{archived ? "最早归档" : "等待最久"}</option>
-            <option value="newest">{archived ? "最近归档" : "最新收到"}</option>
-            <option value="project">按项目</option>
-            <option value="kind">按事项类型</option>
-          </select></label>
-        </div>
-        {error && <div className="action-warning" role="alert">{error}</div>}
-        <div className="action-list">
-          {results.map(item => <ActionCard key={item.runId + ":" + item.key} item={item}
-            project={names.get(item.projectId ?? "") ?? "未归类"} jump={jump} now={now} />)}
-          {!loading && !error && !results.length && <div className="action-empty">
-            <WorkspaceIcon name={archived ? "archive" : "inbox"} size={38} />
-            <h2>{active ? "没有匹配的事项" : archived ? "暂时没有已归档的事项" : "目前没有需要你处理的事项"}</h2>
-            {active && <button className="btn small" onClick={() => setFilter({})}>查看全部</button>}
-          </div>}
-        </div>
+    <section className="action-inbox" aria-label={heading} data-archived={archived}>
+      <header className="action-nav">
+        <p aria-live="polite">{loading ? "正在读取归档记录…" : items.length
+          ? <>{unique.size} 个项目 · {items.length} 项{archived ? "已归档" : "待处理"}{blocked > 0 && <> · <strong>{blocked} 项下游任务受阻</strong></>}</>
+          : archived ? "在这里查找已处理的事项" : "汇总所有项目中需要你确认的事项"}</p>
+        <button className="action-back action-switch" data-view={archived ? "pending" : "archived"} onClick={() => setArchived(!archived)}>
+          <WorkspaceIcon name={archived ? "inbox" : "archive"} size={16} />{archived ? "返回待处理" : "已归档"}
+        </button>
+      </header>
+      {archived ? <p className="action-info">这里保存你标为「已处理」的事项和权限审批记录。原对话保持不变。</p> :
+        <details className="action-info fold">
+          <summary>哪些事项会显示在这里？</summary>
+          <p>这里列出需要审查、答复、授权、复验或恢复的事项，以及统筹提醒、发布确认和阻塞后续任务的问题。</p>
+          <p>已完成、已停止或已归档对话中的旧错误不会计入。普通失败只显示最近 24 小时内未解决的记录，重试后移除旧错误。</p>
+          <p>标为已处理后可在「已归档」查看。归档不会改变原对话、文件审查或验证结果。</p>
+        </details>}
+      <div className="action-toolbar">
+        <label><WorkspaceIcon name="folder" /><select aria-label="筛选项目" value={filter.projectId ?? ""}
+          onChange={e => setFilter({ ...filter, projectId: e.target.value })}>
+          <option value="">全部项目</option>
+          {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+          {unique.has(undefined) && <option value="legacy">未归类</option>}
+        </select></label>
+        <label><WorkspaceIcon name="inbox" /><select aria-label="筛选事项类型" value={filter.kind ?? ""}
+          onChange={e => setFilter({ ...filter, kind: e.target.value as ActionKind })}>
+          <option value="">全部类型</option>
+          {kinds.map(k => <option value={k} key={k}>{labels[k]}</option>)}
+        </select></label>
+        {active && <button className="action-minor" onClick={() => setFilter({ sort: filter.sort })}>清除筛选</button>}
+        <label className="action-sort"><WorkspaceIcon name="sorter" /><select aria-label="排序方式" value={filter.sort ?? (archived ? "newest" : "priority")}
+          onChange={e => setFilter({ ...filter, sort: e.target.value as ActionFilter["sort"] })}>
+          {!archived && <option value="priority">阻塞与优先级</option>}
+          <option value="oldest">{archived ? "最早归档" : "等待最久"}</option>
+          <option value="newest">{archived ? "最近归档" : "最新收到"}</option>
+          <option value="project">按项目</option>
+          <option value="kind">按事项类型</option>
+        </select></label>
       </div>
-    </main>
+      {error && <div className="action-warning" role="alert">{error}</div>}
+      <div className="action-list">
+        {results.map(item => <ActionCard key={item.runId + ":" + item.key} item={item}
+          project={names.get(item.projectId ?? "") ?? "未归类"} jump={jump} now={now} run={runs.get(item.runId)} takesSteering={takesSteering} />)}
+        {!loading && !error && !results.length && <div className="action-empty">
+          <WorkspaceIcon name={archived ? "archive" : "inbox"} size={38} />
+          <h2>{active ? "没有匹配的事项" : archived ? "暂时没有已归档的事项" : "目前没有需要你处理的事项"}</h2>
+          {active && <button className="btn small" onClick={() => setFilter({})}>查看全部</button>}
+        </div>}
+      </div>
+    </section>
   );
 }

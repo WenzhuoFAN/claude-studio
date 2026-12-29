@@ -1,5 +1,6 @@
 import { memo, useState, type CSSProperties, type ReactNode } from "react";
 import { glmModelLabel } from "../../shared/glm";
+import { managedGroup } from "./useCoordination";
 import { newGroupId, resolveGroup } from "../../shared/groups";
 import type { AgentDef, ApiBalance, AuthInfo, GroupPresets, Quota, RunMeta, RunOptions } from "../../shared/types";
 import { fmtTokens, who } from "./derive";
@@ -156,7 +157,7 @@ export const QuotaCard = memo(function QuotaCard({ agents, agentModels, presets,
   expansion: DispatchExpansion;
 }) {
   const selected = meta ? meta.options?.groupId : newGroupId(presets);
-  const group = resolveGroup(presets, selected, agents);
+  const group = meta?.managedLead ? managedGroup(agents, meta.managedLead, meta.coordinator) : resolveGroup(presets, selected, agents);
   const lead = running && meta?.turnLead ? meta.turnLead : group.lead;
   const ids = [...new Set([lead, group.lead, ...group.members.map(m => m.id)])];
   const { expanded, setExpanded } = expansion;

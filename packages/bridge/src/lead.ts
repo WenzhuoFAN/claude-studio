@@ -44,6 +44,10 @@ const allowed = new Set([
   "read_change",
   "review_changes",
   "consult_deputy",
+  "list_project_conversations",
+  "read_project_conversation",
+  "send_project_instruction",
+  "coordinate_project",
   "claim_files",
   "release_files",
 ]);
@@ -95,7 +99,7 @@ export async function runLead(server: McpServer, scheduler: Scheduler, hasMember
     let brief = "";
     process.stdin.setEncoding("utf8");
     for await (const chunk of process.stdin) brief += chunk;
-    const assignment = brief.split("[当前用户请求]").at(-1)!.trim();
+    const assignment = brief.split(/\[(?:当前用户请求|本轮协作请求)\]/).at(-1)!.trim();
     const readOnly = process.argv[3] === "--read";
     const file = readOnly ? fileRequest(assignment) : undefined;
     if (readOnly && !file) throw new Error("需要明确指定一个项目内的文本文件");

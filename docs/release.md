@@ -32,6 +32,10 @@
 
 脚本返回后请继续查看 Actions。构建、测试和上传常需约 15–25 分钟，排队时间另计。只有发布任务成功且 [Releases](https://github.com/WenzhuoFAN/claude-studio/releases) 中的版本与文件都正确，才算发布完成。
 
+## 通过项目统筹发布
+
+也可以在[控制中心](collaboration.md#项目统筹)提交一个经过验收的版本。此路径使用 [coordination-build.yml](../.github/workflows/coordination-build.yml) 验证候选分支、精确提交和版本号，只生成构建产物。桌面端会核对安装包摘要、差分文件、清单和远端状态，上传草稿，检查主干可快进后再正式公开。发布前请先单独审查并合入工作流变更。发布中断时用原批次继续核对，避免另行运行常规发布脚本。
+
 ## 从打包到上线
 
 | 阶段 | 检查或操作 |

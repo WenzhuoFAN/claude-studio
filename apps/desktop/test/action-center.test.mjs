@@ -69,6 +69,25 @@ test("Phase 2 questions and approvals are scoped, clear on response, and do not 
   assert.deepEqual(b.list(), []);
 });
 
+test("a project instruction never answers a question or approves a command", () => {
+  const thread = stream("worker", "project");
+  const instruction = { k: "user", text: "确认，继续执行", projectFrom: { id: "supervisor", title: "进度核对" } };
+  thread.push({ k: "tool", id: "cmd", name: "Bash", summary: "安装" });
+  thread.push({ k: "tool_result", id: "cmd", isError: true, preview: "requires approval" });
+  thread.push({ k: "tool", id: "ask", name: "AskUserQuestion", summary: "是否安装？" });
+  const pending = thread.list();
+  assert.deepEqual(pending.map(a => a.key), ["approval:cmd", "question:ask"]);
+  thread.push({ ...instruction, steer: "live", sid: "live" });
+  thread.push({ k: "steer_ack", sid: "live" });
+  thread.push({ ...instruction, steer: "queued", sid: "queued" });
+  assert.deepEqual(thread.list(), pending);
+  thread.push({ k: "exit", stopped: false, code: 0 });
+  thread.push(instruction);
+  assert.deepEqual(thread.list(), pending);
+  thread.push({ k: "user", text: "不用安装" });
+  assert.deepEqual(thread.list(), []);
+});
+
 test("Phase 2 concurrent file contention is actionable and cancellation removes the card", () => {
   const a = stream("one", "p");
   a.submit("A");

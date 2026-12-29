@@ -25,6 +25,7 @@ app
       if (info.level === "error") console.error(info.message);
     });
     await win.loadFile(path.join(__dirname, "../out/renderer/index.html"));
+    if (process.argv.includes("--coordination")) return require("./coordination-check.cjs")(win);
     if (process.argv.includes("--bench")) return require("./typing-bench.cjs")(win);
     await js(`(async()=>{
     const wait=()=>new Promise(r=>setTimeout(r,120));
@@ -185,6 +186,7 @@ app
     })()`);
     await require("./brand-check.cjs")(win);
     await require("./projects-check.cjs")(win);
+    await require("./coordination-check.cjs")(win);
     console.log("Renderer smoke passed");
   })
   .then(

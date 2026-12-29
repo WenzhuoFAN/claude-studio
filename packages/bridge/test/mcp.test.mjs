@@ -779,6 +779,91 @@ function sharedBoard(t) {
   return path.join(dir, "board.json");
 }
 
+test("同项目请求严格校验身份和游标，禁止在参数里指定项目或提高权限", async () => {
+  const { projectRequestSchema } = await import("../dist/projectConversations.js");
+  const operation = { action: "read", id: "other", afterSeq: 0, waitSec: 1 };
+  const req = { runId: "mine", agentId: "lead", turnId: "current", token: "a".repeat(48), operation };
+  assert.deepEqual(projectRequestSchema.parse(req), req);
+  for (const patch of [
+    { runId: "../a" }, { agentId: "" }, { turnId: "t".repeat(81) }, { token: "?" }, { projectId: "x" },
+    { operation: { ...operation, before: 30 } }, { operation: { ...operation, afterSeq: Number.MAX_SAFE_INTEGER + 1 } },
+    { operation: { action: "list", offset: 100001 } }, { operation: { action: "send", id: "peer", text: "ok", permission: "full" } },
+  ]) assert.equal(projectRequestSchema.safeParse({ ...req, ...patch }).success, false);
+});
+
+test("项目对话工具只使用组长当轮身份，单人组也可读取和发送，丢失回执不重发", async t => {
+  const http = await import("node:http");
+  const calls = [];
+  const server = http.createServer(async (req, res) => {
+    if (req.url === "/env") return res.end("{}");
+    assert.equal(req.url, "/project/conversations");
+    assert.equal(req.method, "POST");
+    assert.equal(req.headers.authorization, "Bearer fixture");
+    req.setEncoding("utf8");
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const { operation, ...identity } = JSON.parse(body);
+    assert.deepEqual(identity, { runId: "mine", agentId: "claude", turnId: "turn1", token: "a".repeat(48) });
+    calls.push(operation);
+    if (operation.id === "refused") {
+      res.statusCode = 403;
+      return res.end(JSON.stringify({ ok: false, text: "对话不存在或不可访问" }));
+    }
+    if (operation.id === "unknown") return req.socket.destroy();
+    res.end(JSON.stringify({ ok: true, text: JSON.stringify(operation) }));
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const env = {
+    MAO_GROUP: JSON.stringify({ lead: "claude", members: [] }), MAO_LEAD: "claude",
+    MAO_BOARD_PATH: sharedBoard(t), MAO_CONVERSATION_ID: "mine", MAO_PROJECT_TOKEN: "a".repeat(48),
+    MAO_APP_URL: "http://127.0.0.1:" + server.address().port, MAO_APP_TOKEN: "fixture",
+  };
+  const list = "list_project_conversations", read = "read_project_conversation", send = "send_project_instruction";
+  const { call, client } = await setup(t, env);
+  const tools = (await client.listTools()).tools;
+  const allowed = JSON.parse(fs.readFileSync(new URL("../../../config/claude-allowed-tools.json", import.meta.url), "utf8"));
+  for (const name of [list, read, send]) {
+    assert.ok(allowed.includes("mcp__mao-bridge__" + name));
+    assert.equal(tools.find(x => x.name === name).annotations.readOnlyHint, name !== send);
+  }
+  for (const [name, args] of [
+    [list, { offset: -1 }], [read, { id: "../other" }], [read, { id: "x", waitSec: 2 }],
+    [read, { id: "x", before: 1, afterSeq: 0 }], [read, { id: "x", afterSeq: 1, waitSec: 31 }],
+    [send, { id: "x", text: " " }], [send, { id: "x", text: "x".repeat(4001) }],
+    [send, { id: "x", text: "y", runId: "other" }], [read, { id: "x", action: "send", text: "y" }],
+  ]) assert.equal((await call(name, args)).error, true, name);
+  assert.equal(calls.length, 0);
+  for (const [name, args, action] of [
+    [list, {}, "list"], [list, { offset: 20 }, "list"],
+    [read, { id: "peer", before: 80 }, "read"], [read, { id: "peer", afterSeq: 0, waitSec: 30 }, "read"],
+    [send, { id: "peer", text: "推进第三步" }, "send"],
+  ]) {
+    const reply = await call(name, args);
+    assert.equal(reply.error, false, reply.text);
+    assert.deepEqual(JSON.parse(reply.text), { action, ...args });
+  }
+  assert.deepEqual(await call(read, { id: "refused" }), { error: true, text: "对话不存在或不可访问" });
+  const uncertain = await call(send, { id: "unknown", text: "推进" });
+  assert.equal(uncertain.error, true);
+  assert.match(uncertain.text, /read_project_conversation/);
+  assert.equal(calls.length, 7);
+  assert.equal(tools.some(t => t.name === "coordinate_project"), false);
+  const manager = await setup(t, { ...env, MAO_COORDINATOR: "1", MAO_BOARD_PATH: "" });
+  assert.ok(!(await manager.client.listTools()).tools.some(x => ["project_status","post_note","read_notes"].includes(x.name)));
+  const decision = {kind:"decide", id:"peer", choice:"defer", reason:"failed smoke test"};
+  const done = await manager.call("coordinate_project", decision);
+  assert.equal(done.error,false,done.text);
+  assert.deepEqual(JSON.parse(done.text),{action:"coordinate",...decision});
+  assert.equal((await manager.call("coordinate_project",{...decision,mode:"auto"})).error,true);
+  for (const override of [{ MAO_PROJECT_TOKEN: "" }, { MAO_PERMISSION: "plan" }, { MAO_PROJECT_READ_ONLY: "1" }]) {
+    const other = await setup(t, { ...env, ...override });
+    const names = (await other.client.listTools()).tools.map(x => x.name);
+    for (const name of [list, read]) assert.equal(names.includes(name), override.MAO_PROJECT_TOKEN !== "");
+    assert.ok(!names.includes(send));
+  }
+});
+
 test("MCP guidance does not require board calls on every independent read-only turn", async (t) => {
   const { client } = await setup(t, { MAO_BOARD_PATH: sharedBoard(t), MAO_CONVERSATION_ID: "lead" });
   const { tools } = await client.listTools();
