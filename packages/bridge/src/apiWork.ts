@@ -191,7 +191,10 @@ export class ApiWorkspace {
       const st = lstatSync(source, { throwIfNoEntry: false });
       if (!st?.isFile()) throw new Error("找不到指定文件：" + this.singlePath);
       if (st.size > 4 * 1024 ** 2) throw new Error("只能读取 4 MiB 以内的文本文件");
-      const rel = path.relative(root, realpathSync.native(source)).split(path.sep).join("/");
+      // Windows can expand an 8.3 alias in the native path. Resolve both
+      // ends alike so the allowlist matches the names returned by readdir.
+      const rel = path.relative(realpathSync.native(root), realpathSync.native(source)).split(path.sep).join("/");
+      if (!rel || path.isAbsolute(rel) || !permitted(rel)) throw new Error("拒绝访问项目范围外或敏感的文件");
       this.stage = await stageBefore(this.cwd, rel, this.cancelled,
         part => permitted(part) && (part === rel || rel.startsWith(part + "/")));
     }

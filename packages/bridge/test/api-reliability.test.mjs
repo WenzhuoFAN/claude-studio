@@ -381,6 +381,29 @@ test("single read-only GLM and Kimi members send only the actual question, keepi
   }
 });
 
+test("a named read still copies only its file when native realpath expands a short project path", async t => {
+  const { ApiWorkspace } = await import("../dist/apiWork.js");
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "studio-alias-"));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(cwd, "src"));
+  fs.writeFileSync(path.join(cwd, "src/math.js"), "42\n");
+  fs.writeFileSync(path.join(cwd, "src/other.js"), "private");
+  // Windows TEMP can contain an 8.3 alias. Simulate the expanded parent
+  // spelling on every OS without depending on the host volume's 8.3 policy.
+  const native = fs.realpathSync.native;
+  const root = native(cwd);
+  const expanded = path.join(path.dirname(root), "Expanded User Name", path.basename(root));
+  t.mock.method(fs.realpathSync, "native", file => {
+    const full = native(file);
+    return full === root || full.startsWith(root + path.sep) ? expanded + full.slice(root.length) : full;
+  });
+  const work = new ApiWorkspace({ type: "openai" }, cwd, "读取 src/math.js", true);
+  t.after(() => work.discard());
+  const read = await work.namedFile("src/math.js", Date.now() + 10000);
+  assert.equal(read.data, "42\n");
+  assert.deepEqual([...work.stage.before.keys()], ["src/math.js"]);
+});
+
 test("a complete named file has data boundaries and no team brief, a normal task still gets project tools", async t => {
   const a = await studio(t, [says("1"), says("核对完毕")]);
   const task = "读取 math.js，只回复内容";
