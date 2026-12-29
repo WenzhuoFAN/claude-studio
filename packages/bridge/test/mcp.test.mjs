@@ -1666,3 +1666,88 @@ test("委派工具说明保持紧凑并说明审批和工作目录", async (t) =
     if (tool.name.startsWith("submit_task")) assert.match(tool.description, /review_changes/);
   }
 });
+
+test("large isolated proposals remain readable and selectively reviewable over MCP", async (t) => {
+  const { call, submit, cwd, logs, registry } = await setup(t);
+  fs.writeFileSync(path.join(cwd, "Widget.swift"), "let version = 1");
+  fs.writeFileSync(
+    path.join(path.dirname(registry), "member.mjs"),
+    `
+    import fs from "node:fs";
+    for await (const chunk of process.stdin) {}
+    fs.writeFileSync("Widget.swift", "let version = 2");
+    fs.mkdirSync("assets");
+    const bytes = Buffer.alloc(23 * 1024 ** 2, 0);
+    for (const size of [21, 22, 23]) {
+      bytes[0] = size;
+      fs.writeFileSync("assets/" + size + ".bin", bytes.subarray(0, size * 1024 ** 2));
+    }
+    fs.mkdirSync(".check");
+    fs.writeFileSync(".check/cache.o", bytes.subarray(0, 1024 ** 2));
+    console.log("Updated the widget and assets.");`,
+  );
+  const task = await submit("alice", "Update the widget and assets");
+  const result = await call("wait_all", { ids: [task] });
+  assert.equal(result.error, false, result.text);
+  assert.match(result.text, /status: completed/);
+  assert.match(result.text, /64 MiB/);
+  assert.match(result.text, /磁盘/);
+  assert.match(result.text, /assets\/23\.bin/);
+  assert.doesNotMatch(result.text, /预检未通过/);
+  const id = result.text.match(/审查编号 (r[\w-]+)/)?.[1];
+  assert.ok(id, result.text);
+  const events = fs.readFileSync(path.join(logs, "tasks-turn1.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
+  const preflight = events.find((e) => e.k === "verification" && e.source === "preflight" && e.id === task);
+  assert.equal(preflight?.passed, true);
+  const card = events.find((e) => e.k === "delegate_result" && e.id === task);
+  assert.match(card.answer, /磁盘.*assets\/23\.bin/);
+  assert.match(card.answer, /assets\/（66/);
+  const summary = async () => JSON.parse((await call("list_tasks")).text).find((e) => e.id === task).review;
+  assert.equal((await summary()).pending, 4);
+  assert.equal((await call("read_change", { id, file: ".check/cache.o" })).error, true);
+  assert.equal((await call("read_change", { id, file: "Widget.swift" })).text, "let version = 2");
+  assert.equal(fs.readFileSync(path.join(cwd, "Widget.swift"), "utf8"), "let version = 1");
+  assert.equal(fs.existsSync(path.join(cwd, "assets")), false);
+
+  const approved = await call("review_changes", { id, decision: "approve", files: ["Widget.swift", "assets/23.bin"] });
+  assert.equal(approved.error, false, approved.text);
+  assert.equal(fs.readFileSync(path.join(cwd, "Widget.swift"), "utf8"), "let version = 2");
+  const asset = fs.readFileSync(path.join(cwd, "assets", "23.bin"));
+  assert.equal(asset.length, 23 * 1024 ** 2);
+  assert.equal(asset[0], 23);
+  assert.equal((await summary()).pending, 2);
+  const remaining = await call("read_change", { id, file: "assets/22.bin" });
+  assert.equal(remaining.error, false, remaining.text);
+  assert.match(remaining.text, /二进制文件/);
+  assert.ok(remaining.text.includes(String(22 * 1024 ** 2)));
+  const rejected = await call("review_changes", { id, decision: "reject" });
+  assert.equal(rejected.error, false, rejected.text);
+  assert.deepEqual(await summary(), { status: "partial", total: 4, written: 2, pending: 0, rejected: 2 });
+  assert.deepEqual(fs.readdirSync(path.join(cwd, "assets")), ["23.bin"]);
+  assert.equal(fs.existsSync(path.join(cwd, ".check")), false);
+  assert.equal((await call("read_change", { id, file: "assets/22.bin" })).error, true);
+});
+
+test("an oversized output without other changes reports where to recover the file and retains the worker's result", async t => {
+  const { call, submit, cwd, logs, registry } = await setup(t);
+  const dir = path.dirname(registry);
+  fs.writeFileSync(path.join(dir, "member.mjs"), `
+    import fs from "node:fs";
+    for await (const chunk of process.stdin) {}
+    fs.writeFileSync("large.raw", "payload");
+    fs.truncateSync("large.raw", 33 * 1024 ** 2);
+    console.log("Generated large.raw.");`);
+  const id = await submit("alice", "Generate one large asset");
+  const result = await call("wait_all", { ids: [id] });
+  assert.equal(result.error, true);
+  assert.equal(fs.existsSync(path.join(cwd, "large.raw")), false);
+  const recovery = fs.readdirSync(dir).find(name => name.startsWith("studio-recovery-"));
+  assert.ok(recovery && result.text.includes(recovery), result.text);
+  assert.equal(fs.statSync(path.join(dir, recovery, "large.raw")).size, 33 * 1024 ** 2);
+  const events = fs.readFileSync(path.join(logs, "tasks-turn1.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
+  const card = events.find(e => e.k === "delegate_result" && e.id === id);
+  assert.match(card.answer, /Generated large\.raw/);
+  assert.match(card.error, /32 MiB/);
+  assert.ok(card.error.includes(recovery));
+  assert.equal(card.reviewId, undefined);
+});

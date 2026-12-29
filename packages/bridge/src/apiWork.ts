@@ -10,7 +10,7 @@ import { computerActionLabel, COMPUTER_OFFER, COMPUTER_ACTIONS } from "./compute
 import { DEFAULT_TIMEOUT_SEC } from "./agents.js";
 import { runOpenAiAgent, type AgentDef } from "./registry.js";
 import { memberTools, nativeTools } from "./apiTools.js";
-import { discardStage, review, stageAfter, stageBefore, stageNote } from "./review.js";
+import { discardStage, RecoveryError, review, stageAfter, stageBefore, stageNote } from "./review.js";
 import { delegationScope, LOG_DIR, reportTask, type AgentResult, type Usage } from "./runner.js";
 import { workerReplyMode } from "./workerReply.js";
 import { skipEntry } from "./snapshot.js";
@@ -272,7 +272,7 @@ export class ApiWorkspace {
     if (!this.stage || !this.edit) return;
     const stage = this.stage;
     this.stage = undefined;
-    const proposal = await stageAfter(stage);
+    const proposal = await stageAfter(stage, this.cancelled);
     if (proposal && this.cancelled()) {
       await review(proposal.id, "reject");
       throw new Error("已取消");
@@ -395,7 +395,7 @@ export async function runApiMember(def: AgentDef, a: Request, assignment: string
     // another part of the workspace protocol fails after a model response.
     return { result: {
       ...latest, ok: false, status: cancelled() ? "cancelled" : Date.now() >= deadline ? "timeout" : "failed",
-      finalAnswer: "", usage, durationSec: (Date.now() - started) / 1000,
+      finalAnswer: error instanceof RecoveryError ? latest.finalAnswer : "", usage, durationSec: (Date.now() - started) / 1000,
       errors: [...latest.errors, error instanceof Error ? error.message : String(error)],
     } };
   } finally {

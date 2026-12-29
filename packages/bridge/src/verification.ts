@@ -19,7 +19,9 @@ const SKIP = new Set([
   ".DS_Store",
 ]);
 export const digest = (data: Buffer) => createHash("sha256").update(data).digest("hex");
-export const skipEntry = (name: string) => SKIP.has(name);
+// Do not exclude "build" in general: it often contains checked-in build scripts.
+const swiftOutputs = new Set([".check", ".build", "DerivedData"]);
+export const skipEntry = (name: string, directory = true) => SKIP.has(name) || (directory && swiftOutputs.has(name));
 
 export interface InputSnapshot {
   revision: number;
@@ -42,7 +44,8 @@ export function captureInputs(cwd: string, paths: string[], revision: number, ca
     if (!stat) {
       files.set(rel, null);
     } else if (stat.isDirectory()) {
-      for (const name of readdirSync(full)) if (!skipEntry(name)) visit(rel ? rel + "/" + name : name);
+      for (const e of readdirSync(full, { withFileTypes: true }))
+        if (!skipEntry(e.name, e.isDirectory())) visit(rel ? rel + "/" + e.name : e.name);
     } else {
       if (!stat.isFile()) throw new Error("验证范围含链接或特殊文件");
       bytes += Number(stat.size);
