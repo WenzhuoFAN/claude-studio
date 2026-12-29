@@ -95,4 +95,20 @@ test("only the version shown to the user can restart the app, even across an ope
   confirm({ response: 0 });
   await next;
   assert.deepEqual(installs, ["1.3.53"]);
+
+  let managed = false, activity = 0;
+  tray.setupTray({
+    win: () => null, runs: () => [{ status: "running" }], update: () => status, installUpdate: () => installs.push(status.version),
+    idleUpdate: { protects: () => managed, activity: () => activity++ },
+  });
+  const accepted = tray.requestUpdate("ready", status.version);
+  managed = true;
+  confirm({ response: 0 });
+  await accepted;
+  confirm = null;
+  await tray.requestUpdate("ready", status.version);
+  assert.equal(confirm, null, "managed update must never offer to terminate tasks");
+  assert.equal(activity, 1);
+  assert.deepEqual(installs, ["1.3.53"]);
+  assert.equal(tray.isQuitting(), false);
 });

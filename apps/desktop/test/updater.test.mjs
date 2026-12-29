@@ -1,6 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
+import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { setImmediate as tick } from "node:timers/promises";
 import { app, autoUpdater, reset, state } from "./fake-updater.mjs";
 
@@ -39,6 +43,58 @@ for (const [os, Updater] of [
     assert.equal(updater.status.version, "1.3.51");
     return updater;
   };
+
+  test(os + " project guard covers an already staged update, refresh and ordinary app quit", async () => {
+    const updater = await withPending();
+    updater.setInstallGuard(() => true);
+    assert.equal(autoUpdater.autoInstallOnAppQuit, false);
+    assert.equal(updater.install(), false);
+    state.latest = "1.3.52";
+    await updater.check();
+    assert.equal(updater.status.state, "ready");
+    assert.equal(autoUpdater.autoInstallOnAppQuit, false);
+    assert.equal(updater.install({ version: "1.3.51", sha512: state.digest }), false);
+    app.emit("will-quit");
+    assert.deepEqual(state.installs, []);
+  });
+
+  test(os + " same version with changed digest cannot reuse an old authorization", async () => {
+    const updater = await withPending();
+    updater.setInstallGuard(() => true);
+    const grant = { version: state.latest, sha512: state.digest };
+    assert.equal(updater.matches(grant), true);
+    state.digest = Buffer.alloc(64, 2).toString("base64");
+    await updater.check();
+    assert.equal(updater.matches(grant), false);
+    await assert.rejects(updater.verify(grant), /摘要/);
+    assert.equal(updater.install(grant), false);
+    assert.deepEqual(state.installs, []);
+  });
+
+  test(os + " final verification rechecks the actual staged package and installer errors undo quit", async (t) => {
+    reset();
+    const dir = mkdtempSync(path.join(tmpdir(), "staged-update-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    state.file = path.join(dir, "payload");
+    writeFileSync(state.file, "verified");
+    state.digest = createHash("sha512").update("verified").digest("base64");
+    const updater = new Updater();
+    updater.setInstallGuard(() => true);
+    await updater.check();
+    const grant = { version: state.latest, sha512: state.digest };
+    await updater.verify(grant);
+    writeFileSync(state.file, "changed");
+    state.wrongSignature = true;
+    await assert.rejects(updater.verify(grant), /签名|摘要/);
+    writeFileSync(state.file, "verified");
+    state.wrongSignature = false;
+    await updater.verify(grant);
+    state.failInstall = true;
+    assert.equal(updater.install(grant), false);
+    assert.equal(updater.quitting, false);
+    app.emit("will-quit");
+    assert.deepEqual(state.installs, []);
+  });
 
   test(os + " rechecks a staged update and installs the newest release directly", async () => {
     const updater = await withPending();

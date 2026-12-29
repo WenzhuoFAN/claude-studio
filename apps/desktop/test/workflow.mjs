@@ -163,6 +163,44 @@ for (const restore of [false, true]) test(
   },
 );
 
+test("a lead supervises a live and a finished conversation through Studio, isolated from another project",
+  { skip: process.platform !== "darwin" }, async t => {
+    const { dir, profile, project, launch } = desktopFixture(t);
+    const logs = path.join(profile, "runs");
+    const startedAt = Date.now() - 10000;
+    const other = path.join(dir, "other");
+    fs.mkdirSync(other);
+    const projects = [{ id: "p", name: "协作", folder: project }, { id: "q", name: "隔离", folder: other }];
+    fs.writeFileSync(path.join(profile, "data/projects.json"), JSON.stringify(projects.map(p => ({ ...p, createdAt: startedAt }))));
+    for (const [id, title, p] of [["finished", "甲组", projects[0]], ["outside", "其他项目", projects[1]]]) {
+      const run = path.join(logs, id);
+      fs.mkdirSync(run, { recursive: true });
+      fs.writeFileSync(path.join(run, "meta.json"), JSON.stringify({
+        id, title, projectId: p.id, workdir: p.folder, status: "done", startedAt, options: {},
+        turnLead: "claude", sessionId: id + "-session",
+      }));
+      fs.writeFileSync(path.join(run, "events.jsonl"), JSON.stringify({ k: "text", text: title + "完成第二步", seq: 1, t: startedAt }) + "\n");
+    }
+    const task = "监督另外两个窗口的任务，并推进到第三步后汇总";
+    await launch({ MAO_AUTOQUIT: "1", MAO_AUTORUN_WORKDIR: project, MAO_AUTORUN_TASK: "乙组推进到第二步",
+      MAO_AUTORUN_TASK2: task, MAO_AUTORUN_TASK2_DELAY: "0" });
+    const runs = fs.readdirSync(logs).map(id => JSON.parse(fs.readFileSync(path.join(logs, id, "meta.json"), "utf8")));
+    const events = id => fs.readFileSync(path.join(logs, id, "events.jsonl"), "utf8").split("\n").filter(Boolean).map(s => JSON.parse(s));
+    const lead = runs.find(m => m.title === task);
+    assert.equal(lead.status, "done", JSON.stringify(events(lead.id).slice(-5)));
+    assert.ok(events(lead.id).some(e => e.k === "text" && e.text === "甲乙两组均已完成第三步"));
+    assert.equal(events("outside").length, 1);
+    for (const name of ["甲组", "乙组"]) {
+      const peer = runs.find(m => m.title.startsWith(name));
+      const log = events(peer.id);
+      assert.equal(peer.status, "done", JSON.stringify(log.slice(-5)));
+      const orders = log.filter(e => e.k === "user" && e.projectFrom);
+      assert.deepEqual(orders.map(e => [e.text, e.projectFrom]), [[name + "请推进到第三步", { id: lead.id, title: task }]]);
+      assert.equal(log.filter(e => e.k === "text" && e.text === name + "完成第三步").length, 1);
+      if (name === "乙组") assert.ok(log.some(e => e.k === "steer_ack" && e.sid === orders[0].sid));
+    }
+  });
+
 for (const lead of ["local", "deepseek"]) {
   test(`desktop runs a full delegated edit under a ${lead} lead`, { skip: process.platform !== "darwin" }, async (t) => {
     const { dir, profile, project, launch } = desktopFixture(t);
@@ -365,3 +403,43 @@ test(
     console.log("Desktop history and image checks", report);
   },
 );
+
+test("a user-appointed project manager reviews a real peer over authenticated MCP and respects exclusions",
+  {skip:process.platform!=="darwin"},async t=>{
+    const {dir, profile, project,launch}=desktopFixture(t);
+    const logs=path.join(profile,"runs");
+    fs.writeFileSync(path.join(profile,"data/projects.json"),JSON.stringify([{id:"coord",name:"测试统筹",folder:project,createdAt:1}]));
+    for (const id of ["included","private"]) {
+      const folder=path.join(logs,id);
+      fs.mkdirSync(folder,{recursive:true});
+      fs.writeFileSync(path.join(folder,"meta.json"),JSON.stringify({id,title:id,projectId:"coord",workdir:project,status:"done",startedAt:1,endedAt:2,options:{}}));
+      fs.writeFileSync(path.join(folder,"events.jsonl"),JSON.stringify({k:"text",text:id+"-status",seq:1,t:2})+"\n");
+    }
+    const script=path.join(dir,"coordination.js");
+    fs.writeFileSync(script,`(async()=>{
+      try {
+        await window.mao.coordinate("coord",{action:"scope",id:"private",scope:"excluded"});
+        await window.mao.coordinate("coord",{action:"setup",lead:"claude",goal:"统筹离线验收",mode:"managed"});
+        for (let i=0;i<120;i++) {
+          const c=(await window.mao.listCoordination()).coord;
+          if (c.modules.included?.verdict || c.attention) break;
+          await new Promise(r=>setTimeout(r,100));
+        }
+      } finally { console.log("__QUIT__"); }
+    })()`);
+    await launch({MAO_UI_SCRIPT:script});
+    const manager=fs.readdirSync(logs).find(id=>!["included","private"].includes(id));
+    assert.ok(manager);
+    const m=JSON.parse(fs.readFileSync(path.join(logs,manager,"meta.json")));
+    assert.equal(m.coordinator,true);
+    const events=fs.readFileSync(path.join(logs,manager,"events.jsonl"),"utf8");
+    assert.equal(m.status,"done",events.slice(-800));
+    const archive=path.join(profile,"data/coordination");
+    const file=fs.readdirSync(archive,{recursive:true}).find(f=>f.endsWith("coord.json"));
+    const plan=JSON.parse(fs.readFileSync(path.join(archive,file)));
+    assert.equal(plan.modules.included.verdict,"passed");
+    assert.equal(plan.modules.included.choice,"include");
+    assert.equal(plan.modules.private.scope,"excluded");
+    assert.equal(plan.modules.private.verdict,undefined);
+    assert.equal(plan.release,undefined);
+  });

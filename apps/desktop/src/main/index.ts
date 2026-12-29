@@ -11,7 +11,7 @@ import { agyCatalog, deepseekCatalog, dshProfile, dshProfileCommand, fetchApiMod
 import { readClaudeModelLabels } from "./claudeModels";
 import { ApiChecks } from "./apiChecks";
 import { needsApiKey } from "../shared/apiBuiltins";
-import { allGroups, resolveGroup } from "../shared/groups";
+import { allGroups, resolveGroup, defaultGroup, leadChoices } from "../shared/groups";
 import { getPresets, migrateProjectGroups, orderPresets, presetEvents, savePreset, setDefaultPreset } from "./grouppresets";
 import { checkPath, cleanGrants } from "./grants";
 import { execFile } from "node:child_process";
@@ -30,7 +30,7 @@ import { browserMode, forgetVersions, setupInfo } from "./setup";
 import { chromeConnected, chromeInfo } from "./chrome";
 import { installGitHooks } from "./attribution";
 import type { AgentModelList, Attachment, BlobPart, CodexModel, EnvStatus, MacPrivacyPane, RunOptions } from "../shared/types";
-import { cleanStaging, imagePath, preview, stageBlob, stageFiles } from "./attachments";
+import { cleanStaging, hasPendingUploads, imagePath, preview, stageBlob, stageFiles } from "./attachments";
 import { installEditContextMenu } from "./editContextMenu";
 import { openFileLink } from "./fileLinks";
 import { windowsAppId, windowsIcon } from "./windowsIcon";
@@ -57,6 +57,9 @@ import { createDesktopDriver } from "./computerNative";
 import { edgeEvent } from "./history";
 import { geminiBackground, loadSettings, saveSettings, settingsEvents } from "./settings";
 import { Updater } from "./updater";
+import { IdleUpdate } from "./idleUpdate";
+import { CoordinationRuntime } from "./coordinationRuntime";
+import * as coordinationGit from "./coordinationGit";
 import { currentBundle } from "./macupdate";
 import { applyLoginHomes, prepareLoginHome } from "./loginHomes";
 import { applyAgentPaths, refreshAgentPaths, detectAgentPath, diagnostics, testAgentPath } from "./agentpaths";
@@ -66,6 +69,14 @@ if (!app.requestSingleInstanceLock()) app.exit(0);
 app.on("second-instance", () => showWindow());
 
 let updater: Updater;
+let coordination: CoordinationRuntime;
+let idleUpdate: IdleUpdate;
+function updateView() {
+  return { ...updater.status, protected: idleUpdate.protects(updater.status.version) };
+}
+function checkInstalling() {
+  if (idleUpdate?.installing) throw new Error("正在安装已验证的更新，请等待工作室重新启动");
+}
 const macPermissions = process.platform === "darwin" ? () => readMacPermissions(systemPreferences) : undefined;
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, readFileSync } from "node:fs";
@@ -500,12 +511,19 @@ function registerIpc() {
     return r.canceled ? null : r.filePaths[0] ?? null;
   });
   ipcMain.handle("listRuns", () => runs.list());
+  ipcMain.handle("listCoordination", () => coordination.list());
+  ipcMain.handle("coordinate", (_e, projectId, command) => {
+    accounts.requireWorkspace();
+    checkInstalling();
+    return coordination.command(projectId,command);
+  });
   ipcMain.handle("listActions", (_e, view?: ActionView) => accounts.status().mode === "guest"
     ? [] : runs.listActions(new Set(projects.list().map(p => p.id)), undefined, view));
   ipcMain.handle("handleAction", (_e, id: string, key: string, command: ActionCommand, ticket?: string) => {
     accounts.requireWorkspace();
     const run = runs.list().find(r => r.id === id);
     if (!run || (run.projectId && !projects.list().some(p => p.id === run.projectId))) throw new Error("原项目已移除");
+    checkInstalling();
     return runs.handleAction(id, key, command, ticket);
   });
   ipcMain.handle("getRun", async (_e, id: string, before?: number) => {
@@ -519,8 +537,8 @@ function registerIpc() {
   ipcMain.handle("listAgents", () => agents.all());
   ipcMain.handle("agentAvatars", () => Object.fromEntries(agents.all().map((a) => [a.id, agents.avatarDataUrl(a.id)]).filter(([, v]) => v)));
   ipcMain.handle("agentPresets", () => agentPresets());
-  ipcMain.handle("getUpdate", () => updater.status);
-  ipcMain.handle("checkUpdate", () => updater.check());
+  ipcMain.handle("getUpdate", updateView);
+  ipcMain.handle("checkUpdate", async () => { await updater.check(); return updateView(); });
   ipcMain.handle("installUpdate", (_event, state, version) => requestUpdate(state, version));
   ipcMain.handle("saveAgent", (_e, def: AgentDef, apiKey?: string | null) => {
     accounts.requireWorkspace();
@@ -746,6 +764,7 @@ function registerIpc() {
   });
   ipcMain.handle("startRun", (_e, task: string, projectId: string, options?: Partial<RunOptions>, attachments?: Attachment[]) => {
     accounts.requireWorkspace();
+    checkInstalling();
     if (!task?.trim() && !attachments?.length) throw new Error("任务不能为空");
     task = String(task ?? "");
     const project = projects.get(projectId);
@@ -767,20 +786,21 @@ function registerIpc() {
   ipcMain.handle("retitleRun", (_e, id: string) => runs.retitle(String(id)));
   ipcMain.handle("archiveRun", (_e, id: string, on: boolean) => runs.archive(String(id), !!on));
   ipcMain.handle("setRunOptions", (_e, id: string, o: Partial<RunOptions>) => runs.setOptions(id, cleanOptions(o)));
-  ipcMain.handle("stageFiles", (_e, paths: string[]) => stageFiles(Array.isArray(paths) ? paths.map(String) : []));
-  ipcMain.handle("stageBlob", (_e, name: string, mime: string, data: Uint8Array, part?: BlobPart) => stageBlob(String(name ?? ""), String(mime ?? ""), data, part));
-  ipcMain.handle("pickAttachments", async () => {
+  ipcMain.handle("stageFiles", (_e, paths: string[]) => idleUpdate.prepare(() => stageFiles(Array.isArray(paths) ? paths.map(String) : [])));
+  ipcMain.handle("stageBlob", (_e, name: string, mime: string, data: Uint8Array, part?: BlobPart) =>
+    idleUpdate.prepare(() => stageBlob(String(name ?? ""), String(mime ?? ""), data, part)));
+  ipcMain.handle("pickAttachments", () => idleUpdate.prepare(async () => {
     const r = await dialog.showOpenDialog(win!, { title: "选择要附加的文件", properties: ["openFile", "multiSelections"] });
-    return r.canceled ? { files: [], errors: [] } : stageFiles(r.filePaths);
-  });
+    return r.canceled || updater.quitting ? { files: [], errors: [] } : stageFiles(r.filePaths);
+  }));
   ipcMain.handle("attachmentPreview", (_e, p: string) => preview(p, (file, size) => nativeImage.createThumbnailFromPath(file, size)));
-  ipcMain.handle("pickPaths", async (_e, kind: string) => {
+  ipcMain.handle("pickPaths", (_e, kind: string) => idleUpdate.prepare(async () => {
     const r = await dialog.showOpenDialog(win!, {
       title: kind === "file" ? "选择要交给智能体的文件（原地访问，不复制）" : "选择要交给智能体的文件夹（原地访问，不复制）",
       properties: [kind === "file" ? "openFile" : "openDirectory", "multiSelections"],
     });
     return r.canceled ? [] : r.filePaths.map(checkPath);
-  });
+  }));
   ipcMain.handle("checkPath", (_e, p: string) => checkPath(String(p ?? "")));
   ipcMain.handle("openRunLogs", (_e, id: string) => {
     const d = runs.runDir(id);
@@ -793,9 +813,10 @@ function registerIpc() {
   });
   ipcMain.handle("codexModels", (_e, fresh?: boolean) => codexModels(!!fresh));
   ipcMain.handle("buildBridge", () => buildBridge());
-  ipcMain.handle("sendMessage", (_e, id: string, text: string, attachments?: Attachment[]) => { accounts.requireWorkspace(); return runs.send(id, text, attachments); });
+  ipcMain.handle("sendMessage", (_e, id: string, text: string, attachments?: Attachment[]) => { accounts.requireWorkspace(); checkInstalling(); return runs.send(id, text, attachments); });
   ipcMain.handle("steerRun", (_e, id: string, text: string, attachments: Attachment[] | undefined, mode: string) => {
     accounts.requireWorkspace();
+    checkInstalling();
     return runs.steer(id, String(text ?? ""), attachments, mode === "redirect" ? "redirect" : mode === "queue" ? "queue" : "steer");
   });
   ipcMain.handle("cancelTask", (_e, id: string, task: string) => runs.cancelTask(id, task));
@@ -993,7 +1014,7 @@ function watchBoards() {
       const since = s?.lastNoteAt ?? openedAt - 1;
       const notes = b.notes.filter((n) => n.at > since);
       if (notes.length) {
-        const conversations = runs.list().filter((r) => r.projectId === p.id);
+        const conversations = runs.list().filter((r) => r.projectId === p.id && !r.coordinator && !r.isolatedModule);
         for (const n of notes) {
           const fromTitle = n.from === "app" ? "系统" : (b.conversations[n.from]?.title ?? n.from);
           for (const r of conversations) {
@@ -1068,7 +1089,7 @@ app.whenReady().then(async () => {
   }, (caller, action) => computer.run(caller, action), {
     read: (id) => quota.q.apiBalances?.[id],
     refused: (id, model) => quota.packRefused(id, model),
-  });
+  }, (request, signal) => runs.projectConversations(request, signal));
   agents.on("changed", (list) => win?.webContents.send("agentsChanged", list));
   // live member availability (login / key / quota / usage limits reported by delegations), for the lead and the bridge
   // Focus and dispatch can arrive in the same event loop. Avoid re-running
@@ -1148,7 +1169,7 @@ app.whenReady().then(async () => {
   runs = new RunManager({
     agents: () => agents.all(),
     settings: loadSettings,
-    beforeTurn: () => applyLoginHomes(loadSettings()), // settings changed in the usual folder since the last turn
+    beforeTurn: () => { checkInstalling(); applyLoginHomes(loadSettings()); }, // settings changed in the usual folder since the last turn
     modelEfforts: (id, model) => {
       const agent = agents.get(id);
       const source = agent?.openai ?? agent?.cli;
@@ -1162,8 +1183,15 @@ app.whenReady().then(async () => {
     },
     appUrl: appSrv.url,
     appToken: appSrv.token,
+    requireProject: (pid) => {
+      accounts.requireWorkspace();
+      const project = projects.get(pid);
+      if (!project || project.removed) throw new Error("项目已不可用。");
+    },
     projectRules: (pid) => projects.get(pid)?.allowRules ?? [],
-    group: (m) => resolveGroup(getPresets(), m.options?.groupId, agents.all()),
+    group: m => m.managedLead
+      ? { ...defaultGroup(agents.all(), [], {lead:m.managedLead}), lead:m.managedLead, name:m.coordinator ? "项目统筹" : "项目模块" }
+      : resolveGroup(getPresets(), m.options?.groupId, agents.all()),
     memberState: (id, model) => memberState(id, { ...statusSrc, model: () => effectiveModel(id, model) }),
     memberQuota: (id, model) => quotaLeft(id, statusSrc, effectiveModel(id, model)),
     onDelegateResult: (who, ok, text) => (ok ? noteDelegationOk(who) : noteDelegationError(who, text)),
@@ -1211,7 +1239,7 @@ app.whenReady().then(async () => {
   accounts.on("changed", status => win?.webContents.send("accountChanged", status));
   let quotaOwner = accounts.status().user?.id ?? accounts.status().mode;
   accounts.attach(
-    () => !runs.list().some(r => r.status === "running"),
+    () => !coordination?.busy() && !idleUpdate?.installing && !runs.list().some(r => r.status === "running"),
     () => {
       const owner = accounts.status().user?.id ?? accounts.status().mode;
       const ownerChanged = owner !== quotaOwner;
@@ -1325,16 +1353,62 @@ app.whenReady().then(async () => {
   projects.on("changed", (list) => win?.webContents.send("projectsChanged", list));
   watchBoards();
   updater = new Updater();
+  const owner = () => accounts.status().user?.id ?? accounts.status().mode;
+  let priorGuard = false;
+  const changed = () => {
+    win?.webContents.send("coordinationChanged");
+    const state = updateView();
+    if (priorGuard !== state.protected) {
+      priorGuard = state.protected;
+      win?.webContents.send("update", state);
+    }
+  };
+  idleUpdate = new IdleUpdate({
+    updater, file: path.join(DATA, "idle-update.json"),
+    valid: grant => coordination.valid(grant),
+    busy: () => hasPendingUploads() || coordination.busy() || runs.busyForUpdate(),
+    inventory: () => [...projects.list().map(p => "p:" + p.id), ...runs.list().map(r => "r:" + r.id)],
+    managed: () => coordination.managesUpdate(app.getVersion()),
+    changed,
+  });
+  coordination = new CoordinationRuntime({
+    owner, folder: DATA, projects: () => projects.list(), runs,
+    leads: () => leadChoices(agents.all()).map(a => a.id),
+    git: coordinationGit, update: idleUpdate, changed: () => { changed(); idleUpdate.activity(); },
+  });
+  runs.coordination = coordination;
+  const observe = () => { coordination.observe(); idleUpdate.activity(); };
+  runs.on("runs", observe);
+  const checkStalls = setInterval(() => {
+    try { coordination.stalls(); } catch (e) { console.warn("[coordination]", e); }
+  }, 60_000).unref();
+  app.once("will-quit", () => clearInterval(checkStalls));
+  runs.on("event", (id, ev) => {
+    if (ev.k === "note" && ev.from === "app" || ev.k === "tool" && ev.name.endsWith("wait_for_files")) {
+      try { coordination.signal(id, "conflict"); } catch (e) { console.warn("[coordination]", e); }
+    }
+  });
+  runs.on("activity", idleUpdate.activity);
+  projects.on("changed", observe);
+  agents.on("changed", observe);
+  accounts.on("changed", observe);
+  app.once("will-quit", () => { coordination.close(); idleUpdate.stop(); });
+  idleUpdate.start();
   updater.on("changed", (s) => {
-    win?.webContents.send("update", s);
+    priorGuard = idleUpdate.protects(s.version);
+    win?.webContents.send("update", { ...s, protected: priorGuard });
     // Test hook: MAO_UPDATE_SHOT=<png> captures the window once an update is ready.
     if (s.state === "ready" && process.env.MAO_UPDATE_SHOT) setTimeout(() => capture(process.env.MAO_UPDATE_SHOT!), 1500);
   });
   registerIpc();
   createWindow();
-  setupTray({ win: () => win, runs: () => runs.list(), update: () => updater.status, installUpdate: () => updater.install() });
+  setupTray({ idleUpdate, win: () => win, runs: () => runs.list(), update: () => updater.status, installUpdate: () => updater.install() });
   watchForNotifications();
   updater.start();
+  win!.webContents.once("did-finish-load", () => {
+    idleUpdate.ready();
+    observe();
+  });
   win!.webContents.once("did-finish-load", () => setTimeout(autorun, 800));
   // MAO_SMOKE=1 (CI): the window loaded and the preload API is there → print a line and quit (exit 1 on timeout).
   if (process.env.MAO_SMOKE) {

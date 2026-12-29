@@ -62,11 +62,11 @@ module.exports = async (win) => {
           const block = (name) => getComputedStyle(project(name)).backgroundColor !== "rgba(0, 0, 0, 0)";
           const edges = (css, side = "left") => new Set(all(css).map((el) => Math.round(el.getBoundingClientRect()[side]))).size;
           same([block("旧博客"), block("海岛小镇"), edges(".proj-name, .hist-title"), edges(".proj-new")], [true, false, 1, 1], "An open project does not stand out, or its rows are out of line");
-          // The two pages over all projects share one line, also in the narrowest column with a count of two digits.
+          // One control center with a direct inbox badge, even with a two-digit count in a narrow column.
           window.mao.listActions = async () => Array.from({ length: 28 }, (_, i) => ({ key: "k" + i, runId: "x" + i, projectId: "p1", kind: "review", title: "", detail: "", thread: "", since: start, seq: 1, blocked: 0 }));
           await focus(true);
           await wait();
-          same([all(".action-badge")[0]?.innerText, edges(".action-entry", "top"), edges(".project-search, .action-entry:last-child", "right")], ["28", 1, 1], "The entries above the projects do not fit side by side");
+          same([all(".action-badge")[0]?.innerText, all(".action-entry").length, edges(".project-search, .action-entry", "right")], ["28", 1, 1], "The single entry should fill the sidebar");
           window.mao.listActions = async () => [];
           await focus(true);
           await wait();

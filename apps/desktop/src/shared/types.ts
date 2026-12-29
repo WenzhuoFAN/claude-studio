@@ -107,7 +107,9 @@ export interface AgentTestResult {
 /** Normalized events. The main process parses claude's stream-json into these. */
 export type RunEventBody =
   /** steer: sent while Claude was working (live = straight into the running turn, queued = after the turn, redirect = turn interrupted for it) */
-  | { k: "user"; text: string; attachments?: Attachment[]; steer?: "live" | "queued" | "redirect"; sid?: string }
+  | { k: "user"; text: string; attachments?: Attachment[]; steer?: "live" | "queued" | "redirect"; sid?: string;
+      /** Same-project instructions use the input queue but carry no user approval. */
+      projectFrom?: { id: string; title: string; epoch?: number } }
   /** Claude has received the steering message sid. */
   | { k: "steer_ack"; sid: string }
   /** A delegation was moved to the background so Claude could read a steering message (bridge id bg). */
@@ -159,7 +161,7 @@ export type RunEventBody =
   | { k: "worker_tokens"; id: string; tokens: number }
   | { k: "stderr"; text: string }
   /** Something the app did by itself (e.g. switched the work group because the lead ran out of quota). */
-  | { k: "notice"; text: string; warn?: boolean; quotaHandoff?: boolean }
+  | { k: "notice"; text: string; warn?: boolean; quotaHandoff?: boolean; projectSid?: string }
   /** Claude costUsd is the increase since its previous known reading. Legacy events may contain session totals. */
   | { k: "result"; who?: string; ok: boolean; costUsd?: number; durationSec?: number; turns?: number; text: string;
       replyMode?: "auto" | "explicit" | "files" | "normal" | "restored";
@@ -320,6 +322,9 @@ export interface Project {
 }
 
 export interface RunMeta {
+  coordinator?: boolean;
+  managedLead?: string;
+  isolatedModule?: boolean;
   id: string;
   title: string;
   /** draft = legacy provisional title; auto = generated locally or explicitly regenerated; user = renamed by hand (never changed by the app). Unset: from before 1.3.50 */
@@ -548,6 +553,9 @@ export interface MaoApi {
   getRun(id: string, before?: number): Promise<{ meta: RunMeta; events: RunEvent[]; olderCursor?: number } | null>;
   /** every record of delegated work from before that page: the dispatch panel covers the whole conversation */
   getWork(id: string, before: number): Promise<RunEvent[]>;
+  listCoordination(): Promise<Record<string, import("./coordination").Coordination>>;
+  coordinate(projectId: string, command: import("./coordination").CoordinationCommand): Promise<import("./coordination").Coordination>;
+  onCoordinationChanged(fn: () => void): () => void;
   listProjects(): Promise<Project[]>;
   createProject(name: string, folder: string): Promise<Project>;
   renameProject(id: string, name: string): Promise<void>;
@@ -661,6 +669,7 @@ export interface MaoApi {
 
 /** Auto-update state (installed build only). */
 export interface UpdateStatus {
+  protected?: boolean;
   /** available: macOS only — this copy cannot replace itself (reason), the user downloads the new version (url). */
   state: "idle" | "checking" | "latest" | "available" | "downloading" | "ready" | "error";
   url?: string;

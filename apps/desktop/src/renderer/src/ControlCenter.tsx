@@ -6,6 +6,10 @@ import { Avatar, PresenceAvatar, STATUS_TEXT, Ticking, cleanError } from "./disp
 import { who } from "./derive";
 import { progress } from "./progress";
 import { WorkspaceIcon } from "./WorkspaceIcon";
+import { ActionCenter } from "./ActionCenter";
+import { Field, Reply } from "./ControlReply";
+import { coordinatorItem, type CoordinationState } from "./useCoordination";
+import { CoordinationPanel, ExecutionHistory } from "./CoordinationPanel";
 import "./control.css";
 
 const api = window.mao;
@@ -13,7 +17,19 @@ const api = window.mao;
 /** What the user typed for several projects at once. It survives a look into a conversation, until the account changes. */
 let kept = { account: "", text: "", to: [] as string[] };
 
+const tabs = { overview: "项目总览", coordination: "项目统筹", actions: "待我处理", history: "执行记录" };
+export interface ControlPage {
+  tab: keyof typeof tabs;
+  focusRun?: string;
+  entry?: number;
+}
+
 export interface ControlProps {
+  page: ControlPage;
+  navigate: (page: ControlPage) => void;
+  coordination: CoordinationState;
+  initialProject?: string;
+  error: string;
   account: string;
   projects: Project[];
   runs: RunMeta[];
@@ -28,56 +44,8 @@ export interface ControlProps {
   seen: (runId: string) => void;
   open: (runId: string) => void;
   jump: (item: ActionItem) => void;
-  openActions: () => void;
   newProject: () => void;
   close: () => void;
-}
-
-function Field({ value, onChange, onSend, label, placeholder, focus }: {
-  value: string; onChange: (text: string) => void; onSend: () => void; label: string; placeholder: string; focus?: boolean;
-}) {
-  return (
-    <textarea rows={1} autoFocus={focus} aria-label={label} placeholder={placeholder} value={value}
-      onChange={e => onChange(e.target.value)}
-      onKeyDown={e => {
-        if (e.nativeEvent.isComposing) return;
-        if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); onSend(); }
-        // Esc leaves the field first. Pressed again, it leaves the page.
-        if (e.key === "Escape") { e.preventDefault(); e.currentTarget.blur(); }
-      }} />
-  );
-}
-
-/** Answers a conversation from here: a new message, or a word to a lead that is at work. */
-function Reply({ run, steer, placeholder, suggestions = [], done }: { run: RunMeta; steer: boolean; placeholder: string; suggestions?: string[]; done: () => void }) {
-  const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const send = async () => {
-    if (busy || !text.trim()) return;
-    setBusy(true);
-    setError("");
-    try {
-      if (run.status === "running") await api.steerRun(run.id, text.trim(), undefined, steer ? "steer" : "queue");
-      else await api.sendMessage(run.id, text.trim());
-      done();
-    } catch (e) {
-      setError(cleanError(e));
-      setBusy(false);
-    }
-  };
-  return (
-    <div className="cc-reply">
-      {suggestions.length > 0 && <div className="cc-suggestions">
-        {suggestions.map(s => <button key={s} onClick={() => setText(s)}>{s}</button>)}
-      </div>}
-      <div className="cc-field">
-        <Field focus value={text} onChange={setText} onSend={() => void send()} label={"回复「" + run.title + "」"} placeholder={placeholder} />
-        <button className="btn small primary" disabled={busy || !text.trim()} onClick={() => void send()}>发送</button>
-      </div>
-      {error && <div className="cc-error" role="alert">{error}</div>}
-    </div>
-  );
 }
 
 /** The lead's last reply, read when the user asks for it. */
@@ -125,7 +93,7 @@ function RunningRow({ run, project, waitingFor, steer, open }: {
   const [replying, setReplying] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [note, setNote] = useState("");
-  const members = now?.members.length ? now.members : [run.turnLead ?? "claude"];
+  const members = now?.members.length ? now.members : [run.turnLead ?? run.managedLead ?? "claude"];
   const stop = async () => {
     setStopping(true);
     try { await api.stopRun(run.id); }
@@ -160,7 +128,7 @@ function PendingRow({ item, run, project, jump }: { item: ActionItem; run?: RunM
         <button className="action-jump" onClick={jump}>去处理<WorkspaceIcon name="forward" size={15} /></button>
       </>}
       more={replying && run && <Reply run={run} steer={false} placeholder="回复组长" done={() => setReplying(false)} />}>
-      <b>{actionLabels[item.kind]}</b><span title={item.title}>{item.title}</span>
+      <b>{coordinatorItem(item) ? "项目统筹" : actionLabels[item.kind]}</b><span title={item.title}>{item.title}</span>
     </Row>
   );
 }
@@ -262,7 +230,15 @@ function Team({ agents, running, names }: { agents: AgentDef[]; running: RunMeta
 }
 
 export function ControlCenter(props: ControlProps) {
-  const { projects, runs, items, unseen, close } = props;
+  const { projects, runs, items, unseen, close, page, navigate, coordination } = props;
+  const [selection, select] = useState(props.initialProject);
+  const sheet = useRef<HTMLElement>(null);
+  useEffect(() => { if (!page.focusRun) sheet.current?.scrollTo(0, 0); }, [page]);
+  const jump = (item: ActionItem) => {
+    if (!coordinatorItem(item)) return props.jump(item);
+    select(item.projectId);
+    navigate({ tab: "coordination" });
+  };
   const [wanted, setWanted] = useState<{ id: string }>();
   /** Results read here stay in the list until the user is done with them. */
   const [reading, setReading] = useState<string[]>([]);
@@ -284,6 +260,10 @@ export function ControlCenter(props: ControlProps) {
     return times;
   }, [runs]);
   const recent = useMemo(() => [...projects].sort((a, b) => (last.get(b.id) ?? b.createdAt) - (last.get(a.id) ?? a.createdAt)), [projects, last]);
+  const selected = projects.find(p => p.id === selection) ?? recent[0];
+  useEffect(() => {
+    if (page.tab === "coordination" && selected && selected.id !== selection) select(selected.id);
+  }, [selected, selection, page.tab]);
   const pending = useMemo(() => filterActions(items, {}, names), [items, names]);
   const asked = new Set(pending.map(a => a.runId));
   const known = (r: RunMeta) => !r.archivedAt && names.has(r.projectId ?? "");
@@ -301,7 +281,7 @@ export function ControlCenter(props: ControlProps) {
   };
   const dismiss = (id: string) => { props.seen(id); setReading(list => list.filter(x => x !== id)); };
   return (
-    <main className="action-center control-center" aria-label="控制中心">
+    <main ref={sheet} className="action-center control-center" aria-label="控制中心">
       <div className="action-content">
         <header className="action-heading">
           <div>
@@ -312,32 +292,52 @@ export function ControlCenter(props: ControlProps) {
           </div>
           <button className="action-back" onClick={close}>返回工作区 <kbd>Esc</kbd></button>
         </header>
-        {projects.length > 0 ? <Assign projects={recent} account={props.account} start={props.start} wanted={wanted} />
-          : <div className="action-empty"><WorkspaceIcon name="folder" size={38} /><h2>先建一个项目，再从这里派任务</h2>
-            <button className="btn small primary" onClick={props.newProject}>新项目</button></div>}
-        {projects.length > 0 && <Team agents={props.agents} running={running} names={names} />}
-        {pending.length > 0 && <section className="cc-group" data-group="pending">
-          <h2>等你处理<span>{pending.length}</span><button className="action-minor" onClick={props.openActions}>打开待处理清单</button></h2>
-          {pending.map(a => <PendingRow key={a.runId + ":" + a.key} item={a} run={byId.get(a.runId)} project={name(a.projectId)} jump={() => props.jump(a)} />)}
-        </section>}
-        {running.length > 0 && <section className="cc-group" data-group="running">
-          <h2>正在推进<span>{running.length}</span></h2>
-          {running.map(r => <RunningRow key={r.id} run={r} project={name(r.projectId)} waitingFor={waitingFor(r)}
-            steer={props.takesSteering(r)} open={() => props.open(r.id)} />)}
-        </section>}
-        {results.length > 0 && <section className="cc-group" data-group="results">
-          <h2>新结果<span>{results.length}</span></h2>
-          {results.map(r => <ResultRow key={r.id} run={r} project={name(r.projectId)} render={props.reply} steer={props.takesSteering(r)}
-            seen={() => { setReading(list => [...list, r.id]); props.seen(r.id); }} open={() => props.open(r.id)} dismiss={() => dismiss(r.id)} />)}
-        </section>}
-        {idle.length > 0 && <section className="cc-group" data-group="idle">
-          <h2>空闲项目<span>{idle.length}</span></h2>
-          <div className="cc-idle">
-            {idle.map(p => <button key={p.id} title={"给「" + p.name + "」派任务"} onClick={() => setWanted({ id: p.id })}>
-              <b>{p.name}</b><small>{last.has(p.id) ? ago(last.get(p.id)!) : "还没有对话"}</small><WorkspaceIcon name="plus" size={14} />
+        <nav className="cc-tabs" aria-label="控制中心页面">
+          {(Object.keys(tabs) as ControlPage["tab"][]).map(tab =>
+            <button key={tab} data-tab={tab} aria-current={page.tab === tab ? "page" : undefined} onClick={() => navigate({ tab })}>
+              {tabs[tab]}{tab === "actions" && !!pending.length && <span>{pending.length}</span>}
             </button>)}
-          </div>
-        </section>}
+        </nav>
+        {coordination.error && <div role="alert" className="action-warning">无法读取统筹记录 · {coordination.error}
+          <button className="btn small" onClick={coordination.refresh}>重新加载</button>
+        </div>}
+        {page.tab === "actions" && <ActionCenter key={page.entry} account={props.account} focusRun={page.focusRun} items={items}
+          projects={projects} error={props.error} jump={jump} runs={byId} takesSteering={props.takesSteering} />}
+        {page.tab === "coordination" && (selected
+          ? <CoordinationPanel project={selected} select={select} projects={recent} runs={runs} agents={props.agents}
+              coordination={coordination} open={props.open} history={() => navigate({ tab: "history" })} />
+          : <div className="action-empty"><h2>先建一个项目，再指定统筹负责人</h2>
+              <button className="btn small primary" onClick={props.newProject}>新项目</button></div>)}
+        {page.tab === "history" && <ExecutionHistory plans={coordination.plans} projects={projects}
+          runs={byId} open={props.open} initialProject={selection} />}
+        {page.tab === "overview" && <>
+          {projects.length > 0 ? <Assign projects={recent} account={props.account} start={props.start} wanted={wanted} />
+            : <div className="action-empty"><WorkspaceIcon name="folder" size={38} /><h2>先建一个项目，再从这里派任务</h2>
+              <button className="btn small primary" onClick={props.newProject}>新项目</button></div>}
+          {projects.length > 0 && <Team agents={props.agents} running={running} names={names} />}
+          {pending.length > 0 && <section className="cc-group" data-group="pending">
+            <h2>等你处理<span>{pending.length}</span><button className="action-minor" onClick={() => navigate({ tab: "actions" })}>查看全部</button></h2>
+            {pending.map(a => <PendingRow key={a.runId + ":" + a.key} item={a} run={byId.get(a.runId)} project={name(a.projectId)} jump={() => jump(a)} />)}
+          </section>}
+          {running.length > 0 && <section className="cc-group" data-group="running">
+            <h2>正在推进<span>{running.length}</span></h2>
+            {running.map(r => <RunningRow key={r.id} run={r} project={name(r.projectId)} waitingFor={waitingFor(r)}
+              steer={props.takesSteering(r)} open={() => props.open(r.id)} />)}
+          </section>}
+          {results.length > 0 && <section className="cc-group" data-group="results">
+            <h2>新结果<span>{results.length}</span></h2>
+            {results.map(r => <ResultRow key={r.id} run={r} project={name(r.projectId)} render={props.reply} steer={props.takesSteering(r)}
+              seen={() => { setReading(list => [...list, r.id]); props.seen(r.id); }} open={() => props.open(r.id)} dismiss={() => dismiss(r.id)} />)}
+          </section>}
+          {idle.length > 0 && <section className="cc-group" data-group="idle">
+            <h2>空闲项目<span>{idle.length}</span></h2>
+            <div className="cc-idle">
+              {idle.map(p => <button key={p.id} title={"给「" + p.name + "」派任务"} onClick={() => setWanted({ id: p.id })}>
+                <b>{p.name}</b><small>{last.has(p.id) ? ago(last.get(p.id)!) : "还没有对话"}</small><WorkspaceIcon name="plus" size={14} />
+              </button>)}
+            </div>
+          </section>}
+        </>}
       </div>
     </main>
   );

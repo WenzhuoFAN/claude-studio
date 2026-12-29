@@ -27,7 +27,7 @@ const tool = (studioTool, args = {}) => JSON.stringify({ studioTool, arguments: 
 const job = (agentId, mode = "read-only") => ({ agentId, task: "请检查测试项目", mode, cwd: "." });
 const usage = { prompt_tokens: 120, completion_tokens: 10, prompt_tokens_details: { cached_tokens: 100 }, total_tokens: 130 };
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
-async function fixture(t, answer, env = {}) {
+async function fixture(t, answer, env = {}, projectConversations) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "studio-coordination-audit-"));
   const cwd = path.join(tmp, "project"),
     logs = path.join(tmp, "log"),
@@ -76,7 +76,8 @@ async function fixture(t, answer, env = {}) {
   }));
   fs.writeFileSync(registry, JSON.stringify(defs));
   const factory = t.mock.method(http, "createServer");
-  const relay = await startAppServer({ get: (id) => defs.find((d) => d.id === id), secret: () => null }, undefined, async () => false);
+  const relay = await startAppServer({ get: (id) => defs.find((d) => d.id === id), secret: () => null },
+    undefined, async () => false, undefined, undefined, projectConversations);
   const app = factory.mock.calls[0].result;
   t.after(() => {
     provider.close();
@@ -122,6 +123,30 @@ async function fixture(t, answer, env = {}) {
     });
   return { run, cwd, prompts, logs, def: defs[0] };
 }
+
+test("API 组长能通过内置工具查看同项目对话并发送指令，凭据不进入模型或操作记录", async t => {
+  const token = "a1".repeat(24);
+  const operations = [];
+  const f = await fixture(t, (_, n) => [
+    tool("list_project_conversations"),
+    tool("read_project_conversation", { id: "peer" }),
+    tool("send_project_instruction", { id: "peer", text: "完成第三步后汇报" }),
+    "已排队",
+  ][n - 1], {
+    MAO_GROUP: JSON.stringify({ lead: "head", members: [] }), MAO_CONVERSATION_ID: "mine",
+    MAO_BOARD_PATH: "board.json", MAO_PROJECT_TOKEN: token,
+  }, async ({ operation, ...caller }) => {
+    assert.deepEqual(caller, { runId: "mine", turnId: "probe", agentId: "head", token });
+    operations.push(operation);
+    return JSON.stringify({ list: { conversations: [{ id: "peer" }] }, read: { messages: ["第二步已完成"] }, send: { delivery: "queued" } }[operation.action]);
+  });
+  const { events, exit } = await f.run();
+  assert.equal(exit, 0);
+  assert.deepEqual(operations, [{ action: "list" }, { action: "read", id: "peer" }, { action: "send", id: "peer", text: "完成第三步后汇报" }]);
+  assert.match(f.prompts.head[2], /第二步已完成/);
+  assert.match(f.prompts.head[3], /queued/);
+  assert.ok(!JSON.stringify([events, f.prompts]).includes(token));
+});
 
 test("R1 快速待审任务提前返回，慢任务在审批前结束，组长应收到慢任务的结论", async (t) => {
   const deferred = Promise.withResolvers();

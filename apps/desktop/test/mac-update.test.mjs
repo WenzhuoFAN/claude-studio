@@ -23,6 +23,8 @@ test(
       export const spawn = real.spawn;
       export function execFile(cmd, args, opts, cb) {
         if (cmd !== "/usr/bin/codesign") return real.execFile(cmd, args, opts, cb);
+        if (args.includes("--verify") && args.includes("--strict") && args.includes("--all-architectures") && args.at(-1).endsWith("-corrupt.app"))
+          return queueMicrotask(() => cb(new Error("signature invalid")));
         const rejected = args[2] === "x86_64" && args.at(-1).endsWith("-wrong.app");
         queueMicrotask(() => cb(null, rejected ? 'designated => cdhash H"1234"' : ${JSON.stringify(requirement)}, ""));
       }`;
@@ -34,12 +36,12 @@ test(
       },
     });
     t.after(() => hook.deregister());
-    const { prepareMacUpdate, MacUpdateIdentityError } = await import(src);
+    const { prepareMacUpdate, MacUpdateIdentityError, verifyMacUpdate } = await import(src);
     const build = (dir, version) => {
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(
         path.join(dir, "Info.plist"),
-        '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>studio.test</string><key>CFBundleShortVersionString</key><string>' +
+        '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>' + macSigning.bundleId + '</string><key>CFBundleShortVersionString</key><string>' +
           version +
           "</string></dict></plist>",
       );
@@ -68,6 +70,11 @@ test(
     assert.match(fs.readFileSync(plist, "utf8"), /1\.3\.51/);
     bytes = secondBytes;
     const latest = await prepare("1.3.52", second);
+    await verifyMacUpdate(latest, "1.3.52");
+    await assert.rejects(verifyMacUpdate(latest, "1.3.53"), /版本/);
+    const corrupt = path.join(root, "Candidate-corrupt.app");
+    build(path.join(corrupt, "Contents"), "1.3.52");
+    await assert.rejects(verifyMacUpdate(corrupt, "1.3.52"), /signature invalid/);
     assert.match(fs.readFileSync(path.join(latest, "Contents", "Info.plist"), "utf8"), /1\.3\.52/);
     assert.equal(fs.existsSync(first), false);
     assert.equal(fs.readdirSync(path.join(root, "update")).filter((x) => x.startsWith("stage-")).length, 1);

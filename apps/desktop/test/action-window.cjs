@@ -31,8 +31,11 @@ app.whenReady().then(async () => {
       select.dispatchEvent(new Event("change", { bubbles: true }));
     };
     await until(() => count(6), "missing global badge");
-    q('.action-entry[data-page=actions]').click();
+    q('.action-badge').click();
     await until(() => cards().length === 6 && cards()[0].dataset.kind === "review", "missing prioritized cards");
+    if (!q('.control-center [data-tab="actions"][aria-current="page"]') || document.querySelectorAll(".side-pages .action-entry").length !== 1)
+      throw new Error("the sidebar badge must lead to the shared inbox");
+    if (!q('.action-card[data-kind="question"] [data-command="reply"]')) throw new Error("missing inline reply");
     await document.fonts.ready;
   })()`);
   await new Promise(r => setTimeout(r, 240));
@@ -57,13 +60,13 @@ app.whenReady().then(async () => {
     await until(() => document.activeElement?.id === "attempt-d0000000000000001" && q(".top-title").textContent === "交付面板与批量审查", "deep link to review");
     window.reviewed();
     await until(() => count(5), "live review removal");
-    q('.action-entry[data-page=actions]').click();
+    q('.action-badge').click();
     await until(() => cards().length === 5, "reopen");
     q("[data-kind=interrupted] [data-command=resume]").click();
     await until(() => q(".action-warning")?.textContent.includes("theme.css") && count(5), "confirmation before continuing");
     q("[data-kind=interrupted] [data-command=resume]").click();
     await until(() => count(4), "resume removes interruption");
-    if (!q(".action-center")) q('.action-entry[data-page=actions]').click();
+    if (!q(".action-center")) q('.action-badge').click();
     await until(() => cards().length === 4, "reopen after resume");
     q("[data-kind=conflict] [data-command=cancel]").click();
     await until(() => count(3) && cards().length === 3, "cancel removes conflict");
@@ -71,7 +74,7 @@ app.whenReady().then(async () => {
     await until(() => q(".top-title")?.textContent === "本地数据迁移" && q(".denycard"), "approval in second project");
     [...q(".denycard").querySelectorAll("button")].find(b => b.innerText === "拒绝").click();
     await until(() => count(2), "rejected permission resolves");
-    q('.action-entry[data-page=actions]').click();
+    q('.action-badge').click();
     window.expiringFailure();
     await until(() => count(3) && q(".action-card[data-kind=failed]"), "new ordinary failure");
     await until(() => count(2) && !q(".action-card[data-kind=failed]"), "age out without a click or notification");

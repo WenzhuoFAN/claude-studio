@@ -96,6 +96,8 @@ export async function stageFiles(paths: string[]): Promise<StageResult> {
 
 type Upload = { file: string; size: number; total: number; timer: NodeJS.Timeout };
 const uploads = new Map<string, Upload>();
+/** Includes the gaps between IPC calls, until completion, rejection or expiry. */
+export const hasPendingUploads = () => uploads.size > 0;
 const rejected = (message: string): StageResult => ({ files: [], errors: [message] });
 
 /** Pasted files arrive in order, one IPC round trip per chunk. The renderer
