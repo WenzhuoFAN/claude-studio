@@ -170,6 +170,8 @@ export type RunEventBody =
   | { k: "notice"; text: string; warn?: boolean; quotaHandoff?: boolean; projectSid?: string }
   /** Claude costUsd is the increase since its previous known reading. Legacy events may contain session totals. */
   | { k: "result"; who?: string; ok: boolean; costUsd?: number; durationSec?: number; turns?: number; text: string;
+      /** Lead reply in this turn. Null means no reply (a successful file delivery is still possible). Older logs omit it. */
+      answerSeq?: number | null;
       replyMode?: "auto" | "explicit" | "files" | "normal" | "restored";
       claudeMode?: "auto" | "explicit" | "files" | "normal" | "restored";
       outputTokens?: number; tokens?: number; cachedTokens?: number; cacheCreationTokens?: number; missingUsage?: number }

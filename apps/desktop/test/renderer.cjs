@@ -25,6 +25,7 @@ app
       if (info.level === "error") console.error(info.message);
     });
     await win.loadFile(path.join(__dirname, "../out/renderer/index.html"));
+    if (process.argv.includes("--final-reply")) return require("./final-reply-check.cjs")(win);
     if (process.argv.includes("--coordination")) return require("./coordination-check.cjs")(win);
     if (process.argv.includes("--bench")) return require("./typing-bench.cjs")(win);
     await js(`(async()=>{
@@ -96,6 +97,7 @@ app
     await require("./compact-check.cjs")(win);
     await require("./status-check.cjs")(win);
     await require("./tool-log-check.cjs")(win);
+    await require("./final-reply-check.cjs")(win);
     await require("./presence-check.cjs")(win);
     await require("./dispatch-check.cjs")(win);
     await require("./dispatch-quota-check.cjs")(win);

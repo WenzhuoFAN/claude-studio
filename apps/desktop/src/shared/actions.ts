@@ -300,6 +300,12 @@ export class ActionIndex {
         break;
       case "text":
       case "result": {
+        // A successful receipt points to the original reply. Don't turn a
+        // progress question into a pending action or jump to the usage bar.
+        if (e.k === "result" && e.ok && e.answerSeq !== undefined) {
+          if (e.answerSeq !== this.question?.seq) this.question = undefined;
+          break;
+        }
         const tail = e.text?.trim().split("\n").at(-1)?.trim();
         if (tail) this.question = /[?？]$|^请(你)?(确认|选择|决定|回复)/.test(tail) ? { text: short(tail), since: e.t, seq: e.seq } : undefined;
         break;

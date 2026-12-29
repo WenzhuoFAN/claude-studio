@@ -9,14 +9,15 @@ async function measure() {
     const push = (e) => es.push({ ...e, t: Date.now() - 30000, seq: es.length + 1 });
     for (let i = 1; i <= size; i++) {
       push({ k: "user", text: "检查一些工作 " + i });
-      push({ k: "text", text: "**检查结果** 参考文件以及对应的测试。\n- 提示 1\n- 提示 2" });
       if (i % 5 === 0) {
         const id = "d" + i;
         push({ k: "delegate", who: "codex", id, task: "工作单元", queued: true });
         push({ k: "task_started", who: "codex", id });
         push({ k: "delegate_result", id, who: "codex", ok: true, tokens: 5, files: [] });
-        push({ k: "exit", code: 0 });
       }
+      push({ k: "text", text: "**检查结果** 参考文件以及对应的测试。\n- 提示 1\n- 提示 2" });
+      push({ k: "result", text: "", ok: true, answerSeq: es.length });
+      push({ k: "exit", code: 0 });
     }
     window.mao.getRun = async () => ({ events: es });
     window.choose("a");
@@ -37,8 +38,13 @@ async function measure() {
     }
     const a = times.slice(5).sort((a, b) => a - b);
     const visible = document.querySelectorAll(".msg.user").length;
-    const tasks = document.querySelectorAll(".task-row").length;
-    if (visible !== size || tasks !== size / 5 || !field.value.includes("长文内容")) throw new Error("Incomplete history or draft fixture");
+    // The task pane initially shows only its most recent rows. Compare its
+    // total with the delegations retained in the completed turns instead.
+    const tasks = Number(document.querySelector(".task-meter")?.getAttribute("aria-valuemax"));
+    const replies = document.querySelectorAll(".chat .final-reply").length;
+    const delegated = document.querySelectorAll(".turn-process:not([open]) .delegate").length;
+    if (visible !== size || replies !== size || tasks !== size / 5 || delegated !== tasks || !field.value.includes("长文内容"))
+      throw new Error("Incomplete history or draft fixture " + JSON.stringify({ size, visible, replies, tasks, delegated }));
     result.push({ messages: size, tasks, medianMs: Number(a[10].toFixed(2)), p95Ms: Number(a[19].toFixed(2)) });
   }
   return result;

@@ -38,10 +38,15 @@ function quoted(text: string): string[] {
 
 /** Suggestions of the latest finished turn. seq identifies the reply they belong to. */
 export function latestSuggestions(events: RunEvent[]): { seq: number; items: string[] } | undefined {
+  let answerSeq: number | undefined;
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i];
     if (e.k === "user" || (e.k === "exit" && (e.stopped || e.code !== 0))) return;
-    if (e.k !== "text") continue;
+    if (e.k === "result") {
+      if (!e.ok || e.answerSeq === null || answerSeq !== undefined) return;
+      answerSeq = e.answerSeq;
+    }
+    if (e.k !== "text" || (answerSeq !== undefined && e.seq !== answerSeq)) continue;
     const items = e.suggestions ?? quoted(e.text);
     return items.length ? { seq: e.seq, items } : undefined;
   }

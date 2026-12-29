@@ -52,6 +52,7 @@ import { useUpdateStatus } from "./useUpdateStatus";
 import { inProgress, progress, splitProjects } from "./progress";
 import { useUnseen } from "./useUnseen";
 import { ComposerInput } from "./ComposerInput";
+import { groupReplies, stripVerdict, type ChatTool, type ChatItem, type ChatRow } from "./chatReplies";
 import { latestSuggestions } from "../../shared/suggestions";
 import { EffortPicker, agentEfforts, claudeEfforts, codexEfforts, effortName } from "./EffortPicker";
 import {
@@ -69,7 +70,6 @@ import {
   turnUsageDetails,
   setRegistry,
   who,
-  type Activity as WorkerAct,
 } from "./derive";
 
 declare global {
@@ -1017,27 +1017,14 @@ function EnvBanner({ env, group, onRefresh, onOpenPaths }: {
 }
 
 // ------------------------------------------------------------------ chat
-type ChatTool = { ev: Extract<RunEvent, { k: "tool" }>; result?: Extract<RunEvent, { k: "tool_result" }>; pending: boolean; endedAt?: number };
-
-type ChatItem =
-  | { type: "user"; ev: RunEvent & { k: "user" }; acked?: boolean }
-  | { type: "text"; ev: RunEvent & { k: "text" } }
-  | { type: "tools"; items: ChatTool[] }
-  | { type: "delegate"; ev: RunEvent & { k: "delegate" }; result?: RunEvent & { k: "delegate_result" }; last?: WorkerAct; acts: number; detached?: boolean; ended?: string; endedT?: number }
-  | { type: "verdict"; ev: RunEvent & { k: "verdict" } }
-  | { type: "note"; ev: RunEvent & { k: "note" } }
-  | { type: "result"; ev: RunEvent & { k: "result" } }
-  | { type: "stderr"; seq: number; lines: string[] }
-  | { type: "notice"; ev: RunEvent & { k: "notice" } }
-  | { type: "exit"; ev: RunEvent & { k: "exit" }; stderr: string[] };
-
 function buildChat(events: RunEvent[]): ChatItem[] {
   const out: ChatItem[] = [];
   const toolIdx = new Map<string, ChatTool>();
   const delIdx = new Map<string, ChatItem & { type: "delegate" }>();
   const steerIdx = new Map<string, { acked: boolean }>();
   const stderrTail: string[] = [];
-  let gotResult = false;
+  let turnStart = 0;
+  let lastResult: Extract<ChatItem, { type: "result" }> | undefined;
   const settleTools = (t: number) => {
     for (const item of toolIdx.values()) {
       if (item.pending) {
@@ -1050,7 +1037,11 @@ function buildChat(events: RunEvent[]): ChatItem[] {
     const last = out[out.length - 1];
     switch (ev.k) {
       case "user": {
-        if (!ev.steer || ev.steer === "redirect") settleTools(ev.t);
+        if (!ev.steer || ev.steer === "redirect") {
+          settleTools(ev.t);
+          turnStart = out.length;
+          lastResult = undefined;
+        }
         const u = { type: "user" as const, ev, acked: false };
         if (ev.sid) steerIdx.set(ev.sid, u);
         out.push(u);
@@ -1117,12 +1108,13 @@ function buildChat(events: RunEvent[]): ChatItem[] {
         break;
       case "result":
         settleTools(ev.t);
-        gotResult = true;
-        out.push({ type: "result", ev });
+        lastResult = { type: "result", ev, start: turnStart };
+        out.push(lastResult);
+        turnStart = out.length;
         break;
       case "notice":
         // it explains why the lead stopped: the raw "exited with code 1" box above it says nothing more
-        if (last?.type === "exit") out.pop();
+        if (last?.type === "exit") { out.pop(); turnStart = out.length; }
         out.push({ type: "notice", ev });
         break;
       case "stderr":
@@ -1138,19 +1130,19 @@ function buildChat(events: RunEvent[]): ChatItem[] {
           d.ended = ev.redirect ? "已打断" : ev.stopped ? "已停止" : "已中断";
           d.endedT = ev.t;
         }
-        if (ev.stopped || (ev.code !== 0 && ev.code !== null) || !gotResult) out.push({ type: "exit", ev, stderr: ev.stopped ? [] : [...stderrTail] });
+        if (ev.stopped || ev.code !== 0 || !lastResult) {
+          if (lastResult) lastResult.aborted = true;
+          out.push({ type: "exit", ev, stderr: ev.stopped ? [] : [...stderrTail] });
+        }
         delIdx.clear();
         toolIdx.clear();
         stderrTail.length = 0;
-        gotResult = false;
+        lastResult = undefined;
+        turnStart = out.length;
         break;
     }
   }
   return out;
-}
-
-function stripVerdict(text: string) {
-  return text.replace(/^.*审查结论[:：].*$/gm, "").trim();
 }
 
 function ToolLine({ item: { ev, result } }: { item: ChatTool }) {
@@ -1455,16 +1447,30 @@ function Attachments({ list, onRemove }: { list: Attachment[]; onRemove?: (a: At
 
 type EarlierPage = { cursor: number; state: "ready" | "loading" | "failed" };
 /** For whoever inserts older records (`keep` the messages in view in their place) or scrolls to a message (`hold` off new records). */
-type ChatPlace = { keep: () => void; hold: (ms: number) => void };
+type ChatPlace = { keep: () => void; hold: (ms: number) => void; follow: () => void };
 
 function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (trigger: HTMLButtonElement) => void; refreshTail: (stillFollowing: () => boolean) => void; earlier: EarlierPage | null; loadEarlier: () => void; place: React.Ref<ChatPlace>; assignments: ReturnType<typeof deriveTasks>["byId"]; events: RunEvent[]; running: boolean; meta: RunMeta | null; project: Project | null; welcome: Omit<WelcomeProps, "project">; authWait?: (id: string) => boolean; annots?: Annot[]; onAnnotate?: (a: { seq: number; quote: string; note: string }) => void }) {
-  const items = useMemo(() => buildChat(props.events), [props.events]);
+  const flat = useMemo(() => buildChat(props.events), [props.events]);
+  const pause = props.meta?.status !== "waiting" ? undefined
+    : props.meta.quotaPause?.state === "scheduled" ? "等待额度恢复"
+    : props.meta.quotaPause?.state === "saving" ? "正在保存进度" : "等待人工核对";
+  // Only the current turn is paused. Keep previous failures visible in history.
+  const pausedResult = pause ? [...flat].reverse().find(it => it.type === "result" || it.type === "user") : undefined;
+  const pausedExit = pause ? [...flat].reverse().find(it => it.type === "exit" || it.type === "user") : undefined;
+  // Keep a live timeline in place while someone is reading it. Returning
+  // to the bottom lets any newly finished turns collapse.
+  const [foldThrough, setFoldThrough] = useState(Infinity);
+  const items = useMemo(() => groupReplies(flat, {
+    paused: pausedResult, foldThrough, assignments: props.assignments,
+    ordinaryTools: items => toolSections(items).every(s => s.kind === "log"),
+  }), [flat, pausedResult, foldThrough, props.assignments]);
   const resolved = useMemo(() => new Set(props.events.flatMap(e => e.k === "action_resolved" ? [e.key] : [])), [props.events]);
   const hasPendingTools = useMemo(() => props.running && items.some(group => group.type === "tools" && group.items.some(item => item.pending)), [items, props.running]);
   const ref = useRef<HTMLDivElement>(null);
   // The view follows the newest record until the reader moves up, however little, or opens something large. Back at the end it follows again.
   const stick = useRef(true);
   const lastTop = useRef(0);
+  const positioned = useRef<number | undefined>(undefined);
   const held = useRef(0);
   const [endHidden, setEndHidden] = useState(false);
   const below = () => ref.current!.scrollHeight - ref.current!.scrollTop - ref.current!.clientHeight;
@@ -1483,19 +1489,30 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
     ref.current!.scrollTop = ref.current!.scrollHeight;
     lastTop.current = ref.current!.scrollTop;
   };
+  const follow = () => {
+    stick.current = true;
+    setFoldThrough(Infinity);
+    toEnd();
+  };
   const settle = () => {
     look();
     if (following() && below() >= 2) toEnd();
     setEndHidden(below() >= 80);
   };
+  const lastSeen = useRef<number | undefined>(undefined);
   /** Leave the view alone until something has opened to its full height, or a message is on its way into view. */
   const hold = (ms: number) => {
+    // A disclosure can push the end off screen without a scroll event.
+    // Pin the current timeline before the result can fold an open log.
+    const seq = lastSeen.current;
+    if (seq !== undefined) setFoldThrough(limit => Math.min(limit, seq));
     clearTimeout(held.current);
     held.current = window.setTimeout(() => {
       held.current = 0;
       if (!ref.current) return;
       if (below() >= 80) stick.current = false;
       settle();
+      if (stick.current) setFoldThrough(Infinity);
     }, ms);
   };
   // The viewport shrinks when a draft expands, a banner appears or a side pane
@@ -1507,7 +1524,6 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
     observer.observe(chat);
     return () => observer.disconnect();
   }, [props.meta?.id]);
-  const lastSeen = useRef<number | undefined>(undefined);
   const last = props.events.at(-1)?.seq;
   useEffect(() => {
     const previous = lastSeen.current;
@@ -1528,8 +1544,13 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
       const node = Array.from(el.children).find((c) => c.hasAttribute("data-seq") && c.getBoundingClientRect().bottom >= top);
       anchor.current = { node, top: node?.getBoundingClientRect().top ?? 0, height: el.scrollHeight };
     },
-    hold,
+    hold, follow,
   }), []);
+  useLayoutEffect(() => {
+    // Folding a tall timeline can move scrollTop upwards by several screens.
+    // Don't interpret that layout change as the reader scrolling up.
+    if (foldThrough === Infinity && following()) toEnd();
+  }, [foldThrough]);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -1541,10 +1562,27 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
       // merge across the boundary, so also support a height-based fallback.
       el.scrollTop += saved.node?.isConnected ? saved.node.getBoundingClientRect().top - saved.top : el.scrollHeight - saved.height;
     }
+    // A long answer often ends in a table. Show the conclusion first, only
+    // once per receipt, without overriding a reader or a jump to the end.
+    const receipt = items.at(-1);
+    if (receipt?.type === "result" && receipt.ev.seq !== positioned.current) {
+      positioned.current = receipt.ev.seq;
+      const latest = items.at(-2);
+      if (latest?.type === "text" && latest.final && following()) {
+        const answer = el.querySelector(`.final-reply[data-seq="${latest.ev.seq}"]`);
+        if (answer && answer.clientHeight > el.clientHeight - 70) {
+          el.scrollTop += answer.getBoundingClientRect().top - el.getBoundingClientRect().top - 16;
+          lastTop.current = el.scrollTop;
+          stick.current = false;
+        }
+      }
+    }
     settle();
   }, [items]);
   const onScroll = () => {
     look();
+    if (stick.current) setFoldThrough(Infinity);
+    else if (foldThrough === Infinity && last !== undefined) setFoldThrough(last);
     setEndHidden(below() >= 80);
   };
   // Opening pushes the end away without a scroll event, and a tool log renders its rows only once it is open.
@@ -1587,14 +1625,8 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
 
   if (!props.meta) return <Welcome {...props.welcome} project={props.project} />;
 
-  // One turn is one thread: only the first reply of a lead carries the portrait and the name.
+  // Progress shares one thread. The conclusion has its own portrait and copy actions.
   let speaker: string | undefined;
-  const pause = props.meta.status !== "waiting" ? undefined
-    : props.meta.quotaPause?.state === "scheduled" ? "等待额度恢复"
-    : props.meta.quotaPause?.state === "saving" ? "正在保存进度" : "等待人工核对";
-  // Only the current turn is paused. Keep previous failures visible in history.
-  const pausedResult = pause ? [...items].reverse().find(it => it.type === "result" || it.type === "user") : undefined;
-  const pausedExit = pause ? [...items].reverse().find(it => it.type === "exit" || it.type === "user") : undefined;
   const conversation = (
     <div className="chat" ref={ref} onScroll={onScroll} onClick={onClick} onMouseUp={onMouseUp}>
       {props.earlier && (
@@ -1602,9 +1634,34 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
           {props.earlier.state === "loading" ? "正在读取…" : props.earlier.state === "failed" ? "读取失败，点此重试" : "加载更早的消息"}
         </button>
       )}
-      {items.map((it) => {
-        const seq = it.type === "tools" ? it.items[0].ev.seq : it.type === "stderr" ? it.seq : it.ev.seq;
+      {items.map(function renderItem(it: ChatRow): ReactNode {
+        const seq = it.type === "tools" ? it.items[0].ev.seq : "seq" in it ? it.seq : it.ev.seq;
         switch (it.type) {
+          case "process": {
+            speaker = undefined;
+            const steps = it.items.map(renderItem);
+            speaker = undefined;
+            const counts = [it.updates && it.updates + " 条进度", it.tools && it.tools + " 次工具调用", it.tasks && it.tasks + " 项委派"].filter(Boolean);
+            return (
+              <details key={"process-" + seq} className="turn-process">
+                <summary>
+                  <WorkspaceIcon name="log" size={16} />
+                  工作过程
+                  <span>{counts.join(" · ")}</span>
+                  <WorkspaceIcon name="right" size={14} />
+                </summary>
+                <div className="process-steps">{steps}</div>
+              </details>
+            );
+          }
+          case "delivery":
+            speaker = undefined;
+            return (
+              <div key={"delivery-" + seq} className="final-reply delivery-reply">
+                <div className="msg-header"><WorkspaceIcon name="file" size={16} /><b>文件交付记录</b></div>
+                <div>本轮有文件变更{it.files.length ? "，包括 " + it.files.slice(0, 4).join("、") + (it.files.length > 4 ? " 等" : "") : ""}。组长没有返回文字总结。</div>
+              </div>
+            );
           case "user":
             speaker = undefined;
             return (
@@ -1618,17 +1675,18 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
               </div>
             );
           case "text": {
-            const t = stripVerdict(it.ev.text);
+            const t = stripVerdict(it.ev.text) || (it.final ? it.ev.text.trim() : "");
             if (!t) return null;
             const lead = it.ev.who ?? "claude";
-            const again = speaker === lead;
+            const again = !it.final && speaker === lead;
             speaker = lead;
             return (
-              <div key={seq} data-seq={seq} className={"msg claude thread" + (again ? " cont" : "")}>
+              <div key={seq} data-seq={seq} className={"msg claude " + (it.final ? "final-reply" : again ? "thread cont" : "thread")}>
                 <Avatar who={lead} size={28} />
                 <div className="body">
                   <div className="msg-header">
                     <b>{who(lead).name}</b>
+                    {it.final && <span className="reply-label">最终答复</span>}
                   </div>
                   <Md text={t} runId={props.meta!.id} />
                   <div className="msg-tools">
@@ -1753,8 +1811,13 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
           case "result":
             speaker = undefined;
             return (
-              <div key={seq} data-seq={seq} title={turnUsageDetails(it.ev)} className={"resultbar " + (it === pausedResult ? "steer" : it.ev.ok ? "ok" : "bad")}>
-                {it === pausedResult ? pause : it.ev.ok ? "本轮完成" : "本轮出错"} · 用时 {fmtSec(it.ev.durationSec ?? 0)} · {it.ev.turns ?? 0} 轮{it.ev.tokens !== undefined || it.ev.missingUsage ? ` · ${who(it.ev.who ?? "claude").name} ${usageLabel(it.ev.tokens, it.ev.missingUsage)}` : ""}
+              <div key={"result-" + seq} data-seq={it.usedByReply ? undefined : seq} title={turnUsageDetails(it.ev)} className={"resultbar " + (it === pausedResult || it.aborted ? "steer" : it.ev.ok ? "ok" : "bad")}>
+                {[
+                  it === pausedResult ? pause : it.aborted ? "本轮统计" : it.ev.ok ? "本轮完成" : "本轮出错",
+                  it.ev.durationSec !== undefined && "用时 " + fmtSec(it.ev.durationSec),
+                  it.ev.turns && it.ev.turns + " 轮",
+                  (it.ev.tokens !== undefined || it.ev.missingUsage) && who(it.ev.who ?? "claude").name + " " + usageLabel(it.ev.tokens, it.ev.missingUsage),
+                ].filter(Boolean).join(" · ")}
               </div>
             );
           case "notice":
@@ -1844,13 +1907,7 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
         </div>
       )}
       {endHidden && (
-        <button
-          className="jump-latest"
-          onClick={() => {
-            stick.current = true;
-            toEnd();
-          }}
-        >
+        <button className="jump-latest" onClick={follow}>
           <WorkspaceIcon name="down" size={14} />回到最新
         </button>
       )}
@@ -2610,7 +2667,9 @@ function AppInner() {
     if (!actionFocus || actionFocus.runId !== selected) return;
     const frame = requestAnimationFrame(() => {
       if (actionFocus.archivedAt !== undefined) {
-        document.querySelector('[data-seq="' + actionFocus.seq + '"]')?.scrollIntoView({ block: "center" });
+        const node = document.querySelector('[data-seq="' + actionFocus.seq + '"]');
+        node?.closest<HTMLDetailsElement>(".turn-process")?.setAttribute("open", "");
+        node?.scrollIntoView({ block: "center" });
       } else if (actionFocus.kind === "approval" && actionFocus.toolId) {
         const node = document.getElementById("approval-" + actionFocus.toolId);
         node?.focus({ preventScroll: true });
@@ -2656,6 +2715,7 @@ function AppInner() {
     const message = wanted && document.getElementById("del-" + wanted.id);
     if (!message) return;
     chatPlace.current?.hold(400);
+    message.closest<HTMLDetailsElement>(".turn-process")?.setAttribute("open", "");
     reveal(message);
   }, [wanted]);
   const newConversation = (projectId: string) => {
@@ -2781,6 +2841,7 @@ function AppInner() {
         await mao.steerRun(meta.id, text, att, delivery);
       } else if (!isNew) {
         await mao.sendMessage(meta!.id, text, att);
+        if (origin === navigation.current) chatPlace.current?.follow();
       } else if (isNew) {
         if (!project) throw new Error("请先在左侧选择或新建一个项目");
         const m = await mao.startRun(
