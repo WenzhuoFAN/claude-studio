@@ -1,0 +1,65 @@
+# Build the exact candidate. The desktop verifies both artifacts, the current
+# plan and the target branch before it can publish in a separate operation.
+name: coordination-build
+run-name: "Candidate v${{ inputs.version }} · ${{ inputs.candidate }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Desktop version without v"
+        required: true
+        type: string
+      candidate:
+        description: "Full commit SHA of this candidate"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Verify the branch, commit and version
+        env:
+          VERSION: ${{ inputs.version }}
+          CANDIDATE: ${{ inputs.candidate }}
+        run: |
+          test "$GITHUB_REF_TYPE" = branch
+          test "$CANDIDATE" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test "$(node -p "require('./apps/desktop/package.json').version")" = "$VERSION"
+      - name: Account, bridge and desktop regressions
+        run: |
+          npm ci --prefix apps/accounts --no-audit --no-fund
+          npm test --prefix apps/accounts
+          npm ci --prefix packages/bridge --no-audit --no-fund
+          npm ci --prefix apps/desktop --no-audit --no-fund
+          npm test --prefix packages/bridge
+          npm --prefix apps/desktop run typecheck
+          npm test --prefix apps/desktop
+
+  windows:
+    needs: check
+    uses: ./.github/workflows/windows.yml
+  mac:
+    needs: check
+    # The existing reusable Mac workflow declares this permission. An empty
+    # tag makes it produce an artifact only, as in release.yml.
+    permissions:
+      contents: write
+    uses: ./.github/workflows/mac.yml
+    with:
+      tag: ""
+    secrets:
+      MAC_CERT_P12: ${{ secrets.MAC_CERT_P12 }}
+      MAC_CERT_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
