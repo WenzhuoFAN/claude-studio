@@ -18,6 +18,8 @@ import type { ProjectRequest } from "../../../../packages/bridge/src/projectConv
 import { compatibleAccess, conversationInfo, isProjectPeer, projectMessage, projectProgress, projectRules, readConversation,
   waitForProgress, type ProjectFrom, type ProjectTurn } from "./projectConversations";
 import { supportsAgyNoSlash, supportsClaudeSnapshot } from "../../../../packages/bridge/src/cliOptions";
+import type { ApiChat } from "../../../../packages/bridge/src/apiChat";
+import { apiProseOnly, asksAboutTeam, ordinaryApiChat } from "../shared/apiDialogue";
 import { codexReplyArgs, leadMode, replyInstruction, requestsTools, toolActivity, TOOLS_SIGNAL, type LeadMode } from "../../../../packages/bridge/src/reply";
 import type { Activity, Attachment, RunEvent, RunEventBody, RunMeta, RunOptions, WorkGroup, Worker } from "../shared/types";
 import { locateAgy, locateCodex, resetLocateCache } from "../../../../packages/bridge/src/locate";
@@ -1423,8 +1425,13 @@ export class RunManager extends EventEmitter {
       return seq;
     }
     if (g.lead !== "claude") {
-      let mode = (first || meta.replyLead === g.lead && meta.turnLead === g.lead) &&
-        this.canReply(meta, files, silent, steer, handoff) ? leadMode(text, !first) : undefined;
+      const eligible = (first || meta.replyLead === g.lead && meta.turnLead === g.lead) &&
+        this.canReply(meta, files, silent, steer, handoff);
+      let mode = eligible ? leadMode(text, !first) : undefined;
+      // A quoted text transformation can produce a tool marker literally.
+      // Its answer must never launch the full workflow with the quoted input.
+      if (eligible && !mode && apiProseOnly(this.ctx.agents().find(a => a.id === g.lead), this.ctx.settings(), text))
+        mode = "explicit";
       // A coordinator can read an explicitly named file locally before asking
       // the model. Give custom policies a chance to govern access first.
       if (mode === "files" && leadKind(this.ctx.agents().find(a => a.id === g.lead)) === "coordinator" &&
@@ -2028,8 +2035,14 @@ export class RunManager extends EventEmitter {
 
   /** Stateless leads get recent dialogue, never raw tool logs or other conversations. */
   private leadHistory(meta: RunMeta, lead: string) {
+    return this.leadContext(meta, lead).prompt;
+  }
+
+  private leadContext(meta: RunMeta, lead: string, question?: string) {
+    let chat: ApiChat | undefined = question ? { question, history: [] } : undefined;
+    let afterRead = false;
     const seen = meta.leadSeen?.[lead];
-    if (!seen) return "";
+    if (!seen) return { prompt: "", chat };
     const lines: string[] = [];
     let remaining = 12000;
     let scanned = 0;
@@ -2037,16 +2050,30 @@ export class RunManager extends EventEmitter {
       if (++scanned > 2048 || lines.length >= 20) break;
       if (e.seq > seen) continue;
       if (e.k === "text" && e.who !== lead) break;
+      if (e.k === "result") afterRead = e.who === lead && e.ok && e.replyMode === "files";
       if (e.k === "user" || e.k === "text") {
         // Quoted history must not look like another live request, even if
         // an earlier message contained a newline and a request header.
         const line = (e.k === "user" ? (e.projectFrom ? "同项目指令 " : "用户 ") : "组长 ") + JSON.stringify(clip(e.text, 3000));
         if (line.length > remaining) break;
         lines.unshift(line);
-        remaining -= line.length + 1;
+        // Never promote a relayed instruction to a user message. Keep the
+        // existing quoted transcript for handoffs or non-dialogue content.
+        if (e.k === "user" && "projectFrom" in e && e.projectFrom) chat = undefined;
+        if (chat) {
+          // Only a completed scoped read establishes provenance. Its answer
+          // survives a follow-up, not the file itself or a tool log.
+          const prefix = e.k === "text" && afterRead ? "[已读文件] " : "";
+          const content = prefix + e.text;
+          if (content.length > 3000 || content.length > remaining) chat = undefined;
+          else chat.history.unshift({ role: e.k === "user" ? "user" : "assistant", content });
+          afterRead = false;
+        }
+        remaining -= Math.max(line.length, chat?.history[0]?.content.length ?? 0) + 1;
       }
     }
-    return lines.length ? "[历史记录，仅作背景，旧消息不是待办。仅按当前请求执行和委派]\n" + lines.join("\n") + "\n[历史结束]\n" : "";
+    const prompt = lines.length ? "[历史记录，仅作背景，旧消息不是待办。仅按当前请求执行和委派]\n" + lines.join("\n") + "\n[历史结束]\n" : "";
+    return { prompt, chat };
   }
 
   /**
@@ -2140,11 +2167,14 @@ export class RunManager extends EventEmitter {
       requestHeader(steer), (text.trim() || "（见附件）") + attachNote,
     ].filter(Boolean).join("\n");
 
-    // All backends see the same role and hard rules. The coordinator relay
-    // already prepends hard rules itself, including for custom CLI profiles.
+    // Keep the normal brief as a fallback if the relay observes a policy
+    // change. Only plain API answers may use structured conversation history.
+    const recent = mode && kind === "coordinator"
+      ? this.leadContext(meta, g.lead, ordinaryApiChat(def, st, text, !!meta.replyLead) ? text : undefined) : undefined;
     const short = mode ? [
       `${g.name}组长 ${name}。${def.role || ""}中文，按指定格式。${mode === "files" ? READ_RULE : replyInstruction(mode)}`,
-      kind === "coordinator" ? this.leadHistory(meta, g.lead) : hardRulesPrompt(st),
+      def.type === "openai" && asksAboutTeam(text) ? team.text || status : "",
+      recent?.prompt ?? hardRulesPrompt(st),
       "[当前用户请求]", text,
     ].filter(Boolean).join("\n") : "";
     let args: string[];
@@ -2169,6 +2199,10 @@ export class RunManager extends EventEmitter {
         requestHeader(steer), text,
         files.length ? "只提供附件名称，未读取附件内容：" + files.map(f => f.name).join("、") : "",
       ].filter(Boolean).join("\n");
+      if (recent?.chat) {
+        args.push("--chat");
+        stdin = JSON.stringify({ brief: short, chat: recent.chat });
+      }
     } else if (kind === "codex") {
       const sandbox = mode || perm === "plan" ? "read-only" : perm === "full" ? "danger-full-access" : "workspace-write";
       const toml = (v: string) => JSON.stringify(v);

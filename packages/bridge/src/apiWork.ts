@@ -191,7 +191,10 @@ export class ApiWorkspace {
       const st = lstatSync(source, { throwIfNoEntry: false });
       if (!st?.isFile()) throw new Error("找不到指定文件：" + this.singlePath);
       if (st.size > 4 * 1024 ** 2) throw new Error("只能读取 4 MiB 以内的文本文件");
-      const rel = path.relative(root, realpathSync.native(source)).split(path.sep).join("/");
+      // Windows can expand an 8.3 alias in the native path. Resolve both
+      // ends alike so the allowlist matches the names returned by readdir.
+      const rel = path.relative(realpathSync.native(root), realpathSync.native(source)).split(path.sep).join("/");
+      if (!rel || path.isAbsolute(rel) || !permitted(rel)) throw new Error("拒绝访问项目范围外或敏感的文件");
       this.stage = await stageBefore(this.cwd, rel, this.cancelled,
         part => permitted(part) && (part === rel || rel.startsWith(part + "/")));
     }
@@ -203,6 +206,8 @@ export class ApiWorkspace {
       const result = typeof output === "string" ? { data: output, failed: false, status: undefined } : output;
       const scope = this.noted ? this.focusNote : this.scope;
       this.noted = true;
+      // A literal file must not acquire a leading blank line when there is no scope note.
+      if (this.singlePath && !scope) return result;
       return { ...result, data: scope + "\n" + result.data };
     } catch (err) {
       return error("操作失败：" + (err instanceof Error ? err.message : String(err)).replaceAll(this.stage.cwd, ".").slice(0, 1000));
@@ -333,9 +338,10 @@ export async function runApiMember(def: AgentDef, a: Request, assignment: string
       const prompt = task + (usedDesktop ? "\n" + COMPUTER_ACTIONS : "") + history + guidance;
       // The wrap-up request offers no functions, so the model can only answer.
       const tools = single || guidance.includes(WRAP_UP) ? undefined : work.tools(usedDesktop);
+      const request = single ? { brief: prompt, chat: { question: a.task, history: [], fileData: read.data } } : prompt;
       const result = textAdapter
         ? await textAdapter(prompt, Math.ceil(left / 1000))
-        : await runOpenAiAgent(def, prompt, a.cwd, Math.ceil(left / 1000), a.model, false, true, image, single, tools);
+        : await runOpenAiAgent(def, request, a.cwd, Math.ceil(left / 1000), a.model, false, true, image, single, tools);
       image = undefined;
       latest = result;
       addUsage(usage, result.usage);

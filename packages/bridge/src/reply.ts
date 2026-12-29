@@ -1,18 +1,23 @@
 // A separate directive at the start or end is an explicit opt-out. Keep
 // it distinct from an automatic decision that the model can override.
-export function explicitlyToolFree(text: string): boolean {
+export function toolFreeQuestion(text: string): string | undefined {
   const line = text.trim();
-  if (!line || /[\r\n\x60“”‘’「」"]|除非|必要时|需要时|如果|否则|改为|但|除了|\b(?:unless|except|if|but|instead)\b/i.test(line)) return false;
+  if (!line || /[\r\n\x60“”‘’「」"]|除非|必要时|需要时|如果|否则|改为|但|除了|\b(?:unless|except|if|but|instead)\b/i.test(line)) return;
   const clauses = line.split(/[，,。.!！;；]+/).map(s => s.trim()).filter(Boolean)
     .filter(c => !/^(?:请)?(?:不要|不|无需)(?:分工|委派)$/.test(c));
-  if (clauses.length < 2) return false;
+  if (clauses.length < 2) return;
   const directive = (c: string) =>
     /^(?:请)?(?:不用|(?:不|不需要|无需|禁止|不要)(?:使用|用|调用)?)(?:任何)?工具$/.test(c) ||
     /^(?:please )?(?:no tools|(?:do not|don't) use (?:any )?tools)$/i.test(c);
   if (directive(clauses[0])) clauses.shift();
   else if (directive(clauses[clauses.length - 1])) clauses.pop();
-  else return false;
-  return !clauses.some(c => /工具|分工|委派|组员|派给|派发|交给|委托|浏览器|\b(?:tools?|delegate|assign|dispatch)\b/i.test(c));
+  else return;
+  if (clauses.some(c => /工具|分工|委派|组员|派给|派发|交给|委托|浏览器|\b(?:tools?|delegate|assign|dispatch)\b/i.test(c))) return;
+  return clauses.join(", ");
+}
+
+export function explicitlyToolFree(text: string): boolean {
+  return toolFreeQuestion(text) !== undefined;
 }
 
 export type ReplyMode = "explicit" | "auto" | undefined;

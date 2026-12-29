@@ -3,42 +3,18 @@ import { readdirSync } from "node:fs";
 import { attachDir, claudeMember, DEFAULT_TIMEOUT_SEC, pathGrants } from "./agents.js";
 import { supportsClaudeSnapshot } from "./cliOptions.js";
 import { claudeAnswer } from "./claudeOutput.js";
+import { inlineTransform, workerRequest } from "./workerQuestion.js";
 import { fileRequest, replyInstruction, replyMode, requestsTools, TOOLS_SIGNAL, type ReplyMode } from "./reply.js";
 import { addUsage, type Usage } from "./usage.js";
 import type { AgentResult } from "./runner.js";
 import type { Outcome, Request } from "./tasks.js";
-
-// Leaders often repeat the read-only constraint or the required output
-// format. Ignore only entire, known clauses when classifying the task.
-// Always send the original assignment, including all of its restrictions.
-const readConstraint =
-  /^(?:请)?(?:也)?(?:不要|不得|无需|禁止|不用|不需要|不)(?:(?:读取或修改|访问或修改|读写|访问|修改、创建或删除|修改|编辑)(?:任何)?文件(?:或运行(?:修改命令|需要写入的命令)|、运行命令或联网)?|做任何文件改动|运行有副作用的命令|调用任何工具|联网)$/;
-const equationFormat = /^(?:仅|只)?按[「“"][\d .+*/×÷−-]{3,40} *= *(?:结果|答案)[」”"]的?格式(?:返回|回复|输出)(?:答案|结果)?$/;
-const answerFormat =
-  /^(?:请)?(?:并)?(?:直接|(?:仅|只)(?:需|要)?)?(?:返回|回复|输出|回答|报告|给出)(?:一个|最终的?|计算)?(?:数字结果|数字|答案|结果数字|结果)(?:(?:和|及|并附)(?:一句)?简要说明)?$/;
-const noEditsNote = /^(?:并)?(?:请)?(?:简要|简短)?说明(?:未涉及|没有|未做)(?:任何)?文件(?:改动|修改)$/;
-const oneLineFormat = /[,。;] *(?:仅|只)(?:回复|输出|返回)一行(?:, *格式为 *: *(?:结果|答案) *: *<(?:数值|数字|结果|答案)>)?[。.]?$/;
-const englishFormat = /^(?:(?:reply|respond) with|return|output) (?:just |only )?(?:the )?(?:number|answer|result)$/i;
-function isConstraint(line: string) {
-  return (
-    line === "只读" ||
-    line === "只读任务" ||
-    line === "只读模式" ||
-    line === "只回答问题" ||
-    readConstraint.test(line) ||
-    noEditsNote.test(line) ||
-    answerFormat.test(line) ||
-    englishFormat.test(line) ||
-    equationFormat.test(line)
-  );
-}
 
 export type WorkerProfile = "reply" | "files" | undefined;
 type WorkerMode = ReplyMode | "files";
 
 /** Inspect the unmodified assignment, before adding desktop or isolation
  * instructions. A member may get format constraints around a calculation. */
-export function workerReplyMode(a: Request, nativeFiles: boolean, compactSession = false): WorkerMode {
+export function workerReplyMode(a: Request, nativeFiles: boolean, compactSession = false, apiText = false): WorkerMode {
   if (
     (a.mode !== "read-only" && !a.discussion) ||
     (a.kind && a.kind !== "read") ||
@@ -61,21 +37,16 @@ export function workerReplyMode(a: Request, nativeFiles: boolean, compactSession
     return;
   }
   const text = a.discussion ? a.discussionTopic : a.task;
-  if (!text || text.length > 240 || /[\r\n]/.test(text)) return;
+  if (!text) return;
+  // Pasted text may itself contain a tool marker. Never replay it with tools.
+  if (apiText && !a.discussion && !process.env.MAO_CUSTOM_RULES && inlineTransform(text)) return "explicit";
+  if (text.length > 240 || /[\r\n]/.test(text)) return;
   if (nativeFiles && !a.discussion && fileRequest(text)) return "files";
   const direct = replyMode(text, compactSession);
   if (direct) return direct;
-  const clauses = text
-    .normalize("NFKC")
-    .trim()
-    .replace(/^(?:请)?只读(?:任务)? *:? */, "")
-    .replace(oneLineFormat, "")
-    .split(/[,。;?!:]|\.(?=\s|$)|(?=并(?:直接)?(?:返回|回复|输出|回答|报告|给出))/)
-    .map((s) => s.trim())
-    .filter((s) => s && !isConstraint(s));
-  if (clauses.length !== 1) return;
-  const line = clauses[0].replace(/^(请)?(?:心算|算(?= *\d))/, "$1计算").replace(/ *的值$/, "");
-  return replyMode(line, compactSession);
+  const request = workerRequest(text);
+  if (request?.toolFree) return "explicit";
+  return request ? replyMode(request.question, compactSession) : undefined;
 }
 
 type Dispatch = (request: Request, profile: WorkerProfile, prior?: AgentResult) => Promise<Outcome>;
