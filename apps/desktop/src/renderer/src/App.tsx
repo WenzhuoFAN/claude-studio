@@ -1,4 +1,4 @@
-import { Component, Fragment, memo, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Component, Fragment, memo, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import DOMPurify from "dompurify";
 import { PERMISSIONS } from "../../shared/types";
@@ -33,11 +33,13 @@ import type {
   RunOptions,
   PathCheck,
 } from "../../shared/types";
-import { ActivityIcon, Avatar, PresenceAvatar, STUDIO_ICON, STATUS_TEXT, Ticking, acc, cleanError, useQuotaExpiry } from "./display";
+import { ActivityIcon, Avatar, Brand, IS_MAC, PresenceAvatar, STUDIO_ICON, STATUS_TEXT, Ticking, acc, cleanError, useQuotaExpiry } from "./display";
 import { DispatchPanel } from "./DispatchPanel";
 import { reveal } from "./DispatchTasks";
-import { ActionCenter, useActions } from "./ActionCenter";
-import { deniedCommand as isDenied, type ActionItem } from "../../shared/actions";
+import { ActionCenter, duration, useActions } from "./ActionCenter";
+import { ControlCenter } from "./ControlCenter";
+import { LEAD, PORTRAIT, teamPicture } from "./teamPicture";
+import { deniedCommand as isDenied, type ActionItem, type ActionKind } from "../../shared/actions";
 import { PresenceContext, presence } from "./presence";
 import { AgentLogo } from "./AgentLogo";
 import { SettingsPage } from "./Settings";
@@ -46,6 +48,8 @@ import type { AccountStatus } from "../../shared/account";
 import { WorkspaceIcon } from "./WorkspaceIcon";
 import { shortToolName, TOOL_LABEL, summarizeToolGroup } from "./toolActivity";
 import { useUpdateStatus } from "./useUpdateStatus";
+import { inProgress, progress, splitProjects } from "./progress";
+import { useUnseen } from "./useUnseen";
 import { ComposerInput } from "./ComposerInput";
 import { latestSuggestions } from "../../shared/suggestions";
 import { EffortPicker, agentEfforts, claudeEfforts, codexEfforts, effortName } from "./EffortPicker";
@@ -272,7 +276,6 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { err: Error | nu
 }
 
 /** macOS shows ⌘ where Windows shows Ctrl (the key handlers accept both). */
-export const IS_MAC = /Mac/i.test(navigator.platform || navigator.userAgent);
 const MOD = IS_MAC ? "⌘" : "Ctrl";
 const SEND_KEYS = "Enter 发送，Shift + Enter 换行";
 
@@ -454,10 +457,44 @@ function AuthBanner({ auth }: { auth: AuthInfo | null }) {
 
 type Selection = { kind: "run"; id: string } | { kind: "new"; projectId: string } | null;
 
+function Elapsed({ since }: { since: number }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 20_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return <>{now - since < 60_000 ? "刚开始" : "运行 " + duration(now - since)}</>;
+}
+
+/** What a conversation in the sidebar needs from the user. */
+const NEEDS: Partial<Record<ActionKind, string>> = { interrupted: "任务中断", question: "等你答复", approval: "等你审批" };
+
+/** A running conversation in the sidebar: who is at work, on what, and for how long. */
+function LiveLines({ run, usage, waiting }: { run: RunMeta; usage: string; waiting?: ReactNode }) {
+  const now = useSyncExternalStore(progress.subscribe, () => progress.get(run.id));
+  const team = now?.members.length ? now.members : [run.turnLead ?? "claude"];
+  return (
+    <>
+      {waiting || (
+        <span className="hist-now">
+          <span className="hist-who">{team.slice(0, 3).map((id) => <Avatar key={id} who={id} size={18} />)}</span>
+          <span title={team.map((id) => who(id).name).join("、") + (now ? "：" + now.text : "")}>{now?.text ?? STATUS_TEXT.running}</span>
+        </span>
+      )}
+      <span className="hist-meta">
+        <span><Elapsed since={now?.since ?? run.lastAt ?? run.startedAt} />{usage && " · " + usage}</span>
+      </span>
+    </>
+  );
+}
+
 function Sidebar(props: {
   items: ActionItem[];
+  unseen: string[];
   actionsOpen: boolean;
   onActions: (runId?: string) => void;
+  controlOpen: boolean;
+  onControl: () => void;
   projects: Project[];
   runs: RunMeta[];
   boards: Record<string, Board>;
@@ -477,9 +514,13 @@ function Sidebar(props: {
   env: EnvStatus | null;
 }) {
   const { env } = props;
+  const selRunId = props.sel?.kind === "run" ? props.sel.id : null;
+  const selNewPid = props.sel?.kind === "new" ? props.sel.projectId : null;
   const [renaming, setRenaming] = useState<string | null>(null);
   /** projects whose 已归档 list is open */
   const [showArch, setShowArch] = useState<Record<string, boolean>>({});
+  /** projects in progress that also show their quiet conversations */
+  const [showQuiet, setShowQuiet] = useState<Record<string, boolean>>({});
   const [menu, setMenu] = useState<{ x: number; y: number; run: RunMeta } | null>(null);
   useEffect(() => {
     if (!menu) return;
@@ -505,8 +546,8 @@ function Sidebar(props: {
       return {};
     }
   });
-  const toggle = (id: string) => {
-    const next = { ...collapsed, [id]: !collapsed[id] };
+  const toggle = (id: string, close: boolean) => {
+    const next = { ...collapsed, [id]: close };
     setCollapsed(next);
     try {
       localStorage.setItem("collapsed", JSON.stringify(next));
@@ -514,10 +555,21 @@ function Sidebar(props: {
       /* ignore */
     }
   };
+  const pending = useMemo(() => new Set(props.items.map((i) => i.runId)), [props.items]);
+  const needs = useMemo(() => {
+    const kinds = Object.keys(NEEDS);
+    return new Map(props.items.filter((i) => NEEDS[i.kind]).sort((a, b) => kinds.indexOf(a.kind) - kinds.indexOf(b.kind)).map((i) => [i.runId, i]));
+  }, [props.items]);
   const conv = (p: Project, r: RunMeta) => {
       const bc = props.boards[p.id]?.conversations[r.id];
+      const item = needs.get(r.id);
+      // A lead at work picks up interrupted tasks by itself, and an interrupted conversation says so below.
+      const need = item && (item.kind !== "interrupted" || r.status === "done" || r.status === "stopped") ? item : undefined;
+      const fresh = props.unseen.includes(r.id);
+      const result = r.status === "done" ? fresh && "已完成" : STATUS_TEXT[r.status];
       const usage = r.id === selRunId ? props.currentUsage : savedUsageLabel(r);
       const waiting = r.status === "running" && bc?.status === "waiting";
+      const asking = need && <span className="hist-now ask"><span title={need.title}>{NEEDS[need.kind]}：{need.title}</span></span>;
       const waitTitle = waiting && bc?.waitingFor ? (props.boards[p.id]?.conversations[bc.waitingFor.conversationId]?.title ?? "其他对话") : "";
       return (
         <button key={r.id} className={"hist " + (r.id === selRunId ? "active" : "") + (r.status === "interrupted" ? " interrupted" : "") + (r.archivedAt ? " archived" : "")}
@@ -528,7 +580,7 @@ function Sidebar(props: {
           }}
           title={r.title}
         >
-          <span className={"sdot " + (waiting ? "waiting" : r.status)} />
+          <span className={"sdot " + (need ? "ask" : waiting ? "waiting" : fresh && r.status === "done" ? "fresh" : r.status)} />
           <span
             className="hist-edit"
             role="button"
@@ -584,29 +636,79 @@ function Sidebar(props: {
                 {r.title}
               </span>
             )}
-            <span className="hist-meta">
-              {waiting ? (
-                <span className="waittext">等待「{waitTitle}」</span>
-              ) : (
-                <span>{[r.status !== "done" && STATUS_TEXT[r.status], timeLabel(r.lastAt ?? r.startedAt), usage].filter(Boolean).join(" · ")}</span>
-              )}
-              {r.status === "interrupted" && (
-                <span
-                  className="hist-resume"
-                  role="button"
-                  title="继续上次的任务：从中断的地方接着做"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    props.onActions(r.id);
-                  }}
-                >
-                  继续
+            {r.status === "running" ? (
+              <LiveLines run={r} usage={usage} waiting={asking ?? (waiting && <span className="hist-now waittext"><span>等待「{waitTitle}」</span></span>)} />
+            ) : (
+              <>
+                {asking}
+                <span className="hist-meta">
+                  <span>
+                    {result && <>{fresh || pending.has(r.id) ? <b>{result}</b> : result} · </>}
+                    {[timeLabel(r.lastAt ?? r.startedAt), usage].filter(Boolean).join(" · ")}
+                  </span>
+                  {r.status === "interrupted" && (
+                    <span
+                      className="hist-resume"
+                      role="button"
+                      title="继续上次的任务：从中断的地方接着做"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        props.onActions(r.id);
+                      }}
+                    >
+                      继续
+                    </span>
+                  )}
                 </span>
-              )}
-            </span>
+              </>
+            )}
           </span>
         </button>
       );
+  };
+  /** open: undefined when there is nothing to unfold. count: what the row says about folded conversations. */
+  const row = (p: Project, open: boolean | undefined, onClick: () => void, count?: ReactNode, current = false) => (
+    <div className={"proj-row" + (selNewPid === p.id || current ? " active" : "")}>
+      <button className="proj-main" onClick={onClick} aria-expanded={open} title={p.folder}>
+        {open !== undefined && (
+          <span className={"caret" + (open ? " open" : "")}>
+            <WorkspaceIcon name="right" size={14} />
+          </span>
+        )}
+        <WorkspaceIcon name="folder" size={16} />
+        <span className="proj-name">{p.name}</span>
+        {count}
+      </button>
+      <span className="proj-actions">
+        <button title="打开项目文件夹" onClick={() => mao.openPath(p.folder)}>
+          <WorkspaceIcon name="folder" size={14} />
+        </button>
+        <button title="重命名" onClick={() => props.onRename(p)}>
+          <WorkspaceIcon name="edit" size={14} />
+        </button>
+        <button title="从列表移除（不删除文件）" onClick={() => props.onRemove(p)}>
+          <WorkspaceIcon name="close" size={14} />
+        </button>
+      </span>
+      <button className="proj-new" title="新对话" aria-label="新对话" onClick={() => props.onNewConversation(p.id)}>
+        <WorkspaceIcon name="compose" size={15} />
+      </button>
+    </div>
+  );
+  const archivedList = (p: Project, archived: RunMeta[]) => {
+    const key = p.id + ":archive";
+    const open = term ? !foldedResults[key] : !!showArch[p.id];
+    return (
+      archived.length > 0 && (
+        <>
+          <button className="arch-head" onClick={() => (term ? toggleResult(key) : setShowArch((x) => ({ ...x, [p.id]: !x[p.id] })))} aria-expanded={open}>
+            <WorkspaceIcon name="archive" size={14} />已归档 {archived.length}
+            <span className={"caret" + (open ? " open" : "")}><WorkspaceIcon name="right" size={12} /></span>
+          </button>
+          {open && archived.map((r) => conv(p, r))}
+        </>
+      )
+    );
   };
   const [query, setSearch] = useState("");
   const [foldedResults, setFoldedResults] = useState<Record<string, boolean>>({});
@@ -628,6 +730,12 @@ function Sidebar(props: {
     }
     return groups;
   }, [props.runs]);
+  const isLive = (r: RunMeta) => inProgress(r, pending, props.unseen);
+  // Opening a result ends that. Its project stays in place until the user goes on to another conversation.
+  const kept = useRef<string | null>(null);
+  if (kept.current !== selRunId) kept.current = null;
+  if (props.runs.some((r) => r.id === selRunId && isLive(r))) kept.current = selRunId;
+  const keptId = kept.current;
   const matches = useMemo(
     () =>
       props.projects.flatMap((project) => {
@@ -637,22 +745,34 @@ function Sidebar(props: {
         if (!whole && !runs.length) return [];
         const convs = runs.filter((r) => !r.archivedAt);
         const archived = runs.filter((r) => r.archivedAt).sort((a, b) => b.archivedAt! - a.archivedAt!);
-        return [{ project, convs, archived, nRunning: convs.filter((r) => r.status === "running").length }];
+        const live = convs.filter((r) => isLive(r) || r.id === keptId).sort((a, b) => a.startedAt - b.startedAt);
+        return [{ project, runs, convs, archived, live, nRunning: convs.filter((r) => r.status === "running").length }];
       }),
-    [byProject, props.projects, term],
+    [byProject, props.projects, term, pending, props.unseen, keptId],
   );
+  const { live: ahead, rest } = useMemo(() => splitProjects(matches), [matches]);
+  const grouped = !term && ahead.length > 0;
+  // A small workspace shows all its conversations. In a large one only those projects are open that the user goes to, at the
+  // start the one used last. This is decided once, so that nothing folds by itself while the app is open.
+  const large = useRef<boolean | undefined>(undefined);
+  if (props.projects.length && props.runs.length) large.current ??= props.projects.length + props.runs.filter((r) => !r.archivedAt).length > 14;
+  const opened = useRef(new Set<string>());
+  const home = props.runs.find((r) => r.id === selRunId)?.projectId ?? (opened.current.size || grouped || term ? undefined : rest[0]?.project.id);
+  if (home) opened.current.add(home);
+  // The conversation on screen stays in view, also when its project moves up because it starts to run.
+  const list = useRef<HTMLElement>(null);
+  const selLive = ahead.some((p) => p.live.some((r) => r.id === selRunId));
+  useEffect(() => {
+    // The braces matter: in current Chromium scrollIntoView returns a promise.
+    list.current?.querySelector(".hist.active")?.scrollIntoView({ block: "nearest" });
+  }, [selRunId, selLive]);
   const team = ["claude", ...AGENT_ORDER].map((id) => ({ id, ...presence(id, env, props.activity, props.quota, props.auth ?? undefined) }));
   const busy = team.filter((agent) => agent.state === "busy").length;
   const online = team.filter((agent) => agent.state !== "off").length;
   const columns = team.length <= 6 ? team.length : Math.min(6, Math.ceil(team.length / 2));
-  const selRunId = props.sel?.kind === "run" ? props.sel.id : null;
-  const selNewPid = props.sel?.kind === "new" ? props.sel.projectId : null;
   return (
-    <aside className="sidebar" aria-label="项目与对话">
-      <div className="brand">
-        <img className="brand-mark" src={STUDIO_ICON} alt="" width={22} height={22} draggable={false} />
-        <span className="brand-title">{APP_NAME}</span>
-      </div>
+    <aside ref={list} className="sidebar" aria-label="项目与对话">
+      <div className="brand">{!IS_MAC && <Brand />}</div>
       <div className="project-search">
         <WorkspaceIcon name="search" size={15} />
         <input
@@ -685,13 +805,19 @@ function Sidebar(props: {
           <kbd>{MOD} K</kbd>
         )}
       </div>
-      <button className="action-entry" aria-pressed={props.actionsOpen} onClick={() => props.onActions()}
-        title="查看各项目需要你处理的事项和已归档记录">
-        <WorkspaceIcon name="inbox" size={16} />待处理
-        {props.items.length > 0 && <span className="action-badge" aria-live="polite">{props.items.length}</span>}
-      </button>
+      <nav className="side-pages" aria-label="总览">
+        <button className="action-entry" data-page="control" aria-pressed={props.controlOpen} onClick={props.onControl}
+          title="所有项目的进度，也可以在这里回复、停止和派新任务">
+          <WorkspaceIcon name="control" size={16} />控制中心
+        </button>
+        <button className="action-entry" data-page="actions" aria-pressed={props.actionsOpen} onClick={() => props.onActions()}
+          title="查看各项目需要你处理的事项和已归档记录">
+          <WorkspaceIcon name="inbox" size={16} />待处理
+          {props.items.length > 0 && <span className="action-badge" aria-live="polite">{props.items.length}</span>}
+        </button>
+      </nav>
       <div className="projects-head">
-        <span>{term ? "搜索结果" : "项目"}</span>
+        <span>{term ? "搜索结果" : grouped ? "正在推进 " + ahead.length : "项目"}</span>
         <button
           className="new-project"
           onClick={() => {
@@ -702,68 +828,56 @@ function Sidebar(props: {
           <WorkspaceIcon name="plus" size={14} />新项目
         </button>
       </div>
-      <div className="history">
-        {matches.length === 0 && (
-          <div role="status" className="empty-small">
-            {term ? "未找到匹配的项目或对话" : "还没有项目"}
-          </div>
-        )}
-        {matches.map(({ project: p, convs, archived, nRunning }) => {
-          const isCollapsed = term ? !!foldedResults[p.id] : !!collapsed[p.id];
-          const archiveKey = p.id + ":archive";
-          const expandedArchive = term ? !foldedResults[archiveKey] : !!showArch[p.id];
-          return (
-            <div key={p.id} className="proj">
-              <div className={"proj-row" + (selNewPid === p.id ? " active" : "")}>
-                <button className="proj-main" onClick={() => (term ? toggleResult(p.id) : toggle(p.id))} aria-expanded={!isCollapsed} title={p.folder}>
-                  <span className={"caret" + (isCollapsed ? "" : " open")}>
-                    <WorkspaceIcon name="right" size={14} />
-                  </span>
-                  <WorkspaceIcon name="folder" size={16} />
-                  <span className="proj-name">{p.name}</span>
-                  {nRunning > 0 && (
-                    <span className="proj-running" title={`${nRunning} 个对话运行中`}>
-                      {nRunning}
-                    </span>
-                  )}
-                </button>
-                <span className="proj-actions">
-                  <button title="打开项目文件夹" onClick={() => mao.openPath(p.folder)}>
-                    <WorkspaceIcon name="folder" size={14} />
-                  </button>
-                  <button title="重命名" onClick={() => props.onRename(p)}>
-                    <WorkspaceIcon name="edit" size={14} />
-                  </button>
-                  <button title="从列表移除（不删除文件）" onClick={() => props.onRemove(p)}>
-                    <WorkspaceIcon name="close" size={14} />
-                  </button>
-                </span>
-                <button className="proj-new" title="新对话" aria-label="新对话" onClick={() => props.onNewConversation(p.id)}>
-                  <WorkspaceIcon name="compose" size={15} />
-                </button>
-              </div>
-              {!isCollapsed && (
+      {grouped && (
+        <div className="history ahead" role="group" aria-label="正在推进">
+          {ahead.map(({ project: p, convs, archived, live }) => {
+            const quiet = convs.filter((r) => !live.includes(r));
+            const more = quiet.length + archived.length;
+            const open = more > 0 && (showQuiet[p.id] ?? !large.current);
+            // The conversation on screen is never hidden behind the fold.
+            const shown = open ? live : convs.filter((r) => live.includes(r) || r.id === selRunId).sort((a, b) => a.startedAt - b.startedAt);
+            return (
+              <div key={p.id} className="proj open">
+                {more > 0
+                  ? row(p, open, () => setShowQuiet((x) => ({ ...x, [p.id]: !open })), !open && <span className="proj-more" title={`另有 ${more} 个对话`}>+{more}</span>)
+                  : row(p, undefined, () => props.onSelectRun(live[0].id))}
                 <div className="convs">
-                  {convs.map((r) => conv(p, r))}
-                  {convs.length === 0 && <div className="empty-small">{archived.length ? "对话都已归档" : "还没有对话"}</div>}
-                  {archived.length > 0 && (
-                    <>
-                      <button
-                        className="arch-head"
-                        onClick={() => (term ? toggleResult(archiveKey) : setShowArch((x) => ({ ...x, [p.id]: !x[p.id] })))}
-                        aria-expanded={expandedArchive}
-                      >
-                        <span className={"caret" + (expandedArchive ? " open" : "")}><WorkspaceIcon name="right" size={13} /></span>已归档 {archived.length}
-                      </button>
-                      {expandedArchive && archived.map((r) => conv(p, r))}
-                    </>
-                  )}
+                  {shown.map((r) => conv(p, r))}
+                  {open && quiet.map((r) => conv(p, r))}
+                  {open && archivedList(p, archived)}
                 </div>
-              )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {grouped && rest.length > 0 && <div className="projects-head">其他项目</div>}
+      {(!grouped || rest.length > 0) && (
+        <div className="history">
+          {matches.length === 0 && (
+            <div role="status" className="empty-small">
+              {term ? "未找到匹配的项目或对话" : "还没有项目"}
             </div>
-          );
-        })}
-      </div>
+          )}
+          {(term ? [...ahead, ...rest] : rest).map(({ project: p, convs, archived, nRunning }) => {
+            const isCollapsed = term ? !!foldedResults[p.id] : (collapsed[p.id] ?? (!!large.current && !opened.current.has(p.id)));
+            return (
+              <div key={p.id} className={"proj" + (isCollapsed ? "" : " open")}>
+                {row(p, !isCollapsed, () => (term ? toggleResult(p.id) : toggle(p.id, !isCollapsed)),
+                  isCollapsed && nRunning > 0 && <span className="proj-running" title={`${nRunning} 个对话运行中`}>{nRunning}</span>,
+                  isCollapsed && convs.some((r) => r.id === selRunId))}
+                {!isCollapsed && (
+                  <div className="convs">
+                    {convs.map((r) => conv(p, r))}
+                    {convs.length === 0 && <div className="empty-small">{archived.length ? "对话都已归档" : "还没有对话"}</div>}
+                    {archivedList(p, archived)}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
       {menu &&
         createPortal(
           <div className="ctxmenu" style={{ left: menu.x, top: menu.y }} onMouseDown={(e) => e.stopPropagation()}>
@@ -1069,17 +1183,13 @@ function toolElapsed(items: ChatTool[]): string {
   return `${estimated ? "用时约" : "用时"} ${duration}`;
 }
 
-function ToolLog({ items, live, onToggle }: { items: ChatTool[]; live: boolean; onToggle: () => void }) {
+function ToolLog({ items, live }: { items: ChatTool[]; live: boolean }) {
   const [open, setOpen] = useState(false);
   const failed = items.filter(({ result }) => result?.isError).length;
   const progress = toolProgress(items, live);
   const count = `${items.length} 次工具调用`;
   return (
-    <details className="tool-log" data-live={live || undefined} onToggle={e => {
-      setOpen(e.currentTarget.open);
-      // Let the new height settle before deciding whether the reader is still at the end.
-      requestAnimationFrame(onToggle);
-    }}>
+    <details className="tool-log" data-live={live || undefined} onToggle={e => setOpen(e.currentTarget.open)}>
       <summary title={live ? undefined : count}>
         {live && <WorkspaceIcon name="terminal" size={15} />}
         <span className={"tool-log-description" + (live ? " tool-live-status" : "")} title={progress} aria-live={live ? "polite" : undefined}>{progress}</span>
@@ -1167,34 +1277,24 @@ function UpdateBanner() {
   );
 }
 
-/** Where the members stand around their lead, for one, two or three of them on a side. */
-const WEAVE = [[], [[150, 0]], [[122, -36], [146, 37]], [[100, -49], [162, -1], [104, 49]]];
-
-/** The chosen work group: the lead in the middle and a thread to every member. */
+/** The chosen work group: the lead in the middle and a thread to every member, a stronger one to the deputy. */
 function Weave({ group }: { group: WorkGroup }) {
-  const ids = group.members.map((m) => m.id).filter((id) => id !== group.lead);
-  const shown = ids.slice(0, 6);
-  const left = Math.ceil(shown.length / 2);
-  const nodes = shown.map((id, i) => {
-    const [x, y] = i < left ? WEAVE[left][i] : WEAVE[shown.length - left][i - left];
-    return { id, x: 190 + (i < left ? -x : x), y: 74 + (i < left ? y : -y) };
-  });
+  const { nodes, more, shift } = teamPicture(group);
   return (
-    <div className="weave" aria-hidden="true">
+    <div className="weave" aria-hidden="true" style={{ translate: shift + "px" }}>
       <svg viewBox="0 0 380 148">
         <linearGradient id="weave-bands" gradientUnits="userSpaceOnUse" x1="60" y1="0" x2="330" y2="148">
           <stop stopColor="var(--band-1)" />
           <stop offset=".5" stopColor="var(--band-2)" />
           <stop offset="1" stopColor="var(--band-3)" />
         </linearGradient>
-        {["strand", "light"].map((kind) => nodes.map(({ id, x, y }, i) => (
-          <path key={kind + id} className={kind} style={{ animationDelay: i * 0.55 + "s" }}
-            d={`M190 74C${(190 + x) / 2} 74 ${(190 + x) / 2} ${y} ${x} ${y}`} />
-        )))}
+        {["strand", "light"].map((kind) => nodes.map(({ id, post, threads }, i) => threads.map((d) => (
+          <path key={kind + id + d} className={kind + " " + post} style={{ animationDelay: i * 0.55 + "s" }} d={d} />
+        ))))}
       </svg>
-      <span className="weave-node" style={{ left: 190, top: 74 }}><Avatar who={group.lead} size={58} /></span>
-      {nodes.map(({ id, x, y }) => <span key={id} className="weave-node" style={{ left: x, top: y }}><Avatar who={id} size={34} /></span>)}
-      {ids.length > shown.length && <span className="weave-more" style={{ left: 190, top: 134 }}>+{ids.length - shown.length}</span>}
+      <span className="weave-node" style={{ left: LEAD.x, top: LEAD.y }}><Avatar who={group.lead} size={PORTRAIT.lead} /></span>
+      {nodes.map(({ id, post, x, y }) => <span key={id} className="weave-node" style={{ left: x, top: y }}><Avatar who={id} size={PORTRAIT[post]} /></span>)}
+      {more > 0 && <span className="weave-more" style={{ left: LEAD.x, top: 134 }}>+{more}</span>}
     </div>
   );
 }
@@ -1209,6 +1309,12 @@ export interface WelcomeProps {
 }
 
 function Welcome({ projects, project, group, onPick, onNewProject }: WelcomeProps) {
+  const others = group.members.length - (group.deputy ? 1 : 0);
+  const team = [
+    who(group.lead).name + " 带队",
+    group.deputy && who(group.deputy).name + " 任副组长",
+    others > 0 && (group.deputy ? "另有 " : "") + others + " 位成员待命",
+  ].filter(Boolean).join("，");
   return (
     <div className="chat empty">
       <div className="welcome-min">
@@ -1216,7 +1322,7 @@ function Welcome({ projects, project, group, onPick, onNewProject }: WelcomeProp
         <h1>{project ? "开始新对话" : projects.length ? "选择一个项目" : `欢迎来到 ${APP_NAME}`}</h1>
         <p className="whint">
           {project
-            ? who(group.lead).name + " 带队" + (group.members.length ? "，" + group.members.length + " 位成员待命" : "") + "。在下方输入任务，或换个工作目录"
+            ? <>{team}。{group.deputy && <br />}在下方输入任务，或换个工作目录</>
             : projects.length
               ? "选择工作目录后，就可以和团队一起开始任务"
               : "为第一个项目选择一个文件夹，保存这次工作的文件"}
@@ -1339,31 +1445,56 @@ function Attachments({ list, onRemove }: { list: Attachment[]; onRemove?: (a: At
 }
 
 type EarlierPage = { cursor: number; state: "ready" | "loading" | "failed" };
+/** For whoever inserts older records (`keep` the messages in view in their place) or scrolls to a message (`hold` off new records). */
+type ChatPlace = { keep: () => void; hold: (ms: number) => void };
 
-function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (trigger: HTMLButtonElement) => void; refreshTail: (stillFollowing: () => boolean) => void; earlier: EarlierPage | null; loadEarlier: () => void; historyAnchor: React.Ref<() => void>; assignments: ReturnType<typeof deriveTasks>["byId"]; events: RunEvent[]; running: boolean; meta: RunMeta | null; project: Project | null; welcome: Omit<WelcomeProps, "project">; authWait?: (id: string) => boolean; annots?: Annot[]; onAnnotate?: (a: { seq: number; quote: string; note: string }) => void }) {
+function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (trigger: HTMLButtonElement) => void; refreshTail: (stillFollowing: () => boolean) => void; earlier: EarlierPage | null; loadEarlier: () => void; place: React.Ref<ChatPlace>; assignments: ReturnType<typeof deriveTasks>["byId"]; events: RunEvent[]; running: boolean; meta: RunMeta | null; project: Project | null; welcome: Omit<WelcomeProps, "project">; authWait?: (id: string) => boolean; annots?: Annot[]; onAnnotate?: (a: { seq: number; quote: string; note: string }) => void }) {
   const items = useMemo(() => buildChat(props.events), [props.events]);
   const resolved = useMemo(() => new Set(props.events.flatMap(e => e.k === "action_resolved" ? [e.key] : [])), [props.events]);
   const hasPendingTools = useMemo(() => props.running && items.some(group => group.type === "tools" && group.items.some(item => item.pending)), [items, props.running]);
   const ref = useRef<HTMLDivElement>(null);
+  // The view follows the newest record until the reader moves up, however little, or opens something large. Back at the end it follows again.
   const stick = useRef(true);
-  const [readingHistory, setReadingHistory] = useState(false);
-  const follow = (enabled: boolean) => {
-    if (stick.current === enabled) return;
-    stick.current = enabled;
-    setReadingHistory(!enabled);
-  };
+  const lastTop = useRef(0);
+  const held = useRef(0);
+  const [endHidden, setEndHidden] = useState(false);
+  const below = () => ref.current!.scrollHeight - ref.current!.scrollTop - ref.current!.clientHeight;
   const following = () => {
     const selection = window.getSelection();
-    return stick.current && !!ref.current && !(selection && !selection.isCollapsed && ref.current.contains(selection.anchorNode));
+    return stick.current && !held.current && !!ref.current && !(selection && !selection.isCollapsed && ref.current.contains(selection.anchorNode));
+  };
+  const look = () => {
+    const step = ref.current!.scrollTop - lastTop.current;
+    lastTop.current += step;
+    // New rows push the end away while the reader is still coming down: within five such steps of it counts as arrived.
+    if (below() < Math.max(2, Math.min(80, step * 5))) stick.current = true;
+    else if (step < 0) stick.current = false;
+  };
+  const toEnd = () => {
+    ref.current!.scrollTop = ref.current!.scrollHeight;
+    lastTop.current = ref.current!.scrollTop;
+  };
+  const settle = () => {
+    look();
+    if (following() && below() >= 2) toEnd();
+    setEndHidden(below() >= 80);
+  };
+  /** Leave the view alone until something has opened to its full height, or a message is on its way into view. */
+  const hold = (ms: number) => {
+    clearTimeout(held.current);
+    held.current = window.setTimeout(() => {
+      held.current = 0;
+      if (!ref.current) return;
+      if (below() >= 80) stick.current = false;
+      settle();
+    }, ms);
   };
   // The viewport shrinks when a draft expands, a banner appears or a side pane
   // opens. Only readers already following the tail should move with it.
   useLayoutEffect(() => {
     const chat = ref.current;
     if (!chat) return;
-    const observer = new ResizeObserver(() => {
-      if (following()) chat.scrollTop = chat.scrollHeight;
-    });
+    const observer = new ResizeObserver(settle);
     observer.observe(chat);
     return () => observer.disconnect();
   }, [props.meta?.id]);
@@ -1380,28 +1511,36 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
   const anchor = useRef<{ node?: Element; top: number; height: number } | null>(null);
   // Both the conversation and dispatch panel can request an earlier page.
   // Save the chat anchor just before inserting it, after any live traffic.
-  useImperativeHandle(props.historyAnchor, () => () => {
-    const el = ref.current;
-    if (!el) return;
-    const top = el.getBoundingClientRect().top;
-    const node = Array.from(el.children).find((c) => c.hasAttribute("data-seq") && c.getBoundingClientRect().bottom >= top);
-    anchor.current = { node, top: node?.getBoundingClientRect().top ?? 0, height: el.scrollHeight };
-  }, []);
+  useImperativeHandle(props.place, () => ({
+    keep() {
+      const el = ref.current;
+      if (!el) return;
+      const top = el.getBoundingClientRect().top;
+      const node = Array.from(el.children).find((c) => c.hasAttribute("data-seq") && c.getBoundingClientRect().bottom >= top);
+      anchor.current = { node, top: node?.getBoundingClientRect().top ?? 0, height: el.scrollHeight };
+    },
+    hold,
+  }), []);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
     const saved = anchor.current;
     if (saved) {
       anchor.current = null;
-      follow(false);
+      stick.current = false;
       // Keep the first visible message in place. A grouped tool row may
       // merge across the boundary, so also support a height-based fallback.
       el.scrollTop += saved.node?.isConnected ? saved.node.getBoundingClientRect().top - saved.top : el.scrollHeight - saved.height;
-    } else if (following()) el.scrollTop = el.scrollHeight;
+    }
+    settle();
   }, [items]);
   const onScroll = () => {
-    const el = ref.current;
-    if (el) follow(el.scrollHeight - el.scrollTop - el.clientHeight < 80);
+    look();
+    setEndHidden(below() >= 80);
+  };
+  // Opening pushes the end away without a scroll event, and a tool log renders its rows only once it is open.
+  const onClick = (e: React.MouseEvent) => {
+    if ((e.target as Element).closest("summary")) hold(30);
   };
 
   // 局部标注: select text in a reply → 复制 / 标注; annotations are highlighted in the reply
@@ -1442,7 +1581,7 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
   // One turn is one thread: only the first reply of a lead carries the portrait and the name.
   let speaker: string | undefined;
   const conversation = (
-    <div className="chat" ref={ref} onScroll={onScroll} onMouseUp={onMouseUp}>
+    <div className="chat" ref={ref} onScroll={onScroll} onClick={onClick} onMouseUp={onMouseUp}>
       {props.earlier && (
         <button className="history-older linkbtn" disabled={props.earlier.state === "loading"} onClick={() => props.loadEarlier()}>
           {props.earlier.state === "loading" ? "正在读取…" : props.earlier.state === "failed" ? "读取失败，点此重试" : "加载更早的消息"}
@@ -1497,8 +1636,7 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
                 {toolSections(it.items).map((section, index, sections) => {
                   if (section.kind === "log") return (
                     <ToolLog key={section.items[0].ev.seq} items={section.items}
-                      live={props.running && (section.items.some(item => item.pending) || (!hasPendingTools && it === items.at(-1) && index === sections.length - 1))}
-                      onToggle={onScroll} />
+                      live={props.running && (section.items.some(item => item.pending) || (!hasPendingTools && it === items.at(-1) && index === sections.length - 1))} />
                   );
                   const { ev, result } = section.item;
                   if (section.kind === "mac") {
@@ -1688,14 +1826,12 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
           )}
         </div>
       )}
-      {readingHistory && (
+      {endHidden && (
         <button
           className="jump-latest"
           onClick={() => {
-            const chat = ref.current;
-            if (!chat) return;
-            follow(true);
-            chat.scrollTop = chat.scrollHeight;
+            stick.current = true;
+            toEnd();
           }}
         >
           <WorkspaceIcon name="down" size={14} />回到最新
@@ -2150,7 +2286,7 @@ function AppInner() {
   /** Delegated work from before the loaded messages, for the dispatch panel. Undefined until it has been read. */
   const [before, setBefore] = useState<RunEvent[] | "failed">();
   const [wanted, setWanted] = useState<{ id: string }>();
-  const historyAnchor = useRef<() => void>(null);
+  const chatPlace = useRef<ChatPlace>(null);
   const refreshing = useRef<symbol | null>(null);
   // Captured keys keep asynchronous attachments and send completions in the originating conversation.
   type Draft = {
@@ -2208,6 +2344,14 @@ function AppInner() {
   const [account, setAccount] = useState<AccountStatus>({ mode: "legacy", sync: "idle", legacyAvailable: false, profileEpoch: 0 });
   const [accountLoaded, setAccountLoaded] = useState(false);
   const [actionsOpen, setActionsOpen] = useState<boolean | string>(false);
+  const [controlOpen, setControlOpen] = useState(false);
+  /** A page over all projects lies where the conversation would be. */
+  const pageOpen = controlOpen || !!actionsOpen;
+  const { unseen, markSeen } = useUnseen(runs, pageOpen || showSettings || sel?.kind !== "run" ? null : sel.id);
+  const openActions = (id?: string) => {
+    setControlOpen(false);
+    setActionsOpen(id ?? true);
+  };
   const [actionFocus, setActionFocus] = useState<ActionItem>();
   const actionAccount = account.mode + ":" + account.user?.id + ":" + account.profileEpoch;
   const modelCatalogs = useModelCatalogs(accountLoaded && account.mode !== "guest" ? actionAccount : "", agents, env, auth);
@@ -2339,6 +2483,7 @@ function AppInner() {
       mao.onProjectsChanged(setProjects),
       mao.onBoardChanged((pid, b) => setBoards((bs) => ({ ...bs, [pid]: b }))),
       mao.onEvent((id, ev) => {
+        progress.accept(id, ev);
         if (id !== selRef.current) return;
         // bursts of events (tool calls, streamed output) become one render per ~30 ms instead of one each (a timer, not a frame: hidden windows get no frames)
         evBuf.current.push({ id, ev });
@@ -2406,6 +2551,7 @@ function AppInner() {
     if (request === navigation.current) setBefore(work);
   };
   const selectRun = async (id: string, target?: ActionItem) => {
+    setControlOpen(false);
     setActionsOpen(false);
     setActionFocus(undefined);
     refreshing.current = null;
@@ -2474,7 +2620,7 @@ function AppInner() {
         older.unshift(...page.events);
         cursor = page.olderCursor;
       } while (cursor !== undefined && until !== undefined && older[0].seq > until);
-      historyAnchor.current?.();
+      chatPlace.current?.keep();
       setEvents((live) => {
         // Pending delegations can be present on both sides of the cursor.
         const all = new Map(older.map((e) => [e.seq, e]));
@@ -2493,9 +2639,12 @@ function AppInner() {
   };
   useEffect(() => {
     const message = wanted && document.getElementById("del-" + wanted.id);
-    if (message) reveal(message);
+    if (!message) return;
+    chatPlace.current?.hold(400);
+    reveal(message);
   }, [wanted]);
   const newConversation = (projectId: string) => {
+    setControlOpen(false);
     setActionsOpen(false);
     setActionFocus(undefined);
     navigation.current++;
@@ -2522,7 +2671,7 @@ function AppInner() {
   const projectId = meta?.projectId ?? (sel?.kind === "new" ? sel.projectId : null);
   trayProject.current = projectId ?? projects.find((p) => !p.removed)?.id ?? null;
   const project = projects.find((p) => p.id === projectId) ?? null;
-  const showRight = !actionsOpen && !!(project || meta) && (narrow ? narrowRightOpen : rightOpen);
+  const showRight = !pageOpen && !!(project || meta) && (narrow ? narrowRightOpen : rightOpen);
   const board = projectId ? boards[projectId] : undefined;
   const running = meta?.status === "running";
   const isNew = !meta;
@@ -2584,7 +2733,9 @@ function AppInner() {
     if (cur.length !== grants.length) setGrants(cur);
   };
   const hasAnnots = !!meta && annots.some((a) => a.runId === meta.id && !a.sent);
-  const liveLead = (meta?.turnLead ?? resolveGroup(presets, meta?.options?.groupId, agents).lead) === "claude";
+  /** Only Claude takes a message in the middle of a turn. */
+  const ledByClaude = (run: RunMeta | null) => (run?.turnLead ?? resolveGroup(presets, run?.options?.groupId, agents).lead) === "claude";
+  const liveLead = ledByClaude(meta);
   const delivery = current.delivery === "redirect" ? "redirect" : !liveLead || current.delivery === "queue" ? "queue" : "steer";
   const send = async () => {
     // queued 局部标注 go first, as quotes, so the lead knows which part each comment is about
@@ -2669,7 +2820,7 @@ function AppInner() {
   };
   // Reading and clicking in the reply takes the focus out of the field. The key shown beside a suggestion works then as well.
   useEffect(() => {
-    if (!suggestions.length || showSettings || actionsOpen || modal) return;
+    if (!suggestions.length || showSettings || pageOpen || modal) return;
     const tab = (e: KeyboardEvent) => {
       if (e.key !== "Tab" || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey || e.defaultPrevented || document.activeElement !== document.body) return;
       e.preventDefault();
@@ -2703,14 +2854,14 @@ function AppInner() {
     () => (
       <ChatView
         key={navigation.current}
-        onRecovery={setActionsOpen}
+        onRecovery={openActions}
         onMacPermissions={trigger => {
           permissionTrigger.current = trigger;
           setShowSettings("permissions");
         }}
         refreshTail={refreshTail}
         earlier={earlier}
-        historyAnchor={historyAnchor}
+        place={chatPlace}
         loadEarlier={loadEarlier}
         assignments={dispatch.byId}
         events={events}
@@ -2761,8 +2912,14 @@ function AppInner() {
     () => (
       <Sidebar
         items={actions.items}
+        unseen={unseen}
         actionsOpen={!!actionsOpen}
-        onActions={id => setActionsOpen(id ?? true)}
+        onActions={openActions}
+        controlOpen={controlOpen}
+        onControl={() => {
+          setActionsOpen(false);
+          setControlOpen(true);
+        }}
         projects={projects}
         runs={runs}
         boards={boards}
@@ -2770,7 +2927,7 @@ function AppInner() {
         activity={activity}
         quota={quota}
         auth={auth}
-        sel={actionsOpen ? null : sel}
+        sel={pageOpen ? null : sel}
         onSelectRun={selectRun}
         onNewConversation={newConversation}
         onNewProject={openNewProject}
@@ -2782,7 +2939,7 @@ function AppInner() {
         env={env}
       />
     ),
-    [projects, runs, boards, usage.total, usage.reported, usage.missing, activity, quota, auth, sel, env, projectId, regVer, account, actions.items, actionsOpen],
+    [projects, runs, boards, usage.total, usage.reported, usage.missing, activity, quota, auth, sel, env, projectId, regVer, account, actions.items, actionsOpen, controlOpen, unseen],
   );
 
   const workspace = (
@@ -2791,7 +2948,13 @@ function AppInner() {
       {actionsOpen && <ActionCenter key={actionAccount + ":" + actionsOpen} account={actionAccount}
         focusRun={typeof actionsOpen === "string" ? actionsOpen : undefined} items={actions.items} error={actions.error} projects={projects}
         jump={item => void selectRun(item.runId, item)} close={() => setActionsOpen(false)} />}
-      <main className={"center" + (actionsOpen ? " action-hidden" : "")} inert={!!actionsOpen}>
+      {controlOpen && <PresenceContext.Provider value={{ env, activity, quota, auth, agents }}><ControlCenter key={actionAccount} account={actionAccount} projects={projects} runs={runs} boards={boards} items={actions.items}
+        unseen={unseen} agents={agents} takesSteering={ledByClaude}
+        reply={(text, runId) => <Md text={text} runId={runId} />}
+        start={(text, p) => mao.startRun(text, p.id, { ...opts, permission: p.permission ?? "whitelist", groupId: newGroupId(presets) })}
+        seen={markSeen} open={id => void selectRun(id)} jump={item => void selectRun(item.runId, item)}
+        openActions={() => openActions()} newProject={openNewProject} close={() => setControlOpen(false)} /></PresenceContext.Provider>}
+      <main className={"center" + (pageOpen ? " action-hidden" : "")} inert={pageOpen}>
         <header className="topbar">
           <button
             className="side-toggle"

@@ -58,6 +58,7 @@ import { edgeEvent } from "./history";
 import { geminiBackground, loadSettings, saveSettings, settingsEvents } from "./settings";
 import { Updater } from "./updater";
 import { currentBundle } from "./macupdate";
+import { applyLoginHomes, prepareLoginHome } from "./loginHomes";
 import { applyAgentPaths, refreshAgentPaths, detectAgentPath, diagnostics, testAgentPath } from "./agentpaths";
 import { markQuitting, trayTest, notifyAway, onWindowClose, refreshTray, requestQuit, requestUpdate, setupTray, showWindow, updateTray } from "./tray";
 // One instance per data folder: opening the shortcut again shows the window that is already running (maybe in the tray).
@@ -594,6 +595,24 @@ function registerIpc() {
     else await auth.login(id, action === "relogin");
     pushSetup();
   });
+  ipcMain.handle("setOwnLogin", async (_e, id: string, on: boolean) => {
+    accounts.requireWorkspace();
+    if (id !== "claude" && id !== "codex") throw new Error("未知的智能体");
+    const before = loadSettings();
+    if (!!before.ownLogins?.[id] === !!on) return;
+    // a running conversation, its members and an open login page keep the sign-in they started with
+    if (runs.list().some((r) => r.status === "running")) throw new Error("有对话正在运行，请等它结束后再切换");
+    if (auth.info[id].state === "logging_in") throw new Error("正在登录，请先完成或取消");
+    const ownLogins = { ...before.ownLogins, [id]: !!on };
+    if (on) prepareLoginHome(id); // when this fails, nothing is switched
+    applyLoginHomes(saveSettings({ ownLogins }));
+    clearLimit(id);
+    resetModelCaches();
+    quota.loginChanged(id);
+    await auth.homeChanged(id);
+    pushSetup();
+    win?.webContents.send("envChanged");
+  });
   ipcMain.handle("setApiKey", (_e, id: string, key: string) => {
     if (id !== "deepseek") throw new Error("未知的 Key");
     accounts.requireWorkspace();
@@ -622,7 +641,7 @@ function registerIpc() {
   ipcMain.handle("saveSettings", (_e, s: Partial<Settings>) => {
     accounts.requireWorkspace();
     // 工作组预设 have their own calls: a settings form holding an older copy must not write them back
-    if (s && typeof s === "object") for (const k of ["groupPresets", "defaultGroupId", "defaultMemberOrder", "defaultGroup"] as const) delete (s as any)[k];
+    if (s && typeof s === "object") for (const k of ["groupPresets", "defaultGroupId", "defaultMemberOrder", "defaultGroup", "ownLogins"] as const) delete (s as any)[k];
     const before = JSON.stringify(loadSettings().agentPaths ?? {});
     const next = saveSettings(s);
     if (Object.hasOwn(s, "claudeProfile")) win?.webContents.send("agentsChanged", agents.all());
@@ -1005,6 +1024,7 @@ app.whenReady().then(async () => {
   migrateRepoData();
   takeOverOldKeys();
   accounts = new Accounts();
+  applyLoginHomes(loadSettings()); // 「独立登录」, before anything asks a CLI who is signed in
   applyAgentPaths(loadSettings()); // 「程序路径」 overrides, before anything looks for the CLIs
   useManagedPath(); // app-installed Node.js / CLIs (userData/tools) first on PATH for everything we start
   quietAgyUpdater(); // Windows: agy's detached updater would flash a terminal window
@@ -1128,6 +1148,7 @@ app.whenReady().then(async () => {
   runs = new RunManager({
     agents: () => agents.all(),
     settings: loadSettings,
+    beforeTurn: () => applyLoginHomes(loadSettings()), // settings changed in the usual folder since the last turn
     modelEfforts: (id, model) => {
       const agent = agents.get(id);
       const source = agent?.openai ?? agent?.cli;
@@ -1208,6 +1229,7 @@ app.whenReady().then(async () => {
         quotaOwner = owner;
       }
       applyKeys();
+      applyLoginHomes(loadSettings());
       applyAgentPaths(loadSettings());
       quota.forgetDeepseek();
       agents.loadProfile();

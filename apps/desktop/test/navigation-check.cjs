@@ -32,6 +32,9 @@ module.exports = (win) =>
     window.newConversation();
     await wait();
     check(!input().value, "The accepted draft stayed in the new conversation");
+    const [lead, deputy, ...members] = [...document.querySelectorAll(".weave-node .avatar")].map(portrait => portrait.offsetWidth);
+    check(lead > deputy && members.length === 2 && members.every(size => size < deputy), "The deputy does not stand out from the team");
+    check(document.querySelector(".whint").innerText.includes("Claude 带队，Gemini 任副组长，另有 2 位成员待命。"), "The deputy is not named: " + document.querySelector(".whint").innerText);
 
     window.mao.startRun = async () => ({id: "a"});
     window.mao.getRun = async () => {throw new Error("test history unavailable");};

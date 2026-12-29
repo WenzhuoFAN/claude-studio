@@ -138,6 +138,20 @@ export class QuotaTracker extends EventEmitter {
     }, 20_000).unref?.();
   }
 
+  /** 「独立登录」 was switched: the numbers on screen belong to the other account. */
+  loginChanged(id: "claude" | "codex") {
+    if (id === "codex") {
+      this.cancelCodex?.();
+      this.codexAcct = statMtime(codexAuthFile());
+    } else {
+      this.tried.claude = undefined;
+      this.reading.claude = undefined; // what is being read is dropped when it arrives
+    }
+    delete this.q[id];
+    this.changed(id);
+    void (id === "codex" ? this.refreshCodex() : this.refreshClaude());
+  }
+
   /** Read Codex's limits again when the last reading is older than `maxAgeMs` (in the background). */
   refreshCodexIfStale(maxAgeMs: number) {
     if (Date.now() - (this.q.codex?.at ?? 0) > maxAgeMs || expired(this.q.codex)) this.refreshCodex().catch(() => {});
@@ -325,15 +339,17 @@ export class QuotaTracker extends EventEmitter {
     const generation = this.profileGeneration;
     const finish = this.checking(id);
     this.tried[id] = Date.now();
-    return this.reading[id] = ask(exe).then(({ usage, failed }) => {
+    const mine: Promise<void> = ask(exe).then(({ usage, failed }) => {
+      if (this.reading[id] !== mine) return;
       if (generation !== this.profileGeneration || demoMode()) return;
       // Offline, just woken up, busy: that says nothing about the limits. The last numbers hold until their window is reset.
       this.q[id] = usage ?? { ...(this.q[id] ?? { shortLabel: "5 小时", at: 0 }), failed };
       this.changed(id);
     }).finally(() => {
-      if (generation === this.profileGeneration) this.reading[id] = undefined;
+      if (this.reading[id] === mine) this.reading[id] = undefined;
       finish();
     });
+    return this.reading[id] = mine;
   }
 
   forgetDeepseek() {

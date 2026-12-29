@@ -14,9 +14,12 @@ export class SnapshotLimitError extends Error {
   }
 }
 
+export const MAX_FILE_BYTES = 32 * 1024 ** 2;
+const MAX_FILES = 60000;
+const MAX_BYTES = 1024 ** 3;
 function checkSize(rel: string, size: number, total: number) {
-  if (size > 32 * 1024 ** 2) throw new SnapshotLimitError(`${rel} 单文件超过 32 MiB`);
-  if (total > 1024 ** 3) throw new SnapshotLimitError(`总计超过 1 GiB（${rel}）`);
+  if (size > MAX_FILE_BYTES) throw new SnapshotLimitError(`${rel} 单文件超过 32 MiB`);
+  if (total > MAX_BYTES) throw new SnapshotLimitError(`总计超过 1 GiB（${rel}）`);
 }
 
 // Reuse digests only for identical metadata on the same inode. Never use a cached
@@ -29,12 +32,29 @@ async function hashFile(file: string, size: number) {
   return hash.digest("hex");
 }
 
-// Limit both open descriptors and outstanding reads, even in a single huge directory.
-export async function snapshot(root: string, copyTo?: string, isolated = false, include?: (rel: string, dir: boolean) => boolean): Promise<Snapshot> {
+// A program can remove files while a plain report walks the project. A copy
+// or a proposal must be complete instead, so there it stays an error.
+const vanished = (err: unknown) => (err as NodeJS.ErrnoException)?.code === "ENOENT";
+
+/** Limit both open descriptors and outstanding reads, even in a single huge directory.
+ * A plain change report reads contents only within the limits of a copy. Beyond
+ * that a file is recorded by its metadata, and the second report must record it
+ * the same way: pass the first one as baseline. */
+export async function snapshot(
+  root: string,
+  copyTo?: string,
+  isolated = false,
+  include?: (rel: string, dir: boolean) => boolean,
+  baseline?: Snapshot,
+): Promise<Snapshot> {
+  const plain = !copyTo && !isolated;
   const files: string[] = [];
   const dirs: string[] = [];
   const walk = async (dir: string) => {
-    const entries = await readdir(path.join(root, dir), { withFileTypes: true });
+    const entries = await readdir(path.join(root, dir), { withFileTypes: true }).catch((err) => {
+      if (plain && dir && vanished(err)) return [];
+      throw err;
+    });
     for (const e of entries) {
       if (skipEntry(e.name)) continue;
       const rel = dir ? dir + "/" + e.name : e.name;
@@ -45,7 +65,7 @@ export async function snapshot(root: string, copyTo?: string, isolated = false, 
         await walk(rel);
       } else if (e.isFile()) {
         files.push(rel);
-        if ((copyTo || isolated) && files.length > 60000) throw new SnapshotLimitError("文件数量超过 6 万个");
+        if ((copyTo || isolated) && files.length > MAX_FILES) throw new SnapshotLimitError("文件数量超过 6 万个");
       } else if (isolated && !copyTo) throw new Error("隔离任务不能提交链接或特殊文件：" + rel);
     }
   };
@@ -66,6 +86,7 @@ export async function snapshot(root: string, copyTo?: string, isolated = false, 
   }
   const snap: Snapshot = new Map();
   let bytes = 0;
+  let reads = 0;
   for (let i = 0; i < files.length; i += 12) {
     const batch = await Promise.allSettled(
       files.slice(i, i + 12).map(async (rel) => {
@@ -74,24 +95,36 @@ export async function snapshot(root: string, copyTo?: string, isolated = false, 
         if (isolated && !copyTo && st.nlink !== 1n) throw new Error("隔离任务不能提交硬链接：" + rel);
         if (!st.isFile()) throw new Error("文件类型发生变化 " + rel);
         const key = [st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs].join(":");
-        const cached = !isolated && !copyTo ? fingerprints.get(full) : undefined;
-        if (cached?.key === key) {
-          snap.set(rel, cached.hash);
-          return;
+        if (plain) {
+          const known = baseline?.get(rel);
+          const large = known === undefined ? reads >= MAX_FILES || bytes + Number(st.size) > MAX_BYTES : known.startsWith("stat:");
+          if (large || st.size > MAX_FILE_BYTES) {
+            snap.set(rel, "stat:" + key);
+            return;
+          }
+          // Files with a known digest count too, or each report would read further into a huge project.
+          reads++;
+          bytes += Number(st.size);
+          const cached = fingerprints.get(full);
+          if (cached?.key === key) {
+            snap.set(rel, cached.hash);
+            return;
+          }
+        } else {
+          bytes += Number(st.size);
+          checkSize(rel, Number(st.size), bytes);
         }
-        bytes += Number(st.size);
-        if (copyTo || isolated) checkSize(rel, Number(st.size), bytes);
         const dest = copyTo ? path.join(copyTo, rel) : full;
         if (copyTo) await copyFile(full, dest, constants.COPYFILE_FICLONE | constants.COPYFILE_EXCL);
         const fp = await hashFile(dest, Number(st.size));
-        if (!copyTo && !isolated) {
-          if (fingerprints.size >= 60000) fingerprints.clear();
+        if (plain) {
+          if (fingerprints.size >= MAX_FILES) fingerprints.clear();
           fingerprints.set(full, { key, hash: fp });
         }
         snap.set(rel, fp);
       }),
     );
-    for (const r of batch) if (r.status === "rejected") throw r.reason;
+    for (const r of batch) if (r.status === "rejected" && !(plain && vanished(r.reason))) throw r.reason;
   }
   return snap;
 }

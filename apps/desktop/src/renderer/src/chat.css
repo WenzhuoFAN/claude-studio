@@ -10,7 +10,6 @@
   flex-direction: column;
   gap: var(--gap);
   overflow: auto;
-  overflow-anchor: none;
   padding: 14px max(var(--gutter), (100% - 840px) / 2) 20px;
 }
 .chat > * { flex: none; }

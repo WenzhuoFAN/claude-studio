@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import * as reviews from "../dist/review.js";
 import { snapshot, diffSnapshots } from "../dist/snapshot.js";
+import { planPartial } from "../dist/workspace.js";
 import * as board from "../dist/board.js";
 
 function folder(t) {
@@ -108,6 +109,84 @@ test("an unscoped oversized copy retries without caches, but never drops a named
   await assert.rejects(reviews.stageBefore(root, "Read weights.safetensors"), /weights\.safetensors.*32 MiB/);
 });
 
+test("a project that stays too large is copied without its largest folders, which are named", async (t) => {
+  const root = folder(t);
+  const put = (rel, size = 0) => {
+    const file = path.join(root, rel);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, rel);
+    if (size) fs.truncateSync(file, size);
+  };
+  put("README.md");
+  put("src/app/main.ts");
+  put("work/notes/plan.md");
+  put("work/movie.mov", 33 * 1024 ** 2);
+  // 1.2 GiB of ordinary files, without disk space for them
+  for (let i = 0; i < 40; i++) put("work/dump/" + i + ".dat", 31 * 1024 ** 2);
+  for (const task of ["Discuss the plan", "Check work"]) {
+    await assert.rejects(reviews.stageBefore(root, task, undefined, undefined, false), /超过隔离副本限制/);
+  }
+  const s = await reviews.stageBefore(root, "Discuss the plan");
+  t.after(() => reviews.discardStage(s));
+  for (const file of ["README.md", "src/app/main.ts", "work/notes/plan.md"]) assert.ok(s.before.has(file), file);
+  assert.equal(s.before.has("work/movie.mov"), false);
+  assert.match(s.omitted, /work\/movie\.mov/);
+  assert.match(s.omitted, /work\/dump\/ 下的 \d+ 个文件/);
+  assert.match(reviews.stageNote(s), /副本未包含/);
+
+  // An omitted file is neither a deletion nor open to an unseen overwrite.
+  fs.writeFileSync(path.join(s.cwd, "README.md"), "new");
+  fs.writeFileSync(path.join(s.cwd, "work/movie.mov"), "made up");
+  const p = await reviews.stageAfter(s);
+  assert.deepEqual([p.files.deleted, p.files.modified], [[], ["README.md"]]);
+  assert.deepEqual((await reviews.review(p.id, "approve")).conflicts, ["work/movie.mov"]);
+  assert.equal(fs.statSync(path.join(root, "work/movie.mov")).size, 33 * 1024 ** 2);
+  await reviews.review(p.id, "reject");
+});
+
+test("the named folder exists in the copy even if nothing in it fits", async (t) => {
+  const root = folder(t);
+  fs.mkdirSync(path.join(root, "videos"));
+  largeFile(path.join(root, "videos", "one.mov"));
+  const s = await reviews.stageBefore(root, "Work in ./videos/");
+  t.after(() => reviews.discardStage(s));
+  assert.equal(s.focus, "videos");
+  assert.ok(fs.statSync(path.join(s.cwd, s.focus)).isDirectory());
+  assert.match(s.omitted, /videos\/one\.mov/);
+});
+
+test("a partial plan keeps named files and small folders within its limits", async (t) => {
+  const root = folder(t);
+  const put = (rel, n) => {
+    fs.mkdirSync(path.join(root, rel), { recursive: true });
+    for (let i = 0; i < n; i++) fs.writeFileSync(path.join(root, rel, i + ".txt"), "x");
+  };
+  put("aaa/deep/er", 60);
+  put("aaa/deep/named", 40);
+  put("src", 20);
+  put("zzz", 5);
+  const all = () => true;
+  const limits = { files: 50, bytes: 1e6, entries: 1e6, ms: 1e6 };
+  const named = new Set(["aaa/deep/named/7.txt"]);
+  const count = async (omitted) => {
+    const copy = folder(t);
+    return [...(await snapshot(root, copy, true, (rel) => !omitted.has(rel))).keys()];
+  };
+  const kept = await count((await planPartial(root, all, named, limits)).omitted);
+  assert.ok(kept.length <= 50, String(kept.length));
+  assert.ok(kept.includes("aaa/deep/named/7.txt"));
+  assert.equal(kept.filter((f) => f.startsWith("src/")).length, 20);
+  assert.equal(kept.filter((f) => f.startsWith("zzz/")).length, 5);
+
+  // Reading stops at the entry limit. Unread folders are left out as a whole, except on the way to a named file.
+  const cut = await planPartial(root, all, named, { ...limits, entries: 3 });
+  assert.match(cut.summary, /src\//);
+  assert.ok((await count(cut.omitted)).includes("aaa/deep/named/7.txt"));
+  const none = await planPartial(root, all, new Set(), { ...limits, files: 0 });
+  assert.deepEqual(await count(none.omitted), []);
+  assert.equal(none.summary.split("、").length, 3);
+});
+
 test("path hints cannot enter skipped directories or follow a symlink outside the project", async (t) => {
   const root = folder(t), external = folder(t);
   fs.writeFileSync(path.join(external, "outside.txt"), "private");
@@ -208,6 +287,39 @@ test("large equal-size edits with restored mtime are not hidden by the file cach
   fs.writeFileSync(file, data);
   fs.utimesSync(file, date, date);
   assert.deepEqual(diffSnapshots(old, await snapshot(f)).modified, ["large"]);
+});
+
+test("a change report on a huge project reads limited contents and still finds every change", async (t) => {
+  const root = folder(t);
+  // 1.2 GiB of ordinary files without disk space for them, and one large file
+  for (let i = 0; i < 40; i++) {
+    const file = path.join(root, String(i).padStart(2, "0") + ".dat");
+    fs.writeFileSync(file, "");
+    fs.truncateSync(file, 31 * 1024 ** 2);
+  }
+  largeFile(path.join(root, "movie.mov"));
+  fs.writeFileSync(path.join(root, "zz-last.txt"), "old");
+  const before = await snapshot(root);
+  const byMetadata = [...before.values()].filter((v) => v.startsWith("stat:")).length;
+  assert.ok(byMetadata >= 8 && byMetadata < 42, String(byMetadata));
+  assert.match(before.get("movie.mov"), /^stat:/);
+  const again = await snapshot(root, undefined, false, undefined, before);
+  assert.deepEqual(diffSnapshots(before, again), { added: [], modified: [], deleted: [] });
+  // The limits cover the same files next time, so nothing more is read.
+  assert.equal([...(await snapshot(root)).values()].filter((v) => v.startsWith("stat:")).length, byMetadata);
+
+  const changed = [...before].filter(([, v]) => v.startsWith("stat:")).slice(0, 2).map(([rel]) => rel);
+  const hashed = [...before].find(([, v]) => !v.startsWith("stat:"))[0];
+  for (const rel of [...changed, hashed]) {
+    const file = fs.openSync(path.join(root, rel), "r+");
+    fs.writeSync(file, "x", 0);
+    fs.closeSync(file);
+  }
+  const gone = [...before.keys()].find((rel) => ![...changed, hashed].includes(rel));
+  fs.unlinkSync(path.join(root, gone));
+  fs.writeFileSync(path.join(root, "new.txt"), "new");
+  const after = await snapshot(root, undefined, false, undefined, before);
+  assert.deepEqual(diffSnapshots(before, after), { added: ["new.txt"], modified: [...changed, hashed].sort(), deleted: [gone] });
 });
 
 test("copy excludes symlinks and dependencies, rejects new links instead of interpreting them as deletes", async (t) => {

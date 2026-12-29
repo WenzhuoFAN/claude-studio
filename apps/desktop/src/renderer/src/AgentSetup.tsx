@@ -1,7 +1,7 @@
 // Installation and login controls shared by the agent cards and browser.
 import { useContext, useEffect, useState } from "react";
 import { ModelCatalogs } from "./modelCatalogs";
-import type { MaoApi, SetupInfo, SetupTool } from "../../shared/types";
+import type { LoginId, MaoApi, SetupInfo, SetupTool } from "../../shared/types";
 import { cleanError } from "./display";
 import { WorkspaceIcon } from "./WorkspaceIcon";
 import { Help } from "./Help";
@@ -208,6 +208,7 @@ export function SetupControls({ t, jobs, onRecheck }: { t: SetupTool; jobs: Setu
   const ph = phase(t, jobs);
   const { refresh, entries } = useContext(ModelCatalogs);
   const [updating, setUpdating] = useState(false);
+  const [switching, setSwitching] = useState(false);
   const [showLog, setShowLog] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const act = async (f: () => Promise<unknown>) => {
@@ -336,7 +337,7 @@ export function SetupControls({ t, jobs, onRecheck }: { t: SetupTool; jobs: Setu
                     <button
                       className="btn small"
                       onClick={() => {
-                        if (confirm(`退出 ${m.name} 的登录？（和在终端里运行 ${t.id === "claude" ? "claude auth logout" : "codex logout"} 一样，其他使用它的程序也会退出登录）`)) act(() => mao.loginAction(t.id as "claude" | "codex", "logout"));
+                        if (confirm(`退出 ${m.name} 的登录？（${t.ownLogin ? "只退出本应用里的账号，本机其他程序不受影响" : `和在终端里运行 ${t.id === "claude" ? "claude auth logout" : "codex logout"} 一样，其他使用它的程序也会退出登录`}）`)) act(() => mao.loginAction(t.id as "claude" | "codex", "logout"));
                       }}
                     >
                       退出登录
@@ -355,6 +356,31 @@ export function SetupControls({ t, jobs, onRecheck }: { t: SetupTool; jobs: Setu
               <button className="btn small" onClick={onRecheck}>重新检测</button>
             )}
           </div>
+        </div>
+      )}
+      {login && t.path && (
+        <div className="agent-line agent-special">
+          <span className="agent-label">
+            <WorkspaceIcon name="account" />独立登录
+            <Help wide>
+              <p>关闭时，本应用和这台电脑上的 {program} 共用一个账号，在任何一边登录、退出或换号，另一边都会跟着变。</p>
+              <p>打开后，本应用单独登录，可以用另一个账号。原来的登录保持不动，随时可以切回来。以前的对话能接着聊，你的设置、技能和规则继续沿用。</p>
+              {t.id === "claude" && <p>使用「我的 Chrome」时，Chrome 里的 Claude 扩展要登录同一个账号。</p>}
+            </Help>
+          </span>
+          <label className="agent-switch">
+            <input type="checkbox" role="switch" checked={!!t.ownLogin} disabled={switching}
+              onChange={(e) => {
+                const on = e.target.checked;
+                void act(async () => {
+                  setSwitching(true);
+                  try {
+                    await mao.setOwnLogin(t.id as LoginId, on);
+                  } finally { setSwitching(false); }
+                });
+              }} />
+            {t.ownLogin ? "只用于本应用，不影响本机的 " + program : "和本机的 " + program + " 共用登录"}
+          </label>
         </div>
       )}
       {t.id === "dsh" && (

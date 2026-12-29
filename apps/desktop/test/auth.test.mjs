@@ -96,3 +96,17 @@ test("signed-out workroom does not start provider authentication", async t => {
   assert.equal(registrations.length, 0);
   assert.equal(calls.length, 0);
 });
+
+test("switching the sign-in shows the other account's state and opens no browser", async (t) => {
+  const a = manager(t);
+  const checked = a.homeChanged("claude");
+  assert.equal(a.info.claude.state, "cancelled", "The previous account must not count while the new one is checked");
+  registrations[0].finish(null, JSON.stringify({ loggedIn: false }));
+  await checked;
+  assert.equal(a.info.claude.state, "cancelled");
+  const back = a.homeChanged("claude");
+  registrations[1].finish(null, JSON.stringify({ loggedIn: true }));
+  await back;
+  assert.equal(a.info.claude.state, "ok");
+  assert.equal(calls.length, 0);
+});

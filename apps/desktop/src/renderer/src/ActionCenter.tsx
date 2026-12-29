@@ -59,7 +59,7 @@ export function useActions(projects: Project[], account: string, view: ActionVie
   return { items, error, loaded };
 }
 
-function duration(ms: number) {
+export function duration(ms: number) {
   const mins = Math.floor(ms / 60_000);
   if (mins < 1) return "不足 1 分钟";
   if (mins < 60) return mins + " 分钟";

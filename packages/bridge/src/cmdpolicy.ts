@@ -49,7 +49,7 @@ const BLOCK: [RegExp, string][] = [
 
 /** Files of the user. The same names inside the workspace are project files. */
 const PRIVATE: [RegExp, string][] = [
-  [/\.ssh\b|\.dsh[\\/]+\.?credentials|\.codex[\\/]+auth|\.claude[\\/]+\.?credentials|\.git-credentials|\.aws[\\/]+credentials|\.npmrc|\\User Data\\|Login Data|\bCookies\b|\.docker[\\/]+config\.json/i, "读取或修改凭据文件"],
+  [/\.ssh\b|\.dsh[\\/]+\.?credentials|\.codex[\\/]+auth|\.claude[\\/]+\.?credentials|logins[\\/]+(claude|codex)\b|\.git-credentials|\.aws[\\/]+credentials|\.npmrc|\\User Data\\|Login Data|\bCookies\b|\.docker[\\/]+config\.json/i, "读取或修改凭据文件"],
   [/Library\/Keychains|Library\/Cookies|Application Support\/(Google\/Chrome|Microsoft Edge|BraveSoftware|Firefox)/i, "读取或修改钥匙串 / 浏览器资料"],
   [/>>?\s*\S*\.(zshrc|bashrc|bash_profile|zprofile|profile)\b/i, "修改用户 / 系统环境变量"],
 ];

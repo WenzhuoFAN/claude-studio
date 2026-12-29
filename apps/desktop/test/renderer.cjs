@@ -35,9 +35,6 @@ app
       draft().dispatchEvent(new Event("input",{bubbles:true}));
     };
     await wait();
-    const studioIcon = document.querySelector(".brand-mark");
-    check(document.querySelector(".brand-title")?.textContent==="Starweave Studio","Missing studio name");
-    check(studioIcon?.naturalWidth===256 && studioIcon.naturalHeight===256,"Could not load the studio icon");
     window.choose("a");await wait();
     type("请重点检查空输入。");await wait();
     window.choose("b");await wait();
@@ -107,7 +104,9 @@ app
     await require("./mac-permissions-check.cjs")(win);
     await require("./agent-settings-check.cjs")(win);
     await require("./navigation-check.cjs")(win);
+    await require("./control-check.cjs")(win);
     await require("./history-check.cjs")(win);
+    await require("./scroll-check.cjs")(win);
     await require("./attachment-check.cjs")(win);
     await require("./effort-check.cjs")(win);
     if (process.env.STUDIO_TEST_CAPTURE) {
@@ -184,6 +183,8 @@ app
       await new Promise(r => setTimeout(r, 120));
       if (!document.querySelector(".task-detail")) throw new Error("The task list must work with browser storage blocked");
     })()`);
+    await require("./brand-check.cjs")(win);
+    await require("./projects-check.cjs")(win);
     console.log("Renderer smoke passed");
   })
   .then(

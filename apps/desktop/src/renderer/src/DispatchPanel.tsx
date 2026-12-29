@@ -3,7 +3,7 @@ import { allGroups, newGroupId, resolveGroup } from "../../shared/groups";
 import { DEFAULT_OPTS } from "../../shared/models";
 import type { AgentDef, AuthInfo, Board, GroupPresets, Project, Quota, RunEvent, RunMeta, RunOptions } from "../../shared/types";
 import { type deriveTasks, dispatchUsage, usageLabel, fmtSec, fmtTokens, leadWaiting, who } from "./derive";
-import { AgentQuota, PresenceAvatar, STATUS_TEXT, Ticking, cleanError } from "./display";
+import { AgentQuota, Brand, IS_MAC, PresenceAvatar, STATUS_TEXT, Ticking, cleanError } from "./display";
 import { DispatchTasks } from "./DispatchTasks";
 import { QuotaCard } from "./QuotaCard";
 import { useDispatchExpansion, type DispatchExpansion } from "./dispatchExpansion";
@@ -380,9 +380,7 @@ export function DispatchPanel(props: PanelProps) {
   const { expanded, setExpanded } = expansion;
   return (
     <aside className="panel" aria-label="分工面板">
-      <div className="panel-head">
-        <h3>分工面板</h3>
-      </div>
+      <div className="panel-head">{IS_MAC ? <Brand /> : <h3>分工面板</h3>}</div>
       <div className="panel-body">
         {project && <WorkGroupCard project={project} meta={meta} agents={agents} running={running} presets={presets} expansion={expansion} onManage={props.onManageGroups} />}
         {(project || meta) && <QuotaCard agents={agents} agentModels={props.agentModels} presets={presets} meta={meta} running={running} quota={props.quota} auth={props.auth} expansion={expansion} />}

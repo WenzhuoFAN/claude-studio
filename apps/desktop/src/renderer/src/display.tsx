@@ -1,4 +1,6 @@
 import { useContext, useEffect, useState, type CSSProperties } from "react";
+import STUDIO_ICON from "../../../build/icon.png";
+import { APP_NAME } from "../../shared/brand";
 import { balanceProvider, providerFor, validProviderLogo } from "../../shared/providers";
 import { glmEffort, glmModelLabel, glmPackModel, glmPackPriority, nextGlmChange } from "../../shared/glm";
 import type { AgentDef, ApiBalance, AuthInfo, GlmPack, Quota, RunMeta, SubQuota } from "../../shared/types";
@@ -6,7 +8,18 @@ import { fmtSec, who, type Activity } from "./derive";
 import { WorkspaceIcon } from "./WorkspaceIcon";
 import { PresenceContext, presence, type Presence } from "./presence";
 import { defaultAgentLogo, providerLogo } from "./AgentLogo";
-export { default as STUDIO_ICON } from "../../../build/icon.png";
+export { STUDIO_ICON };
+export const IS_MAC = /Mac/i.test(navigator.platform || navigator.userAgent);
+
+/** Logo and name: at the top of the sidebar, on a Mac at the top of the dispatch panel because the traffic lights take the place. */
+export function Brand() {
+  return (
+    <>
+      <img className="brand-mark" src={STUDIO_ICON} alt="" width={22} height={22} draggable={false} />
+      <span className="brand-title">{APP_NAME}</span>
+    </>
+  );
+}
 /** CSS variable carrying the agent's colour (borders, rings, accents). */
 export const acc = (id: string) => ({ ["--ac" as any]: who(id).color }) as React.CSSProperties;
 
