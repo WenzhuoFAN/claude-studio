@@ -850,8 +850,8 @@ if (DEPUTY && inGroup(DEPUTY)) {
   );
 }
 
+registerProjectConversations(server);
 if (collabEnabled()) {
-  registerProjectConversations(server);
   server.registerTool(
     "project_status",
     {

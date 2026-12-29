@@ -19,7 +19,7 @@ after(() => {
   hook.deregister();
   fs.rmSync(folder, { recursive: true, force: true });
 });
-const { adopt, stageBlob, stageFiles, runAttachDir, imagePath, preview, MAX_IMAGE, MAX_FILE, ATTACH_DIR } = await import(url.href);
+const { adopt, stageBlob, stageFiles, hasPendingUploads, runAttachDir, imagePath, preview, MAX_IMAGE, MAX_FILE, ATTACH_DIR } = await import(url.href);
 const stage = async (text) => (await stageBlob("附件.txt", "text/plain", Buffer.from(text))).files[0];
 const contents = (file) => fs.readFileSync(file.path, "utf8");
 
@@ -90,20 +90,38 @@ test("large path-based files yield to the event loop, preserve bytes, and reject
 
 test("clipboard chunks are ordered, checked before writing, and never exposed as complete drafts until the last chunk", async () => {
   const start = (total = 6) => stageBlob("贴图", "image/png", Buffer.from("abc"), { total, offset: 0 });
+  assert.equal(hasPendingUploads(), false);
   const first = await start();
+  assert.equal(hasPendingUploads(), true, "between chunks the idle updater must wait");
   assert.equal(first.files.length, 0);
   assert.ok(first.upload);
   const last = await stageBlob("贴图", "image/png", Buffer.from("def"), { total: 6, offset: 3, upload: first.upload });
   assert.equal(contents(last.files[0]), "abcdef");
   assert.equal(last.files[0].name, "贴图.png");
   assert.equal(last.upload, undefined);
+  assert.equal(hasPendingUploads(), false);
   assert.match((await start(MAX_IMAGE + 1)).errors[0], /上限/);
   const bad = await start();
+  assert.equal(hasPendingUploads(), true);
   const reject = await stageBlob("贴图", "image/png", Buffer.from("de"), { total: 6, offset: 4, upload: bad.upload });
   assert.ok(reject.errors.length);
+  assert.equal(hasPendingUploads(), false);
   const replay = await stageBlob("贴图", "image/png", Buffer.from("def"), { total: 6, offset: 3, upload: first.upload });
   assert.ok(replay.errors.length);
   assert.equal(contents(last.files[0]), "abcdef");
+});
+
+test("abandoned clipboard uploads block idle updates only until the final outstanding upload expires", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const start = () => stageBlob("chunk.txt", "text/plain", Buffer.from("abc"), { total: 6, offset: 0 });
+  await start();
+  t.mock.timers.tick(31_000);
+  assert.equal(hasPendingUploads(), true);
+  await start();
+  t.mock.timers.tick(30_000);
+  assert.equal(hasPendingUploads(), true);
+  t.mock.timers.tick(30_000);
+  assert.equal(hasPendingUploads(), false);
 });
 
 test("preview requests use a bounded thumbnail and never follow an outside symlink", async () => {

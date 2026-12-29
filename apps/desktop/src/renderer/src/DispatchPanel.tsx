@@ -1,4 +1,5 @@
 import { memo, useMemo, useState } from "react";
+import { managedGroup } from "./useCoordination";
 import { allGroups, newGroupId, resolveGroup } from "../../shared/groups";
 import { DEFAULT_OPTS } from "../../shared/models";
 import type { AgentDef, AuthInfo, Board, GroupPresets, Project, Quota, RunEvent, RunMeta, RunOptions } from "../../shared/types";
@@ -58,7 +59,7 @@ const WorkGroupCard = memo(function WorkGroupCard({
   onManage: () => void;
 }) {
   const groups = allGroups(presets, agents);
-  const cur = resolveGroup(presets, meta ? meta.options?.groupId : newGroupId(presets), agents);
+  const cur = meta?.managedLead ? managedGroup(agents, meta.managedLead, meta.coordinator) : resolveGroup(presets, meta ? meta.options?.groupId : newGroupId(presets), agents);
   const { expanded, setExpanded } = expansion;
   const open = expanded.group === true;
   const members = cur.members;
@@ -97,7 +98,9 @@ const WorkGroupCard = memo(function WorkGroupCard({
       )}
       {open && (
         <div className="wg-settings" id="group-settings">
-          <div className="wg-head">
+          {meta?.managedLead ? <div className="wg-note">
+            {meta.coordinator ? "负责人由控制中心的项目统筹指定。" : "此模块由项目统筹指定组长。"}
+          </div> : <div className="wg-head">
             <b>{nextLead ? "下一轮" : "工作组"}</b>
             <select
               aria-label="选择工作组"
@@ -114,7 +117,7 @@ const WorkGroupCard = memo(function WorkGroupCard({
             <button className="linkbtn small" onClick={onManage} title="在设置里新建、编辑、排序工作组预设">
               管理预设
             </button>
-          </div>
+          </div>}
           <div className="wg-members" id="workgroup-members">
             <span className="wg-m lead" title="组长：规划、委派、审查">
               <PresenceAvatar who={cur.lead} size={22} />
@@ -170,7 +173,8 @@ function Overview({ meta, running, visible, loading, model, usage: compact, even
     () => (open && meta.tokens ? dispatchUsage(model, events, meta) : compact),
     [compact, open, model, events, meta.tokens, meta.cachedTokens, meta.missingUsage],
   );
-  const group = useMemo(() => resolveGroup(presets, meta.options?.groupId, agents), [presets, meta.options?.groupId, agents]);
+  const group = useMemo(() => meta.managedLead ? managedGroup(agents, meta.managedLead, meta.coordinator)
+    : resolveGroup(presets, meta.options?.groupId, agents), [presets, meta.options?.groupId, agents, meta.managedLead, meta.coordinator]);
   const lead = meta.turnLead ?? group.lead;
   const members = open
     ? [...new Set([lead, ...group.members.map((m) => m.id), ...usage.members.keys()])].filter((id) => id === lead || usage.members.has(id))

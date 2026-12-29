@@ -10,6 +10,9 @@ module.exports = (win) =>
   window.mao.checkUpdate = async () => window.showUpdate({...pending, state:"checking"});
   window.mao.installUpdate = async (...args) => { installed = args; };
   try {
+    window.showUpdate({...pending, protected:true});
+    await frame();
+    check(!banner()?.querySelector(".primary") && banner()?.innerText.includes("授权后空闲安装"), "A managed update offered immediate restart");
     window.showUpdate(pending);
     await frame();
     const checkAgain = banner()?.querySelector(".check-update");

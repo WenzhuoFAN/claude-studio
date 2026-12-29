@@ -254,3 +254,43 @@ test("the supervision request routes to internal tools with idle peers and witho
     assert.ok(!prompt.includes(id));
   }
 });
+
+test("only a pinned lead receives the management tool, revoking its epoch cancels a queued instruction", async () => {
+  const app = studio();
+  const target = await app.start("工作中", project, "pinned", {...opts,groupId:"second"});
+  const worker = calls.at(-1);
+  const regular = await lead(app,"pinned");
+  await assert.rejects(regular.request({action:"coordinate",kind:"status"}),/统筹/);
+  let epoch = 1;
+  app.coordination = {
+    access: (a,b) => a.coordinator ? epoch === 1 : undefined,
+    epoch: m => m.coordinator ? epoch : undefined,
+    brief: () => "测试统筹",
+    tool: () => JSON.stringify({lead:"claude"}),
+    assertRun() {},
+  };
+  const m = app.startManaged("核验模块",project,"pinned",opts,"claude",true,()=>{});
+  const manager = caller(app,calls.at(-1));
+  assert.equal(manager.env.MAO_COORDINATOR,"1");
+  assert.ok(!manager.env.MAO_BOARD_PATH);
+  assert.equal((await manager.request({action:"coordinate",kind:"status"})).lead,"claude");
+  assert.equal((await manager.send(target.id)).delivery,"queued");
+  epoch++;
+  await assert.rejects(manager.read(target.id), /统筹|未找到/);
+  codexDone(worker,"工作结束");
+  assert.equal(app.isRunning(target.id),false);
+  assert.equal(app.meta(m.id).coordinator,true);
+});
+test("editing next-turn permissions cannot elevate a running manager and its delegated child cannot forward", async () => {
+  const app=studio();
+  app.coordination={access:()=>undefined,epoch:m=>m.coordinator?1:undefined,assertRun(){},brief(){return "";},tool:(_,op,guard)=>{guard();return "{}";}};
+  const boss=app.startManaged("统筹",project,"locked",opts,"claude",true,()=>{});
+  const manager=caller(app,calls.at(-1));
+  app.setOptions(boss.id,{...opts,permission:"full"});
+  await assert.rejects(manager.request({action:"coordinate",kind:"create",task:"派工"}),/权限/);
+  const worker=app.startManaged("工作",project,"locked",opts,"claude",false,()=>{},{id:boss.id,title:"统筹",epoch:1});
+  const member=caller(app,calls.at(-1));
+  assert.equal(member.env.MAO_PROJECT_READ_ONLY,"1");
+  assert.equal(peerEvents(app,worker.id)[0].projectFrom.id,boss.id);
+  await assert.rejects(member.send(boss.id),/转发|不能发送/);
+});

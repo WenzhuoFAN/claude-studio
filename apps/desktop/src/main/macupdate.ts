@@ -8,7 +8,7 @@
 import { app } from "electron";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { accessSync, constants, createWriteStream, existsSync, mkdirSync, openSync, writeFileSync } from "node:fs";
+import { accessSync, closeSync, constants, createWriteStream, existsSync, mkdirSync, openSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -53,6 +53,16 @@ async function checkReleaseIdentity(bundle: string) {
     if (!info.split("\n").includes(requirement))
       throw new MacUpdateIdentityError(`macOS 更新包的签名身份与正式版不一致（${arch}），已停止安装`);
   }
+}
+
+/** The staged app may have been on disk for hours while tasks drained. */
+export async function verifyMacUpdate(bundle: string, version: string) {
+  const why = cannotSelfUpdate();
+  if (why) throw new Error(why);
+  if ((await plist(bundle, "CFBundleIdentifier")) !== macSigning.bundleId || (await plist(bundle, "CFBundleShortVersionString")) !== version)
+    throw new MacUpdateIdentityError("待安装应用的标识或版本不符合授权");
+  await checkReleaseIdentity(bundle);
+  await run("/usr/bin/codesign", ["--verify", "--deep", "--strict", "--all-architectures", bundle]);
 }
 
 export interface MacFile {
@@ -158,6 +168,12 @@ export function spawnMacInstaller(newApp: string, relaunch: boolean, bundle = cu
   writeFileSync(script, HELPER, { mode: 0o755 });
   if (!existsSync(newApp)) throw new Error("下载的新版本不见了，请重新检查更新");
   const log = openSync(UPDATE_LOG(), "a");
-  const p = spawn("/bin/bash", [script, String(process.pid), bundle, newApp, relaunch ? "1" : "0"], { detached: true, stdio: ["ignore", log, log] });
-  p.unref();
+  try {
+    const p = spawn("/bin/bash", [script, String(process.pid), bundle, newApp, relaunch ? "1" : "0"], { detached: true, stdio: ["ignore", log, log] });
+    p.once("error", (e) => console.error("[update] 无法启动安装脚本", e.message));
+    if (!p.pid) throw new Error("无法启动安装脚本");
+    p.unref();
+  } finally {
+    closeSync(log);
+  }
 }

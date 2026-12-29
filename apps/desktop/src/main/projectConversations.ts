@@ -11,6 +11,7 @@ export type ProjectTurn = {
   projectId: string;
   options: RunMeta["options"];
   readOnly: boolean;
+  epoch?: number;
   receipts: Map<string, string>;
 };
 
@@ -79,6 +80,7 @@ export function waitForProgress(events: EventEmitter, from: string, id: string, 
     const finish = () => {
       clearTimeout(timer);
       events.off("event", changed);
+      events.off("coordination", finish);
       signal.removeEventListener("abort", finish);
       resolve();
     };
@@ -87,6 +89,7 @@ export function waitForProgress(events: EventEmitter, from: string, id: string, 
     };
     const timer = setTimeout(finish, seconds * 1000);
     events.on("event", changed);
+    events.on("coordination", finish);
     signal.addEventListener("abort", finish, { once: true });
     if (signal.aborted) finish();
   });

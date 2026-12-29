@@ -111,6 +111,18 @@ async function runClaude() {
       assert.ok(!r.isError, t);
       return t;
     };
+    if (prompt.endsWith("统筹离线验收")) {
+      const coordinate = args => call("coordinate_project",args);
+      const plan=JSON.parse(await coordinate({kind:"status"}));
+      assert.deepEqual(plan.modules.map(m=>m.id),["included"]);
+      assert.equal(mcp.env.MAO_COORDINATOR,"1");
+      assert.ok(!mcp.env.MAO_BOARD_PATH);
+      assert.match(await call("read_project_conversation",{id:"included"}),/included-status/);
+      assert.ok((await client.callTool({name:"read_project_conversation",arguments:{id:"private"}})).isError);
+      await coordinate({kind:"decide",id:"included",choice:"include",reason:"目标一致"});
+      await coordinate({kind:"assess",id:"included",verdict:"passed",evidence:"已检查实际回复"});
+      return line({type:"result",subtype:"success",result:"项目统筹验收完成"});
+    }
     if (prompt.endsWith("监督另外两个窗口的任务，并推进到第三步后汇总")) {
       await supervise(client, call);
       return line({ type: "result", subtype: "success", result: "甲乙两组均已完成第三步" });

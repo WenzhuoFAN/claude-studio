@@ -848,6 +848,14 @@ test("项目对话工具只使用组长当轮身份，单人组也可读取和�
   assert.equal(uncertain.error, true);
   assert.match(uncertain.text, /read_project_conversation/);
   assert.equal(calls.length, 7);
+  assert.equal(tools.some(t => t.name === "coordinate_project"), false);
+  const manager = await setup(t, { ...env, MAO_COORDINATOR: "1", MAO_BOARD_PATH: "" });
+  assert.ok(!(await manager.client.listTools()).tools.some(x => ["project_status","post_note","read_notes"].includes(x.name)));
+  const decision = {kind:"decide", id:"peer", choice:"defer", reason:"failed smoke test"};
+  const done = await manager.call("coordinate_project", decision);
+  assert.equal(done.error,false,done.text);
+  assert.deepEqual(JSON.parse(done.text),{action:"coordinate",...decision});
+  assert.equal((await manager.call("coordinate_project",{...decision,mode:"auto"})).error,true);
   for (const override of [{ MAO_PROJECT_TOKEN: "" }, { MAO_PERMISSION: "plan" }, { MAO_PROJECT_READ_ONLY: "1" }]) {
     const other = await setup(t, { ...env, ...override });
     const names = (await other.client.listTools()).tools.map(x => x.name);

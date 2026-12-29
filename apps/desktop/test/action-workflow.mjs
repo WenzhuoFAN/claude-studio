@@ -26,7 +26,7 @@ async function inspect(shot, redispatch, archiveShot) {
   try {
     console.log("__SIZE__:1380,1050");
     await until(() => q(".action-badge")?.textContent === "6", "inbox");
-    q('.action-entry[data-page=actions]').click();
+    q('.action-badge').click();
     await until(() => document.querySelectorAll(".action-card").length === 6, "actions");
     report.actions = (await window.mao.listActions()).map(a => a.kind);
     if (shot) {
@@ -57,15 +57,15 @@ async function inspect(shot, redispatch, archiveShot) {
       const cards = () => [...document.querySelectorAll(".action-card")];
       const count = n => q(".action-badge")?.textContent === String(n);
       const home = async () => {
-        q('.action-entry[data-page=actions]').click();
-        await until(() => q(".action-heading h1")?.textContent === "待处理", "pending heading");
+        q('.action-badge').click();
+        await until(() => q('[data-tab="actions"][aria-current="page"]'), "pending heading");
       };
       const pick = (name, value) => {
         const select = q('select[aria-label="' + name + '"]');
         select.value = value;
         select.dispatchEvent(new Event("change", { bubbles: true }));
       };
-      if (!q('.action-entry[data-page=actions]').textContent.includes("待处理")) throw new Error("missing pending entry");
+      if (!q('.action-badge').getAttribute("aria-label").includes("待我处理")) throw new Error("missing pending entry");
       await home();
       q("[data-kind=approval] .action-jump").click();
       await until(() => !!q(".denycard button"), "permission decision");
@@ -75,7 +75,7 @@ async function inspect(shot, redispatch, archiveShot) {
       q("[data-kind=question] [data-command=resolve]").click();
       await until(() => count(3) && !q("[data-kind=question]"), "archive removes only the handled question");
       q('[data-view="archived"]').click();
-      await until(() => q(".action-heading h1")?.textContent === "已归档" && cards().length === 2, "archive view");
+      await until(() => q('[data-archived="true"]') && cards().length === 2, "archive view");
       if (!count(3) || cards()[0].dataset.kind !== "question" || q(".action-card [data-command]") ||
           cards().some(c => !c.querySelector("time") || !c.textContent.includes("查看原对话"))) throw new Error("unsafe archive actions");
       if (archiveShot) {

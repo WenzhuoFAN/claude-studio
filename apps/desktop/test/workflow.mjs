@@ -403,3 +403,43 @@ test(
     console.log("Desktop history and image checks", report);
   },
 );
+
+test("a user-appointed project manager reviews a real peer over authenticated MCP and respects exclusions",
+  {skip:process.platform!=="darwin"},async t=>{
+    const {dir, profile, project,launch}=desktopFixture(t);
+    const logs=path.join(profile,"runs");
+    fs.writeFileSync(path.join(profile,"data/projects.json"),JSON.stringify([{id:"coord",name:"测试统筹",folder:project,createdAt:1}]));
+    for (const id of ["included","private"]) {
+      const folder=path.join(logs,id);
+      fs.mkdirSync(folder,{recursive:true});
+      fs.writeFileSync(path.join(folder,"meta.json"),JSON.stringify({id,title:id,projectId:"coord",workdir:project,status:"done",startedAt:1,endedAt:2,options:{}}));
+      fs.writeFileSync(path.join(folder,"events.jsonl"),JSON.stringify({k:"text",text:id+"-status",seq:1,t:2})+"\n");
+    }
+    const script=path.join(dir,"coordination.js");
+    fs.writeFileSync(script,`(async()=>{
+      try {
+        await window.mao.coordinate("coord",{action:"scope",id:"private",scope:"excluded"});
+        await window.mao.coordinate("coord",{action:"setup",lead:"claude",goal:"统筹离线验收",mode:"managed"});
+        for (let i=0;i<120;i++) {
+          const c=(await window.mao.listCoordination()).coord;
+          if (c.modules.included?.verdict || c.attention) break;
+          await new Promise(r=>setTimeout(r,100));
+        }
+      } finally { console.log("__QUIT__"); }
+    })()`);
+    await launch({MAO_UI_SCRIPT:script});
+    const manager=fs.readdirSync(logs).find(id=>!["included","private"].includes(id));
+    assert.ok(manager);
+    const m=JSON.parse(fs.readFileSync(path.join(logs,manager,"meta.json")));
+    assert.equal(m.coordinator,true);
+    const events=fs.readFileSync(path.join(logs,manager,"events.jsonl"),"utf8");
+    assert.equal(m.status,"done",events.slice(-800));
+    const archive=path.join(profile,"data/coordination");
+    const file=fs.readdirSync(archive,{recursive:true}).find(f=>f.endsWith("coord.json"));
+    const plan=JSON.parse(fs.readFileSync(path.join(archive,file)));
+    assert.equal(plan.modules.included.verdict,"passed");
+    assert.equal(plan.modules.included.choice,"include");
+    assert.equal(plan.modules.private.scope,"excluded");
+    assert.equal(plan.modules.private.verdict,undefined);
+    assert.equal(plan.release,undefined);
+  });

@@ -13,10 +13,24 @@ const read = z.strictObject({
   "before 只用于翻阅历史，等待更新请改用 afterSeq 和可选的 waitSec。");
 const send = z.strictObject({ id, text: z.string().trim().min(1).max(4000) });
 
+const coordinate = z.strictObject({
+  offset: z.int().min(0).max(100_000).optional(),
+  kind: z.enum(["status", "create", "decide", "inspect", "assess", "submit"]),
+  id: id.optional(),
+  task: z.string().trim().min(1).max(4000).optional(),
+  lead: id.optional(),
+  choice: z.enum(["include", "defer"]).optional(),
+  reason: z.string().trim().min(1).max(600).optional(),
+  verdict: z.enum(["passed", "rework"]).optional(),
+  commit: z.string().regex(/^[a-f0-9]{40}$/).optional(),
+  evidence: z.string().trim().min(1).max(2000).optional(),
+});
+
 // The desktop validates the same contract again. No model-supplied identity,
 // project path or permission is part of a tool's argument schema.
 export const projectRequestSchema = caller.extend({
   operation: z.discriminatedUnion("action", [
+    coordinate.extend({ action: z.literal("coordinate") }),
     list.extend({ action: z.literal("list") }),
     read.safeExtend({ action: z.literal("read") }),
     send.extend({ action: z.literal("send") }),
@@ -59,6 +73,10 @@ export function registerProjectConversations(server: McpServer) {
     inputSchema: read, annotations: { readOnlyHint: true },
   }, (args, { signal }) => call({ ...args, action: "read" }, signal));
   if (process.env.MAO_PERMISSION === "plan" || process.env.MAO_PROJECT_READ_ONLY === "1") return;
+  if (process.env.MAO_COORDINATOR === "1") server.registerTool("coordinate_project", {
+    description: "Only the assigned project manager. kind=status(offset?), create(task,lead?), decide(id,choice,reason), inspect(id,commit), assess(id,verdict,evidence,commit?), submit. Inspect actual commits and run checks before acceptance. Follow manual locks.",
+    inputSchema: coordinate, annotations: { readOnlyHint: false, idempotentHint: false },
+  }, (args, { signal }) => call({ ...args, action: "coordinate" }, signal));
   server.registerTool("send_project_instruction", {
     description: "Only when the user requests coordination, direct one same-project conversation by id. May start work or queue it. Verify progress with read_project_conversation.",
     inputSchema: send, annotations: { readOnlyHint: false, idempotentHint: false },

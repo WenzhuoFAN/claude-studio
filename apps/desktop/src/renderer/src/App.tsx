@@ -36,8 +36,9 @@ import type {
 import { ActivityIcon, Avatar, Brand, IS_MAC, PresenceAvatar, STUDIO_ICON, STATUS_TEXT, Ticking, acc, cleanError, useQuotaExpiry } from "./display";
 import { DispatchPanel } from "./DispatchPanel";
 import { reveal } from "./DispatchTasks";
-import { ActionCenter, duration, useActions } from "./ActionCenter";
-import { ControlCenter } from "./ControlCenter";
+import { duration, useActions } from "./ActionCenter";
+import { ControlCenter, type ControlPage } from "./ControlCenter";
+import { managedGroup, useCoordination, withCoordination } from "./useCoordination";
 import { LEAD, PORTRAIT, teamPicture } from "./teamPicture";
 import { deniedCommand as isDenied, type ActionItem, type ActionKind } from "../../shared/actions";
 import { PresenceContext, presence } from "./presence";
@@ -472,7 +473,7 @@ const NEEDS: Partial<Record<ActionKind, string>> = { interrupted: "任务中断"
 /** A running conversation in the sidebar: who is at work, on what, and for how long. */
 function LiveLines({ run, usage, waiting }: { run: RunMeta; usage: string; waiting?: ReactNode }) {
   const now = useSyncExternalStore(progress.subscribe, () => progress.get(run.id));
-  const team = now?.members.length ? now.members : [run.turnLead ?? "claude"];
+  const team = now?.members.length ? now.members : [run.turnLead ?? run.managedLead ?? "claude"];
   return (
     <>
       {waiting || (
@@ -491,7 +492,6 @@ function LiveLines({ run, usage, waiting }: { run: RunMeta; usage: string; waiti
 function Sidebar(props: {
   items: ActionItem[];
   unseen: string[];
-  actionsOpen: boolean;
   onActions: (runId?: string) => void;
   controlOpen: boolean;
   onControl: () => void;
@@ -807,14 +807,13 @@ function Sidebar(props: {
       </div>
       <nav className="side-pages" aria-label="总览">
         <button className="action-entry" data-page="control" aria-pressed={props.controlOpen} onClick={props.onControl}
-          title="所有项目的进度，也可以在这里回复、停止和派新任务">
+          title="查看项目进度、统筹、待办与执行记录">
           <WorkspaceIcon name="control" size={16} />控制中心
         </button>
-        <button className="action-entry" data-page="actions" aria-pressed={props.actionsOpen} onClick={() => props.onActions()}
-          title="查看各项目需要你处理的事项和已归档记录">
-          <WorkspaceIcon name="inbox" size={16} />待处理
-          {props.items.length > 0 && <span className="action-badge" aria-live="polite">{props.items.length}</span>}
-        </button>
+        {props.items.length > 0 && (
+          <button className="action-badge" aria-label={`待我处理，${props.items.length} 项`} aria-live="polite"
+            title="打开待我处理" onClick={() => props.onActions()}>{props.items.length}</button>
+        )}
       </nav>
       <div className="projects-head">
         <span>{term ? "搜索结果" : grouped ? "正在推进 " + ahead.length : "项目"}</span>
@@ -1232,6 +1231,7 @@ function UpdateBanner() {
   const [ipcError, setIpcError] = useState("");
   if (!s?.version || later === s.version) return null;
   const ready = s.state === "ready";
+  const managed = ready && s.protected;
   const manual = s.state === "available";
   const busy = s.state === "checking" || s.state === "downloading";
   if (!ready && !manual && !busy && s.state !== "error") return null;
@@ -1245,7 +1245,7 @@ function UpdateBanner() {
       : s.state === "downloading"
         ? "正在下载 v" + s.version + (s.percent != null && s.percent >= 0 ? " · " + s.percent + "%" : "")
         : ready
-          ? (s.error ? "检查失败，仍可安装 v" : "已下载 v") + s.version
+          ? managed ? "已下载 v" + s.version + " · 授权后空闲安装" : (s.error ? "检查失败，仍可安装 v" : "已下载 v") + s.version
           : manual
             ? "v" + s.version + " 需手动安装"
             : "下载 v" + s.version + " 失败";
@@ -1261,14 +1261,14 @@ function UpdateBanner() {
           检查更新
         </button>
       )}
-      {(ready || manual) && (
+      {((ready && !managed) || manual) && (
         <button className="btn small primary" onClick={() => mao.installUpdate(s.state, s.version)}>
           {ready ? "立即重启" : "前往下载"}
         </button>
       )}
       <button
         className="btn small later"
-        title={ready ? "退出时自动安装，也可以从设置中再次检查更新" : "稍后从设置中检查更新"}
+        title={managed ? "在控制中心的项目统筹中确认安装授权，全部任务结束后等待空闲安装" : "稍后从设置中检查更新"}
         onClick={() => setLater(s.version)}
       >
         稍后
@@ -2343,19 +2343,17 @@ function AppInner() {
   const [showSettings, setShowSettings] = useState<boolean | "groups" | "permissions" | "account" | "claude" | "codex" | "deepseek">(false);
   const [account, setAccount] = useState<AccountStatus>({ mode: "legacy", sync: "idle", legacyAvailable: false, profileEpoch: 0 });
   const [accountLoaded, setAccountLoaded] = useState(false);
-  const [actionsOpen, setActionsOpen] = useState<boolean | string>(false);
-  const [controlOpen, setControlOpen] = useState(false);
-  /** A page over all projects lies where the conversation would be. */
-  const pageOpen = controlOpen || !!actionsOpen;
+  const [page, setPage] = useState<ControlPage>();
+  const pageOpen = !!page;
   const { unseen, markSeen } = useUnseen(runs, pageOpen || showSettings || sel?.kind !== "run" ? null : sel.id);
-  const openActions = (id?: string) => {
-    setControlOpen(false);
-    setActionsOpen(id ?? true);
-  };
+  const inboxEntry = useRef(0);
+  const openActions = (focusRun?: string) => setPage({ tab: "actions", focusRun, entry: ++inboxEntry.current });
   const [actionFocus, setActionFocus] = useState<ActionItem>();
   const actionAccount = account.mode + ":" + account.user?.id + ":" + account.profileEpoch;
   const modelCatalogs = useModelCatalogs(accountLoaded && account.mode !== "guest" ? actionAccount : "", agents, env, auth);
   const actions = useActions(projects, actionAccount);
+  const coordination = useCoordination(accountLoaded && account.mode !== "guest" ? actionAccount : "", projects);
+  const pending = useMemo(() => withCoordination(actions.items, coordination.plans, projects), [actions.items, coordination.plans, projects]);
   const permissionTrigger = useRef<HTMLButtonElement | null>(null);
   const [presets, setPresets] = useState<GroupPresets | null>(null);
   // Keep separate preferences for compact and wide windows.
@@ -2551,8 +2549,7 @@ function AppInner() {
     if (request === navigation.current) setBefore(work);
   };
   const selectRun = async (id: string, target?: ActionItem) => {
-    setControlOpen(false);
-    setActionsOpen(false);
+    setPage(undefined);
     setActionFocus(undefined);
     refreshing.current = null;
     const request = ++navigation.current;
@@ -2644,8 +2641,7 @@ function AppInner() {
     reveal(message);
   }, [wanted]);
   const newConversation = (projectId: string) => {
-    setControlOpen(false);
-    setActionsOpen(false);
+    setPage(undefined);
     setActionFocus(undefined);
     navigation.current++;
     setEarlier(null);
@@ -2734,7 +2730,7 @@ function AppInner() {
   };
   const hasAnnots = !!meta && annots.some((a) => a.runId === meta.id && !a.sent);
   /** Only Claude takes a message in the middle of a turn. */
-  const ledByClaude = (run: RunMeta | null) => (run?.turnLead ?? resolveGroup(presets, run?.options?.groupId, agents).lead) === "claude";
+  const ledByClaude = (run: RunMeta | null) => (run?.turnLead ?? run?.managedLead ?? resolveGroup(presets, run?.options?.groupId, agents).lead) === "claude";
   const liveLead = ledByClaude(meta);
   const delivery = current.delivery === "redirect" ? "redirect" : !liveLead || current.delivery === "queue" ? "queue" : "steer";
   const send = async () => {
@@ -2802,7 +2798,8 @@ function AppInner() {
     );
 
   const groupId = (meta ? meta.options?.groupId : newGroupId(presets)) || undefined;
-  const group = useMemo(() => resolveGroup(presets, groupId, agents), [presets, groupId, agents]);
+  const group = useMemo(() => meta?.managedLead ? managedGroup(agents, meta.managedLead, meta.coordinator)
+    : resolveGroup(presets, groupId, agents), [presets, groupId, agents, meta?.managedLead, meta?.coordinator]);
   const leadNow = !project ? "组长"
     : group.lead === "claude" ? ` ${who(group.lead).name} ` : ` ${agents.find((a) => a.id === group.lead)?.name ?? group.lead}（组长）`;
   // Offered only while the box is empty or holds an unedited one of several, so Tab can never replace the user's own words.
@@ -2911,15 +2908,11 @@ function AppInner() {
   const sidebar = useMemo(
     () => (
       <Sidebar
-        items={actions.items}
+        items={pending}
         unseen={unseen}
-        actionsOpen={!!actionsOpen}
         onActions={openActions}
-        controlOpen={controlOpen}
-        onControl={() => {
-          setActionsOpen(false);
-          setControlOpen(true);
-        }}
+        controlOpen={pageOpen}
+        onControl={() => setPage({ tab: "overview" })}
         projects={projects}
         runs={runs}
         boards={boards}
@@ -2939,21 +2932,19 @@ function AppInner() {
         env={env}
       />
     ),
-    [projects, runs, boards, usage.total, usage.reported, usage.missing, activity, quota, auth, sel, env, projectId, regVer, account, actions.items, actionsOpen, controlOpen, unseen],
+    [projects, runs, boards, usage.total, usage.reported, usage.missing, activity, quota, auth, sel, env, projectId, regVer, account, pending, pageOpen, unseen],
   );
 
   const workspace = (
     <div inert={!!showSettings} className={"app" + (leftOpen ? "" : " left-closed") + (showRight ? "" : " right-closed")}>
       {sidebar}
-      {actionsOpen && <ActionCenter key={actionAccount + ":" + actionsOpen} account={actionAccount}
-        focusRun={typeof actionsOpen === "string" ? actionsOpen : undefined} items={actions.items} error={actions.error} projects={projects}
-        jump={item => void selectRun(item.runId, item)} close={() => setActionsOpen(false)} />}
-      {controlOpen && <PresenceContext.Provider value={{ env, activity, quota, auth, agents }}><ControlCenter key={actionAccount} account={actionAccount} projects={projects} runs={runs} boards={boards} items={actions.items}
+      {page && <PresenceContext.Provider value={{ env, activity, quota, auth, agents }}><ControlCenter key={actionAccount} account={actionAccount} projects={projects} runs={runs} boards={boards}
+        page={page} navigate={setPage} coordination={coordination} initialProject={project?.id} items={pending} error={actions.error}
         unseen={unseen} agents={agents} takesSteering={ledByClaude}
         reply={(text, runId) => <Md text={text} runId={runId} />}
         start={(text, p) => mao.startRun(text, p.id, { ...opts, permission: p.permission ?? "whitelist", groupId: newGroupId(presets) })}
         seen={markSeen} open={id => void selectRun(id)} jump={item => void selectRun(item.runId, item)}
-        openActions={() => openActions()} newProject={openNewProject} close={() => setControlOpen(false)} /></PresenceContext.Provider>}
+        newProject={openNewProject} close={() => setPage(undefined)} /></PresenceContext.Provider>}
       <main className={"center" + (pageOpen ? " action-hidden" : "")} inert={pageOpen}>
         <header className="topbar">
           <button

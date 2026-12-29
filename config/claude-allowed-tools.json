@@ -25,6 +25,7 @@
     "mcp__mao-bridge__list_project_conversations",
     "mcp__mao-bridge__read_project_conversation",
     "mcp__mao-bridge__send_project_instruction",
+    "mcp__mao-bridge__coordinate_project",
     "mcp__mao-bridge__claim_files",
     "mcp__mao-bridge__release_files",
     "mcp__mao-bridge__wait_for_files",

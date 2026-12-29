@@ -47,6 +47,7 @@ const allowed = new Set([
   "list_project_conversations",
   "read_project_conversation",
   "send_project_instruction",
+  "coordinate_project",
   "claim_files",
   "release_files",
 ]);

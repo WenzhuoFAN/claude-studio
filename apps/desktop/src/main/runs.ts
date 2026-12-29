@@ -13,6 +13,7 @@ import path from "node:path";
 import { APP_NAME } from "../shared/brand";
 import { EventEmitter } from "node:events";
 import { createHash, randomBytes } from "node:crypto";
+import type { CoordinationRuntime } from "./coordinationRuntime";
 import type { ProjectRequest } from "../../../../packages/bridge/src/projectConversations";
 import { compatibleAccess, conversationInfo, isProjectPeer, projectMessage, projectProgress, projectRules, readConversation,
   waitForProgress, type ProjectFrom, type ProjectTurn } from "./projectConversations";
@@ -56,10 +57,14 @@ function withUsage(meta: RunMeta, who: string, delta: { tokens?: number; cachedT
 }
 
 /** Update this conversation's entry on its project board (best effort). */
+function conversationBoard(meta: RunMeta) {
+  return boardPath(meta.isolatedModule ? meta.projectId + "-" + meta.id : meta.projectId!);
+}
+
 function updateBoard(meta: RunMeta, patch: (c: ConvState) => void) {
   if (!meta.projectId) return;
   try {
-    void updateBoardAsync(boardPath(meta.projectId), (b) => {
+    void updateBoardAsync(conversationBoard(meta), (b) => {
       const c = (b.conversations[meta.id] ??= {
         title: meta.title,
         goal: "",
@@ -86,7 +91,7 @@ function claimEdited(meta: RunMeta, files: unknown[], known: Set<string>) {
   const paths = files.filter(Boolean).map((f) => normPath(path.resolve(meta.workdir, String(f)), meta.workdir)).filter((p) => !outside(p) && !known.has(p));
   if (!meta.projectId || !paths.length) return;
   for (const p of paths) known.add(p);
-  void updateBoardAsync(boardPath(meta.projectId), (b) => {
+  void updateBoardAsync(conversationBoard(meta), (b) => {
     const me = b.conversations[meta.id];
     if (!me) return;
     const mine = paths.filter((p) => !me.claims.some((c) => overlaps(c.path, p)));
@@ -236,7 +241,7 @@ function isOwnSource(dir: string): boolean {
 export { isOwnSource };
 
 const SELF_RULES = `
-[自我迭代] 这个项目就是你正在运行的「${APP_NAME}」自己的源码。可以改代码、构建、跑测试、用 MAO_USER_DATA 指向临时文件夹启动开发版来验证；但不要运行 scripts/release.sh、npm run dist / electron-builder 发布、git push、git tag，不要退出、重启或安装更新到正在运行的应用，也不要改应用数据目录里的文件——这些都会打断这个对话本身。需要发布时，做完后告诉用户，由用户自己运行。`;
+[自我迭代] 这个项目就是你正在运行的「${APP_NAME}」自己的源码。可以改代码、构建、跑测试、用 MAO_USER_DATA 指向临时文件夹启动开发版来验证；但不要运行 scripts/release.sh、npm run dist / electron-builder 发布、git push、git tag，不要退出、重启或安装更新到正在运行的应用，也不要改应用数据目录里的文件——这些都会打断这个对话本身。仅能由用户或工作室已授权的统筹发布流程执行。`;
 
 /** 组长's rules for the 副组长 discussion and DeepSeek's reviewed changes. */
 function teamRules(deputy: string | undefined, dsh: boolean): string {
@@ -322,6 +327,7 @@ function toolSummary(name: string, input: any): string {
   if (short === "submit_task") return clip(String(input.agentId) + " · " + String(input.task ?? ""), 160);
   if ((short === "wait_all" || short === "wait_any") && Array.isArray(input.ids)) return input.ids.length + " 项任务";
   if (short === "post_note") return clip(`→ ${input.to === "all" ? "所有对话" : input.to}${input.kind === "decision" ? "（判定）" : ""}：${input.text ?? ""}`, 200);
+  if (short === "coordinate_project") return String(input.kind ?? "");
   if (short === "list_project_conversations") return "";
   if (short === "read_project_conversation") return String(input.id ?? "");
   if (short === "send_project_instruction") return clip(`→ ${input.id}：${input.text ?? ""}`, 180);
@@ -435,6 +441,16 @@ const requestHeader = (steer?: SteerTurn) => steer?.project ? "[本轮协作请�
 const AGY_MCP = "claude-studio";
 
 export class RunManager extends EventEmitter {
+  coordination?: CoordinationRuntime;
+
+  // Check live state as well as the persisted index. In particular there may
+  // be work between adopting a file and recording the next turn as running.
+  busyForUpdate() {
+    if (this.active.size || this.preparing.size || this.handoffs.size || this.orphanRuns.size ||
+        this.list().some(m => m.status === "running")) return true;
+    return scanDispatch(this.dispatchDirectory).live.size > 0;
+  }
+
   private active = new Map<string, Active>();
   private preparing = new Set<string>();
   // Antigravity stores MCP registrations globally. Share one pending registration
@@ -562,10 +578,22 @@ export class RunManager extends EventEmitter {
           !source?.projectId || source.projectId !== turn.projectId || source.archivedAt != null || source.turnLead !== agentId)
         throw new Error("仅当前项目的在运行组长可访问同项目对话。");
       this.ctx.requireProject?.(source.projectId);
+      if (source.coordinator && (turn.epoch === undefined || this.coordination?.epoch(source) !== turn.epoch))
+        throw new Error("统筹权限已变更，请在新的统筹轮次继续。");
       return { source, turn };
     };
     const { source, turn } = scope();
-    const visible = (m: RunMeta) => isProjectPeer(source, m);
+    if (operation.action === "coordinate") {
+      if (!source.coordinator || !this.coordination || turn.readOnly || turn.epoch === undefined)
+        throw new Error("仅可执行的项目统筹对话能使用此工具。");
+      return this.coordination.tool(source, operation, () => {
+        const current = scope();
+        if (current.turn.readOnly ||
+          (current.turn.options?.permission ?? "whitelist") !== (current.source.options?.permission ?? "whitelist") ||
+          current.source.options?.allowOnce?.length) throw new Error("权限已变化，请在下一轮继续统筹");
+      });
+    }
+    const visible = (m: RunMeta) => this.projectPeer(source, m);
     if (operation.action === "list") {
       const offset = operation.offset ?? 0;
       const peers = this.list().filter(visible).sort((a, b) => Number(b.status === "running") - Number(a.status === "running"));
@@ -607,23 +635,31 @@ export class RunManager extends EventEmitter {
     if (active?.stopped || m.status === "stopped" || m.status === "interrupted" || this.orphanRuns.has(id) || this.preparing.has(id))
       throw new Error("目标对话已停止、中断或正在准备消息，请在原对话处理。");
     if (turn.readOnly) throw new Error("收到同项目指令的轮次不能转发指令。");
-    const blocked = this.projectBlock(m, runId, turn.options);
+    const blocked = this.projectBlock(m, runId, turn.options, turn.epoch);
     if (blocked) throw new Error(blocked);
-    const from = { id: runId, title: current.title };
+    const from = { id: runId, title: current.title, ...(source.coordinator ? { epoch:turn.epoch } : {}) };
+    const cached = source.coordinator && this.coordination?.receipt?.(source, id, operation.text);
+    if (cached) return cached;
     const receipt = active
       ? this.deliver(id, active, operation.text, [], "steer", from, turn.options)
       : { delivery: "started", seq: this.continueTurn(m, operation.text, [], from) };
     if (!active && !this.active.has(id)) throw new Error("目标对话未能启动，请查看该对话的运行状态。");
     const text = JSON.stringify({ id, ...receipt, note: "投递后请用 read_project_conversation 核实结果，afterSeq 可填本次 seq。" });
     turn.receipts.set(key, text);
+    if (source.coordinator) this.coordination?.receipt?.(source,id,operation.text,text);
     return text;
+  }
+
+  private projectPeer(source: RunMeta, target: RunMeta, write = false) {
+    return this.coordination?.access(source, target, write) ?? isProjectPeer(source, target);
   }
 
   /** A queued instruction can outlive its sender's process. Check both the
    * original access and the latest settings again before a new turn starts. */
-  private projectBlock(target: RunMeta, from: string, access?: RunOptions) {
+  private projectBlock(target: RunMeta, from: string, access?: RunOptions, epoch?: number) {
     const source = this.metas.get(from);
-    if (!source || !isProjectPeer(source, target)) return "原项目对话已不可用。";
+    if (!source || !this.projectPeer(source, target, true)) return "原项目对话已不可用。";
+    if (source.coordinator && (epoch === undefined || this.coordination?.epoch(source) !== epoch)) return "统筹计划已变更。";
     try { this.ctx.requireProject?.(target.projectId!); } catch { return "原项目已不可用。"; }
     const active = this.active.get(target.id)?.project;
     for (const options of [access, source.options]) {
@@ -918,26 +954,53 @@ export class RunManager extends EventEmitter {
     if (exe) this.snapshotCli = await supportsClaudeSnapshot(exe) ? exe : undefined;
   }
 
+  startManaged(task: string, workdir: string, projectId: string, options: RunOptions, lead: string, coordinator: boolean, register: (id: string) => void, from?: ProjectFrom) {
+    this.ctx.beforeTurn?.();
+    const id = newId();
+    const meta: RunMeta = {id, projectId, title: coordinator ? "项目统筹" : plainTitle(task),
+      titleBy: coordinator ? "user" : "auto", workdir, startedAt:Date.now(), usageVersion:2,
+      options, managedLead:lead, coordinator, isolatedModule:!!from && this.meta(from.id)?.workdir !== workdir, status:"running"};
+    mkdirSync(this.dir(id),{recursive:true});
+    register(id);
+    this.saveMeta(meta);
+    this.turn(id, task, true, [], from ? {sids:[],redirect:false,project:true,from} : undefined);
+    return this.meta(id)!;
+  }
+
+  // Called only by the event scheduler. Never queue a wakeup behind a user
+  // message, restart a stopped task, or consume an outstanding one-time grant.
+  wakeManager(id:string, text:string) {
+    const m = this.meta(id);
+    if (!m?.coordinator || m.status !== "done" || m.archivedAt || this.preparing.has(id) ||
+        this.isRunning(id) || m.options?.allowOnce?.length) return false;
+    this.coordination?.assertRun(m);
+    this.continueTurn(m,text,[]);
+    return true;
+  }
+
   async start(task: string, workdir: string, projectId: string, options: RunOptions, attachments?: Attachment[]): Promise<RunMeta> {
     const id = newId();
-    mkdirSync(workdir, { recursive: true });
-    const files = attachments?.length ? await adopt(id, attachments) : [];
-    mkdirSync(this.dir(id), { recursive: true });
-    const meta: RunMeta = {
-      id,
-      usageVersion: 2,
-      title: task ? plainTitle(task) : attachmentTitle((attachments ?? []).map((a) => a.name)),
-      titleBy: "auto",
-      workdir,
-      projectId,
-      options,
-      startedAt: Date.now(),
-      status: "running",
-    };
-    if (!files.length && leadMode(task, false)) await this.prepareClaude(meta);
-    this.saveMeta(meta);
-    this.turn(id, task, true, files);
-    return this.meta(id)!;
+    this.preparing.add(id);
+    try {
+      mkdirSync(workdir, { recursive: true });
+      const files = attachments?.length ? await adopt(id, attachments) : [];
+      mkdirSync(this.dir(id), { recursive: true });
+      const meta: RunMeta = {
+        id,
+        usageVersion: 2,
+        title: task ? plainTitle(task) : attachmentTitle((attachments ?? []).map((a) => a.name)),
+        titleBy: "auto",
+        workdir,
+        projectId,
+        options,
+        startedAt: Date.now(),
+        status: "running",
+      };
+      if (!files.length && leadMode(task, false)) await this.prepareClaude(meta);
+      this.saveMeta(meta);
+      this.turn(id, task, true, files);
+      return this.meta(id)!;
+    } finally { this.preparing.delete(id); }
   }
 
   /** The user's first message. */
@@ -987,6 +1050,7 @@ export class RunManager extends EventEmitter {
     if (!this.meta(id)) throw new Error("没有这个任务");
     if (this.orphanRuns.has(id)) throw new Error("仍有运行中的成员，请等原进程退出后再继续");
     if (this.preparing.has(id)) throw new Error("附件正在准备中，请稍后再发送");
+    this.coordination?.assertRun(this.meta(id)!);
     const origin = this.active.get(id);
     if (!mode && origin) throw new Error("任务仍在运行，请等它结束或先停止");
     if (!text.trim() && !attachments?.length) throw new Error("消息不能为空");
@@ -998,6 +1062,7 @@ export class RunManager extends EventEmitter {
       const active = this.active.get(id);
       if (active) return void this.deliver(id, active, text, files, active === origin && mode ? mode : "queue");
       if (this.meta(id)?.sessionId) await this.prepareClaude(this.meta(id)!);
+      this.coordination?.assertRun(this.meta(id)!);
       this.continueTurn(this.meta(id)!, text, files);
     } finally {
       this.preparing.delete(id);
@@ -1076,7 +1141,7 @@ export class RunManager extends EventEmitter {
   private deliverQueued(id: string, act: Active) {
     if (!act.after.length || (act.stopped && !act.redirect)) return;
     const next = act.after.splice(0).filter(n => {
-      const blocked = n.projectFrom && this.projectBlock(this.meta(id)!, n.projectFrom.id, n.sourceOptions);
+      const blocked = n.projectFrom && this.projectBlock(this.meta(id)!, n.projectFrom.id, n.sourceOptions, n.projectFrom.epoch);
       if (!blocked) return true;
       this.push(id, { k: "notice", warn: true, projectSid: n.sid, text: "未继续投递同项目指令。" + blocked });
       return false;
@@ -1264,7 +1329,7 @@ export class RunManager extends EventEmitter {
     const agents = this.ctx.agents();
     const perm = meta.options?.permission ?? "whitelist";
     const project: ProjectTurn | undefined = meta.projectId ? {
-      token: randomBytes(24).toString("hex"), projectId: meta.projectId, options: meta.options,
+      epoch: this.coordination?.epoch(meta), token: randomBytes(24).toString("hex"), projectId: meta.projectId, options: meta.options,
       readOnly: inbound || perm === "plan", receipts: new Map(),
     } : undefined;
     const quotaOf = (id: string) => this.ctx.memberQuota?.(id, meta.options?.agentModels?.[id]?.model) ?? "";
@@ -1293,7 +1358,8 @@ export class RunManager extends EventEmitter {
       // test override (env) wins over the setting
       MAO_LOGIN_WAIT_SEC: process.env.MAO_LOGIN_WAIT_SEC || String(settings.loginWaitSec),
       MAO_PROJECT_DIR: meta.workdir,
-      ...(project ? { MAO_BOARD_PATH: boardPath(project.projectId), MAO_CONVERSATION_ID: meta.id,
+      ...(project ? { MAO_BOARD_PATH: meta.coordinator ? "" : conversationBoard(meta), MAO_CONVERSATION_ID: meta.id,
+        ...(project.epoch !== undefined ? { MAO_COORDINATOR: "1" } : {}),
         MAO_PROJECT_TOKEN: project.token, ...(project.readOnly ? { MAO_PROJECT_READ_ONLY: "1" } : {}) } : {}),
       MAO_DEFAULT_TIMEOUT_SEC: String(settings.delegateTimeoutSec),
       // Native Claude and Codex timeouts are configured below. Keep the shorter poll for AGY.
@@ -1344,7 +1410,8 @@ export class RunManager extends EventEmitter {
         ...(steer?.from ? { projectFrom: steer.from } : {}) }).seq;
       if (steer?.from) text = projectMessage(steer.from, text);
     }
-    const limit = this.leadLimit(meta, g.lead);
+    let limit = this.leadLimit(meta, g.lead);
+    try { this.coordination?.assertRun(meta); } catch (e) { limit = String(e); }
     if (limit) {
       this.push(id, { k: "stderr", text: `组长当前不可用，未发起模型请求。\n${limit}` });
       this.push(id, { k: "exit", code: null, stopped: false });
@@ -1383,6 +1450,7 @@ export class RunManager extends EventEmitter {
     const agents = this.ctx.agents();
     const profile = this.ctx.settings().claudeProfile;
     const name = (x: string) => leadName(x, agents, profile);
+    if (meta.managedLead || meta.coordinator) return false;
     const groups = this.ctx.groups?.() ?? [];
     const cur = this.ctx.group?.(meta);
     const at = groups.findIndex((g) => g.id === cur?.id);
@@ -1437,7 +1505,7 @@ export class RunManager extends EventEmitter {
     for (const e of asked) {
       if (!e.projectFrom) continue;
       const pending = queued.find(q => q.sid === e.sid);
-      const blocked = this.projectBlock(meta, e.projectFrom.id, pending ? pending.sourceOptions : original);
+      const blocked = this.projectBlock(meta, e.projectFrom.id, pending ? pending.sourceOptions : original, e.projectFrom.epoch);
       if (blocked) {
         this.push(id, { k: "notice", warn: true, projectSid: pending?.sid, text: "未向下一工作组转交同项目指令。" + blocked });
         return false;
@@ -1646,7 +1714,7 @@ export class RunManager extends EventEmitter {
       if (hasDsh) sys += DSH_RULES;
       sys += splitRule(st, team.available, perm === "plan");
     } else sys += "\n本轮无组员，自己完成。要求委派时说明限制。";
-    if (project) sys += COLLAB_RULES + projectRules(project.readOnly);
+    if (project) sys += (meta.coordinator ? "" : COLLAB_RULES) + projectRules(project.readOnly) + (this.coordination?.brief(meta) ?? "");
     if (browser) sys += BROWSER_RULES;
     if (ownChrome) sys += OWN_CHROME_RULES;
     if (browserOn && !browser && !ownChrome) sys += "\n[浏览器] 浏览器工具还没有安装。任务确实需要操作网页时，告诉用户在 设置 → 智能体 → 通用工具 → 浏览器里一键安装。";
@@ -1688,12 +1756,12 @@ export class RunManager extends EventEmitter {
 
   /** The other conversations working in this project as a turn starts, "" when there are none. */
   private peers(meta: RunMeta) {
-    const others = meta.projectId ? this.list().filter((m) => m.status === "running" && isProjectPeer(meta, m)) : [];
+    const others = meta.projectId ? this.list().filter((m) => m.status === "running" && this.projectPeer(meta, m)) : [];
     return others.map((m) => `「${clip(m.title, 40)}」`).join("、");
   }
 
   private canReply(meta: RunMeta, files: Attachment[], silent: boolean, steer?: SteerTurn, handoff?: string) {
-    return !silent && !steer && !handoff && !this.handoffs.has(meta.id) && !files.length &&
+    return !meta.coordinator && !silent && !steer && !handoff && !this.handoffs.has(meta.id) && !files.length &&
       !meta.options?.paths?.length && !meta.options?.allowOnce?.length && meta.options?.permission !== "plan";
   }
 
@@ -2036,10 +2104,10 @@ export class RunManager extends EventEmitter {
     // Native clients also see the MCP tool descriptions. The text relay
     // always needs argument names, even when all the peers are idle.
     const coordinate = kind === "coordinator" || peers || /窗口|对话|会话|监督|督促|跟进|conversation|thread|window|chat/i.test(text);
-    const board = !project ? "" : (peers
+    const board = !project ? "" : (meta.coordinator ? "" : peers
       ? `[同项目协作] 正在运行的其他对话：${peers}。改文件或派单前先看 project_status，再用 claim_files 登记要改的文件。\n`
       : "[同项目协作] 没有其他对话在运行，不用调用 project_status 或登记。\n") +
-      (coordinate ? projectRules(project.readOnly) : "");
+      (coordinate || meta.coordinator ? projectRules(project.readOnly) : "") + (this.coordination?.brief(meta) ?? "");
     const status = team.text ? `[本轮工作组成员 ID] ${team.ids}` : "本轮没有可委派的组员，请自行完成。";
     // Native transcripts already contain our dispatch manual. Keep live
     // constraints explicit, and repeat the manual only for a new session or
