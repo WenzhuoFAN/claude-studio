@@ -15,6 +15,7 @@ import { glmEffort, glmPackModel, glmPackPriority } from "../shared/glm.ts";
 import { loadSettings } from "./settings";
 import type { ApiBalance, MacPermissions } from "../shared/types";
 import { computerActionSchema, type ComputerCaller, type ComputerAction, type ComputerReply } from "../../../../packages/bridge/src/computerProtocol.ts";
+import { projectRequestSchema, type ProjectRequest } from "../../../../packages/bridge/src/projectConversations.ts";
 
 export interface OpenAiResult {
   ok: boolean;
@@ -292,7 +293,8 @@ export interface PackReadings {
 export function startAppServer(agents: AgentStore, macPermissions?: () => Promise<MacPermissions>,
   reviewLead?: (request: {name: string; project: string; detail: string; runId?: string; turnId?: string}) => Promise<boolean>,
   computer?: (caller: ComputerCaller, action: ComputerAction) => Promise<ComputerReply>,
-  packs?: PackReadings): Promise<{ url: string; token: string }> {
+  packs?: PackReadings,
+  projectConversations?: (request: ProjectRequest, signal: AbortSignal) => Promise<string>): Promise<{ url: string; token: string }> {
   const token = randomBytes(24).toString("hex");
   const server = http.createServer(async (req, res) => {
     const send = (code: number, obj: unknown) => {
@@ -334,7 +336,7 @@ export function startAppServer(agents: AgentStore, macPermissions?: () => Promis
         return send(503, { ok: false });
       }
     }
-    if (req.method !== "POST" || !["/agent/run", "/agent/review", "/computer/action"].includes(req.url ?? "")) return send(404, { ok: false, error: "not found" });
+    if (req.method !== "POST" || !["/agent/run", "/agent/review", "/computer/action", "/project/conversations"].includes(req.url ?? "")) return send(404, { ok: false, error: "not found" });
     // Chunk boundaries are byte offsets, not necessarily UTF-8 character boundaries.
     req.setEncoding("utf8");
     let raw = "";
@@ -352,6 +354,19 @@ export function startAppServer(agents: AgentStore, macPermissions?: () => Promis
       if (!p || typeof p !== "object") throw new Error("bad json");
     } catch {
       return send(400, { ok: false, error: "bad json" });
+    }
+    if (req.url === "/project/conversations") {
+      const parsed = projectRequestSchema.safeParse(p);
+      if (!projectConversations || !parsed.success) return send(400, { ok: false, text: "无效的项目对话请求。" });
+      const cancel = new AbortController();
+      res.once("close", () => cancel.abort());
+      try {
+        const text = await projectConversations(parsed.data, cancel.signal);
+        return send(200, { ok: true, text });
+      } catch (error) {
+        if (!res.destroyed) send(400, { ok: false, text: error instanceof Error ? error.message : "无法访问项目对话。" });
+        return;
+      }
     }
     if (req.url === "/computer/action") {
       const parsed = computerActionSchema.safeParse(p.operation);

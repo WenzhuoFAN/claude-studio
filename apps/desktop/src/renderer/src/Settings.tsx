@@ -333,7 +333,7 @@ function UpdateRow({ status: s }: { status: UpdateStatus | null }) {
     latest: "已是最新版本",
     available: "v" + s.version + " 需手动安装",
     downloading: "正在下载 v" + s.version + (s.percent != null && s.percent >= 0 ? " · " + s.percent + "%" : ""),
-    ready: "v" + s.version + " 已下载，重启即可安装",
+    ready: "v" + s.version + (s.protected ? " 已下载，请在控制中心查看项目统筹的安装授权" : " 已下载，重启即可安装"),
     error: "更新未完成",
   };
   const error = ipcError || s.error || s.reason;
@@ -356,7 +356,7 @@ function UpdateRow({ status: s }: { status: UpdateStatus | null }) {
         <button className="btn check-update" disabled={checking || downloading} onClick={check}>
           {checking ? "正在检查…" : "检查更新"}
         </button>
-        {(s.state === "available" || s.state === "ready") && (
+        {(s.state === "available" || (s.state === "ready" && !s.protected)) && (
           <button className="btn primary" onClick={() => mao.installUpdate(s.state, s.version)}>
             {s.state === "ready" ? "立即重启并更新" : "前往下载"}
           </button>
@@ -675,7 +675,7 @@ export function SettingsPage({
               </div>
               <div className="set-group"><UpdateRow status={update} /></div>
               <p className="set-hint">
-                安装版在启动时和之后每 4 小时检查更新。即使已有待安装的版本，也可以再次检查，直接下载最新版本。更新会保留项目、对话和设置。
+                安装版在启动时和之后每 4 小时检查更新。即使已有待安装的版本，也可以再次检查，直接下载最新版本。更新会保留项目、对话和设置。由项目统筹管理的版本须获安装授权，工作室全部任务结束并连续空闲 30 秒后才会安装。
               </p>
             </section>
           </div>

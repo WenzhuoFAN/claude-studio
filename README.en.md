@@ -54,7 +54,8 @@ Expand a task to see which files were written and which still need review. A com
 | Compare available subscription quotas and API balances | Remaining quota (剩余额度), where supported by the provider |
 | Follow several projects at once | In progress (正在推进) in the sidebar shows each conversation's current step and which one waits for you |
 | Keep several projects moving | Control centre (控制中心) in the sidebar: progress of every project, replies, stops, and one task for several projects |
-| Resume a blocked conversation or review a request | Pending items (待处理) in the sidebar |
+| Resume a blocked conversation or review a request | Control centre → Pending items (待我处理) or its sidebar count |
+| Manage several conversations in a project | [Project coordination](docs/collaboration.md#项目统筹) (项目统筹) in the control centre |
 
 <details>
 <summary>Parallel tasks and file review</summary>

@@ -9,10 +9,18 @@ export const shell = {
   },
 };
 export const state = {};
-export const markQuitting = () => {};
+export const markQuitting = () => (state.quitting = true);
+export const resetQuitting = () => (state.quitting = false);
+export const isQuitting = () => state.quitting;
 export const cannotSelfUpdate = () => state.manual;
 export const pickZip = (files) => files.find((f) => f.url.endsWith(".zip"));
-export const spawnMacInstaller = (path) => state.installs.push(path);
+export const spawnMacInstaller = (path) => {
+  if (state.failInstall) throw new Error("installer failed");
+  state.installs.push(path);
+};
+export async function verifyMacUpdate(path, version) {
+  if (path !== version || state.wrongSignature) throw new Error("签名无效");
+}
 export class MacUpdateIdentityError extends Error {}
 export function reset() {
   app.removeAllListeners();
@@ -25,6 +33,10 @@ export function reset() {
     failCheck: false,
     failDownload: false,
     wrongSignature: false,
+    failInstall: false,
+    quitting: false,
+    digest: Buffer.alloc(64, 1).toString("base64"),
+    file: null,
     manual: null,
     gate: null,
     pending: null,
@@ -56,7 +68,7 @@ autoUpdater.checkForUpdates = async () => {
     throw err;
   }
   const version = state.latest;
-  const updateInfo = { version, files: [{ url: version + ".zip" }] };
+  const updateInfo = { version, files: [".zip", ".exe"].map((ext) => ({ url: version + ext, sha512: state.digest })) };
   const isUpdateAvailable = version.localeCompare(app.getVersion(), "en", { numeric: true }) > 0;
   autoUpdater.emit(isUpdateAvailable ? "update-available" : "update-not-available", updateInfo);
   const downloadPromise = autoUpdater.autoDownload && isUpdateAvailable ? autoUpdater.downloadUpdate() : null;
@@ -68,10 +80,13 @@ autoUpdater.downloadUpdate = async () => {
   try {
     state.pending = await download(state.latest, (percent) => autoUpdater.emit("download-progress", { percent }));
     autoUpdater.emit("update-downloaded", { version: state.pending });
-    return [state.pending];
+    return [state.file ?? state.pending];
   } catch (error) {
     autoUpdater.emit("error", error);
     throw error;
   }
 };
-autoUpdater.quitAndInstall = () => state.installs.push(state.pending);
+autoUpdater.quitAndInstall = () => {
+  if (state.failInstall) autoUpdater.emit("error", new Error("installer failed"));
+  else state.installs.push(state.pending);
+};

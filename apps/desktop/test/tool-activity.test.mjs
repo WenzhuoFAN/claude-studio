@@ -4,6 +4,16 @@ import { summarizeToolGroup } from "../src/renderer/src/toolActivity.ts";
 
 const tool = (name, summary, description) => ({ k: "tool", name, summary, description });
 
+test("project tools show the same concise activities with or without the MCP prefix", () => {
+  const summary = summarizeToolGroup([
+    tool("mcp__mao-bridge__list_project_conversations", ""),
+    tool("read_project_conversation", "读取第一组"),
+    tool("mcp__mao__read_project_conversation", "读取第二组"),
+    tool("mcp__claude-studio__send_project_instruction", "下一步工作内容"),
+  ]);
+  assert.equal(summary, "查看同项目对话、读取对话记录、发送项目指令");
+});
+
 test("a compound log inspection summarizes its purpose and targets", () => {
   const summary = summarizeToolGroup([tool("Bash",
     "du -sh logs logs/shots tmp && ls logs/shots | wc -l && ls -lh logs/wsgr.log logs/gui-stdout.log")]);
