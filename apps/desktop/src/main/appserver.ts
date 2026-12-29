@@ -10,6 +10,8 @@ import path from "node:path";
 import type { AgentDef } from "../../../../packages/bridge/src/registry";
 import type { AgentStore } from "./agents";
 import { storedKeyEnv } from "./apikeys";
+import { apiChatSchema, type ApiChat } from "../../../../packages/bridge/src/apiChat.ts";
+import { dialogueMessages } from "../shared/apiDialogue.ts";
 import { hardRulesPrompt } from "../shared/hardrules";
 import { glmEffort, glmPackModel, glmPackPriority } from "../shared/glm.ts";
 import { loadSettings } from "./settings";
@@ -57,6 +59,7 @@ export interface CallOptions {
   projectTools?: boolean;
   image?: ComputerReply["image"];
   replyOnly?: boolean;
+  chat?: ApiChat;
   tools?: ApiTool[];
   /** At most this many. 0 reports the first failure, for a connection test. */
   retries?: number;
@@ -138,13 +141,15 @@ async function attempt(def: AgentDef, key: string | null, task: string, timeoutM
     watch = setTimeout(() => stalled.abort(new Interrupted(`接口 ${STALL_MS / 1000} 秒没有任何响应`)), STALL_MS);
   };
   try {
+    const messages = replyOnly && projectTools && !image && !opts.tools && opts.chat
+      ? dialogueMessages(def, loadSettings(), opts.chat, asLead) : undefined;
     alive();
     const res = await fetch(`${base}/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json", accept: "text/event-stream", ...(key ? { authorization: `Bearer ${key}` } : {}) },
       body: JSON.stringify({
         model: model || def.openai!.model,
-        messages: [
+        messages: messages ?? [
           { role: "system", content: systemPrompt(def, asLead, projectTools, replyOnly, how) },
           { role: "user", content: image ? [{ type: "text", text: task }, { type: "image_url", image_url: { url: `data:${image.mimeType};base64,${image.data}` } }] : task },
         ],
@@ -401,6 +406,9 @@ export function startAppServer(agents: AgentStore, macPermissions?: () => Promis
     const image: ComputerReply["image"] = p.image?.mimeType === "image/jpeg" && typeof p.image.data === "string" && p.image.data.length <= 1_200_000 && /^[A-Za-z0-9+/=]+$/.test(p.image.data)
       ? { mimeType: "image/jpeg", data: p.image.data } : undefined;
     if (p.image && !image) return send(400, { ok: false, error: "截图格式无效或过大" });
+    const chat = apiChatSchema.optional().safeParse(p.chat);
+    if (!chat.success || (chat.data && (p.replyOnly !== true || p.projectTools !== true || p.tools || image || (p.asLead !== true && chat.data.history.length))))
+      return send(400, { ok: false, error: "无效的对话内容" });
     const api = def.openai;
     let model = (typeof p.model === "string" && p.model.trim()) || api.model;
     // The bridge sends an empty string when the selected model cannot inherit this setting.
@@ -462,7 +470,7 @@ export function startAppServer(agents: AgentStore, macPermissions?: () => Promis
     const timeoutSec = Number(p.timeoutSec ?? 900);
     const options: CallOptions = {
       onDelta: progress, onNote: note, cancel: cancel.signal, asLead: p.asLead === true, projectTools: p.projectTools === true,
-      image, replyOnly: p.replyOnly === true, tools,
+      image, replyOnly: p.replyOnly === true, tools, chat: chat.data,
     };
     let task = String(p.task ?? "");
     const tried = [model];

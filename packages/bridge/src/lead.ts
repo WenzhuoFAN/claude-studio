@@ -12,6 +12,7 @@ import { action, ApiWorkspace, MAX_TOOL_FORMAT_RETRIES, projectTools, TOOL_CALL_
 import { review, reviewText } from "./review.js";
 import { API_CALL_LIMIT, ToolHistory, boundedText } from "./toolHistory.js";
 import { addUsage, resultFields, type Usage } from "./usage.js";
+import { apiBriefSchema, type ApiChat } from "./apiChat.js";
 import { fileRequest, requestsTools, TOOLS_SIGNAL } from "./reply.js";
 import { isolatedScope } from "./runner.js";
 import type { Scheduler } from "./tasks.js";
@@ -71,8 +72,8 @@ async function confirmChanges(lead: AgentDef, project: string, id: string, check
   return result;
 }
 
-async function ask(lead: AgentDef, prompt: string, dir: string, projectTools: boolean, image?: ComputerReply["image"], replyOnly = false) {
-  if (lead.type === "openai") return runOpenAiAgent(lead, prompt, dir, DEFAULT_TIMEOUT_SEC, undefined, true, projectTools, image, replyOnly);
+async function ask(lead: AgentDef, prompt: string, dir: string, projectTools: boolean, image?: ComputerReply["image"], replyOnly = false, chat?: ApiChat) {
+  if (lead.type === "openai") return runOpenAiAgent(lead, chat ? { brief: prompt, chat } : prompt, dir, DEFAULT_TIMEOUT_SEC, undefined, true, projectTools, image, replyOnly);
   const plan = replyOnly || process.env.MAO_PERMISSION === "plan";
   return isolatedScope.run(true, () =>
     lead.builtin === "deepseek"
@@ -99,7 +100,12 @@ export async function runLead(server: McpServer, scheduler: Scheduler, hasMember
     let brief = "";
     process.stdin.setEncoding("utf8");
     for await (const chunk of process.stdin) brief += chunk;
-    const assignment = brief.split(/\[(?:当前用户请求|本轮协作请求)\]/).at(-1)!.trim();
+    let chat: ApiChat | undefined;
+    if (process.argv[4] === "--chat") {
+      if (lead.type !== "openai" || !["--reply", "--read"].includes(process.argv[3])) throw new Error("当前组长不支持 API 对话");
+      ({ brief, chat } = apiBriefSchema.parse(JSON.parse(brief)));
+    }
+    const assignment = chat?.question ?? brief.split(/\[(?:当前用户请求|本轮协作请求)\]/).at(-1)!.trim();
     const readOnly = process.argv[3] === "--read";
     const file = readOnly ? fileRequest(assignment) : undefined;
     if (readOnly && !file) throw new Error("需要明确指定一个项目内的文本文件");
@@ -113,8 +119,10 @@ export async function runLead(server: McpServer, scheduler: Scheduler, hasMember
         const read = await work.namedFile(file, Date.now() + DEFAULT_TIMEOUT_SEC * 1000);
         emit({ type: "action_result", id, failed: false, summary: "已读取" });
         complete = read.complete;
-        if (complete) brief += read.prompt;
-        else history.append("\n[已请求] read_file " + file + read.prompt, "read_file", { path: file });
+        if (complete) {
+          brief += read.prompt;
+          if (chat) chat.fileData = read.data;
+        } else history.append("\n[已请求] read_file " + file + read.prompt, "read_file", { path: file });
       } catch (error) {
         emit({ type: "action_result", id, failed: true, summary: String(error).slice(0, 300) });
         throw error;
@@ -123,7 +131,7 @@ export async function runLead(server: McpServer, scheduler: Scheduler, hasMember
     if (process.argv[3] === "--reply" || complete) {
       // Keep routing and endpoint checks. Never parse a short answer as an
       // operation: the desktop may restart once with the original user text.
-      const reply = await ask(lead, brief, dir, true, undefined, true);
+      const reply = await ask(lead, brief, dir, true, undefined, true, chat);
       addUsage(usage, reply.usage);
       if (!reply.ok || !reply.finalAnswer.trim()) throw new Error(reply.errors.join("\n") || reply.stderrTail || "组长没有返回有效答复");
       const requested = requestsTools(reply.finalAnswer);
