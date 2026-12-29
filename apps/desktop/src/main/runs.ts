@@ -659,6 +659,8 @@ export class RunManager extends EventEmitter {
   private projectBlock(target: RunMeta, from: string, access?: RunOptions, epoch?: number) {
     const source = this.metas.get(from);
     if (!source || !this.projectPeer(source, target, true)) return "原项目对话已不可用。";
+    if (source.coordinator && (this.active.get(from)?.stopped || !["running", "done"].includes(source.status)))
+      return "统筹对话已停止或中断。";
     if (source.coordinator && (epoch === undefined || this.coordination?.epoch(source) !== epoch)) return "统筹计划已变更。";
     try { this.ctx.requireProject?.(target.projectId!); } catch { return "原项目已不可用。"; }
     const active = this.active.get(target.id)?.project;
@@ -1070,6 +1072,7 @@ export class RunManager extends EventEmitter {
   }
 
   private continueTurn(m: RunMeta, text: string, files: Attachment[], from?: ProjectFrom) {
+    if (m.coordinator) this.coordination?.resumeManager(m);
     // A failed/stopped turn may have left only a partial transcript.
     // Do not treat its pending tool request or file read as an answer.
     this.saveMeta({ ...m, status: "running", endedAt: undefined, archivedAt: undefined, triedGroups: undefined,

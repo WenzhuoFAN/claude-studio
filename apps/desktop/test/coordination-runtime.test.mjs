@@ -245,3 +245,33 @@ test("a late public receipt is logged but never schedules installation for a can
   assert.match(JSON.stringify(control.list().p.history), /已公开/);
   assert.equal(data.installs.length, 0);
 });
+test("disabling the lead after publication preserves the verified receipt without authorizing installation", async (t) => {
+  const { env, control, tool, data } = await reviewed(t, "auto");
+  const publish = env.git.runRelease;
+  env.git.runRelease = async (batch, guard, progress) => {
+    const receipt = await publish(batch, guard);
+    progress({ stage: "publishing", detail: "正在公开", candidate: receipt.candidate });
+    env.leads = () => ["codex"];
+    control.observe();
+    return receipt;
+  };
+  await tool({ kind: "submit" });
+  await tick();
+  const saved = new CoordinationRuntime(env).list().p;
+  assert.equal(saved.release.stage, "published");
+  assert.equal(saved.release.candidate, "e".repeat(40));
+  assert.ok(saved.history.some((h) => h.text === saved.release.detail));
+  assert.equal(data.installs.length, 0);
+});
+test("a fresh manager turn after Stop cannot revive previously queued instructions", async (t) => {
+  const { control, modules, setup } = example(t);
+  await setup("auto");
+  const lead = modules[1];
+  const original = control.epoch(lead);
+  control.resumeManager(lead);
+  assert.equal(control.epoch(lead), original);
+  lead.status = "stopped";
+  control.resumeManager(lead);
+  lead.status = "running";
+  assert.notEqual(control.epoch(lead), original);
+});

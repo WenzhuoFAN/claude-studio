@@ -294,3 +294,26 @@ test("editing next-turn permissions cannot elevate a running manager and its del
   assert.equal(peerEvents(app,worker.id)[0].projectFrom.id,boss.id);
   await assert.rejects(member.send(boss.id),/转发|不能发送/);
 });
+
+for (const closed of [false, true]) test("stopping a manager cancels queued instructions " + (closed ? "after exit" : "during shutdown"), async () => {
+  const app = studio();
+  const target = await app.start("工作中", project, "stop-manager", { ...opts, groupId: "second" });
+  const worker = calls.at(-1);
+  app.coordination = {
+    access: (a) => a.coordinator ? true : undefined,
+    epoch: m => m.coordinator ? 1 : undefined,
+    brief: () => "测试统筹",
+    assertRun() {},
+  };
+  const m = app.startManaged("统筹", project, "stop-manager", opts, "claude", true, () => {});
+  const child = calls.at(-1);
+  const receipt = await caller(app, child).send(target.id);
+  assert.equal(receipt.delivery, "queued");
+  app.stop(m.id);
+  if (closed) child.close(1);
+  codexDone(worker);
+  assert.equal(calls.length, 2);
+  assert.equal(app.isRunning(target.id), false);
+  assert.ok(app.events(target.id).some(e => e.k === "notice" && e.projectSid === receipt.sid && /未继续投递/.test(e.text)));
+  if (!closed) child.close(1);
+});

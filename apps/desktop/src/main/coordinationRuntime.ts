@@ -187,6 +187,17 @@ export class CoordinationRuntime {
       return c.epoch;
   }
 
+  // Do not resurrect pending instructions from an aborted manager when
+  // the user explicitly resumes it. Normal completed turns keep their receipts.
+  resumeManager(m: RunMeta) {
+    if (!m.coordinator || !m.projectId || m.status === "done") return;
+    this.assertRun(m);
+    const c = this.store.get(m.projectId);
+    c.epoch++;
+    delete c.sent;
+    this.save(c);
+  }
+
   assertRun(m: RunMeta) {
     if (m.coordinator && this.epoch(m) === undefined) throw new Error("项目统筹已暂停、换人或切换账号");
     if (m.managedLead && !this.ctx.leads().includes(m.managedLead))
@@ -639,7 +650,8 @@ export class CoordinationRuntime {
           this.save(active);
           return;
         }
-        if (result.stage !== "failed") guard();
+        // A verified publication is already public even if the lead lost its authority.
+        if (result.stage !== "failed" && result.stage !== "published") guard();
         c.release = result;
         logDecision(c, result.detail);
         this.save(c);
@@ -648,7 +660,10 @@ export class CoordinationRuntime {
           text: "发布 v" + c.version + " · " + result.detail,
           warn: result.stage === "failed",
         });
-        if (result.stage === "published" && own(c) && c.mode === "auto") this.install(c);
+        if (result.stage === "published" && own(c) && c.mode === "auto") {
+          guard();
+          this.install(c);
+        }
       })
       .catch((e) => this.problem(c, e))
       .finally(() => {
