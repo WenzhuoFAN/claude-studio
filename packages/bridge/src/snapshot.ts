@@ -17,9 +17,13 @@ export class SnapshotLimitError extends Error {
 export const MAX_FILE_BYTES = 32 * 1024 ** 2;
 const MAX_FILES = 60000;
 const MAX_BYTES = 1024 ** 3;
+function sizeLimit(size: number, total: number) {
+  if (size > MAX_FILE_BYTES) return "单文件超过 32 MiB";
+  if (total > MAX_BYTES) return "总计超过 1 GiB";
+}
 function checkSize(rel: string, size: number, total: number) {
-  if (size > MAX_FILE_BYTES) throw new SnapshotLimitError(`${rel} 单文件超过 32 MiB`);
-  if (total > MAX_BYTES) throw new SnapshotLimitError(`总计超过 1 GiB（${rel}）`);
+  const reason = sizeLimit(size, total);
+  if (reason) throw new SnapshotLimitError(rel + " " + reason);
 }
 
 // Reuse digests only for identical metadata on the same inode. Never use a cached
@@ -46,9 +50,13 @@ export async function snapshot(
   isolated = false,
   include?: (rel: string, dir: boolean) => boolean,
   baseline?: Snapshot,
+  recover?: (rel: string, size: number, reason: string) => void,
 ): Promise<Snapshot> {
   const plain = !copyTo && !isolated;
-  const files: string[] = [];
+  // Only a finished, isolated workspace can opt in to per-file recovery.
+  const overflow = isolated && !copyTo ? recover : undefined;
+  const originals: string[] = [];
+  const added: string[] = [];
   const dirs: string[] = [];
   const walk = async (dir: string) => {
     const entries = await readdir(path.join(root, dir), { withFileTypes: true }).catch((err) => {
@@ -56,7 +64,7 @@ export async function snapshot(
       throw err;
     });
     for (const e of entries) {
-      if (skipEntry(e.name)) continue;
+      if (skipEntry(e.name, e.isDirectory())) continue;
       const rel = dir ? dir + "/" + e.name : e.name;
       if (copyTo && include && !include(rel, e.isDirectory())) continue;
       if (path.join(root, rel) === copyTo) continue;
@@ -64,12 +72,22 @@ export async function snapshot(
         if (copyTo) dirs.push(rel);
         await walk(rel);
       } else if (e.isFile()) {
-        files.push(rel);
-        if ((copyTo || isolated) && files.length > MAX_FILES) throw new SnapshotLimitError("文件数量超过 6 万个");
+        // Do not let a directory full of new artifacts displace an edit to a
+        // file that was in the copy. The baseline itself fits MAX_FILES.
+        (overflow && baseline?.has(rel) ? originals : added).push(rel);
+        if ((copyTo || isolated) && originals.length + added.length > MAX_FILES) {
+          const reason = "文件数量超过 6 万个";
+          if (!overflow) throw new SnapshotLimitError(reason);
+          const extra = added.pop()!;
+          const st = await lstat(path.join(root, extra));
+          if (!st.isFile() || st.nlink !== 1) throw new Error("隔离任务不能提交链接或特殊文件：" + extra);
+          overflow(extra, st.size, reason);
+        }
       } else if (isolated && !copyTo) throw new Error("隔离任务不能提交链接或特殊文件：" + rel);
     }
   };
   await walk("");
+  const files = originals.length ? originals.concat(added) : added;
   // Reject an oversized plan before copying any files. Recheck sizes during
   // the copy as a concurrent editor can still change a source file.
   if (copyTo) {
@@ -88,10 +106,13 @@ export async function snapshot(
   let bytes = 0;
   let reads = 0;
   for (let i = 0; i < files.length; i += 12) {
+    // Reserve space in path order, independent of which lstat finishes first.
+    const batchFiles = files.slice(i, i + 12);
+    const stats = overflow ? await Promise.all(batchFiles.map(rel => lstat(path.join(root, rel), { bigint: true }))) : undefined;
     const batch = await Promise.allSettled(
-      files.slice(i, i + 12).map(async (rel) => {
+      batchFiles.map(async (rel, j) => {
         const full = path.join(root, rel);
-        const st = await lstat(full, { bigint: true });
+        const st = stats?.[j] ?? await lstat(full, { bigint: true });
         if (isolated && !copyTo && st.nlink !== 1n) throw new Error("隔离任务不能提交硬链接：" + rel);
         if (!st.isFile()) throw new Error("文件类型发生变化 " + rel);
         const key = [st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs].join(":");
@@ -111,8 +132,20 @@ export async function snapshot(
             return;
           }
         } else {
+          if (overflow) {
+            const reason = sizeLimit(Number(st.size), bytes + Number(st.size));
+            if (reason) {
+              // An earlier edit may have consumed the remaining budget. Never
+              // retain an unchanged original in the recovery directory.
+              const original = baseline?.get(rel);
+              if (original && st.size <= MAX_FILE_BYTES && await hashFile(full, Number(st.size)) === original) {
+                snap.set(rel, original);
+                return;
+              }
+              return overflow(rel, Number(st.size), reason);
+            }
+          } else checkSize(rel, Number(st.size), bytes + Number(st.size));
           bytes += Number(st.size);
-          checkSize(rel, Number(st.size), bytes);
         }
         const dest = copyTo ? path.join(copyTo, rel) : full;
         if (copyTo) await copyFile(full, dest, constants.COPYFILE_FICLONE | constants.COPYFILE_EXCL);
