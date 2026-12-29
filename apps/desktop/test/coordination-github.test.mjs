@@ -23,7 +23,17 @@ function service(t, repo) {
     const [command, op] = args;
     records.push(command + " " + op);
     const field = key => args[args.indexOf(key) + 1];
-    if (command === "api" && op !== "--method") return JSON.stringify(release ? [release] : []);
+    if (command === "api" && op !== "--method") {
+      if (release && flags.lag) {
+        const phase = !release.draft ? "published" : release.assets.length ? "uploaded" : "created";
+        if (flags.lag.delete(phase)) {
+          if (flags.pauseAt === phase) paused = true;
+          if (phase === "created") return "[]";
+          return JSON.stringify([{ ...release, draft: true, assets: phase === "uploaded" ? release.assets.slice(0, 2) : release.assets }]);
+        }
+      }
+      return JSON.stringify(release ? [release] : []);
+    }
     if (command === "workflow") {
       if (repo) candidate = repo("rev-parse", branch);
       assert.equal(args[2], "coordination-build.yml");
@@ -87,7 +97,10 @@ function service(t, repo) {
     resume: () => { paused = false; },
     run: publish => buildAndPublish({
       input: { version, publish, notes: "用户确认的发布说明" }, temp, branch, candidate, state, gh: call, guard,
-      check: async () => { guard(); return { live, tag }; },
+      check: async (settled) => {
+        if (!settled) guard();
+        return { live, tag: tag && flags.lag?.delete("tag") ? undefined : tag };
+      },
       fastForward: async () => { guard(); live = candidate; state.integrated = true; if (flags.pause) paused = true; },
       update: patch => Object.assign(state, patch),
     }),
@@ -186,4 +199,23 @@ test("the desktop integrates and versions an accepted tip, then promotes only it
   assert.equal(source("rev-parse", "HEAD"), accepted);
   assert.equal((await run(true, result)).stage, "published");
   assert.equal(f.records.filter(name => name === "api --method").length, 1);
+});
+
+test("lagging release and tag reads never repeat a create, upload or publish", async t => {
+  const f = service(t);
+  f.flags.lag = new Set(["created", "uploaded", "published", "tag"]);
+  await f.run(true);
+  assert.equal(f.state.stage, "published");
+  assert.equal(f.flags.lag.size, 0);
+  for (const key of ["release create", "release upload", "api --method"])
+    assert.equal(f.records.filter(name => name === key).length, 1, key);
+});
+
+test("a pause while waiting for GitHub to list the draft prevents every further write", async t => {
+  const f = service(t);
+  f.flags.lag = new Set(["created"]);
+  f.flags.pauseAt = "created";
+  await assert.rejects(f.run(true), /paused/);
+  assert.equal(f.records.filter(name => name === "release create").length, 1);
+  assert.ok(!f.records.includes("release upload") && !f.records.includes("api --method") && !f.state.integrated);
 });

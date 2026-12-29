@@ -156,18 +156,43 @@ function missing(ctx: Context, release: Release) {
   return [...remaining];
 }
 
-async function confirmed(ctx: Context, release: Release | undefined) {
-  const current = await ctx.check(true);
-  if (!release || release.draft || missing(ctx, release).length || current.live !== ctx.candidate || current.tag !== ctx.candidate)
-    throw new Error("公开状态、标签指向或文件清单尚未核实，请先查询远端记录。");
-  ctx.update({ stage: "published", integrated: true, url: site + "/releases/tag/v" + ctx.input.version, detail: "正式版本、提交、两平台安装包和摘要均已核实。" });
+// Release inventory and git refs may briefly trail successful writes. Poll
+// only reads, never repeat a write or tolerate a different identity or digest.
+const visibilityDelays = [0, 400, 1000, 2000, 4000, 8000];
+async function draftAfterWrite(ctx: Context, expectedId?: number) {
+  for (const ms of visibilityDelays) {
+    if (ms) await delay(ms);
+    ctx.guard();
+    const release = await lookup(ctx);
+    if (!release) continue;
+    if (!release.draft || (expectedId !== undefined && expectedId !== release.id))
+      throw new Error("发布草稿内容或状态已改变。");
+    if (expectedId === undefined || !missing(ctx, release).length) return release;
+  }
+  throw new Error("尚未确认发布草稿或完整文件清单，请核对远端记录后重试。");
+}
+
+async function confirmed(ctx: Context, id: number, first?: Release) {
+  for (const ms of visibilityDelays) {
+    if (ms) await delay(ms);
+    const release = !ms && first ? first : await lookup(ctx);
+    if (!release) continue;
+    if (release.id !== id) throw new Error("公开版本与已核验的草稿编号不一致。");
+    if (release.draft || missing(ctx, release).length) continue;
+    const current = await ctx.check(true);
+    if (current.live !== ctx.candidate || (current.tag && current.tag !== ctx.candidate)) break;
+    if (!current.tag) continue;
+    ctx.update({ stage: "published", integrated: true, url: site + "/releases/tag/v" + ctx.input.version, detail: "正式版本、提交、两平台安装包和摘要均已核实。" });
+    return;
+  }
+  throw new Error("公开状态、标签指向或文件清单尚未核实，请先查询远端记录。");
 }
 
 export async function buildAndPublish(ctx: Context) {
   const { input, state, temp, candidate, update, guard, check, fastForward, gh } = ctx;
   const tag = "v" + input.version;
   let release = await lookup(ctx);
-  if (release && !release.draft) return confirmed(ctx, release);
+  if (release && !release.draft) return confirmed(ctx, release.id, release);
   const runId = await workflowRun(ctx);
   // A completed draft keeps all verified assets even after the Actions
   // artifact retention window. Continue it without a rebuild or re-upload.
@@ -189,25 +214,23 @@ export async function buildAndPublish(ctx: Context) {
     ].join("\n"));
     guard();
     await gh(["release", "create", tag, "--repo", repo, "--draft", "--target", candidate, "--title", "Starweave Studio " + tag, "--notes-file", notes]);
-    release = await lookup(ctx);
+    release = await draftAfterWrite(ctx);
   }
-  if (!release?.draft) throw new Error("未找到匹配的发布草稿，停止上传。");
   const pending = missing(ctx, release);
   if (pending.length) {
     if (!files) throw new Error("尚未获得验收产物。");
     guard();
     await gh(["release", "upload", tag, "--repo", repo, ...pending.map(name => files.get(name)!)]);
   }
-  const verified = await lookup(ctx);
-  if (!verified?.draft || verified.id !== release.id || missing(ctx, verified).length) throw new Error("发布草稿内容或状态已改变。");
+  await draftAfterWrite(ctx, release.id);
   await fastForward();
-  const final = await lookup(ctx);
-  if (!final?.draft || final.id !== release.id || missing(ctx, final).length || (await check()).live !== candidate)
+  const final = await draftAfterWrite(ctx, release.id);
+  if ((await check()).live !== candidate)
     throw new Error("公开前核对失败，请检查目标分支与已上传文件。");
   update({ detail: "正在公开已核验的草稿，发出请求后无法自动撤回。" });
   guard();
   // Publish this draft by its numeric id. A timeout can mean the request
   // succeeded. Always inspect the real release, never issue a second PATCH.
   await gh(["api", "--method", "PATCH", "repos/" + repo + "/releases/" + final.id, "-F", "draft=false", "-f", "target_commitish=" + candidate]).catch(() => {});
-  await confirmed(ctx, await lookup(ctx));
+  await confirmed(ctx, final.id);
 }
