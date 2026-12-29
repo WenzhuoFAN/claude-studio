@@ -275,3 +275,39 @@ test("a fresh manager turn after Stop cannot revive previously queued instructio
   lead.status = "running";
   assert.notEqual(control.epoch(lead), original);
 });
+
+test("a manager can see a quota wait without the resume capability and cannot pass the paused module", async t => {
+  const { setup, modules, tool } = example(t);
+  await setup("auto");
+  Object.assign(modules[0], { status: "waiting", quotaPause: {
+    id: "secret-ticket", owner: "private-owner", state: "scheduled", since: 1, pending: 1,
+    waitReason: { kind: "quota_resume", until: 123456789 },
+  } });
+  const snapshot = await tool({ kind: "status" });
+  assert.equal(JSON.parse(snapshot).modules[0].quotaResume, "scheduled");
+  assert.doesNotMatch(snapshot, /secret-ticket|private-owner/);
+  await assert.rejects(tool({ kind: "assess", id: "worker", verdict: "passed", evidence: "done" }), /完成/);
+});
+
+test("quota resumption respects the current supervisor, manual takeover, deferrals and account", async (t) => {
+  const { setup, modules, command, control, data } = example(t);
+  await setup("auto");
+  const [worker, manager] = modules;
+  worker.managedLead = "codex";
+  manager.managedLead = "claude";
+  const epoch = control.resumeEpoch(manager);
+  assert.equal(typeof epoch, "number");
+  assert.equal(control.resumeEpoch(worker), epoch);
+  await command({ action: "scope", id: "worker", scope: "manual" });
+  assert.equal(control.resumeEpoch(worker), undefined);
+  assert.notEqual(control.resumeEpoch(manager), epoch);
+  await command({ action: "scope", id: "worker", scope: "managed" });
+  await command({ action: "lock", id: "worker", lock: "defer" });
+  assert.equal(control.resumeEpoch(worker), undefined);
+  await command({ action: "lock", id: "worker", lock: "include" });
+  assert.equal(typeof control.resumeEpoch(worker), "number");
+  worker.workdir += "-moved";
+  assert.equal(control.resumeEpoch(worker), undefined);
+  data.owner = "guest";
+  assert.equal(control.resumeEpoch(manager), undefined);
+});

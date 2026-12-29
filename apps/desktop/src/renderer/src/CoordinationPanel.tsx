@@ -6,6 +6,7 @@ import { cleanError, PresenceAvatar, STATUS_TEXT } from "./display";
 import { who } from "./derive";
 import type { CoordinationState } from "./useCoordination";
 import { WorkspaceIcon } from "./WorkspaceIcon";
+import { ResumeControls } from "./QuotaResume";
 import "./coordination.css";
 
 const modeNames = { assist: "协调", managed: "自主管理", auto: "全自动" };
@@ -145,6 +146,10 @@ function ModuleRow({ run, plan, submit, open, published }: {
         <option value="manual">手动接管</option>
         <option value="excluded">排除</option>
       </select>
+      {selectable && run.quotaPause && <div className="coord-span coord-review">
+        <p>{run.quotaPause.detail}</p>
+        <ResumeControls runId={run.id} pause={run.quotaPause} />
+      </div>}
       {selectable && (plan?.reason || plan?.evidence || plan?.tree || plan?.commit) && <div className="coord-span coord-review">
         {plan.reason && <p>{plan.lock && plan.choice && plan.lock !== plan.choice ? "负责人原建议 · " : ""}{plan.reason}</p>}
         {(plan.evidence || plan.tree || plan.commit) && <details>
@@ -301,7 +306,7 @@ function ProjectPlan({ project, projects, agents, open, runs, coordination }: Pa
       (!r.workdir || r.workdir === (plan?.modules[r.id]?.tree?.dir ?? project.folder)))
     .sort((a, b) => b.startedAt - a.startedAt);
   const active = new Map<string, number>();
-  for (const run of runs) if (run.status === "running") {
+  for (const run of runs) if (run.status === "running" || run.quotaPause?.state === "saving" || run.quotaPause?.state === "scheduled") {
     const id = run.projectId ?? "";
     active.set(id, (active.get(id) ?? 0) + 1);
   }

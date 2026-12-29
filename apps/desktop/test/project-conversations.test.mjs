@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { setImmediate } from "node:timers/promises";
-import { calls, fail, finish, opts, project, studio } from "./run-fixture.mjs";
+import { calls, fail, finish, opts, project, settings, studio } from "./run-fixture.mjs";
 
 function caller(app, child) {
   const arg = name => child.args[child.args.indexOf(name) + 1];
@@ -220,9 +220,10 @@ test("a live process keeps its original privileges even if both conversations ar
 });
 
 for (const quota of [true, false]) test("queued access is rechecked after " + (quota ? "a quota handoff" : "a late permission request"), async () => {
-  const app = studio();
+  const takeover = { id: "takeover", name: "接手组", lead: "claude", members: [] };
+  const app = studio({ ...settings, groupPresets: [...settings.groupPresets, takeover] });
   const { id } = await app.start("检查", project, "handoff-" + quota, { ...opts, groupId: "second" });
-  const supervisor = await lead(app, "handoff-" + quota);
+  const supervisor = await lead(app, "handoff-" + quota, { ...opts, groupId: takeover.id });
   const receipt = await supervisor.send(id);
   if (quota) {
     app.setOptions(id, { ...opts, groupId: "second", permission: "full" });

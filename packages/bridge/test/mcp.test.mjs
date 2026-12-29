@@ -1751,3 +1751,39 @@ test("an oversized output without other changes reports where to recover the fil
   assert.ok(card.error.includes(recovery));
   assert.equal(card.reviewId, undefined);
 });
+
+test("an automatic repair gets a new isolated review and cannot write after rejection or unlock downstream work", async t => {
+  const { call, submit, cwd, registry } = await setup(t, { MAO_MAX_AUTO_REWORK: "1" });
+  fs.writeFileSync(path.join(path.dirname(registry), "member.mjs"), `
+    import fs from "node:fs";
+    let prompt = "";
+    for await (const chunk of process.stdin) prompt += chunk;
+    const fix = prompt.includes("自动返工 1/1");
+    fs.writeFileSync("cart.ts", fix ? "second" : "first");
+    console.log("proposal");`);
+  const original = await submit("alice", "edit cart.ts", { writePaths: ["cart.ts"], maxAutoRework: 5 });
+  const child = await submit("bob", "inspect", { mode: "read-only", dependsOn: [original], requireVerified: true });
+  const tasks = async () => JSON.parse((await call("list_tasks")).text);
+  await call("wait_all", { ids: [original] });
+  const first = (await tasks()).find(t => t.id === original);
+  const file = path.join(cwd, "cart.ts");
+  assert.equal(fs.existsSync(file), false);
+  assert.equal((await call("review_changes", { id: first.reviewId, decision: "approve" })).error, false);
+  const token = (await call("begin_verification", { ids: [original] })).text;
+  await call("record_verification", { ids: [original], command: "test", passed: false, summary: "FAIL cart", token });
+  const fix = (await tasks()).find(t => t.rework);
+  assert.equal(fix.rework.max, 1);
+  await call("wait_all", { ids: [fix.id] });
+  const review = (await tasks()).find(t => t.id === fix.id).reviewId;
+  assert.ok(review && review !== first.reviewId);
+  assert.equal((await call("read_change", { id: review, file: "cart.ts" })).text, "second");
+  assert.equal(fs.readFileSync(file, "utf8"), "first");
+  assert.equal((await call("begin_verification", { ids: [fix.id] })).error, true);
+  assert.equal((await call("review_changes", { id: review, decision: "reject" })).error, false);
+  assert.equal(fs.readFileSync(file, "utf8"), "first");
+  const held = await tasks();
+  assert.equal(held.find(t => t.id === fix.id).rework.state, "held");
+  assert.equal(held.find(t => t.id === child).state, "queued");
+  assert.match((await call("record_verification", { ids: [fix.id], command: "test", passed: true, summary: "no proof" })).text, /重新验证/);
+  assert.equal((await tasks()).find(t => t.id === child).state, "queued");
+});

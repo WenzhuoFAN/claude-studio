@@ -11,8 +11,10 @@ import { spawn, execFile, type ChildProcess } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { APP_NAME } from "../shared/brand";
+import { admitResume, checkpoint, checkSnapshot, ownerKey, snapshot, withDispatch, type ResumeManifest } from "./quotaResume";
+import type { QuotaPause } from "../shared/types";
 import { EventEmitter } from "node:events";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { CoordinationRuntime } from "./coordinationRuntime";
 import type { ProjectRequest } from "../../../../packages/bridge/src/projectConversations";
 import { compatibleAccess, conversationInfo, isProjectPeer, projectMessage, projectProgress, projectRules, readConversation,
@@ -25,7 +27,7 @@ import type { Activity, Attachment, RunEvent, RunEventBody, RunMeta, RunOptions,
 import { locateAgy, locateCodex, resetLocateCache } from "../../../../packages/bridge/src/locate";
 import { isRateLimit, isUsageLimit } from "./memberstatus";
 import { attachmentTitle, modelTitle, plainTitle } from "./titles";
-import { CLAUDE_MEMBER, claudeMemberProfile, canLeadPlan, leadKind, leadName } from "../shared/groups";
+import { LEGACY_GROUP_ID, CLAUDE_MEMBER, claudeMemberProfile, canLeadPlan, leadKind, leadName } from "../shared/groups";
 import { resumeMessage } from "./resume";
 import { ActionJournal } from "./actionJournal";
 import { existingStore, RecoveryChecks, recoveryMessage, scanDispatch } from "./recovery";
@@ -39,7 +41,9 @@ import { correctEvents, legacyGeminiCorrections } from "./usageHistory";
 import { claudeCostMeter, combineClaudeResults, type ClaudeResult } from "./claudeCost";
 import { edgeEvent, readHistoryPage, readWork, reverseHistory } from "./history";
 import { WorkerTail } from "./workers";
-import { updateObservation } from "../../../../packages/bridge/src/outcomes";
+import { readProjectHistory, updateObservation } from "../../../../packages/bridge/src/outcomes";
+import { coalesceActions } from "../shared/actions";
+import { deliveryReport, type DeliveryFilter, type ProjectHistory } from "../../../../packages/bridge/src/ranking";
 import { summarizeReview } from "../../../../packages/bridge/src/delivery";
 import { addNote, findConflicts, normPath, outside, overlaps, underLock, updateBoardAsync, type ConvState } from "../../../../packages/bridge/src/board";
 import type { AgentDef } from "../../../../packages/bridge/src/registry";
@@ -164,14 +168,15 @@ export interface RunContext {
   /** the project's 「本项目总是允许」 rules */
   projectRules?: (projectId: string) => string[];
   /** the work group a conversation runs under */
-  group?: (meta: RunMeta) => WorkGroup;
+  group: (meta: RunMeta) => WorkGroup | undefined;
   /** live availability of a member (login, key, quota) for the roster */
-  memberState?: (id: string, model?: string) => { ok: boolean; note: string };
+  memberState?: (id: string, model?: string, effort?: string) => { ok: boolean; note: string; quotaRetryAt?: number; estimatedReset?: boolean };
+  canResume?: (run: RunMeta) => boolean;
   /** a member's limiting quota window or active model packs: 多 / 中 / 少 / 按量付费, "" = unknown (for spreading the work) */
   memberQuota?: (id: string, model?: string) => string;
   /** a delegation finished: ok, or the error text (usage limits mark the member out) */
   onDelegateResult?: (who: string, ok: boolean, text: string) => void;
-  /** every 工作组预设 in the user's order, the built-in 默认 included */
+  /** user-created 工作组预设 in the chosen order */
   groups?: () => WorkGroup[];
   /** earliest time any of these members is expected back (usage-limit resets), if known */
   earliestBack?: (ids: string[]) => number | undefined;
@@ -224,10 +229,10 @@ function teamRoster(
 }
 
 const GUI_RULES = `
-[调度] Keep model, effort & permissions. Named Q&A: delegate_to_agent read-only (synchronous), question & format only. Else submit_task or submit_tasks (2–8 independent). Specify goal, paths, limits, checks, output, smallest absolute cwd, kind, read-only or workspace-write + writePaths. Split big copies. Offline Codex: allowNetwork:false. Only qualified authorized alternatives when unpinned.
+[调度] Keep model, effort & permissions. Named Q&A: delegate_to_agent read-only synchronous, Q & format only. Else submit_task or submit_tasks (2–8 independent). Specify goal, paths, limits, checks, output, smallest absolute cwd, kind, read-only or workspace-write + writePaths. Split big copies. Offline Codex: allowNetwork:false. Unpinned: qualified, authorized peers only.
 - Unrelated: fresh:true. dependsOn (+requireVerified), retryOf=上一次委派完整编号. set_context/get_context + contextKeys: minimal, no secrets. Project: public conventions only.
 - Async edits, discussions, DeepSeek & API use copies. Sync for originals. Collect PENDING IDs with wait_any/wait_all, no polling/duplicates. read_task_result for pages. cancel_task obsolete jobs. read_change then review_changes each, resolve conflicts. Rejection blocks dependents.
-- Merged: begin_verification, test in project, record_verification (token, actual results), retest stale/failures. Per ID: 审查结论：[完整编号] 通过 or 审查结论：[完整编号] 需返工 — 原因. Credit reviews.`;
+- After merge: begin_verification, test in project, record_verification (token, results). Retest stale/failed. 审查结论：[完整编号] 通过 or 审查结论：[完整编号] 需返工 — 原因. Credit reviews. Rework: wait_all new ID, review, retest. Held: await user.`;
 
 const CMD_RULES = `
 [命令规则] dontAsk: one allowlisted command at a time (npm/npx/node, git status/diff, Get-Content etc.). No chains, pipes, shell variables, heredocs or scripts to bypass restrictions. Check the tool exit status. Write/Edit for files.`;
@@ -396,8 +401,13 @@ interface PendingInput {
   sourceOptions?: RunOptions;
 }
 
+class QuotaNotReady extends Error {}
+
 interface Active {
   tasks: Set<string>;
+  manualHolds?: Set<string>;
+  verificationPending?: Set<string>;
+  handoffHandled?: boolean;
   uncollected?: Set<string>;
   delivered?: Set<string>;
   performanceDir?: string;
@@ -427,6 +437,15 @@ interface Active {
   redirect: boolean;
 }
 
+function needsHumanReply(item: ActionItem) {
+  return item.manualHold || item.kind === "approval" || (item.kind === "question" && !!item.toolId);
+}
+
+function waitingDecision(item: ActionItem) {
+  return item.kind === "verification" || item.kind === "approval" || item.kind === "review" ||
+    (item.kind === "question" && !!item.toolId);
+}
+
 interface SteerTurn {
   sids: string[];
   redirect: boolean;
@@ -449,7 +468,14 @@ export class RunManager extends EventEmitter {
   // be work between adopting a file and recording the next turn as running.
   busyForUpdate() {
     if (this.active.size || this.preparing.size || this.handoffs.size || this.orphanRuns.size ||
+        this.quotaSaves || this.quotaChecks.size || this.quotaOwners.size ||
         this.list().some(m => m.status === "running")) return true;
+    // A scheduled continuation still belongs to a live project. A purely
+    // manual hold has no background work left and does not block updating.
+    if (this.quotaWaiting.size) {
+      const owner = ownerKey(this.dispatchDirectory);
+      for (const id of this.quotaWaiting) if (this.meta(id)?.quotaPause?.owner === owner) return true;
+    }
     return scanDispatch(this.dispatchDirectory).live.size > 0;
   }
 
@@ -506,7 +532,235 @@ export class RunManager extends EventEmitter {
   private orphanRuns = new Set<string>();
   private dispatchStamp = "";
   private watchingOwners = false;
+  private recoveryTeams = new Map<string, WorkGroup>();
   private handoffs = new Map<string, { job: string; turn: string; profile: string }>();
+
+
+  private quotaSaves = 0;
+  private quotaChecks = new Set<string>();
+  private quotaOwners = new Map<string, { profile: string; ticket: string }>();
+  private quotaWaiting = new Set<string>();
+
+  private quotaCheckpoint(m: RunMeta) {
+    const group = m.managedLead ? this.groupFor(m) : this.ctx.groups?.().find(g => g.id === m.quotaPause?.groupId);
+    const epoch = m.managedLead ? this.coordination?.resumeEpoch(m) : undefined;
+    if (m.managedLead && (epoch === undefined || group?.lead !== m.managedLead))
+      throw new Error("项目统筹已暂停、换人或范围发生变化");
+    // A different preset may be first to recover. The user must still
+    // approve both the original team and the proposed recipient.
+    const source = !m.managedLead && m.options?.groupId && m.options.groupId !== LEGACY_GROUP_ID
+      ? this.groupFor(m) : undefined;
+    const s = this.ctx.settings();
+    const agents = this.ctx.agents();
+    const members = group && [group.lead, ...group.members.map(v => v.id)].map(id => {
+      const a = agents.find(v => v.id === id);
+      const ownLogin = (id === "claude" || id === "codex") && !!s.ownLogins?.[id];
+      return [id, ownLogin, a?.enabled, a?.type, a?.canRun, a?.canEdit, a?.cli, a?.openai, a?.defaultModel, a?.defaultEffort];
+    });
+    const rules = m.projectId && this.ctx.projectRules?.(m.projectId);
+    return checkpoint(m, reverseHistory(path.join(this.dir(m.id), "events.jsonl")), [
+      epoch, source, group, members, rules, s.hardRules, s.dshCommands, s.agentPaths, s.claudeModel,
+      s.claudeEffort, s.codexModel, s.codexEffort, s.browserMode, s.maxAutoRework,
+    ]);
+  }
+
+  private quotaAttention(m: RunMeta, detail: string) {
+    const pause = m.quotaPause!;
+    // Burn the ticket before publishing an unsafe state. Even a second
+    // desktop with a cached schedule cannot retry after external edits.
+    if (pause.owner === ownerKey(this.dispatchDirectory)) {
+      const other = withDispatch(this.dispatchDirectory, db => db.transaction(() => {
+        db.cancelResume(m.id, pause.id);
+        return !this.quotaOwners.has(m.id) && db.resumeLeases().some(l => l.id === pause.id);
+      }));
+      if (other) return;
+    }
+    this.saveMeta({ ...m, status: "waiting", quotaPause: { ...pause, state: "attention", detail, waitReason: undefined } });
+    updateBoard(m, c => { c.status = "waiting"; c.claims = []; c.planStep = "自动续做暂停，待人工核对"; });
+    this.push(m.id, { k: "notice", warn: true, text: detail });
+  }
+
+  private async pauseForQuota(m: RunMeta, group: WorkGroup, queued: PendingInput[], original?: RunOptions, retryAt?: number) {
+    const profile = this.dispatchDirectory;
+    const id = m.id;
+    const pause: QuotaPause = { id: randomUUID(), owner: ownerKey(profile), state: "saving", detail: "正在保存进度与文件摘要", since: Date.now(),
+      groupId: group.id, waitReason: retryAt ? { kind: "quota_resume", agentId: group.lead, retryAt } : undefined, pending: 0 };
+    // Never replay a single-turn permission on a future unattended turn.
+    const options = m.options && { ...m.options, allowOnce: undefined };
+    this.quotaSaves++;
+    try {
+      this.saveMeta({ ...m, status: "waiting", quotaPause: pause, options });
+      updateBoard(m, c => { c.status = "waiting"; c.claims = []; c.planStep = "等待额度恢复"; });
+      if (options?.paths?.some(g => g.write)) throw new Error("存在额外写入目录，请确认授权后手动继续");
+      const progress = this.quotaCheckpoint(this.meta(id)!);
+      if (!progress.asked.length) throw new Error("未找到原始任务要求");
+      // A newly created isolated module has an inbound project task but
+      // has never passed through the ordinary project-message endpoint.
+      if (progress.asked.some(e => e.projectFrom)) {
+        await this.actionJournal.loadAll([m], () => path.join(this.dir(id), "events.jsonl"));
+        if (this.meta(id)?.quotaPause?.id !== pause.id) return;
+      }
+      for (const e of progress.asked) {
+        if (!e.projectFrom) continue;
+        const pending = queued.find(q => q.sid === e.sid);
+        const blocked = this.projectBlock(m, e.projectFrom.id, pending ? pending.sourceOptions : original, e.projectFrom.epoch);
+        if (blocked) throw new Error("不能转交同项目指令。" + blocked);
+      }
+      const manifest = await snapshot(m.workdir, progress.context);
+      const current = this.meta(id)!;
+      if (current.quotaPause?.id !== pause.id) return;
+      if (this.dispatchDirectory !== profile) throw new Error("工作账号已切换");
+      const files = manifest.digests.length;
+      if (!retryAt) {
+        this.quotaAttention({ ...current, quotaPause: { ...pause, files, pending: progress.pending } },
+          "工作组额度已用尽，未获得可靠的恢复时间。已保存进度，确认额度后请在原对话手动继续。");
+        return;
+      }
+      withDispatch(profile, db => db.armResume(id, pause.id, JSON.stringify(manifest)));
+      const detail = "已保存进度 · " + files + " 个文件已校验" + (progress.pending ? " · " + progress.pending + " 项待跟进" : "");
+      this.saveMeta({ ...current, quotaPause: { ...pause, files, pending: progress.pending, state: "scheduled", detail } });
+      this.push(id, { k: "notice", text: "可用工作组额度用尽，已挂起。预计 " + new Date(retryAt).toLocaleString("zh-CN") +
+        " 由工作组「" + group.name + "」自动续做一次，可在任务面板取消。" });
+    } catch (e) {
+      const current = this.meta(id)!;
+      if (current.quotaPause?.id === pause.id) this.quotaAttention(current, "不能安全保存续做计划，请手动核对。" + String(e));
+    } finally { this.quotaSaves--; }
+  }
+
+  // The desktop's existing recovery poll also runs after wake/restart. No long
+  // timeouts to lose on quit, and no periodic model requests.
+  async checkQuotaResumes() {
+    for (const id of [...this.quotaWaiting]) {
+      const m = this.meta(id);
+      const p = m?.quotaPause;
+      if (!m || !p || p.state !== "scheduled" || !p.waitReason || p.waitReason.retryAt > Date.now()) continue;
+      if (p.owner !== ownerKey(this.dispatchDirectory) || this.preparing.has(id) || this.quotaChecks.has(id) || this.isRunning(id)) continue;
+      await this.resumeQuota(m, p, false);
+    }
+  }
+
+  private revokeQuota(m: RunMeta): RunMeta {
+    const p = m.quotaPause;
+    if (!p) return m;
+    if (p.owner !== ownerKey(this.dispatchDirectory)) throw new Error("请切换至创建续做计划的工作账号");
+    const owned = this.quotaOwners.get(m.id);
+    if (owned && owned.ticket === p.id) {
+      withDispatch(owned.profile, db => db.finishResume(m.id, p.id));
+      this.quotaOwners.delete(m.id);
+    } else if (p.state !== "saving") {
+      const removed = withDispatch(this.dispatchDirectory, db => db.cancelResume(m.id, p.id));
+      if (!removed && p.state === "scheduled") throw new Error("计划已执行或账号已切换，无法重复操作");
+    }
+    updateBoard(m, c => { c.status = "stopped"; c.planStep = "已取消续做"; });
+    return { ...m, quotaPause: undefined, status: "stopped" };
+  }
+
+  async quotaAction(id: string, ticket: string, command: "cancel" | "resume") {
+    const m = this.meta(id);
+    const p = m?.quotaPause;
+    if (!m || !p || p.id !== ticket || m.status !== "waiting") throw new Error("计划已失效");
+    if (p.owner !== ownerKey(this.dispatchDirectory)) throw new Error("请切换至创建续做计划的工作账号");
+    if (command === "cancel") {
+      this.saveMeta(this.revokeQuota(m));
+      this.push(id, { k: "notice", text: "已取消自动续做，进度保留在本对话中。" });
+      return;
+    }
+    if (command !== "resume" || p.state !== "scheduled" || this.quotaChecks.has(id) || this.preparing.has(id))
+      throw new Error("无法重复继续，请先核对当前状态");
+    await this.resumeQuota(m, p, true);
+  }
+
+  private async resumeQuota(m: RunMeta, p: QuotaPause, manual: boolean) {
+    const id = m.id, profile = this.dispatchDirectory;
+    const current = () => {
+      const latest = this.meta(id);
+      return latest?.quotaPause?.id === p.id && latest.quotaPause.state === "scheduled" &&
+        latest.status === "waiting" && !latest.archivedAt && !this.isRunning(id) && !this.preparing.has(id) &&
+        profile === this.dispatchDirectory;
+    };
+    if (!current()) return;
+    // An installation may have started just before the poll. Leave the
+    // unclaimed ticket for the new process rather than burning it.
+    try { this.ctx.beforeTurn?.(); } catch (e) { if (manual) throw e; return; }
+    this.quotaChecks.add(id);
+    try {
+      const data = withDispatch(profile, db => db.pendingResume(id, p.id));
+      if (!data) throw new Error("续做凭据已失效");
+      if (this.ctx.canResume?.(m) === false) throw new Error("账号或项目已不可用");
+      const group = m.managedLead ? this.groupFor(m) : this.ctx.groups?.().find(g => g.id === p.groupId);
+      if (!group || group.id !== p.groupId || group.lead !== p.waitReason?.agentId ||
+          (m.managedLead ? m.managedLead !== group.lead || this.coordination?.resumeEpoch(m) === undefined :
+            group.id === LEGACY_GROUP_ID || m.coordinator))
+        throw new Error("原工作组或指定负责人已改变");
+      const options = m.options?.agentModels?.[group.lead];
+      const state = this.ctx.memberState?.(group.lead, options?.model, options?.effort);
+      if (!state?.ok) {
+        if (manual && p.waitReason && Date.now() < p.waitReason.retryAt)
+          throw new QuotaNotReady("组长仍不可用，已保留原续做计划。");
+        throw new Error(state?.note || "组长不可用");
+      }
+      const expected = JSON.parse(data) as ResumeManifest;
+      if (!await admitResume(profile, m, expected.root, group.lead, current)) return;
+      this.quotaOwners.set(id, { profile, ticket: p.id });
+      // Hash under the Phase 2 workspace lease and check cancellation again
+      // before invoking the lead, including changes made during the walk.
+      await this.actionJournal.loadAll([m], () => path.join(this.dir(id), "events.jsonl"));
+      const disk = await snapshot(m.workdir, expected.context);
+      const latest = this.meta(id)!;
+      const onDisk = JSON.parse(readFileSync(path.join(this.dir(id), "meta.json"), "utf8")) as RunMeta;
+      if (!current() || onDisk.status !== "waiting" || onDisk.archivedAt || onDisk.quotaPause?.id !== p.id ||
+          this.ctx.canResume?.(latest) === false || latest.managedLead !== m.managedLead || latest.coordinator !== m.coordinator)
+        throw new Error("对话或工作区已改变");
+      if (this.actionJournal.get(id).list(latest).some(needsHumanReply))
+        throw new Error("仍有待确认的权限或问题");
+      const progress = this.quotaCheckpoint(latest);
+      if (this.quotaCheckpoint(onDisk).context !== progress.context) throw new Error("工作组或对话配置已改变");
+      checkSnapshot(expected, { ...disk, context: progress.context });
+      const resumed = latest.managedLead ? latest :
+        { ...latest, options: { ...latest.options!, groupId: group.id, allowOnce: undefined } };
+      this.coordination?.assertRun(resumed);
+      if (this.groupFor(resumed)?.lead !== group.lead) throw new Error("工作组或负责人已改变");
+      const available = this.ctx.memberState?.(group.lead, options?.model, options?.effort);
+      if (!available?.ok) throw new Error(available?.note || "组长不可用");
+      for (const e of progress.asked) {
+        if (!e.projectFrom) continue;
+        const blocked = this.projectBlock(resumed, e.projectFrom.id, latest.options, e.projectFrom.epoch);
+        if (blocked) throw new Error("不能继续同项目指令。" + blocked);
+      }
+      if (!withDispatch(profile, db => db.ownsResume(id, p.id))) throw new Error("文件租约已失效");
+      this.saveMeta({ ...resumed, status: "running", quotaPause: undefined, resumedTicket: p.id, endedAt: undefined });
+      this.push(id, { k: "notice", text: (manual ? "已手动继续" : "已自动续做一次") + "，计划已消耗。" });
+      for (const sid of progress.queued) this.push(id, { k: "steer_ack", sid });
+      const project = progress.asked.some(e => e.projectFrom);
+      const message = resumed.coordinator
+        ? "先查看项目统筹最新状态及已投递回执。不要重复创建、派发或发布。\n" + progress.message : progress.message;
+      this.turn(id, message, false, progress.asked.flatMap(e => e.attachments ?? []),
+        project ? { project, sids: [], redirect: false } : undefined, true);
+    } catch (error) {
+      if (error instanceof QuotaNotReady) throw error;
+      const started = this.meta(id);
+      if (started?.resumedTicket === p.id && started.status === "running" && !this.active.has(id)) {
+        // A synchronous launch failure after consuming the ticket must
+        // release its lease just like the regular process-exit path.
+        this.saveMeta({ ...started, status: "failed", endedAt: Date.now() });
+        this.push(id, { k: "stderr", text: "续做未能启动，请核对后手动继续。" + String(error) });
+        this.push(id, { k: "exit", code: null, stopped: false });
+      } else if (current()) {
+        const onDisk = JSON.parse(readFileSync(path.join(this.dir(id), "meta.json"), "utf8")) as RunMeta;
+        // Another owner may already have consumed this plan.
+        if (onDisk.quotaPause?.id === p.id && onDisk.quotaPause.state === "scheduled" && onDisk.status === "waiting")
+          this.quotaAttention(this.meta(id)!, "已停止自动续做，请核对后在原对话继续。" + String(error));
+        else this.quotaWaiting.delete(id); // Another desktop consumed or revoked this ticket.
+      }
+      if (manual) throw error;
+    } finally {
+      this.quotaChecks.delete(id);
+      if (this.quotaOwners.get(id)?.ticket === p.id && this.meta(id)?.resumedTicket !== p.id) {
+        withDispatch(profile, db => db.finishResume(id, p.id));
+        this.quotaOwners.delete(id);
+      }
+    }
+  }
 
   constructor(private ctx: RunContext) {
     super();
@@ -523,6 +777,11 @@ export class RunManager extends EventEmitter {
         }
         this.saveMeta({ ...m, lastAt });
       }
+    for (const m of this.list()) {
+      if (m.status !== "waiting" || !m.quotaPause || m.archivedAt) continue;
+      if (m.quotaPause.state === "saving") this.quotaAttention(m, "保存文件摘要期间中断，请核对后手动继续");
+      else if (m.quotaPause.state === "scheduled") this.quotaWaiting.add(m.id);
+    }
     // An older bridge may still be writing. Never clear its claims by age.
     for (const m of this.list()) if (m.status === "running") this.orphanRuns.add(m.id);
     try { this.detectInterruptions(); } catch (error) {
@@ -555,6 +814,7 @@ export class RunManager extends EventEmitter {
   // Check detached bridges even if the renderer is in another conversation.
   // When idle a stat is sufficient, with no polling of the event archives.
   pollDispatch() {
+    if (this.quotaWaiting.size) void this.checkQuotaResumes().catch(e => console.warn("[quota] 无法核对续做计划", e));
     const file = path.join(this.dispatchDirectory, "dispatch.sqlite");
     const stamp = file + (statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? "");
     if (!this.watchingOwners && !this.orphanRuns.size && stamp === this.dispatchStamp) return;
@@ -634,6 +894,10 @@ export class RunManager extends EventEmitter {
     const previous = turn.receipts.get(key);
     if (previous) return previous;
     const active = this.active.get(id);
+    active?.flushComputerTasks?.();
+    if (m.status === "waiting" || m.quotaPause || this.quotaChecks.has(id) || active?.manualHolds?.size || active?.handoffHandled)
+      throw new Error("目标对话正在等待额度恢复或人工核对，不能代为继续。");
+    if (!active && !this.groupFor(m)) throw new Error("请先为目标对话选择工作组。");
     if (active?.stopped || m.status === "stopped" || m.status === "interrupted" || this.orphanRuns.has(id) || this.preparing.has(id))
       throw new Error("目标对话已停止、中断或正在准备消息，请在原对话处理。");
     if (turn.readOnly) throw new Error("收到同项目指令的轮次不能转发指令。");
@@ -670,7 +934,7 @@ export class RunManager extends EventEmitter {
       if (!compatibleAccess(options, target.options) || (active && !compatibleAccess(options, active.options)))
         return "不能借其他对话扩大权限、使用额外路径或消耗一次性授权。";
     }
-    if (this.actionJournal.get(target.id).list(target).some(item => item.kind === "approval" || (item.kind === "question" && item.toolId)))
+    if (this.actionJournal.get(target.id).list(target).some(needsHumanReply))
       return "目标对话正在等待用户确认，无法代为答复。";
   }
 
@@ -698,7 +962,17 @@ export class RunManager extends EventEmitter {
       const id = run.id;
       const index = this.actionJournal.get(id);
       const m = this.meta(id)!;
+      const p = m.quotaPause;
+      if (p && p.owner === ownerKey(profile) && !m.archivedAt && m.status === "waiting") out.push({ key: "quota:" + p.id, kind: "quota", quotaPause: p,
+        projectId: m.projectId, runId: id, title: m.title, thread: m.title, detail: p.detail,
+        since: p.since, blocked: p.pending, waitReason: p.waitReason, seq: index.lastSeq });
       const pending = byRun.get(id) ?? [];
+      if (m.status === "waiting" && !p && !pending.length) {
+        // A paused conversation has explicit decisions that survive restart
+        // and have no expiry. Don't replay unrelated errors from older turns.
+        if (!m.archivedAt) out.push(...index.list(m).filter(waitingDecision));
+        continue;
+      }
       if (pending.length) {
         const current = index.list(m);
         for (const job of pending) {
@@ -724,7 +998,24 @@ export class RunManager extends EventEmitter {
         }
       }
     }
-    return profile === this.dispatchDirectory ? out : [];
+    return profile === this.dispatchDirectory ? (runId ? out : coalesceActions(out)) : [];
+  }
+
+  private groupFor(meta: RunMeta) {
+    return this.recoveryTeams.get(meta.id) ?? this.ctx.group(meta);
+  }
+
+  private async recoverTurn(m: RunMeta, text: string, worker?: string) {
+    // A user-initiated recovery of a pre-preset task can reuse its recorded
+    // pair. Never expose today's entire registry or recreate a selectable team.
+    if (!m.managedLead && !m.coordinator && (!m.options?.groupId || m.options.groupId === LEGACY_GROUP_ID) && m.turnLead === "claude") {
+      if (worker && worker !== "claude" && !this.ctx.agents().some(a => a.id === worker && a.enabled))
+        throw new Error("原成员不可用，请先重新选择工作组");
+      this.recoveryTeams.set(m.id, { id: "recovery-" + m.id, lead: "claude", name: "恢复原任务",
+        members: worker && worker !== "claude" ? [{ id: worker, role: "组员" }] : [] });
+    }
+    try { await this.send(m.id, text); }
+    finally { this.recoveryTeams.delete(m.id); }
   }
 
   async handleAction(id: string, key: string, command: ActionCommand, ticket?: string): Promise<ActionResult> {
@@ -741,6 +1032,10 @@ export class RunManager extends EventEmitter {
       if (item && (item.native || !["failed", "question", "approval", "verification"].includes(item.kind) || item.blocked))
         throw new Error("该事项需要在原对话处理");
       this.push(id, { k: "action_resolved", key, decision: command });
+      const active = this.active.get(id);
+      if (item?.manualHold && item.taskId && active?.manualHolds?.delete(item.taskId)) active.handoffHandled = true;
+      if (m.status === "waiting" && !m.quotaPause && !this.actionJournal.get(id).list(m).some(waitingDecision))
+        this.saveMeta({ ...m, status: "stopped" });
       return {};
     }
     if (item?.kind !== "interrupted" || (command !== "resume" && command !== "abandon" && !(command === "redispatch" && item.canRedispatch)))
@@ -762,7 +1057,7 @@ export class RunManager extends EventEmitter {
               db.armRedispatch(job.id, turn);
               this.handoffs.set(id, { turn, job: job.id, profile });
               try {
-                await this.send(id, "[重新派发] 用户已请求调度器重新派发 " + job.id + " 给 " + job.who + "。先调用 list_tasks，收取并审查新任务，禁止再次提交同一指令。如未启动，请报告原因并等待用户处理。");
+                await this.recoverTurn(m, "[重新派发] 用户已请求调度器重新派发 " + job.id + " 给 " + job.who + "。先调用 list_tasks，收取并审查新任务，禁止再次提交同一指令。如未启动，请报告原因并等待用户处理。", job.who);
                 if (!this.active.has(id)) throw new Error("组长未能启动，已保留中断记录");
               } catch (error) {
                 this.handoffs.delete(id);
@@ -770,7 +1065,7 @@ export class RunManager extends EventEmitter {
               }
               return {};
             }
-            await this.send(id, recoveryMessage(job, !!ticket));
+            await this.recoverTurn(m, recoveryMessage(job, !!ticket), job.who);
             if (!this.active.has(id)) throw new Error("组长未能启动，已保留中断记录");
           }
           db.takeInterrupted(job.id, id, item.recoveryAt);
@@ -785,7 +1080,7 @@ export class RunManager extends EventEmitter {
       if (warning) return warning;
       if (m.options?.allowOnce?.length) this.saveMeta({ ...m, options: { ...m.options, allowOnce: undefined } });
       const last = edgeEvent(path.join(this.dir(id), "events.jsonl"), "lastUser");
-      await this.send(id, resumeMessage(m, last ? [last] : []));
+      await this.recoverTurn(m, resumeMessage(m, last ? [last] : []));
       if (!this.active.has(id)) throw new Error("组长未能启动，请检查模型和可用额度");
     }
     this.push(id, { k: "action_resolved", key, decision: command });
@@ -818,7 +1113,7 @@ export class RunManager extends EventEmitter {
         typeof m.title !== "string" ||
         typeof m.workdir !== "string" ||
         !Number.isFinite(m.startedAt) ||
-        !["running", "done", "failed", "stopped", "interrupted"].includes(m.status)
+        !["running", "done", "failed", "stopped", "interrupted", "waiting"].includes(m.status)
       )
         return null;
       // Up to 2.5.7 a title made of files began with 附件：, which pushed the names themselves out of the list.
@@ -838,11 +1133,22 @@ export class RunManager extends EventEmitter {
     writeFileSync(file + ".tmp", JSON.stringify(m, null, 2));
     renameSync(file + ".tmp", file);
     const prior = this.metas.get(m.id);
+    if (m.status === "waiting" && m.quotaPause?.state === "scheduled") this.quotaWaiting.add(m.id);
+    else this.quotaWaiting.delete(m.id);
+    const owner = this.quotaOwners.get(m.id);
+    // Renaming or changing settings can save a still-scheduled thread while
+    // its files are being checked. Only a terminal transition releases it.
+    const checking = m.quotaPause?.state === "scheduled" && m.quotaPause.id === owner?.ticket;
+    if (owner && m.status !== "running" && !checking) {
+      withDispatch(owner.profile, db => db.finishResume(m.id, owner.ticket));
+      this.quotaOwners.delete(m.id);
+    }
     this.metas.set(m.id, m);
     if (prior?.title !== m.title || prior.status !== m.status || prior.projectId !== m.projectId || prior.archivedAt !== m.archivedAt)
       this.emit("actions");
     // Finishing one lead can immediately start another. Publish only the final
     // snapshot for this tick so the tray never announces a spurious failure.
+    if (prior?.status === m.status && prior.quotaPause !== m.quotaPause) this.emit("actions");
     if (this.notifyPending || !this.listenerCount("runs")) return;
     this.notifyPending = true;
     queueMicrotask(() => {
@@ -924,6 +1230,14 @@ export class RunManager extends EventEmitter {
     }
     if (body.k !== "worker" && body.k !== "worker_tokens" && body.k !== "stderr" && body.k !== "text") this.emit("actions");
     this.emit("event", id, ev);
+    if (body.k === "task_wait") {
+      // Internal dependency/worker/quota queues are not project conflicts.
+      const kind = body.waitReason.kind;
+      if (kind === "stalled" || kind === "external_files") {
+        try { this.coordination?.signal(id, kind === "stalled" ? "stall" : "conflict"); }
+        catch (e) { console.warn("[coordination]", e); }
+      }
+    }
     if (body.k === "verdict" && body.id) {
       const turn = this.active.get(id);
       if (turn?.delivered?.delete(body.id)) void updateObservation(turn.performanceDir, underLock, body.id, { verdict: body.pass }).catch(() => {});
@@ -953,7 +1267,7 @@ export class RunManager extends EventEmitter {
   // turns need no probe. Queued turns can reuse the same CLI capability.
   private snapshotCli?: string;
   private async prepareClaude(meta: RunMeta) {
-    if ((this.ctx.group?.(meta)?.lead ?? "claude") !== "claude") return;
+    if (this.groupFor(meta)?.lead !== "claude") return;
     const exe = locateClaude();
     if (exe) this.snapshotCli = await supportsClaudeSnapshot(exe) ? exe : undefined;
   }
@@ -1018,10 +1332,9 @@ export class RunManager extends EventEmitter {
     const text = this.firstMessage(id);
     const before = this.meta(id);
     if (!text || !before) return true;
-    // A requested title must stay inside the selected work group. A deleted
-    // preset resolves to the default group for new work, not for old titles.
-    const group = this.ctx.group?.(before);
-    const matches = !before.options?.groupId || before.options.groupId === group?.id;
+    // A deleted preset must never trigger title generation by a different agent.
+    const group = this.groupFor(before);
+    const matches = !!group && (!before.options?.groupId || before.options.groupId === group.id);
     const members = group?.members.map((m) => m.id) ?? [];
     const allowClaude = matches && ((group?.lead ?? "claude") === "claude" || members.includes("claude"));
     const allowDeepseek = matches && this.ctx.agents().some((a) => a.builtin === "deepseek" && a.enabled && members.includes(a.id));
@@ -1051,7 +1364,9 @@ export class RunManager extends EventEmitter {
   /** Re-read both the current turn and the latest settings after a slow copy.
    * A finishing turn may have already handed off to another lead. */
   async send(id: string, text: string, attachments?: Attachment[], mode?: "steer" | "redirect" | "queue") {
-    if (!this.meta(id)) throw new Error("没有这个任务");
+    const before = this.meta(id);
+    if (!before) throw new Error("没有这个任务");
+    if (!this.active.has(id) && !this.groupFor(before)) throw new Error("请先为这个对话选择工作组");
     if (this.orphanRuns.has(id)) throw new Error("仍有运行中的成员，请等原进程退出后再继续");
     if (this.preparing.has(id)) throw new Error("附件正在准备中，请稍后再发送");
     this.coordination?.assertRun(this.meta(id)!);
@@ -1067,6 +1382,7 @@ export class RunManager extends EventEmitter {
       if (active) return void this.deliver(id, active, text, files, active === origin && mode ? mode : "queue");
       if (this.meta(id)?.sessionId) await this.prepareClaude(this.meta(id)!);
       this.coordination?.assertRun(this.meta(id)!);
+      if (!this.groupFor(this.meta(id)!)) throw new Error("请先为这个对话选择工作组");
       this.continueTurn(this.meta(id)!, text, files);
     } finally {
       this.preparing.delete(id);
@@ -1075,6 +1391,7 @@ export class RunManager extends EventEmitter {
 
   private continueTurn(m: RunMeta, text: string, files: Attachment[], from?: ProjectFrom) {
     if (m.coordinator) this.coordination?.resumeManager(m);
+    m = this.revokeQuota(m);
     // A failed/stopped turn may have left only a partial transcript.
     // Do not treat its pending tool request or file read as an answer.
     this.saveMeta({ ...m, status: "running", endedAt: undefined, archivedAt: undefined, triedGroups: undefined,
@@ -1087,7 +1404,7 @@ export class RunManager extends EventEmitter {
     const m = this.meta(id);
     if (!m) throw new Error("没有这个对话");
     if (on && this.isRunning(id)) throw new Error("任务还在运行，先停止或等它结束再归档");
-    this.saveMeta({ ...m, archivedAt: on ? Date.now() : undefined });
+    this.saveMeta({ ...(on ? this.revokeQuota(m) : m), archivedAt: on ? Date.now() : undefined });
   }
 
   /** Rename a conversation (its first instruction stays in the log). */
@@ -1145,6 +1462,10 @@ export class RunManager extends EventEmitter {
 
   private deliverQueued(id: string, act: Active) {
     if (!act.after.length || (act.stopped && !act.redirect)) return;
+    if (act.manualHolds?.size || act.handoffHandled) {
+      this.push(id, { k: "notice", warn: true, text: "返工已停止。排队消息保留在对话里，尚未执行，请先核对并手动继续。" });
+      return;
+    }
     const next = act.after.splice(0).filter(n => {
       const blocked = n.projectFrom && this.projectBlock(this.meta(id)!, n.projectFrom.id, n.sourceOptions, n.projectFrom.epoch);
       if (!blocked) return true;
@@ -1216,11 +1537,38 @@ export class RunManager extends EventEmitter {
     active.performanceDir = this.performanceDir(meta);
     const delivered = (active.delivered = new Set<string>());
     const receipts = new Set<string>();
+    const repairs = new Map<string, string>();
+    const verification = active.verificationPending = new Set<string>();
     const uncollected = (active.uncollected = new Set<string>());
     const pending = active.pendingEvents = new Map<string, RunEvent[]>();
     const tail = new WorkerTail(
       this.dir(id),
       (body) => {
+        if (body.k === "verification" && body.source !== "preflight" && body.command !== "隔离副本预检") {
+          if (body.passed && (!body.status || body.status === "passed")) verification.delete(body.id);
+          else verification.add(body.id);
+        }
+        if (body.k === "rework") {
+          const root = body.rework.rootId ?? body.id;
+          if (body.rework.state === "held") {
+            verification.delete(body.id);
+            (active.manualHolds ??= new Set()).add(body.id);
+          } else if (body.rework.state === "assigned") {
+            // A retry supersedes the previous failed attempt. Neither a
+            // successful worker nor a preflight test constitutes acceptance.
+            verification.delete(repairs.get(root) ?? root);
+            repairs.set(root, body.id);
+            verification.add(body.id);
+          }
+        }
+        if (body.k === "task_suspended") {
+          const task = computerTasks.get(body.id);
+          if (running.delete(body.id) && task) this.bump(id, task.who, -1);
+          computerTasks.delete(body.id);
+          active.tasks.delete(body.id);
+          receipts.delete(body.id);
+          pending.delete(body.id);
+        }
         if (body.k === "task_collected") {
           uncollected.delete(body.id);
           return;
@@ -1258,8 +1606,12 @@ export class RunManager extends EventEmitter {
           if ((body.k === "task_review" && body.approved) || summarizeReview(body.fileReviews)?.written) active.approvedDelivery = true;
         }
         const ev = this.push(id, body);
+        if (body.k === "task_responsive") {
+          const history = pending.get(body.id);
+          if (history) pending.set(body.id, history.filter(row => row.k !== "task_wait"));
+        }
         if (body.k === "delegate") pending.set(body.id, [ev]);
-        else if (body.k === "task_wait" || body.k === "task_review_progress" || body.k === "verification") {
+        else if (body.k === "task_wait" || body.k === "rework" || body.k === "task_review_progress" || body.k === "verification") {
           // Keep only the latest snapshots when the start of the task is off-page.
           const events = pending.get(body.id);
           if (events) pending.set(body.id, [...events.filter((e) => e.k !== body.k), ev]);
@@ -1275,15 +1627,24 @@ export class RunManager extends EventEmitter {
     return tail;
   }
 
+  private handoffStatus(id: string, act: Active): "stopped" | "waiting" | undefined {
+    if (act.stopped) return "stopped";
+    if (act.manualHolds?.size) return "waiting";
+    // A human may have acknowledged one hold while the lead was exiting.
+    // Preserve other independent decisions, including permissions and questions.
+    if (act.handoffHandled)
+      return this.actionJournal.get(id).list(this.meta(id)!).some(waitingDecision) ? "waiting" : "stopped";
+  }
+
   private pendingWork(a: Active) {
-    return !a.stopped && !!(a.tasks.size || a.proposals.size || a.uncollected?.size);
+    return !a.stopped && !!(a.tasks.size || a.proposals.size || a.uncollected?.size || a.verificationPending?.size);
   }
   private unfinished(id: string, a: Active) {
     if (!this.pendingWork(a)) return false;
     this.push(id, {
       k: "notice",
       warn: true,
-      text: `组长退出时仍有 ${a.tasks.size} 项未完成、${a.proposals.size} 项未审、${a.uncollected?.size ?? 0} 项未收取。未批准的隔离改动没有写入，请继续检查并重新委派。`,
+      text: `组长退出时仍有 ${a.tasks.size} 项未完成、${a.proposals.size} 项未审、${a.uncollected?.size ?? 0} 项未收取、${a.verificationPending?.size ?? 0} 项待验证。未批准的隔离改动没有写入，请继续检查并重新委派。`,
     });
     return true;
   }
@@ -1303,6 +1664,8 @@ export class RunManager extends EventEmitter {
   }
 
   stop(id: string, redirect = false) {
+    const m = this.meta(id);
+    if (m?.quotaPause) this.saveMeta(this.revokeQuota(m));
     const a = this.active.get(id);
     if (!a) return;
     // A later Stop or app shutdown cancels a redirect still waiting for close.
@@ -1322,14 +1685,41 @@ export class RunManager extends EventEmitter {
     return this.ctx.dispatchDirectory ?? path.join(path.dirname(this.ctx.agentsFile), "dispatch");
   }
 
-  private performanceDir(meta: RunMeta) {
+  // Only the main process derives paths, from the registered project list.
+  // The renderer receives aggregate numbers, never individual dispatch rows.
+  async efficiency(projects: { id: string }[], filter: DeliveryFilter) {
+    const profile = this.dispatchDirectory;
+    const budgets = this.ctx.settings().projectTokenBudgets;
+    const selected = projects.filter(p => !filter.projectId || p.id === filter.projectId);
+    const sums = new Map<string, { tokens: number; unknown: number }>();
+    const sum = (r?: Record<string, number>) => Object.values(r ?? {}).reduce((n, value) =>
+      n + (Number.isFinite(value) && value > 0 ? value : 0), 0);
+    for (const m of this.metas.values()) {
+      if (!m.projectId) continue;
+      const total = sums.get(m.projectId) ?? { tokens: 0, unknown: 0 };
+      total.tokens += sum(m.tokens);
+      total.unknown += sum(m.missingUsage);
+      sums.set(m.projectId, total);
+    }
+    const data: ProjectHistory[] = [];
+    for (let i = 0; i < selected.length; i += 6) {
+      data.push(...await Promise.all(selected.slice(i, i + 6).map(async ({ id }) => ({
+        id, rows: await readProjectHistory(this.performanceDir({ projectId: id, id })),
+        lifetimeTokens: sums.get(id)?.tokens, unknownCalls: sums.get(id)?.unknown, budget: budgets?.[id],
+      }))));
+      if (profile !== this.dispatchDirectory) throw new Error("工作账号已改变，请刷新");
+    }
+    return deliveryReport(data, filter);
+  }
+
+  private performanceDir(meta: Pick<RunMeta, "id" | "projectId">) {
     const key = meta.projectId || meta.id;
     return path.join(this.dispatchDirectory, "history-" + path.basename(key));
   }
 
   /** Environment of the bridge (MCP server) for a conversation: logs, board, permission, work group … */
   private bridgeEnv(meta: RunMeta, runDir: string, attDir: string, grants: ReturnType<typeof cleanGrants>, inbound = false) {
-    const g = this.ctx.group?.(meta);
+    const g = this.groupFor(meta);
     const settings = this.ctx.settings();
     const agents = this.ctx.agents();
     const perm = meta.options?.permission ?? "whitelist";
@@ -1339,7 +1729,7 @@ export class RunManager extends EventEmitter {
     } : undefined;
     const quotaOf = (id: string) => this.ctx.memberQuota?.(id, meta.options?.agentModels?.[id]?.model) ?? "";
     const status = this.ctx.memberState;
-    const team = teamRoster(agents, g, perm, status ? (id) => status(id, meta.options?.agentModels?.[id]?.model) : undefined, quotaOf, settings.claudeProfile);
+    const team = teamRoster(agents, g, perm, status ? (id) => status(id, meta.options?.agentModels?.[id]?.model, meta.options?.agentModels?.[id]?.effort) : undefined, quotaOf, settings.claudeProfile);
     const env: Record<string, string> = {
       ELECTRON_RUN_AS_NODE: "1",
       // 「程序路径」 overrides and the PATH they need (npm CLIs start with #!/usr/bin/env node)
@@ -1354,6 +1744,8 @@ export class RunManager extends EventEmitter {
       MAO_COMPUTER_RUN_ID: meta.id,
       ...(process.platform === "win32" || process.platform === "darwin" ? { MAO_COMPUTER_USE: "1" } : {}),
       MAO_PARALLEL: String(settings.parallelTasks ?? 3),
+      MAO_MAX_AUTO_REWORK: String(settings.maxAutoRework ?? 2),
+      MAO_DELIVERY_RANKING: settings.deliveryRanking === false ? "0" : "1",
       MAO_CAPACITY_DIR: this.dispatchDirectory,
       MAO_PERFORMANCE_DIR: this.performanceDir(meta),
       MAO_STRATEGY: settings.strategy ?? "balanced",
@@ -1395,17 +1787,30 @@ export class RunManager extends EventEmitter {
 
   private leadLimit(meta: RunMeta, lead: string) {
     const choice = meta.options?.agentModels?.[lead];
-    const state = this.ctx.memberState?.(lead, choice?.model);
+    const state = this.ctx.memberState?.(lead, choice?.model, choice?.effort);
     return state && !state.ok && (isUsageLimit(state.note) || isRateLimit(state.note)) ? state.note : undefined;
   }
 
   /** One turn of a conversation, by the lead of its work group. */
   private turn(id: string, text: string, first: boolean, files: Attachment[] = [], steer?: SteerTurn, silent = false): number | undefined {
-    this.ctx.beforeTurn?.();
     const meta = this.meta(id)!;
-    const g = this.ctx.group?.(meta) ?? { id: "default", name: "默认", lead: "claude", members: [] };
+    // resumeQuota already checked before claiming, and blocks updates until
+    // the worker exits. Never throw a second installation check after claiming.
+    if (!silent || !meta.resumedTicket) this.ctx.beforeTurn?.();
+    const g = this.groupFor(meta);
+    if (!g) {
+      // The preset can be removed while attachments are being adopted, or while a turn is queued.
+      if (!steer && !silent) this.push(id, { k: "user", text, ...(files.length ? { attachments: files } : {}) });
+      this.push(id, { k: "stderr", text: "原工作组不可用，请重新选择工作组再继续。" });
+      this.push(id, { k: "exit", code: null, stopped: false });
+      this.saveMeta({ ...this.meta(id)!, status: "failed", endedAt: Date.now() });
+      return;
+    }
     const handoff = first || meta.turnLead === g.lead ? "" : this.handoff(id, g.lead, silent);
-    if (meta.turnLead !== g.lead) this.saveMeta({ ...meta, turnLead: g.lead });
+    if (!silent) {
+      const preceding = this.seqs.get(id) ?? edgeEvent(path.join(this.dir(id), "events.jsonl"), "last")?.seq ?? 0;
+      this.saveMeta({ ...meta, turnLead: g.lead, taskFromSeq: preceding + 1, triedGroups: undefined, resumedTicket: undefined });
+    } else if (meta.turnLead !== g.lead) this.saveMeta({ ...meta, turnLead: g.lead });
     // Record the original input once, before launching any backend. The
     // model also receives its provenance on retries and group changes.
     let seq: number | undefined;
@@ -1460,19 +1865,58 @@ export class RunManager extends EventEmitter {
     const agents = this.ctx.agents();
     const profile = this.ctx.settings().claudeProfile;
     const name = (x: string) => leadName(x, agents, profile);
-    if (meta.managedLead || meta.coordinator) return false;
-    const groups = this.ctx.groups?.() ?? [];
-    const cur = this.ctx.group?.(meta);
+    const cur = this.groupFor(meta);
+    const assigned = !!(meta.managedLead || meta.coordinator);
+    // A project appointment never participates in normal team rotation.
+    const groups = assigned ? (cur && cur.lead === meta.managedLead && cur.lead === lead ? [cur] : [])
+      : (this.ctx.groups?.() ?? []).filter(g => g.id !== LEGACY_GROUP_ID);
     const at = groups.findIndex((g) => g.id === cur?.id);
+    const selected = original?.groupId ?? meta.options?.groupId;
+    if (!assigned && selected && selected !== LEGACY_GROUP_ID &&
+        (at < 0 || cur?.id !== selected || cur.lead !== lead)) {
+      this.push(id, { k: "notice", warn: true, text: "原工作组已删除或负责人已变化，未自动交接。请重新选择工作组后继续。" });
+      for (const q of queued) if (q.projectFrom)
+        this.push(id, { k: "notice", warn: true, projectSid: q.sid, text: "原工作组已变化，同项目指令未送达。" });
+      return false;
+    }
     const tried = [...new Set([...(meta.triedGroups ?? []), ...(cur ? [cur.id] : [])])];
     const usable = (x: string) => {
       const agent = agents.find(a => a.id === x);
       const supported = agent && (meta.options?.permission === "plan" ? canLeadPlan(agent) : leadKind(agent));
-      return (x === "claude" || supported) && (this.ctx.memberState?.(x, meta.options?.agentModels?.[x]?.model)?.ok ?? true);
+      return (x === "claude" || supported) && (this.ctx.memberState?.(x, meta.options?.agentModels?.[x]?.model, meta.options?.agentModels?.[x]?.effort)?.ok ?? true);
     };
+    if (meta.resumedTicket) {
+      this.push(id, { k: "notice", warn: true, text: "单次续做后仍无额度，已停止，不会再次自动请求。" });
+      return false;
+    }
     const next = [...groups.slice(at + 1), ...groups.slice(0, Math.max(0, at))].find((g) => !tried.includes(g.id) && g.lead !== lead && usable(g.lead));
     const why = clip(reason.split("\n").find((l) => isUsageLimit(l)) ?? "", 120);
     if (!next) {
+      let unknownReset: WorkGroup | undefined;
+      const windows = groups.flatMap(group => {
+        const agent = agents.find(a => a.id === group.lead);
+        if (group.lead !== "claude" && !(agent && (meta.options?.permission === "plan" ? canLeadPlan(agent) : leadKind(agent)))) return [];
+        const opt = meta.options?.agentModels?.[group.lead];
+        const state = this.ctx.memberState?.(group.lead, opt?.model, opt?.effort);
+        if (!state || state.ok || isRateLimit(state.note) || !isUsageLimit(state.note)) return [];
+        if (state.estimatedReset || !state.quotaRetryAt) {
+          unknownReset ??= group;
+          return [];
+        }
+        const at = Math.max(state.quotaRetryAt, this.ctx.earliestBack?.([group.lead]) ?? 0);
+        return Number.isSafeInteger(at) && at > Date.now() ? [{ group, at }] : [];
+      }).sort((a, b) => a.at - b.at);
+      const recipient = windows[0]?.group ?? unknownReset;
+      if (assigned && (!windows[0] || this.coordination?.resumeEpoch(meta) === undefined)) {
+        this.push(id, { k: "notice", warn: true,
+          text: "指定负责人额度已用尽，未切换工作组。请在额度恢复后回到原对话手动继续，或在项目统筹中调整负责人。" +
+            (queued.length ? "未读的排队消息保留在对话中，请核对后重新发送。" : "") });
+        return false;
+      }
+      if (recipient) {
+        void this.pauseForQuota(meta, recipient, queued, original, windows[0]?.at).catch(error => console.warn("[quota] 无法挂起", error));
+        return true;
+      }
       const back = this.ctx.earliestBack?.([lead, ...groups.map((g) => g.lead)]);
       const when = back && back > Date.now() ? `最早约 ${new Date(back).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })} 恢复。` : "";
       const hint = groups.some((g) => g.lead !== lead) ? "其他工作组的组长现在也不可用" : "没有由其他成员带队的工作组，可以在「设置 → 工作组」里新建一个";
@@ -1711,7 +2155,7 @@ export class RunManager extends EventEmitter {
     if (existsSync(attDir)) args.push("--add-dir", attDir);
 
     const agents = this.ctx.agents();
-    const group = this.ctx.group?.(meta);
+    const group = this.groupFor(meta);
     const member = (id: string) => agents.some(a => a.builtin === id && a.enabled && (!group || group.members.some(m => m.id === a.id)));
     let sys = CLAUDE_LEAD + STEER_RULES;
     if (!full) sys += "\nOnly write within cwd and writable grants. No global installs, PATH/system changes, git push or external repos.";
@@ -1924,7 +2368,7 @@ export class RunManager extends EventEmitter {
         const receipt: ClaudeResult = {
           k: "result",
           claudeMode: restore && pending ? "restored" : mode ?? "normal",
-          ok: resultOk && !this.pendingWork(act),
+          ok: resultOk && !this.pendingWork(act) && !this.handoffStatus(id, act),
           costUsd,
           durationSec: ev.duration_ms ? Math.round(ev.duration_ms / 1000) : undefined,
           turns: ev.num_turns,
@@ -1983,8 +2427,8 @@ export class RunManager extends EventEmitter {
       // their own turn, and never replay work after a stop, error or tool use.
       if (pending) {
         const limit = !restore && !act.stopped ? this.leadLimit(meta, "claude") : undefined;
-        if (!restore && !limit && code === 0 && resultOk && !act.stopped && !act.inputFailed && !this.pendingWork(act) &&
-            (this.ctx.group?.(meta)?.lead ?? "claude") === "claude") {
+        if (!restore && !limit && code === 0 && resultOk && !act.stopped && !act.inputFailed && !this.pendingWork(act) && !this.handoffStatus(id, act) &&
+            this.groupFor(meta)?.lead === "claude") {
           try {
             // Options set during a turn (especially allowOnce) are for the
             // next user message. Only the transcript and meters advanced.
@@ -2010,7 +2454,8 @@ export class RunManager extends EventEmitter {
       this.busy.delete(id);
       this.emit("activity", this.activity());
       this.push(id, { k: "exit", code, stopped: act.stopped, ...(act.redirect ? { redirect: true } : {}) });
-      const status = act.stopped ? "stopped" : !this.unfinished(id, act) && !act.inputFailed && code === 0 && resultOk ? "done" : "failed";
+      const status = this.handoffStatus(id, act) ??
+        (!this.unfinished(id, act) && !act.inputFailed && code === 0 && resultOk ? "done" : "failed");
       if (status === "failed" && /log ?in|auth|401|unauthori[sz]ed|oauth|expired/i.test(errText + lastResultText)) this.emit("claudeAuthSuspect", id);
       this.saveMeta({ ...this.meta(id)!, status, endedAt: Date.now(), ...(status === "done" ? { triedGroups: undefined } : {}) });
       this.markSeen(id, "claude");
@@ -2022,7 +2467,7 @@ export class RunManager extends EventEmitter {
         c.status = status;
         c.claims = [];
         delete c.waitingFor;
-        c.planStep = status === "done" ? "已完成" : status === "stopped" ? "已停止" : "已失败";
+        c.planStep = status === "done" ? "已完成" : status === "waiting" ? "返工挂起，待人工核对" : status === "stopped" ? "已停止" : "已失败";
       });
       // Steering messages that did not get into this process: deliver them as the next turn
       // (unless the user stopped the task outright).
@@ -2514,7 +2959,7 @@ export class RunManager extends EventEmitter {
       current.replyLead = mode && ok && code === 0 && lastAnswer && (!usedTools || mode === "files") && !act.stopped ? g.lead : undefined;
       if (requested && !lastAnswer) {
         const limit = this.leadLimit(meta, g.lead);
-        const group = this.ctx.group?.(current);
+        const group = this.groupFor(current);
         const changed = group?.id !== g.id || group?.lead !== g.lead ||
           initialRoute !== route(this.ctx.agents().find(a => a.id === g.lead));
         if (mode === "auto" && !restore && !limit && ok && code === 0 && !act.stopped && !usedTools &&
@@ -2545,13 +2990,13 @@ export class RunManager extends EventEmitter {
         k: "result",
         who: g.lead,
         replyMode: restore ? "restored" : mode ?? "normal",
-        ok: ok && code === 0 && !act.stopped,
+        ok: ok && code === 0 && !this.handoffStatus(id, act),
         text: "",
         ...fields,
         durationSec: Math.round((Date.now() - startedAt) / 1000),
       });
       this.push(id, { k: "exit", code, stopped: act.stopped, ...(act.redirect ? { redirect: true } : {}) });
-      const status = act.stopped ? "stopped" : code === 0 && ok ? "done" : "failed";
+      const status = this.handoffStatus(id, act) ?? (code === 0 && ok ? "done" : "failed");
       errText = errText.trim();
       if (status === "failed" && errText) this.push(id, { k: "stderr", text: clip(errText, 800) });
       const activeSession = current.leadSessions?.[g.lead];
@@ -2567,7 +3012,7 @@ export class RunManager extends EventEmitter {
         c.status = status;
         c.claims = [];
         delete c.waitingFor;
-        c.planStep = status === "done" ? "已完成" : status === "stopped" ? "已停止" : "已失败";
+        c.planStep = status === "done" ? "已完成" : status === "waiting" ? "返工挂起，待人工核对" : status === "stopped" ? "已停止" : "已失败";
       });
       if (outOfQuota) return void this.switchGroup(id, g.lead, reason, act.after.splice(0), meta.options);
       this.deliverQueued(id, act);

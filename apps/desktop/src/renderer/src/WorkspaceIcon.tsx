@@ -1,6 +1,8 @@
 // One stroke weight for navigation at both normal and compact window sizes.
 const paths = {
   control: "M4 4h7v9H4zM15 4h5v5h-5zM15 13h5v7h-5zM4 17h7v3H4z",
+  stall: "M3 12h4l3-8 4 16 3-8h4",
+  quota: "M12 3a9 9 0 1 1-8.4 5.8M3 3v6h6M12 7v5l4 2",
   inbox: "M3 13 6 5h12l3 8v6H3zM3 13h5l1.5 3h5l1.5-3h5",
   archive: "M3 4h18v5H3zM5 9v11h14V9M10 13h4",
   unarchive: "M3 4h18v5H3zM5 9v11h14V9M12 17v-5m-2.5 2.2L12 11.7l2.5 2.5",

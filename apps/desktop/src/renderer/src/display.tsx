@@ -29,6 +29,7 @@ export const STATUS_TEXT: Record<RunMeta["status"], string> = {
   failed: "失败",
   stopped: "已停止",
   interrupted: "已中断",
+  waiting: "已挂起",
 };
 
 const activityIcons = { cmd: "terminal", tool: "cube", say: "chat", file: "edit", error: "warn" } as const;

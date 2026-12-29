@@ -13,7 +13,7 @@ import { isolatedScope, delegationScope, preCancelled, type AgentResult, type Wo
 import { markBusy, markIdle, pickSessionState, saveSession } from "./sessions.js";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { quietAgyUpdater, useManagedPath } from "./locate.js";
-import { assign, summarize, taskKind } from "./ranking.js";
+import { assign, deliveryKind, summarize, taskKind } from "./ranking.js";
 import { activeWorkers } from "./capacity.js";
 import { previousChoice, rankingContext, getContext, setContext, stats } from "./coordination.js";
 import { registerDesktopGuard } from "./desktopGuard.js";
@@ -182,6 +182,8 @@ const taskFields = {
   dependsOn: z.array(z.string()).max(20).optional(),
   requireVerified: z.boolean().optional().describe("Require approved dependencies with passing record_verification."),
   kind: z.enum(["read", "edit", "test", "desktop"]).optional().describe("Scoring only, no extra access."),
+  maxAutoRework: z.number().int().min(0).max(5).optional().describe("Lower repair limit. 0 disables."),
+  category: z.enum(["code", "test", "docs", "review", "desktop"]).optional(),
   writePaths: z
     .array(z.string().min(1).max(500))
     .max(32)
@@ -221,7 +223,7 @@ function candidate(who: string, a: Request, registry: AgentDef[], routes?: Route
   const model =
     a.model || (who === "codex" ? process.env.MAO_CODEX_MODEL : who === "claude" ? claudeMember()?.model : def?.openai?.model || def?.defaultModel) || "默认";
   const effort = a.reasoningEffort || (who === "codex" ? process.env.MAO_CODEX_EFFORT : (routes?.[who]?.effort ?? def?.defaultEffort));
-  return { who, kind: taskKind(a), model: (model + (effort ? " · " + effort : "")).slice(0, 160), adapter: def?.type ?? "builtin" };
+  return { who, kind: taskKind(a), category: deliveryKind(a), model: (model + (effort ? " · " + effort : "")).slice(0, 160), adapter: def?.type ?? "builtin" };
 }
 
 function explain(choice: ReturnType<typeof assign>[number], strategy: string, count: number) {
@@ -293,6 +295,7 @@ async function prepareMember(who: string, args: Request, busy: string[], canWait
   args.apiRoute = def?.openai && live.routes?.[who]
     ? { baseUrl: def.openai.baseUrl, model: def.openai.model }
     : undefined;
+  args.effectiveEffort = who === "codex" ? process.env.MAO_CODEX_EFFORT : (live.routes?.[who]?.effort ?? def?.defaultEffort);
   args.profile = candidate(who, args, registry, live.routes);
   return who;
 }
@@ -379,7 +382,7 @@ team?.registerTool(
   "record_verification",
   {
     description:
-      "Report actual results after approval. Pass the token from begin_verification to check that the input files stayed unchanged. Without a snapshot this is a lead report. Stale results require retesting. This tool does not execute commands.",
+      "Report actual tests after approval, using the token from begin_verification. Failures may enqueue an isolated repair. Collect its new ID using wait_all, review it, begin a NEW verification, rerun tests and record its result. Never duplicate a repair or retry a human hold. This tool does not run commands.",
     inputSchema: { ...idsSchema, command: z.string().min(1).max(500), passed: z.boolean(), summary: z.string().max(1500), token: z.string().min(1).optional() },
   },
   ({ ids, command, passed, summary, token }) => guard(() => text(scheduler.verify(ids, command, passed, summary, token))),

@@ -1,5 +1,6 @@
 // Generic "spawn an agent CLI, feed the task on stdin, parse JSONL events" runner.
 import { spawn } from "node:child_process";
+import { heartbeat, classifyActivity } from "./stall.js";
 import { randomBytes } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Usage, UsageCheckpoint } from "./usage.js";
@@ -100,6 +101,8 @@ export interface RunSpec {
 
 /** Per-delegation scope shared by the scheduler and worker adapters. */
 export const isolatedScope = new AsyncLocalStorage<boolean>();
+// An isolated repair may never inherit the live conversation's desktop tools.
+export const repairScope = new AsyncLocalStorage<boolean>();
 export const delegationScope = new AsyncLocalStorage<string>();
 /** Running agent processes by delegation id: cancel_delegation stops them. */
 export const cancellers = new Map<string, (reason: string) => void>();
@@ -177,6 +180,7 @@ export async function runAgent(spec: RunSpec): Promise<AgentResult> {
       resolve({ code: null, spawnError: String(e?.message ?? e) });
       return;
     }
+    heartbeat(scope, "output", child.pid, logFile);
     if (scope)
       cancellers.set(scope, (reason) => {
         if (cancelled) return;
@@ -195,6 +199,7 @@ export async function runAgent(spec: RunSpec): Promise<AgentResult> {
       if (!l) return;
       try {
         const ev = JSON.parse(l);
+        heartbeat(scope, classifyActivity(ev));
         log({ kind: "event", ev });
         if (sessionId === undefined) {
           const id = ev?.thread_id ?? ev?.conversation_id ?? ev?.init?.conversation_id ?? ev?.step_update?.conversation_id ?? ev?.result?.conversation_id ?? (spec.agent === "claude" ? ev?.session_id : undefined);
@@ -218,6 +223,7 @@ export async function runAgent(spec: RunSpec): Promise<AgentResult> {
     };
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (d: string) => {
+      if (d.trim()) heartbeat(scope, "output");
       buf += d;
       let i;
       while ((i = buf.indexOf("\n")) >= 0) {
@@ -227,6 +233,7 @@ export async function runAgent(spec: RunSpec): Promise<AgentResult> {
     });
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (d: string) => {
+      if (d.trim()) heartbeat(scope, "output");
       stderr += d;
       if (stderr.length > 200_000) stderr = stderr.slice(-100_000);
     });

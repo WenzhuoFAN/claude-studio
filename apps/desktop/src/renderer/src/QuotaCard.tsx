@@ -1,8 +1,6 @@
 import { memo, useState, type CSSProperties, type ReactNode } from "react";
 import { glmModelLabel } from "../../shared/glm";
-import { managedGroup } from "./useCoordination";
-import { newGroupId, resolveGroup } from "../../shared/groups";
-import type { AgentDef, ApiBalance, AuthInfo, GroupPresets, Quota, RunMeta, RunOptions } from "../../shared/types";
+import type { AgentDef, ApiBalance, AuthInfo, WorkGroup, Quota, RunMeta, RunOptions } from "../../shared/types";
 import { fmtTokens, who } from "./derive";
 import { balanceMissing, balanceSpent, GlmPackList, PresenceAvatar, quotaColor, quotaOf, resetLabel, useGlmPacks, usePlan, usePresence, wholePercent } from "./display";
 import type { DispatchExpansion } from "./dispatchExpansion";
@@ -146,18 +144,16 @@ function PackAccount({ id, busy, model: pinned, effort, reading: { q, api, loadi
 const PREVIEW = 6;
 
 /** What is left on the account of each member of the group. */
-export const QuotaCard = memo(function QuotaCard({ agents, agentModels, presets, meta, running, quota, auth, expansion }: {
+export const QuotaCard = memo(function QuotaCard({ agents, agentModels, group, meta, running, quota, auth, expansion }: {
   agents: AgentDef[];
   agentModels?: RunOptions["agentModels"];
-  presets: GroupPresets | null;
+  group: WorkGroup;
   meta: RunMeta | null;
   running: boolean;
   quota: Quota;
   auth: AuthInfo | null;
   expansion: DispatchExpansion;
 }) {
-  const selected = meta ? meta.options?.groupId : newGroupId(presets);
-  const group = meta?.managedLead ? managedGroup(agents, meta.managedLead, meta.coordinator) : resolveGroup(presets, selected, agents);
   const lead = running && meta?.turnLead ? meta.turnLead : group.lead;
   const ids = [...new Set([lead, group.lead, ...group.members.map(m => m.id)])];
   const { expanded, setExpanded } = expansion;

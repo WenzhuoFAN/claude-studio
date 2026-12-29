@@ -105,7 +105,7 @@ async function checkDispatch() {
     check(!el(member + " .task-actions"), "Explicitly collapsed current attempt reopened by default");
     await click(member + " .attempt-title");
     await click(".wg-toggle");
-    check([...el(".wg-head select").options].map((o) => o.text).join() === "默认,Codex 组长", "A group is not listed under its own name");
+    check([...el(".wg-head select").options].map((o) => o.text).join() === "请选择工作组,工程组,Codex 组长", "A group is not listed under its own name");
     await click(".task-summary .waiting");
     check(all(".task-row").length === 1 && el(".task-toggle").innerText.includes("等待 #2"), "Filtered dependency renumbered");
     await click(".task-toggle");

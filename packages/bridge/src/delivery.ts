@@ -3,6 +3,8 @@ export type WaitReason =
   | { kind: "dependency" | "approval" | "verification" | "files"; taskId: string }
   | { kind: "member"; agentId: string }
   | { kind: "quota"; agentId: string; retryAt: number }
+  | { kind: "quota_resume"; agentId: string; retryAt: number }
+  | { kind: "stalled"; agentId: string; since: number; minutes: number; probe: "alive" | "gone" | "quiet" }
   | { kind: "external_files"; holder?: LeaseHolder }
   | { kind: "capacity" | "desktop" | "preparing" };
 

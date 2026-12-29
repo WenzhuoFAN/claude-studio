@@ -101,3 +101,18 @@ test("a shared branch cannot smuggle an undecided ancestor into an accepted modu
   assert.equal(c.modules.b.commit, earlier);
   assert.equal(eligible(c), false);
 });
+
+test("waiting modules invalidate stale acceptance even on first observation and cannot release until rechecked", () => {
+  const c = configured();
+  decideModule(c, "a", "include", "deliver");
+  decideModule(c, "b", "defer", "later");
+  recordReview(c, "a", "passed", "previous tests", "a".repeat(40), "b".repeat(40));
+  assert.equal(eligible(c), true);
+  updateModules(c, [{ id: "a", status: "waiting", startedAt: 1, endedAt: 2 }]);
+  assert.equal(c.modules.a.verdict, undefined);
+  assert.equal(eligible(c), false);
+  updateModules(c, [{ id: "a", status: "done", startedAt: 3, endedAt: 4 }]);
+  assert.equal(eligible(c), false);
+  recordReview(c, "a", "passed", "resumed and reverified", "a".repeat(40), "b".repeat(40));
+  assert.equal(eligible(c), true);
+});

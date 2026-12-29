@@ -1,10 +1,10 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { delegationScope, preCancelled } from "./runner.js";
+import { delegationScope, preCancelled, repairScope } from "./runner.js";
 import { computerActionSchema, computerShape, COMPUTER_PROTOCOL, type ComputerReply } from "./computerProtocol.js";
 export { COMPUTER_PROTOCOL, type ComputerReply, type ComputerAction, type ComputerCaller } from "./computerProtocol.js";
 
 export function computerAvailable(): boolean {
-  return process.env.MAO_COMPUTER_USE === "1" && !!process.env.MAO_APP_URL && !!process.env.MAO_APP_TOKEN && !!process.env.MAO_COMPUTER_RUN_ID;
+  return !repairScope.getStore() && process.env.MAO_COMPUTER_USE === "1" && !!process.env.MAO_APP_URL && !!process.env.MAO_APP_TOKEN && !!process.env.MAO_COMPUTER_RUN_ID;
 }
 
 export async function computerUse(agentId: string, args: unknown): Promise<ComputerReply> {

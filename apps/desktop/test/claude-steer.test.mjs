@@ -138,13 +138,14 @@ test("consecutive quota handoffs preserve the unfinished task and each queued fo
   finish(last, { type: "answer", text: "完成" });
 });
 
-test("a quota handoff goes to the group below the built-in one, wherever that stands", async () => {
+test("a quota handoff goes to the group immediately below the selected user preset", async () => {
   const third = { id: "third", name: "第三组", lead: "deepseek", members: [] };
-  const app = studio({ ...settings, groupPresets: [...settings.groupPresets, third], defaultGroup: { index: 1 } },
+  const selected = { id: "selected", name: "当前组", lead: "claude", members: [] };
+  const app = studio({ ...settings, groupPresets: [...settings.groupPresets, selected, third] },
     [...agents, { id: "deepseek", builtin: "deepseek", name: "DeepSeek", type: "builtin", enabled: true }]);
-  const { id } = await app.start("修复报错", project, "p", opts);
+  const { id } = await app.start("修复报错", project, "p", { ...opts, groupId: selected.id });
   finish(calls[0], { ...fail, result: "quota exceeded" });
-  assert.equal(calls[1].args.at(-1), "--lead", "The preset above the built-in group took over");
+  assert.equal(calls[1].args.at(-1), "--lead", "The preset above the selected group took over");
   assert.equal(app.meta(id).options.groupId, "third");
   finish(calls[1], { type: "answer", text: "完成" });
 });
