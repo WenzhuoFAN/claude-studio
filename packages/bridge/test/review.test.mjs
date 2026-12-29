@@ -582,3 +582,37 @@ test("concurrent proposals share the memory budget and a missing spill cannot bl
   assert.doesNotMatch(reviews.reviewText(p.id), /磁盘/);
   await reviews.review(p.id, "reject");
 });
+
+test("a later read error cannot discard files already set aside for recovery", async t => {
+  const root = folder(t), temp = folder(t);
+  t.mock.method(os, "tmpdir", () => temp);
+  const s = await reviews.stageBefore(root);
+  largeFile(path.join(s.cwd, "a-large.bin"));
+  const other = path.join(s.cwd, "z.txt");
+  fs.writeFileSync(other, "new");
+  const { syncBuiltinESMExports } = await import("node:module");
+  const { readFile } = fs.promises;
+  const fail = t.mock.method(fs.promises, "readFile", async (file, ...args) => {
+    if (file === other && !fs.existsSync(path.join(s.cwd, "a-large.bin")))
+      throw Object.assign(new Error("read failed"), { code: "EIO" });
+    return readFile(file, ...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(reviews.stageAfter(s), err => {
+      assert.ok(err instanceof reviews.RecoveryError, err.message);
+      assert.match(err.message, /EIO/);
+      const entries = fs.readdirSync(temp);
+      assert.equal(entries.length, 1);
+      const dir = fs.realpathSync(path.join(temp, entries[0]));
+      assert.ok(err.message.includes(dir));
+      assert.equal(fs.statSync(path.join(dir, "a-large.bin")).size, 33 * 1024 ** 2);
+      return true;
+    });
+    assert.deepEqual(fs.readdirSync(root), []);
+    assert.ok(!reviews.openReviews().some(p => p.root === s.root));
+  } finally {
+    fail.mock.restore();
+    syncBuiltinESMExports();
+  }
+});

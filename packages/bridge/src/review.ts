@@ -129,7 +129,7 @@ export async function stageAfter(s: Stage, cancelled = () => false) {
     } catch (err) {
       // If even a same-volume rename cannot be made, avoid destroying the
       // only copy. Keep it isolated, without proposing unverified bytes.
-      if (!["ENOSPC", "EDQUOT", "EMFILE", "EBUSY", "EACCES", "EPERM"].includes((err as NodeJS.ErrnoException).code ?? "")) throw err;
+      if (!["EIO", "ENOSPC", "EDQUOT", "EMFILE", "EBUSY", "EACCES", "EPERM"].includes((err as NodeJS.ErrnoException).code ?? "")) throw err;
       cleanupOnError = false;
       copies.delete(s.cwd);
       throw new RecoveryError("无法暂存文件，未写回项目。请及时从隔离目录取回成果 " + s.cwd + "。" + recovery.warning);
@@ -191,8 +191,14 @@ export async function stageAfter(s: Stage, cancelled = () => false) {
     return { id, files, checks, recoveryDir: recovery.dir };
   } catch (error) {
     if (recovery.dir) {
-      if (error instanceof RecoveryError) copies.delete(recovery.dir);
-      else await discardStage({ cwd: recovery.dir });
+      // A later I/O error must not destroy outputs already moved out of the
+      // disposable copy. Cancellation and policy failures still clean up.
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (error instanceof RecoveryError && recovery.warning) copies.delete(recovery.dir);
+      else if (code && /^E[A-Z0-9]+$/.test(code) && recovery.warning && !cancelled()) {
+        copies.delete(recovery.dir);
+        throw new RecoveryError("收集改动时发生读写错误（" + code + "），未写回项目。" + recovery.warning);
+      } else await discardStage({ cwd: recovery.dir });
     }
     throw error;
   } finally {

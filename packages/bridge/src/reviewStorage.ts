@@ -110,6 +110,6 @@ export class OutputRecovery {
   }
 
   get warning() {
-    return this.dir ? `${[...this.reasons].join("、")}，${this.count} 个文件未送审，已单独保留在临时目录 ${this.dir}。请及时取回并核对。最大文件为 ${describe(this.top)}` : "";
+    return this.dir && this.count ? `${[...this.reasons].join("、")}，${this.count} 个文件未送审，已单独保留在临时目录 ${this.dir}。请及时取回并核对。最大文件为 ${describe(this.top)}` : "";
   }
 }
