@@ -12,7 +12,7 @@ import path from "node:path";
 import { cancellers, delegationScope, LOG_DIR, preCancelled, reportTask, reportTasks, type AgentResult } from "./runner.js";
 import { formatResult } from "./agents.js";
 import { delegationConflicts, takeUnread } from "./collab.js";
-import { reviewText, trackReview } from "./review.js";
+import { reviewNotice, reviewText, trackReview } from "./review.js";
 import { summarizeReview, type DuplicateConflict, type FileReview, type VerificationRecord, type WaitReason } from "./delivery.js";
 import { captureInputs, changedPaths, matches, type InputSnapshot } from "./verification.js";
 
@@ -532,6 +532,7 @@ export class Scheduler {
     if (out?.workspace) t.output += "\n隔离副本：" + out.workspace;
     if (f) t.output += delegationConflicts(f, t.args.cwd);
     if (out?.checks?.length) t.output += "\n⚠ " + out.checks.join("\n");
+    const notice = t.reviewId && reviewNotice(t.reviewId);
     reportTask({
       k: "delegate_result",
       conflict: t.conflict,
@@ -542,7 +543,7 @@ export class Scheduler {
       durationSec: r?.durationSec,
       ...(r ? resultFields(r.usage) : {}),
       files,
-      answer,
+      answer: notice ? notice + "\n\n" + answer : answer,
       error,
       model: r?.model,
       resumed: r?.resumed,

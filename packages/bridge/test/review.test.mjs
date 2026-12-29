@@ -400,3 +400,219 @@ test("root and subfolder approvals share one project merge lock", async (t) => {
   assert.equal(outcomes.filter((o) => o.complete).length, 1);
   assert.equal(outcomes.flatMap((o) => o.conflicts).length, 1);
 });
+
+test("Swift build directories cannot crowd out source edits or hide ordinary build scripts", async (t) => {
+  const root = folder(t);
+  fs.writeFileSync(path.join(root, "App.swift"), "old");
+  fs.mkdirSync(path.join(root, "DerivedData"));
+  largeFile(path.join(root, "DerivedData", "old.pcm"));
+  const s = await reviews.stageBefore(root);
+  assert.equal(fs.existsSync(path.join(s.cwd, "DerivedData")), false);
+  for (const dir of [".check/modules", "ios/.build", "ios/DerivedData"]) {
+    fs.mkdirSync(path.join(s.cwd, dir), { recursive: true });
+    const file = path.join(s.cwd, dir, "artifact.pcm");
+    fs.writeFileSync(file, "");
+    fs.truncateSync(file, 362 * 1024 ** 2);
+  }
+  fs.mkdirSync(path.join(s.cwd, "build"));
+  fs.writeFileSync(path.join(s.cwd, "build", "generate.ts"), "source");
+  fs.writeFileSync(path.join(s.cwd, "App.swift"), "new");
+  const p = await reviews.stageAfter(s);
+  assert.deepEqual(p.files, { added: ["build/generate.ts"], modified: ["App.swift"], deleted: [] });
+  assert.deepEqual(p.checks, []);
+  assert.equal((await reviews.review(p.id, "approve")).complete, true);
+  assert.equal(fs.readFileSync(path.join(root, "App.swift"), "utf8"), "new");
+  assert.equal(fs.existsSync(path.join(root, ".check")), false);
+  assert.equal(fs.existsSync(path.join(root, "DerivedData", "old.pcm")), true);
+});
+
+test("disk proposals support paging, preflight, partial approvals and tamper detection", async (t) => {
+  const root = folder(t);
+  fs.writeFileSync(path.join(root, "z.txt"), "old");
+  const s = await reviews.stageBefore(root);
+  for (const name of ["a.bin", "b.bin"]) {
+    fs.writeFileSync(path.join(s.cwd, name), "");
+    fs.truncateSync(path.join(s.cwd, name), 32 * 1024 ** 2);
+  }
+  fs.writeFileSync(path.join(s.cwd, "c.json"), "invalid");
+  fs.writeFileSync(path.join(s.cwd, "z.txt"), "x".repeat(8000) + "新正文");
+  const p = await reviews.stageAfter(s);
+  const pending = reviews.openReviews().find((v) => v.id === p.id);
+  t.after(async () => { if (reviews.openReviews().includes(pending)) await reviews.review(p.id, "reject"); });
+  assert.equal(fs.existsSync(s.cwd), false);
+  assert.match(p.checks.join(" "), /c\.json.*JSON/);
+  assert.match(reviews.reviewText(p.id), /64 MiB.*磁盘.*a\.bin/);
+  assert.equal(reviews.reviewText(p.id, "z.txt", 8000), "新正文");
+  const disk = pending.changes.find((c) => c.path === "z.txt").to.file;
+  assert.ok(fs.existsSync(disk));
+  fs.writeFileSync(path.join(root, "z.txt"), "concurrent");
+  assert.deepEqual((await reviews.review(p.id, "approve", ["z.txt"])).conflicts, ["z.txt"]);
+  fs.writeFileSync(path.join(root, "z.txt"), "old");
+  fs.writeFileSync(disk, "y".repeat(8000) + "新正文");
+  assert.throws(() => reviews.reviewText(p.id, "z.txt"), /暂存/);
+  assert.deepEqual((await reviews.review(p.id, "approve", ["z.txt"])).conflicts, ["z.txt"]);
+  assert.equal(fs.readFileSync(path.join(root, "z.txt"), "utf8"), "old");
+  assert.equal((await reviews.review(p.id, "reject", ["z.txt"])).complete, false);
+  assert.equal(fs.existsSync(disk), false);
+  assert.equal((await reviews.review(p.id, "reject")).complete, true);
+  assert.equal(fs.existsSync(path.dirname(disk)), false);
+});
+
+test("oversized edits are recoverable and never interpreted as deletions", async (t) => {
+  const root = folder(t);
+  fs.writeFileSync(path.join(root, "data.raw"), "keep");
+  const s = await reviews.stageBefore(root);
+  largeFile(path.join(s.cwd, "data.raw"));
+  fs.writeFileSync(path.join(s.cwd, "source.js"), "retained");
+  const p = await reviews.stageAfter(s);
+  assert.deepEqual(p.files, { added: ["source.js"], modified: [], deleted: [] });
+  const warning = p.checks.join("\n");
+  assert.match(warning, /32 MiB/);
+  assert.match(warning, /data\.raw/);
+  const dir = p.recoveryDir;
+  assert.equal(path.basename(dir).startsWith("studio-recovery-"), true);
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  assert.ok(warning.includes(dir));
+  assert.deepEqual(fs.readdirSync(dir), ["data.raw"]);
+  assert.equal(fs.statSync(path.join(dir, "data.raw")).size, 33 * 1024 ** 2);
+  assert.equal((await reviews.review(p.id, "approve")).complete, true);
+  assert.equal(fs.readFileSync(path.join(root, "source.js"), "utf8"), "retained");
+  assert.equal(fs.readFileSync(path.join(root, "data.raw"), "utf8"), "keep");
+  assert.ok(fs.existsSync(path.join(dir, "data.raw")));
+});
+
+test("total overflow only recovers changed files and keeps untouched originals in the snapshot", async (t) => {
+  const root = folder(t);
+  for (let i = 0; i < 32; i++) fs.writeFileSync(path.join(root, i + ".bin"), "");
+  fs.writeFileSync(path.join(root, "z-edit.txt"), "old");
+  fs.writeFileSync(path.join(root, "z-private.txt"), "unchanged");
+  const before = await snapshot(root, undefined, true);
+  // Sparse files occupy the full snapshot allowance without copying 1 GiB of data.
+  for (let i = 0; i < 32; i++) fs.truncateSync(path.join(root, i + ".bin"), 32 * 1024 ** 2);
+  fs.writeFileSync(path.join(root, "z-edit.txt"), "new");
+  const recovered = [];
+  const after = await snapshot(root, undefined, true, undefined, before, rel => recovered.push(rel));
+  assert.deepEqual(recovered, ["z-edit.txt"]);
+  assert.equal(after.get("z-private.txt"), before.get("z-private.txt"));
+});
+
+test("cancellation during workspace cleanup discards unreported recovery files and proposals", async (t) => {
+  const root = folder(t), temp = folder(t);
+  t.mock.method(os, "tmpdir", () => temp);
+  const s = await reviews.stageBefore(root);
+  largeFile(path.join(s.cwd, "huge"));
+  fs.writeFileSync(path.join(s.cwd, "source.js"), "pending");
+  await assert.rejects(reviews.stageAfter(s, () => !fs.existsSync(s.cwd)), /取消/);
+  assert.deepEqual(fs.readdirSync(temp), []);
+  assert.ok(!reviews.openReviews().some(p => p.root === s.root));
+});
+
+test("cancellation and blocked output paths do not leak recovery folders", async (t) => {
+  const root = folder(t), temp = folder(t);
+  t.mock.method(os, "tmpdir", () => temp);
+  for (const cancelled of [true, false]) {
+    const s = await reviews.stageBefore(root, "", () => false, rel => rel !== "restricted");
+    largeFile(path.join(s.cwd, "huge"));
+    if (!cancelled) fs.writeFileSync(path.join(s.cwd, "restricted"), "blocked");
+    await assert.rejects(reviews.stageAfter(s, () => cancelled), cancelled ? /取消/ : /受保护/);
+    assert.deepEqual(fs.readdirSync(temp), []);
+  }
+});
+
+test("a failed spill saves the affected file and the other edits remain reviewable", async (t) => {
+  const root = folder(t), temp = folder(t);
+  t.mock.method(os, "tmpdir", () => temp);
+  const s = await reviews.stageBefore(root);
+  for (const name of ["a.bin", "b.bin"]) {
+    fs.writeFileSync(path.join(s.cwd, name), "");
+    fs.truncateSync(path.join(s.cwd, name), 32 * 1024 ** 2);
+  }
+  fs.writeFileSync(path.join(s.cwd, "c.txt"), "recover me");
+  fs.writeFileSync(path.join(s.cwd, "d.txt"), "please review");
+  const { syncBuiltinESMExports } = await import("node:module");
+  const { writeFile } = fs.promises;
+  const fail = t.mock.method(fs.promises, "writeFile", async (file, ...args) => {
+    if (args[0].toString() === "recover me") throw Object.assign(new Error("out of space"), { code: "ENOSPC" });
+    return writeFile(file, ...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    const p = await reviews.stageAfter(s);
+    assert.ok(p.checks[0].includes("c.txt"));
+    assert.equal(fs.readFileSync(path.join(p.recoveryDir, "c.txt"), "utf8"), "recover me");
+    assert.deepEqual(p.files.added, ["a.bin", "b.bin", "d.txt"]);
+    assert.equal((await reviews.review(p.id, "approve", ["d.txt"])).complete, false);
+    assert.equal(fs.readFileSync(path.join(root, "d.txt"), "utf8"), "please review");
+    assert.equal((await reviews.review(p.id, "reject")).complete, true);
+    assert.deepEqual(fs.readdirSync(temp), [path.basename(p.recoveryDir)]);
+  } finally {
+    fail.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test("concurrent proposals share the memory budget and a missing spill cannot block other previews", async t => {
+  const root = folder(t);
+  const s = await reviews.stageBefore(root);
+  for (const name of ["a", "b"]) {
+    const f = path.join(s.cwd, name);
+    fs.writeFileSync(f, "");
+    fs.truncateSync(f, 32 * 1024 ** 2);
+  }
+  const first = await reviews.stageAfter(s);
+  assert.doesNotMatch(reviews.reviewText(first.id), /磁盘/);
+  const next = await reviews.stageBefore(root);
+  fs.writeFileSync(path.join(next.cwd, "missing.txt"), "original");
+  fs.writeFileSync(path.join(next.cwd, "other.txt"), "safe");
+  const second = await reviews.stageAfter(next);
+  const pending = reviews.openReviews().find(p => p.id === second.id);
+  fs.unlinkSync(pending.changes.find(c => c.path === "missing.txt").to.file);
+  const summary = reviews.reviewText(second.id);
+  assert.match(summary, /missing\.txt.*暂存/);
+  assert.match(summary, /12 字节/);
+  assert.match(summary, /\+safe/);
+  const partial = await reviews.review(second.id, "approve");
+  assert.deepEqual(partial.conflicts, ["missing.txt"]);
+  assert.equal(fs.readFileSync(path.join(root, "other.txt"), "utf8"), "safe");
+  await reviews.review(second.id, "reject");
+  await reviews.review(first.id, "reject");
+  const third = await reviews.stageBefore(root);
+  fs.writeFileSync(path.join(third.cwd, "last.txt"), "new");
+  const p = await reviews.stageAfter(third);
+  assert.doesNotMatch(reviews.reviewText(p.id), /磁盘/);
+  await reviews.review(p.id, "reject");
+});
+
+test("a later read error cannot discard files already set aside for recovery", async t => {
+  const root = folder(t), temp = folder(t);
+  t.mock.method(os, "tmpdir", () => temp);
+  const s = await reviews.stageBefore(root);
+  largeFile(path.join(s.cwd, "a-large.bin"));
+  const other = path.join(s.cwd, "z.txt");
+  fs.writeFileSync(other, "new");
+  const { syncBuiltinESMExports } = await import("node:module");
+  const { readFile } = fs.promises;
+  const fail = t.mock.method(fs.promises, "readFile", async (file, ...args) => {
+    if (file === other && !fs.existsSync(path.join(s.cwd, "a-large.bin")))
+      throw Object.assign(new Error("read failed"), { code: "EIO" });
+    return readFile(file, ...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(reviews.stageAfter(s), err => {
+      assert.ok(err instanceof reviews.RecoveryError, err.message);
+      assert.match(err.message, /EIO/);
+      const entries = fs.readdirSync(temp);
+      assert.equal(entries.length, 1);
+      const dir = fs.realpathSync(path.join(temp, entries[0]));
+      assert.ok(err.message.includes(dir));
+      assert.equal(fs.statSync(path.join(dir, "a-large.bin")).size, 33 * 1024 ** 2);
+      return true;
+    });
+    assert.deepEqual(fs.readdirSync(root), []);
+    assert.ok(!reviews.openReviews().some(p => p.root === s.root));
+  } finally {
+    fail.mock.restore();
+    syncBuiltinESMExports();
+  }
+});

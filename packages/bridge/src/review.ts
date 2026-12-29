@@ -1,13 +1,13 @@
 // Only a private copy is handed to the worker. Reject never writes to the source.
-// Keep only bounded, immutable proposals in memory, never a shared store of project contents.
 import { randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { mkdtemp, readFile, stat } from "node:fs/promises";
+import { mkdtemp, readFile, lstat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { digest, diffSnapshots, snapshot, SnapshotLimitError, type Snapshot } from "./snapshot.js";
+import { digest, diffSnapshots, MAX_FILE_BYTES, snapshot, SnapshotLimitError, type Snapshot } from "./snapshot.js";
 import { planPartial, planWorkspace } from "./workspace.js";
 import { underLock } from "./board.js";
+import { loadContent, OutputRecovery, ReviewStorage, storageNotice, type Content } from "./reviewStorage.js";
 import { removeFolder } from "./removeFolder.js";
 import type { FileReview } from "./delivery.js";
 
@@ -24,19 +24,26 @@ interface Stage {
 interface Change {
   path: string;
   from?: string;
-  to?: Buffer;
+  to?: Content;
   mode?: number;
 }
 interface Pending {
   id: string;
   root: string;
   changes: Change[];
+  storage: ReviewStorage;
+  notice: string;
+  recovery: string;
   files: FileReview[];
   progress?: (written: string[], complete: boolean) => void;
   collisions?: (paths: string[]) => Set<string>;
 }
 const pending = new Map<string, Pending>();
 export const openReviews = () => [...pending.values()];
+export function reviewNotice(id: string) {
+  const p = pending.get(id);
+  return [p?.notice, p?.recovery].filter(Boolean).join("\n");
+}
 // The scheduler retains only this ledger, never the proposal buffers. Notify it
 // inside the merge lock, including decisions that leave other files pending.
 export function trackReview(id: string, progress: NonNullable<Pending["progress"]>, collisions?: Pending["collisions"]) {
@@ -96,52 +103,122 @@ export function stageNote(s?: Pick<Stage, "narrowed" | "omitted">) {
   return s?.narrowed ? "副本超限后已自动缩小范围重试。" : "";
 }
 
-export async function stageAfter(s: Stage) {
+function checkOutput(s: Stage, rel: string) {
+  if (s.allowed && !s.allowed(rel)) throw new Error("隔离任务不能提交受保护的文件：" + rel);
+  if (s.focus && !rel.startsWith(s.focus + "/")) throw new Error("改动超出本次隔离工作目录：" + rel);
+}
+
+async function discardStorage(storage: ReviewStorage) {
+  const cwd = storage.close();
+  if (cwd) await discardStage({ cwd });
+}
+
+export class RecoveryError extends Error {}
+
+export async function stageAfter(s: Stage, cancelled = () => false) {
+  const register = (dir: string) => copies.add(dir);
+  const storage = new ReviewStorage(register);
+  const recovery = new OutputRecovery(register);
+  let retained = false;
+  let cleanupOnError = true;
+  const recover = (rel: string, size: number, reason: string) => {
+    checkOutput(s, rel);
+    if (cancelled()) throw new Error("已取消");
+    try {
+      recovery.keep(s.cwd, rel, size, reason);
+    } catch (err) {
+      // If even a same-volume rename cannot be made, avoid destroying the
+      // only copy. Keep it isolated, without proposing unverified bytes.
+      if (!["EIO", "ENOSPC", "EDQUOT", "EMFILE", "EBUSY", "EACCES", "EPERM"].includes((err as NodeJS.ErrnoException).code ?? "")) throw err;
+      cleanupOnError = false;
+      copies.delete(s.cwd);
+      throw new RecoveryError("无法暂存文件，未写回项目。请及时从隔离目录取回成果 " + s.cwd + "。" + recovery.warning);
+    }
+  };
   try {
     if (realpathSync(s.cwd) !== s.cwd) throw new Error("隔离目录被替换");
-    const after = await snapshot(s.cwd, undefined, true);
-    const files = diffSnapshots(s.before, after);
+    const skipped = new Map<string, string>();
+    const after = await snapshot(s.cwd, undefined, true, undefined, s.before, (rel, size, reason) => {
+      recover(rel, size, reason);
+      // A file held for recovery is not a deletion, even if it grew beyond
+      // the size limit after the worker modified it.
+      const original = s.before.get(rel);
+      if (original) skipped.set(rel, original);
+    });
+    for (const [rel, hash] of skipped) after.set(rel, hash);
+    const diff = diffSnapshots(s.before, after);
+    const files = { added: [] as string[], modified: [] as string[], deleted: diff.deleted };
     const changes: Change[] = [];
-    let bytes = 0;
-    for (const rel of [...files.added, ...files.modified, ...files.deleted]) {
-      if (s.allowed && !s.allowed(rel)) throw new Error("隔离任务不能提交受保护的文件：" + rel);
-      if (s.focus && !rel.startsWith(s.focus + "/")) throw new Error("改动超出本次隔离工作目录：" + rel);
+    const checks: string[] = [];
+    for (const rel of [...diff.added, ...diff.modified, ...diff.deleted]) {
+      checkOutput(s, rel);
       const c: Change = { path: rel, from: s.before.get(rel) };
-      if (after.has(rel)) {
+      const hash = after.get(rel);
+      if (hash) {
         const full = path.join(s.cwd, rel);
-        c.to = await readFile(full);
-        c.mode = (await stat(full)).mode & 0o777;
-        if (digest(c.to) !== after.get(rel)) throw new Error("收集期间文件发生变化，请重试");
-        bytes += c.to.length;
-        if (bytes > 64 * 1024 ** 2) throw new Error("变更超过 64 MiB，已停止提交，请拆小任务");
+        const st = await lstat(full);
+        if (!st.isFile() || st.nlink !== 1 || st.size > MAX_FILE_BYTES) throw new Error("收集期间文件发生变化，请重试");
+        const data = await readFile(full);
+        if (digest(data) !== hash) throw new Error("收集期间文件发生变化，请重试");
+        c.mode = st.mode & 0o777;
+        try {
+          c.to = await storage.store(data, hash);
+        } catch (err) {
+          if (!(err as NodeJS.ErrnoException).code) throw err;
+          recover(rel, data.length, "磁盘暂存失败");
+          continue;
+        }
+        checkChange(rel, data, checks);
+        (c.from ? files.modified : files.added).push(rel);
       }
       changes.push(c);
     }
-    if (!changes.length) return;
-    const id = "r" + randomBytes(6).toString("hex");
-    pending.set(id, { id, root: s.root, changes, files: changes.map(({ path }) => ({ path, status: "pending" })) });
-    return { id, files, checks: checkChanges(changes) };
-  } finally {
+    // Cleanup may wait on open files. Keep recovery files under our ownership
+    // until that wait ends and cancellation has been checked one last time.
     await discardStage(s);
+    cleanupOnError = false;
+    if (cancelled()) throw new Error("已取消");
+    if (!changes.length) {
+      if (recovery.warning) throw new RecoveryError(recovery.warning);
+      return;
+    }
+    if (recovery.warning) checks.unshift(recovery.warning);
+    const id = "r" + randomBytes(6).toString("hex");
+    const notice = changes.some(c => c.to && !Buffer.isBuffer(c.to)) ? storageNotice(changes) : "";
+    pending.set(id, { id, root: s.root, changes, storage, notice, recovery: recovery.warning, files: changes.map(({ path }) => ({ path, status: "pending" })) });
+    retained = true;
+    if (recovery.dir) copies.delete(recovery.dir);
+    return { id, files, checks, recoveryDir: recovery.dir };
+  } catch (error) {
+    if (recovery.dir) {
+      // A later I/O error must not destroy outputs already moved out of the
+      // disposable copy. Cancellation and policy failures still clean up.
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (error instanceof RecoveryError && recovery.warning) copies.delete(recovery.dir);
+      else if (code && /^E[A-Z0-9]+$/.test(code) && recovery.warning && !cancelled()) {
+        copies.delete(recovery.dir);
+        throw new RecoveryError("收集改动时发生读写错误（" + code + "），未写回项目。" + recovery.warning);
+      } else await discardStage({ cwd: recovery.dir });
+    }
+    throw error;
+  } finally {
+    if (!retained) await discardStorage(storage);
+    if (cleanupOnError) await discardStage(s);
   }
 }
 
-// Preflight is data-only. Never execute any program in an unapproved copy.
-function checkChanges(changes: Change[]) {
-  const issues: string[] = [];
-  for (const c of changes) {
-    if (!c.to || c.to.includes(0)) continue;
-    const text = c.to.toString("utf8");
-    if (/^<<<<<<< .*$/m.test(text) && /^>>>>>>> .*$/m.test(text)) issues.push(c.path + " 可能含有未解决的合并标记");
-    if (/\.json$/i.test(c.path) && !/(?:^|\/)(?:tsconfig|jsconfig)(?:\..*)?\.json$/i.test(c.path)) {
-      try {
-        JSON.parse(text.replace(/^\uFEFF/, ""));
-      } catch {
-        issues.push(c.path + " JSON 语法检查失败");
-      }
+// Preflight one file at a time using the bytes just verified. Never execute an unapproved program.
+function checkChange(rel: string, data: Buffer, issues: string[]) {
+  if (data.includes(0)) return;
+  const text = data.toString("utf8");
+  if (/^<<<<<<< .*$/m.test(text) && /^>>>>>>> .*$/m.test(text)) issues.push(rel + " 可能含有未解决的合并标记");
+  if (/\.json$/i.test(rel) && !/(?:^|\/)(?:tsconfig|jsconfig)(?:\..*)?\.json$/i.test(rel)) {
+    try {
+      JSON.parse(text.replace(/^\uFEFF/, ""));
+    } catch {
+      issues.push(rel + " JSON 语法检查失败");
     }
   }
-  return issues;
 }
 
 // Never follow a link inserted since the copy was taken. Treat unreadable files as conflicts.
@@ -154,7 +231,7 @@ function current(root: string, rel: string) {
     const st = lstatSync(full, { throwIfNoEntry: false });
     if (!st) return;
     if (st.isSymbolicLink() || (full === path.join(root, rel) ? !st.isFile() : !st.isDirectory())) throw new Error("path changed");
-    if (st.isFile() && st.size > 32 * 1024 ** 2) throw new Error("file grew");
+    if (st.isFile() && st.size > MAX_FILE_BYTES) throw new Error("file grew");
   }
   return readFileSync(full);
 }
@@ -162,16 +239,17 @@ function current(root: string, rel: string) {
 function apply(root: string, c: Change) {
   const full = path.join(root, c.path);
   const old = current(root, c.path);
-  if (c.to && old?.equals(c.to)) return true;
+  const data = c.to && loadContent(c.to);
+  if (data && old?.equals(data)) return true;
   if ((old && digest(old)) !== c.from) return false;
-  if (!c.to) unlinkSync(full);
+  if (!data) unlinkSync(full);
   else {
     mkdirSync(path.dirname(full), { recursive: true });
-    if (!old) writeFileSync(full, c.to, { flag: "wx", mode: c.mode });
+    if (!old) writeFileSync(full, data, { flag: "wx", mode: c.mode });
     else {
       const tmp = full + ".studio-" + randomBytes(8).toString("hex");
       try {
-        writeFileSync(tmp, c.to, { flag: "wx", mode: lstatSync(full).mode & 0o777 });
+        writeFileSync(tmp, data, { flag: "wx", mode: lstatSync(full).mode & 0o777 });
         const check = current(root, c.path);
         if (!check?.equals(old)) return false;
         renameSync(tmp, full);
@@ -195,7 +273,7 @@ export async function review(id: string, decision: "approve" | "reject", files?:
   const board = process.env.MAO_BOARD_PATH;
   if (board) mkdirSync(path.dirname(board), { recursive: true });
   const lock = board ? board + ".merge.lock" : path.join(os.tmpdir(), "studio-merge-" + digest(Buffer.from(process.env.MAO_PROJECT_DIR || p.root)) + ".lock");
-  return underLock(lock, () => {
+  const result = await underLock(lock, () => {
     if (!pending.has(id)) throw new Error("这个审查已结束");
     const pick = new Set(files?.map((f) => f.replace(/\\/g, "/").replace(/^\.\//, "")));
     if (files && (!pick.size || [...pick].some((f) => !p.changes.some((c) => c.path === f)))) throw new Error("未选择文件或路径不在待审列表中");
@@ -215,6 +293,7 @@ export async function review(id: string, decision: "approve" | "reject", files?:
           return true;
         }
       }
+      p.storage.release(c.to);
       done.push(c.path);
       return false;
     });
@@ -239,9 +318,12 @@ export async function review(id: string, decision: "approve" | "reject", files?:
         " 个文件 " +
         done.join("、") +
         (conflicts.length ? "。冲突，未覆盖，仍待审：" + conflicts.join("、") : "") +
-        (p.changes.length ? "。还剩 " + p.changes.length + " 个文件待审" : ""),
+        (p.changes.length ? "。还剩 " + p.changes.length + " 个文件待审" : "") +
+        (p.recovery ? "\n" + p.recovery : ""),
     };
   });
+  if (result.complete) await discardStorage(p.storage);
+  return result;
 }
 
 export function reviewText(id: string, file?: string, offset = 0) {
@@ -252,23 +334,26 @@ export function reviewText(id: string, file?: string, offset = 0) {
     const c = p.changes.find((c) => c.path === file);
     if (!c) throw new Error("无此文件");
     if (!c.to) return "已删除";
-    if (c.to.includes(0)) return "二进制文件，" + c.to.length + " 字节";
-    const content = c.to.toString("utf8");
+    const data = loadContent(c.to);
+    if (data.includes(0)) return "二进制文件，" + data.length + " 字节";
+    const content = data.toString("utf8");
     return content.slice(offset, offset + 8000) + (content.length > offset + 8000 ? "\n下一页 offset=" + (offset + 8000) : "");
   }
+  if (p.notice) lines.push(p.notice);
   let shown = 0;
   for (const c of p.changes) {
     let summary = (!c.from ? "+ " : c.to ? "~ " : "- ") + c.path;
-    if (c.to && c.to.length < 8000 && !c.to.includes(0) && shown < 8000) {
+    if (c.to && c.to.length < 8000 && shown < 8000) {
       try {
+        const data = loadContent(c.to);
         const before = current(p.root, c.path);
-        if ((before?.length ?? 0) < 8000 && !before?.includes(0)) {
+        if (!data.includes(0) && (before?.length ?? 0) < 8000 && !before?.includes(0)) {
           const a = before?.toString("utf8").split(/\r?\n/) ?? [];
-          const b = c.to.toString("utf8").split(/\r?\n/);
+          const b = data.toString("utf8").split(/\r?\n/);
           if (a.length + b.length < 2500) summary += "\n" + hunks(a, b);
         }
       } catch {
-        summary += "（基线已变化）";
+        summary += "（基线或暂存内容已变化，请单独核对）";
       }
     }
     shown += summary.length;

@@ -22,7 +22,7 @@ import { registerProjectConversations } from "./projectConversations.js";
 import { runWorkerReply, workerReplyMode, type WorkerProfile } from "./workerReply.js";
 import { runComputerWorker } from "./computerWorker.js";
 import { Scheduler, type Request, type Outcome } from "./tasks.js";
-import { discardStage, review, reviewText, stageAfter, stageBefore, stageNote } from "./review.js";
+import { discardStage, RecoveryError, review, reviewText, stageAfter, stageBefore, stageNote } from "./review.js";
 import { SnapshotLimitError } from "./snapshot.js";
 import path from "node:path";
 import os from "node:os";
@@ -712,7 +712,13 @@ async function runIsolatedMember(
     await discardStage(stage);
     return { result: { ...r, filesChanged: { added: [], modified: [], deleted: [] } }, workspace: scope + retry };
   }
-  const proposal = await stageAfter(stage);
+  let proposal;
+  try {
+    proposal = await stageAfter(stage, cancelled);
+  } catch (error) {
+    if (!(error instanceof RecoveryError)) throw error;
+    return { result: { ...r, ok: false, status: "failed", errors: [...r.errors, error.message] }, workspace: scope + retry };
+  }
   if (proposal && cancelled()) {
     await review(proposal.id, "reject");
     throw new Error("已取消");
