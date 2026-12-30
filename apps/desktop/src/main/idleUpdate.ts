@@ -23,7 +23,8 @@ interface Options {
   file: string;
   busy: () => boolean;
   valid: (grant: InstallGrant) => boolean;
-  managed?: () => boolean;
+  /** Does a project's release plan approve this version itself? click: the user asks for it right now. */
+  managed?: (version: string | undefined, click: boolean) => boolean;
   inventory: () => string[];
   changed: () => void;
   now?: () => number;
@@ -84,7 +85,7 @@ export class IdleUpdate {
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "ENOENT") this.corrupt = true;
     }
-    this.opts.updater.setInstallGuard((version) => this.protects(version));
+    this.guard();
     this.opts.updater.on("changed", this.activity);
     this.activity();
   }
@@ -121,13 +122,30 @@ export class IdleUpdate {
     return grant?.projectId === projectId && (owner === undefined || owner === grant.owner) ? this.view : undefined;
   }
 
-  /** Also consulted on quit, even when no project is selected or the owner signed out. */
+  private guard() {
+    this.opts.updater.setInstallGuard((version) => this.protects(version), (version) => this.holds(version));
+  }
+
+  /** May the user's own click install this version? Only a version that
+   * 控制中心 can approve is held back for it. A cancelled approval, a damaged
+   * record or a release made another way must never leave the user stuck. */
+  holds(version?: string) {
+    const state = this.ticket?.state;
+    if (!this.corrupt && (state === "waiting" || state === "installing")) return true;
+    try {
+      return this.opts.managed?.(version, true) ?? false;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Nothing is installed silently here. Also consulted on quit, even when no project is selected or the owner signed out. */
   protects(version?: string) {
     const t = this.ticket;
     if (this.corrupt || t?.state === "waiting" || t?.state === "installing") return true;
     if (t && t.state !== "installed" && (!version || version === t.grant.version || version === t.blockedVersion)) return true;
     try {
-      return this.opts.managed?.() ?? false;
+      return this.opts.managed?.(version, false) ?? false;
     } catch {
       return true;
     }
@@ -150,7 +168,7 @@ export class IdleUpdate {
     this.corrupt = false;
     this.reset();
     this.nextDownload = 0;
-    this.opts.updater.setInstallGuard((version) => this.protects(version));
+    this.guard();
     this.activity();
   }
 

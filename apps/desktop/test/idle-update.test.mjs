@@ -36,7 +36,7 @@ function fixture(t) {
       status: { state: "ready", current: test.current, version: grant.version },
       digest: grant.sha512,
       matches: (g) => updater.status.state === "ready" && updater.status.version === g.version && updater.digest === g.sha512,
-      setInstallGuard: (guard) => { test.protects = guard; },
+      setInstallGuard: (guard, held) => { test.protects = guard; test.holds = held; },
       check: async () => updater.status,
       verify: async () => {},
       install: () => {
@@ -48,7 +48,7 @@ function fixture(t) {
     test.idle = new IdleUpdate({
       updater, file: test.file,
       now: () => test.now,
-      busy: () => test.busy, valid: () => test.valid, managed: () => test.managed,
+      busy: () => test.busy, valid: () => test.valid, managed: (version, click) => test.plan ? test.plan(version, click) : test.managed,
       changed: () => { test.changes++; },
       inventory: () => test.inventory,
     });
@@ -226,4 +226,31 @@ test("unknown busy state must wait, malformed storage cannot authorize an instal
   assert.equal(f.protects(grant.version), true);
   await f.pass(60000);
   assert.equal(f.installs, 0);
+});
+
+test("the user's own click is only held back while an approval is really on offer", async (t) => {
+  const f = fixture(t);
+  assert.equal(f.holds(grant.version), false);
+  f.plan = (version, click) => version === grant.version && !(click && f.paused);
+  assert.equal(f.holds(grant.version), true);
+  assert.equal(f.holds("2.0.3"), false, "a version released another way");
+  f.paused = true;
+  assert.equal(f.protects(grant.version), true, "still never by itself on quit");
+  assert.equal(f.holds(grant.version), false);
+  f.idle.authorize(grant);
+  assert.equal(f.holds(grant.version), true);
+  // A newer release replaces the approved one before it was installed.
+  f.updater.status.version = "2.0.3";
+  await f.pass(30000);
+  assert.equal(f.status().state, "error");
+  assert.equal(f.protects("2.0.3"), true);
+  assert.equal(f.holds("2.0.3"), false);
+  f.plan = () => { throw new Error("the plan cannot be read"); };
+  assert.equal(f.protects("2.0.4"), true);
+  assert.equal(f.holds("2.0.4"), false);
+  f.plan = undefined;
+  writeFileSync(f.file, "{");
+  f.boot();
+  assert.equal(f.protects("2.0.3"), true);
+  assert.equal(f.holds("2.0.3"), false);
 });

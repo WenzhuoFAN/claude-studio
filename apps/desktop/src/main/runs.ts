@@ -415,6 +415,8 @@ interface Active {
   computerTurn?: string;
   project?: ProjectTurn;
   progressSeq?: number;
+  /** Last sign of life of the lead process or its members, never saved. */
+  outputAt?: number;
   computerTasks?: Map<string, { who: string; readOnly: boolean; started: boolean }>;
   flushComputerTasks?: () => void;
   proposals: Set<string>;
@@ -1219,6 +1221,7 @@ export class RunManager extends EventEmitter {
     const ev = { ...body, seq, t: Date.now() } as RunEvent;
     appendFileSync(path.join(this.dir(id), "events.jsonl"), JSON.stringify(ev) + "\n");
     const live = this.active.get(id);
+    if (live) live.outputAt = ev.t;
     if (live && projectProgress(ev)) live.progressSeq = seq;
     this.actionJournal.accept(id, ev);
     const handoff = this.handoffs.get(id);
@@ -1252,6 +1255,15 @@ export class RunManager extends EventEmitter {
 
   isRunning(id: string) {
     return this.active.has(id) || this.orphanRuns.has(id);
+  }
+
+  /** When a conversation last produced anything: text, a tool, a member's step or raw output of the lead. */
+  lastOutput(id: string) {
+    const at = this.active.get(id)?.outputAt;
+    if (at) return at;
+    const m = this.meta(id);
+    try { return Math.max(m?.lastAt ?? 0, statSync(path.join(this.dir(id), "events.jsonl")).mtimeMs); }
+    catch { return m?.lastAt ?? m?.startedAt ?? 0; }
   }
 
   runDir(id: string) {
@@ -1382,6 +1394,7 @@ export class RunManager extends EventEmitter {
       const active = this.active.get(id);
       if (active) return void this.deliver(id, active, text, files, active === origin && mode ? mode : "queue");
       if (this.meta(id)?.sessionId) await this.prepareClaude(this.meta(id)!);
+      await this.coordination?.restoreTree?.(this.meta(id)!);
       this.coordination?.assertRun(this.meta(id)!);
       if (!this.groupFor(this.meta(id)!)) throw new Error("请先为这个对话选择工作组");
       this.continueTurn(this.meta(id)!, text, files);
@@ -2419,7 +2432,7 @@ export class RunManager extends EventEmitter {
 
     const lines = new ClaudeLines(onLine);
     child.stdout!.setEncoding("utf8");
-    child.stdout!.on("data", (d: string) => lines.write(d));
+    child.stdout!.on("data", (d: string) => { act.outputAt = Date.now(); lines.write(d); });
     child.stderr!.setEncoding("utf8");
     child.stderr!.on("data", (d: string) => {
       appendFileSync(path.join(runDir, "claude.stderr.log"), d);
@@ -2926,6 +2939,7 @@ export class RunManager extends EventEmitter {
     };
     child.stdout!.setEncoding("utf8");
     child.stdout!.on("data", (d: string) => {
+      act.outputAt = Date.now();
       buf += d;
       let i;
       while ((i = buf.indexOf("\n")) >= 0) {

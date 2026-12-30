@@ -25,6 +25,7 @@ export class Updater extends EventEmitter {
   private pending?: { path: string; version: string; sha512?: string };
   private installing = false;
   private protectedVersion: (version?: string) => boolean = () => false;
+  private heldVersion: (version?: string) => boolean = () => false;
 
   constructor() {
     super();
@@ -64,8 +65,10 @@ export class Updater extends EventEmitter {
     return isQuitting();
   }
 
-  setInstallGuard(guard: (version?: string) => boolean) {
+  /** guard: never install by itself on quit. held: not even when the user clicks, 控制中心 approves it. */
+  setInstallGuard(guard: (version?: string) => boolean, held = guard) {
     this.protectedVersion = guard;
+    this.heldVersion = held;
     if (guard(this.pending?.version ?? this.status.version)) autoUpdater.autoInstallOnAppQuit = false;
   }
 
@@ -190,7 +193,7 @@ export class Updater extends EventEmitter {
   install(approved?: Approved): boolean {
     if (this.installing || isQuitting() || (approved && !this.matches(approved))) return false;
     if (this.status.state === "available") shell.openExternal(this.status.url ?? RELEASES);
-    else if (this.status.state === "ready" && this.pending && (approved || !this.protectedVersion(this.status.version))) {
+    else if (this.status.state === "ready" && this.pending && (approved || !this.heldVersion(this.status.version))) {
       try {
         if (MAC) spawnMacInstaller(this.pending.path, process.env.MAO_MAC_UPDATE_NO_RELAUNCH !== "1");
         this.installing = true;

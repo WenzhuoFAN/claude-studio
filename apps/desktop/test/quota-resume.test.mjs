@@ -586,3 +586,48 @@ test("an exception after claiming a ticket cannot leak an update lock or leave a
   const db = new DispatchStore(app.dispatchDirectory);
   try { assert.equal(db.resumeLeases().length, 0); } finally { db.close(); }
 });
+
+test("links, big files and huge projects are watched instead of refusing the automatic continuation", async () => {
+  const { snapshot, checkSnapshot } = await import("../src/main/quotaResume.ts");
+  const { utimesSync, truncateSync, rmSync } = await import("node:fs");
+  const dir = path.join(project, String(++number));
+  mkdirSync(path.join(dir, "media"), { recursive: true });
+  mkdirSync(path.join(dir, "src"));
+  for (const name of ["a.ts", "b.ts"]) writeFileSync(path.join(dir, "src", name), name);
+  const video = path.join(dir, "media", "clip.mp4");
+  writeFileSync(video, "");
+  truncateSync(video, 40 * 1024 ** 2);
+  if (process.platform !== "win32") symlinkSync("a.ts", path.join(dir, "src", "link.ts"));
+  const before = await snapshot(dir, "task");
+  checkSnapshot(before, await snapshot(dir, "task"));
+  const changed = async (limit) => {
+    const now = await snapshot(dir, "task", limit);
+    try { checkSnapshot(limit ? changed.before : before, now); } catch (e) { return e.message; }
+  };
+  if (process.platform !== "win32") {
+    rmSync(path.join(dir, "src", "link.ts"));
+    symlinkSync("b.ts", path.join(dir, "src", "link.ts"));
+    assert.match(await changed(), /src\/link\.ts/);
+    rmSync(path.join(dir, "src", "link.ts"));
+    symlinkSync("a.ts", path.join(dir, "src", "link.ts"));
+    assert.equal(await changed(), undefined);
+  }
+  // Only the size and time tell that a big file changed.
+  utimesSync(video, new Date(), new Date(Date.now() + 5000));
+  assert.match(await changed(), /media\/clip\.mp4/);
+
+  const small = { file: 1024, bytes: 1024 ** 2, files: 2 };
+  changed.before = await snapshot(dir, "task", small);
+  assert.ok(changed.before.digests.length <= 3, "one entry for the rest of a folder");
+  assert.equal(await changed(small), undefined);
+  writeFileSync(path.join(dir, "src", "z.ts"), "new");
+  assert.match(await changed(small), /src\/（其余文件）/);
+  rmSync(path.join(dir, "src", "z.ts"));
+  assert.equal(await changed(small), undefined);
+
+  const budget = { file: 1024, bytes: 6, files: 100 };
+  changed.before = await snapshot(dir, "task", budget);
+  assert.equal(await changed(budget), undefined);
+  writeFileSync(path.join(dir, "src", "b.ts"), "bb.ts");
+  assert.match(await changed(budget), /src\/b\.ts/);
+});

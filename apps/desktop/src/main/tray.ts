@@ -13,7 +13,7 @@ export interface TrayCtx {
   runs: () => RunMeta[];
   update: () => UpdateStatus;
   installUpdate: () => void;
-  idleUpdate?: Pick<IdleUpdate, "protects" | "activity">;
+  idleUpdate?: Pick<IdleUpdate, "protects" | "holds" | "activity">;
 }
 
 let ctx: TrayCtx;
@@ -131,7 +131,7 @@ export function refreshTray() {
           ctx.win()?.webContents.send("trayNew");
         },
       },
-      ...(up.state === "ready" ? [{ type: "separator" as const }, { label: ctx.idleUpdate?.protects(up.version) ? `查看 v${up.version} 安装状态` : `重启并更新到 v${up.version}`, click: () => requestUpdate("ready", up.version) }] : []),
+      ...(up.state === "ready" ? [{ type: "separator" as const }, { label: ctx.idleUpdate?.holds(up.version) ? `查看 v${up.version} 安装状态` : `重启并更新到 v${up.version}`, click: () => requestUpdate("ready", up.version) }] : []),
       ...(up.state === "available" ? [{ type: "separator" as const }, { label: `下载新版本 v${up.version}…`, click: () => requestUpdate("available", up.version) }] : []),
       { type: "separator" },
       { label: "退出", click: () => requestQuit() },
@@ -153,8 +153,10 @@ export function updateTray(s: UpdateStatus) {
   lastNotice = key;
   if (s.state === "available") {
     notifyAway("有新版本", `v${s.version} 已发布。点菜单栏图标，选择「下载新版本」。`);
-  } else if (ctx.idleUpdate?.protects(s.version)) {
+  } else if (ctx.idleUpdate?.holds(s.version)) {
     notifyAway("新版本已下载", `请在控制中心查看 v${s.version} 的安装授权和空闲状态。`);
+  } else if (ctx.idleUpdate?.protects(s.version)) {
+    notifyAway("新版本已下载", `v${s.version} 已准备好。从${PLACE}选择「重启并更新」安装，退出时不会自动安装。`);
   } else {
     notifyAway("新版本已下载", `v${s.version} 已准备好。从${PLACE}选择「重启并更新」，或下次退出时自动安装。`);
   }
@@ -170,7 +172,7 @@ export function requestUpdate(state: UpdateStatus["state"], version?: string) {
 
 /** Quit for real; asks first while tasks are running (they would be stopped). */
 export async function requestQuit(update?: string) {
-  if (update && ctx.idleUpdate?.protects(update)) {
+  if (update && ctx.idleUpdate?.holds(update)) {
     ctx.idleUpdate.activity();
     showWindow();
     notify("本机更新受项目统筹管理", `请在控制中心查看 v${update} 的安装授权和空闲状态。更新不会停止运行中的任务。`);
@@ -194,7 +196,7 @@ export async function requestQuit(update?: string) {
   if (update) {
     // A periodic refresh can finish while the native confirmation is open.
     const current = ctx.update();
-    if (current.state !== "ready" || current.version !== update || ctx.idleUpdate?.protects(update)) return;
+    if (current.state !== "ready" || current.version !== update || ctx.idleUpdate?.holds(update)) return;
     ctx.installUpdate();
   } else {
     markQuitting();

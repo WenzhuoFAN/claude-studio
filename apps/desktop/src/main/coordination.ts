@@ -77,11 +77,20 @@ export function logDecision(c: Plan, text: string, runId?: string) {
   c.history.length = Math.min(500, c.history.length);
 }
 
+const stopped = "停止使用原候选 · ";
+/** Candidates this plan has given up. Their branches are of no use any more. */
+export function abandonedCandidates(c: Plan) {
+  return c.history.flatMap((h) => {
+    const commit = h.text.startsWith(stopped) && h.text.slice(stopped.length).match(/^[a-f0-9]{40}\b/)?.[0];
+    return commit && commit !== c.release?.candidate ? [commit] : [];
+  });
+}
+
 export function invalidate(c: Plan) {
   if (c.release?.stage === "published") return;
   c.revision++;
   if (c.release?.candidate || c.release?.runId) {
-    logDecision(c, "停止使用原候选 · " + (c.release.candidate ?? "") + " · " + (c.release.url ?? c.release.detail));
+    logDecision(c, stopped + (c.release.candidate ?? "") + " · " + (c.release.url ?? c.release.detail));
   }
   delete c.release;
   delete c.request;
@@ -171,6 +180,7 @@ export function editPlan(c: Plan, cmd: CoordinationCommand) {
       delete m.commit;
       delete m.base;
       delete m.ancestry;
+      delete m.owned;
       forgetReview(m);
     }
     c.version = c.notes = "";
@@ -207,12 +217,14 @@ export function recordReview(
   commit?: string,
   base?: string,
   ancestry?: string[],
+  owned?: string[],
 ) {
   if (!hasAccess(c, id, false)) throw new Error("模块已排除");
   const m = (c.modules[id] ??= { scope: "managed" });
   if (!evidence.trim()) throw new Error("请提供独立验收记录");
-  if (m.verdict === verdict && m.commit === commit && m.evidence === evidence && m.base === base) return;
-  if (verdict === "passed" || commit) Object.assign(m, { commit, base, ancestry });
+  if (m.verdict === verdict && m.commit === commit && m.evidence === evidence && m.base === base &&
+      String(m.owned ?? "") === String(owned ?? "")) return;
+  if (verdict === "passed" || commit) Object.assign(m, { commit, base, ancestry, owned });
   Object.assign(m, { verdict, evidence, reviewedAt: Date.now() });
   invalidate(c);
   logDecision(c, (verdict === "passed" ? "验收通过 · " : "需返工 · ") + evidence, id);
@@ -251,6 +263,28 @@ export function updateModules(c: Plan, runs: Pick<RunMeta, "id" | "status" | "en
   return changes;
 }
 
+const deferred = (m: ModulePlan) => m.scope === "excluded" || (m.lock ?? m.choice) === "defer";
+
+/** Commits of modules that stay out of this batch, by the user's or the manager's decision. */
+export function heldCommits(c: Plan) {
+  return new Set(Object.values(c.modules).flatMap((m) => (deferred(m) ? [m.commit, ...(m.owned ?? [])] : [])).filter((sha) => sha !== undefined));
+}
+
+/** Conversations in the shared folder commit to one branch. Every commit on it
+ * must have been named by the module it belongs to, a later head alone would
+ * carry someone else's work into the release. */
+export function unassignedCommits(c: Plan) {
+  const covered = new Set<string>();
+  const shared = new Set<string>();
+  for (const m of Object.values(c.modules)) {
+    if (deferred(m) || m.verdict !== "passed" || !m.commit) continue;
+    for (const sha of [m.commit, ...(m.owned ?? [])]) covered.add(sha);
+    for (const sha of m.ancestry ?? []) (m.tree?.start ? covered : shared).add(sha);
+  }
+  const held = heldCommits(c);
+  return [...shared].filter((sha) => !covered.has(sha) || held.has(sha));
+}
+
 export function eligible(c: Plan) {
   if (
     c.mode === "assist" ||
@@ -263,10 +297,9 @@ export function eligible(c: Plan) {
     c.release?.stage === "published"
   )
     return false;
-  const covered = new Set<string>();
-  const shared = new Set<string>();
+  let included = 0;
   for (const [id, m] of Object.entries(c.modules)) {
-    if (m.scope === "excluded" || (m.lock ?? m.choice) === "defer") continue;
+    if (deferred(m)) continue;
     if (
       (m.lock ?? m.choice) !== "include" ||
       m.verdict !== "passed" ||
@@ -275,8 +308,7 @@ export function eligible(c: Plan) {
       /^(running|waiting)-/.test(c.observed[id] ?? "")
     )
       return false;
-    covered.add(m.commit);
-    for (const sha of m.ancestry ?? []) (m.tree?.start ? covered : shared).add(sha);
+    included++;
   }
-  return covered.size > 0 && [...shared].every((sha) => covered.has(sha));
+  return included > 0 && !unassignedCommits(c).length;
 }

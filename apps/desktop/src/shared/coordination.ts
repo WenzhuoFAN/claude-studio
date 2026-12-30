@@ -11,8 +11,11 @@ export interface ModulePlan {
   commit?: string;
   base?: string;
   ancestry?: string[];
+  /** Earlier commits on a shared branch that the manager checked as part of this module. */
+  owned?: string[];
   reviewedAt?: number;
-  tree?: { dir: string; branch: string; start?: string };
+  /** removed: cleaned up after archiving, made again when the conversation continues. */
+  tree?: { dir: string; branch: string; start?: string; removed?: boolean };
 }
 export interface ReleaseProgress {
   stage: "building" | "ready" | "publishing" | "published" | "failed";

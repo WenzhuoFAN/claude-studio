@@ -74,7 +74,7 @@ let updater: Updater;
 let coordination: CoordinationRuntime;
 let idleUpdate: IdleUpdate;
 function updateView() {
-  return { ...updater.status, protected: idleUpdate.protects(updater.status.version) };
+  return { ...updater.status, protected: idleUpdate.holds(updater.status.version) };
 }
 function checkInstalling() {
   if (idleUpdate?.installing) throw new Error("正在安装已验证的更新，请等待工作室重新启动");
@@ -807,7 +807,11 @@ function registerIpc() {
   });
   ipcMain.handle("renameRun", (_e, id: string, title: string) => runs.rename(String(id), String(title ?? "")));
   ipcMain.handle("retitleRun", (_e, id: string) => runs.retitle(String(id)));
-  ipcMain.handle("archiveRun", (_e, id: string, on: boolean) => runs.archive(String(id), !!on));
+  ipcMain.handle("archiveRun", async (_e, id: string, on: boolean) => {
+    // Reading an old conversation needs no folder. Sending to it tries again and reports the reason.
+    if (!on) await coordination.restoreTree(runs.meta(String(id))).catch((e) => console.warn("[coordination]", e));
+    runs.archive(String(id), !!on);
+  });
   ipcMain.handle("setRunOptions", (_e, id: string, o: Partial<RunOptions>) => runs.setOptions(id, cleanOptions(o)));
   ipcMain.handle("stageFiles", (_e, paths: string[]) => idleUpdate.prepare(() => stageFiles(Array.isArray(paths) ? paths.map(String) : [])));
   ipcMain.handle("stageBlob", (_e, name: string, mime: string, data: Uint8Array, part?: BlobPart) =>
@@ -1402,7 +1406,7 @@ app.whenReady().then(async () => {
     valid: grant => coordination.valid(grant),
     busy: () => hasPendingUploads() || coordination.busy() || runs.busyForUpdate(),
     inventory: () => [...projects.list().map(p => "p:" + p.id), ...runs.list().map(r => "r:" + r.id)],
-    managed: () => coordination.managesUpdate(app.getVersion()),
+    managed: (version, click) => coordination.managesUpdate(app.getVersion(), version, click),
     changed,
   });
   coordination = new CoordinationRuntime({
@@ -1429,7 +1433,7 @@ app.whenReady().then(async () => {
   app.once("will-quit", () => { coordination.close(); idleUpdate.stop(); });
   idleUpdate.start();
   updater.on("changed", (s) => {
-    priorGuard = idleUpdate.protects(s.version);
+    priorGuard = idleUpdate.holds(s.version);
     win?.webContents.send("update", { ...s, protected: priorGuard });
     // Test hook: MAO_UPDATE_SHOT=<png> captures the window once an update is ready.
     if (s.state === "ready" && process.env.MAO_UPDATE_SHOT) setTimeout(() => capture(process.env.MAO_UPDATE_SHOT!), 1500);

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { CoordinationRuntime } from "../src/main/coordinationRuntime.ts";
@@ -30,10 +30,11 @@ function example(t) {
       return next;
     },
     isRunning: () => false,
+    lastOutput: (id) => runs.meta(id).lastAt ?? 0,
     wakeManager: () => true,
     pushExternal: () => {},
   });
-  const data = { owner: "alice", published: [], installs: [] };
+  const data = { owner: "alice", published: [], installs: [], dropped: [] };
   const env = {
     owner: () => data.owner,
     folder: root,
@@ -43,6 +44,8 @@ function example(t) {
     changed() {},
     git: {
       registeredTree: () => false,
+      refreshTarget: async () => true,
+      dropCandidates: async (...args) => { data.dropped.push(args); return 0; },
       runRelease: async (batch, guard) => {
         guard();
         data.published.push(batch.publish);
@@ -218,6 +221,127 @@ test("a waiting file claim and a stalled module are coalesced into a single foll
   control.stalls();
   await new Promise((r) => setTimeout(r, 1700));
   assert.equal(calls, 1);
+});
+test("only silence counts as a stall, neither a long turn nor a sleeping computer", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1e12 });
+  const minute = 60_000;
+  const { control, env, setup, modules } = example(t);
+  await setup("managed");
+  const [worker, lead] = modules;
+  Object.assign(worker, { status: "running", lastAt: Date.now() });
+  lead.status = "running";
+  control.observe();
+  const output = { worker: Date.now(), [lead.id]: 0 };
+  env.runs.lastOutput = (id) => output[id];
+  const signals = [];
+  control.signal = (...args) => signals.push(args);
+  for (let i = 0; i < 40; i++) {
+    t.mock.timers.tick(minute);
+    output.worker = Date.now();
+    control.stalls();
+  }
+  assert.deepEqual(signals, []);
+  t.mock.timers.tick(8 * 60 * minute);
+  for (let i = 0; i < 15; i++) {
+    control.stalls();
+    t.mock.timers.tick(minute);
+  }
+  assert.deepEqual(signals, [], "the lid was closed, the module had no chance to work");
+  t.mock.timers.tick(minute);
+  control.stalls();
+  assert.deepEqual(signals, [["worker", "stall"]]);
+});
+test("a plan holds back only the version it publishes itself", async (t) => {
+  const { control, command, tool, env } = await reviewed(t, "managed");
+  const holds = (version, click = false) => control.managesUpdate("2.5.9", version, click);
+  assert.equal(holds("2.6.0"), false, "2.6.0 came out another way, the plan only names it");
+  let finish;
+  env.git.runRelease = () => new Promise((resolve) => (finish = resolve));
+  await tool({ kind: "submit" });
+  assert.equal(holds("2.6.0"), true);
+  finish({ stage: "published", detail: "done", candidate: "e".repeat(40), digest: "digest" });
+  await tick();
+  assert.equal(holds("2.6.0"), true);
+  assert.equal(holds("2.6.0", true), true);
+  assert.equal(holds("2.6.1"), false, "a later release does not wait for an older approval");
+  assert.equal(control.managesUpdate("2.6.0", "2.6.0"), false);
+  await command({ action: "pause", on: true });
+  assert.equal(holds("2.6.0"), true, "never silently");
+  assert.equal(holds("2.6.0", true), false, "a paused plan has no approval to offer");
+});
+test("the manager names the commits of a shared branch that belong to the module", async (t) => {
+  const { env, tool, modules } = await reviewed(t, "managed");
+  const git = (...args) => execFileSync("git", args, { cwd: env.folder, encoding: "utf8" }).trim();
+  const first = git("rev-parse", "HEAD");
+  writeFileSync(path.join(env.folder, "second.txt"), "more\n");
+  git("add", "second.txt");
+  git("commit", "-q", "-m", "second step");
+  const commit = git("rev-parse", "HEAD");
+  modules.push({ ...modules[0], id: "other" });
+  await tool({ kind: "decide", id: "other", choice: "defer", reason: "later" });
+  const inspect = async () => JSON.parse(await tool({ kind: "inspect", id: "worker", commit }));
+  assert.deepEqual((await inspect()).unassigned, [first + " feature"]);
+  const review = { kind: "assess", id: "worker", commit, verdict: "passed", evidence: "checked both steps" };
+  assert.equal(JSON.parse(await tool(review)).eligible, false);
+  await assert.rejects(tool({ kind: "submit" }), new RegExp(first.slice(0, 10) + ".*commits"));
+  await assert.rejects(tool({ ...review, commits: ["9".repeat(40)] }), /inspect/);
+  assert.equal(JSON.parse(await tool({ ...review, commits: [first, commit] })).eligible, true);
+  await tool({ kind: "assess", id: "other", verdict: "rework", evidence: "unfinished", commit: first });
+  await assert.rejects(tool({ ...review, commits: [first] }), /延期/);
+});
+test("archived modules give back their worktree once released, and get it again when continued", async (t) => {
+  const { env, control, command, setup, tool, modules } = example(t);
+  const root = path.join(env.folder, "project"), data = path.join(env.folder, "data");
+  const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  git(env.folder, "init", "-q", "--bare", "-b", "main", "remote.git");
+  git(env.folder, "init", "-q", "-b", "main", "project");
+  for (const [key, value] of [["user.name", "Test"], ["user.email", "test@example.org"]]) git(root, "config", key, value);
+  git(root, "commit", "--allow-empty", "-q", "-m", "baseline");
+  git(root, "remote", "add", "origin", path.join(env.folder, "remote.git"));
+  git(root, "push", "-q", "origin", "main");
+  Object.assign(env, { folder: data, git: { ...env.git, ...(await import("../src/main/coordinationGit.ts")) }, projects: () => [{ id: "p", folder: root, name: "One" }] });
+  modules.length = 0;
+  const manager = { id: "none" };
+  modules.push(manager);
+  await setup("managed");
+  const create = async (task) => env.runs.meta(JSON.parse(await tool({ kind: "create", task })).id);
+  const done = await create("released"), open = await create("unreleased");
+  for (const m of [done, open]) {
+    m.managedLead = "claude";
+    writeFileSync(path.join(m.workdir, m.id), "work\n");
+    git(m.workdir, "add", ".");
+    git(m.workdir, "commit", "-q", "-m", m.id);
+  }
+  git(done.workdir, "push", "-q", "origin", "HEAD:main");
+  const settled = async () => { while (control.busy()) await new Promise((r) => setTimeout(r, 20)); };
+  control.observe();
+  await settled();
+  assert.ok(existsSync(done.workdir), "still in use");
+  done.archivedAt = open.archivedAt = 5;
+  control.observe();
+  await settled();
+  assert.equal(existsSync(done.workdir), false);
+  assert.equal(existsSync(open.workdir), true, "unreleased work is never thrown away");
+  assert.equal(git(root, "branch", "--list", "studio/modules/*").split("\n").length, 1);
+  await control.restoreTree(open);
+  await control.restoreTree(done);
+  delete done.archivedAt;
+  assert.ok(existsSync(path.join(done.workdir, done.id)), "starts again from the released state");
+  assert.equal(control.access(modules[1], done, true), true);
+  assert.equal(control.list().p.modules[done.id].tree.removed, undefined);
+});
+test("finished batches ask for their candidate branches to be removed, only in the studio's own repository", async (t) => {
+  const { tool, command, data, control } = await reviewed(t, "auto");
+  await tool({ kind: "submit" });
+  await tick();
+  assert.equal(data.dropped.length, 1);
+  assert.ok(data.dropped[0][3], "the current batch keeps its branch until the next one starts");
+  await tick();
+  await command({ action: "next" });
+  assert.equal(data.dropped.length, 2);
+  assert.equal(data.dropped[1][3], undefined);
+  await tick();
+  assert.equal(control.list().p.version, "");
 });
 test("removing the project or disabling a pinned lead immediately invalidates its turn", async (t) => {
   const { setup, env, control, modules } = example(t);

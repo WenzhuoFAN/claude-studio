@@ -166,6 +166,16 @@ module.exports = async function checkFinalReply(win) {
       live({ k:"verdict", id:"d125", pass:true, text:"" });
       live(result); live(exit); await wait();
       check(final().at(-1).innerText.includes("通过") && !chat().innerText.includes("准备检查用例"), "A verdict-only answer disappeared");
+      live({ k:"user", text:"分析登录页" });
+      live({ k:"text", text:"先看日志。" });
+      live({ k:"text", text:"登录页白屏的完整结论。" + "旧浏览器缺少补丁。".repeat(60) });
+      live({ k:"tool", id:"todo", name:"TodoWrite", summary:"3 项待办" });
+      live({ k:"tool_result", id:"todo", isError:false, preview:"" });
+      live({ k:"text", text:"以上就是全部内容。" });
+      live(result); live(exit); await wait();
+      const kept = all(".msg.claude").find(n => n.innerText.includes("白屏的完整结论"));
+      check(kept?.offsetHeight && !kept.closest(".turn-process") && final().at(-1).innerText.includes("以上就是全部内容") &&
+        !chat().innerText.includes("先看日志"), "A closing line folded the actual conclusion away");
       live({ k:"user", text:"给出完整清单" });
       live({ k:"text", text:"清单如下。\\n\\n" + "清单条目\\n\\n".repeat(60) });
       live(result); live(exit); await wait();

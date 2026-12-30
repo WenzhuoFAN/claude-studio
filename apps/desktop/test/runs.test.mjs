@@ -857,3 +857,43 @@ test("Codex lead reports only incremental tokens and cache after restart, includ
   assert.equal(app.meta(m.id).tokens.codex, 46080);
   assert.equal(app.meta(m.id).cachedTokens.codex, 30438);
 });
+
+test("a running conversation reports its last real output, not the start of its turn", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const app = studio();
+  const { id } = await app.start("长任务", project, "p", opts);
+  const child = calls.at(-1);
+  const started = app.meta(id).lastAt;
+  for (let i = 0; i < 20; i++) {
+    t.mock.timers.tick(60_000);
+    child.line({ type: "assistant", message: { content: [{ type: "text", text: "进度 " + i }] } });
+  }
+  assert.equal(app.meta(id).lastAt, started);
+  assert.equal(app.lastOutput(id), Date.now());
+  // Raw output without a message of its own is a sign of life too.
+  t.mock.timers.tick(60_000);
+  child.line({ type: "stream_event" });
+  assert.equal(app.lastOutput(id), Date.now());
+  t.mock.timers.tick(16 * 60_000);
+  assert.equal(Date.now() - app.lastOutput(id), 16 * 60_000);
+  finish(child);
+  assert.equal(app.lastOutput("unknown"), 0);
+});
+
+test("a message to an archived module asks for its worktree before the turn starts", async () => {
+  const app = studio();
+  const { id } = await app.start("模块", project, "p", opts);
+  finish(calls.at(-1));
+  app.archive(id, true);
+  const before = calls.length;
+  const asked = [];
+  app.coordination = { assertRun() {}, epoch() {}, resumeEpoch() {}, access() {}, brief: () => "", restoreTree: async (m) => {
+    asked.push(m.id);
+    assert.equal(calls.length, before);
+  } };
+  await app.send(id, "继续");
+  assert.deepEqual(asked, [id]);
+  assert.equal(calls.length, before + 1);
+  assert.equal(app.meta(id).archivedAt, undefined);
+  finish(calls.at(-1));
+});

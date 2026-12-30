@@ -23,6 +23,7 @@ const coordinate = z.strictObject({
   reason: z.string().trim().min(1).max(600).optional(),
   verdict: z.enum(["passed", "rework"]).optional(),
   commit: z.string().regex(/^[a-f0-9]{40}$/).optional(),
+  commits: z.array(z.string().regex(/^[a-f0-9]{40}$/)).min(1).max(300).optional(),
   evidence: z.string().trim().min(1).max(2000).optional(),
 });
 
@@ -74,7 +75,7 @@ export function registerProjectConversations(server: McpServer) {
   }, (args, { signal }) => call({ ...args, action: "read" }, signal));
   if (process.env.MAO_PERMISSION === "plan" || process.env.MAO_PROJECT_READ_ONLY === "1") return;
   if (process.env.MAO_COORDINATOR === "1") server.registerTool("coordinate_project", {
-    description: "Only the assigned project manager. kind=status(offset?), create(task,lead?), decide(id,choice,reason), inspect(id,commit), assess(id,verdict,evidence,commit?), submit. Inspect actual commits and run checks before acceptance. Follow manual locks.",
+    description: "Only the assigned project manager. kind=status(offset?), create(task,lead?), decide(id,choice,reason), inspect(id,commit), assess(id,verdict,evidence,commit?,commits?), submit. Inspect actual commits and run checks before acceptance. commits names the module's own entries of inspect's unassigned list. Follow manual locks.",
     inputSchema: coordinate, annotations: { readOnlyHint: false, idempotentHint: false },
   }, (args, { signal }) => call({ ...args, action: "coordinate" }, signal));
   server.registerTool("send_project_instruction", {

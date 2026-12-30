@@ -40,6 +40,24 @@ function findReply(turn: ChatItem[], ev: Receipt["ev"]): Reply | undefined {
   if (echo) return { type: "text", ev: { k: "text", text: echo, seq: ev.seq, who: ev.who, t: ev.t } };
 }
 
+/** Some leads give the whole conclusion, tick off a list or save a file, and
+ * sign off with one line. That line is the last answer, but folding the
+ * conclusion away with the work would hide what the user asked for. */
+function conclusionBefore(turn: ChatItem[], reply: Reply): ChatItem | undefined {
+  const size = (item: Reply) => stripVerdict(item.ev.text).length;
+  const closing = size(reply);
+  if (closing > 200) return;
+  let tools = 0;
+  const end = turn.indexOf(reply);
+  for (let i = (end === -1 ? turn.length : end) - 1; i >= 0; i--) {
+    const item = turn[i];
+    if (item.type === "tools") tools += item.items.length;
+    // Real work followed, so the text was a plan or a report on the way.
+    if (tools > 3 || item.type === "user" || item.type === "delegate") return;
+    if (item.type === "text" && (item.ev.who ?? "claude") === (reply.ev.who ?? "claude") && size(item) >= Math.max(300, closing * 3)) return item;
+  }
+}
+
 interface ReplyOptions {
   paused?: ChatItem;
   foldThrough: number;
@@ -96,11 +114,12 @@ export function groupReplies(items: ChatItem[], options: ReplyOptions): ChatRow[
     // When the verdict itself is the entire answer, retain the lead's
     // wording and avoid displaying the extracted status a second time.
     const verdictOnly = reply && !stripVerdict(reply.ev.text);
+    const conclusion = reply && conclusionBefore(turn, reply);
     let group: Process | undefined;
     for (const item of turn) {
       if (item === reply || (item.type === "text" && !stripVerdict(item.ev.text))) continue;
       if (verdictOnly && item.type === "verdict" && item.ev.seq > reply.ev.seq) continue;
-      if (!canFold(item, options)) {
+      if (item === conclusion || !canFold(item, options)) {
         rows.push(item);
         group = undefined;
         continue;

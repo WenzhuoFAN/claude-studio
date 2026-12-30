@@ -1,6 +1,6 @@
-import { createHash } from "node:crypto";
+import { createHash, type Hash } from "node:crypto";
 import { realpathSync, type BigIntStats } from "node:fs";
-import { lstat, readdir, readFile, realpath } from "node:fs/promises";
+import { lstat, readdir, readFile, readlink, realpath } from "node:fs/promises";
 import path from "node:path";
 import { findConflicts, withBoardView } from "../../../../packages/bridge/src/board";
 import { DispatchStore, legacyLeases, type Lease } from "../../../../packages/bridge/src/dispatchStore";
@@ -83,36 +83,63 @@ export function checkpoint(meta: RunMeta, history: Iterable<RunEvent>, routing?:
   return { context, pending, message, asked, queued: [...queued].reverse() };
 }
 
+// Contents are hashed up to these limits. Beyond them a project is still
+// watched completely, by identity, size and times instead of by content: a big
+// video or a huge folder must not cost the user the automatic continuation.
+const limits = { file: 32 * 1024 ** 2, bytes: 1024 ** 3, files: 60_000 };
+
 // A lead has no constrained writePaths. Cover the whole project using the same
-// exclusions and limits as Phase 1, including the addition/removal of files.
+// exclusions as Phase 1, including the addition/removal of files.
 // Yield on filesystem operations so a large repository never freezes Electron.
-export async function snapshot(dir: string, context: string): Promise<ResumeManifest> {
+export async function snapshot(dir: string, context: string, limit = limits): Promise<ResumeManifest> {
   const root = await realpath(dir);
   const digests: FileDigest[] = [];
   const stamp = (s: BigIntStats) => [s.dev, s.ino, s.mode, s.size, s.mtimeNs, s.ctimeNs].join(":");
+  // Must read the same after a restart, so without the device number.
+  const identity = (s: BigIntStats) => [s.size, s.mtimeNs, s.ino].join(":");
+  const text = (s: string) => digest(Buffer.from(s));
   const seen: [string, string][] = [];
+  // One entry per top-level folder for everything beyond the number of files,
+  // so that neither the ticket nor this list grows with the project.
+  const rest = new Map<string, Hash>();
   let bytes = 0;
   const visit = async (rel: string) => {
     const folder = path.join(root, rel);
     const parent = await lstat(folder, { bigint: true });
     if (!parent.isDirectory()) throw new Error("工作目录已变化");
     seen.push([folder, stamp(parent)]);
-    for (const ent of await readdir(folder, { withFileTypes: true })) {
+    // A fixed order, so that both walks reach a limit at the same file.
+    const entries = (await readdir(folder, { withFileTypes: true })).sort((a, b) => a.name < b.name ? -1 : 1);
+    for (const ent of entries) {
       if (skipEntry(ent.name)) continue;
       const key = rel ? rel + "/" + ent.name : ent.name;
       const file = path.join(root, key);
       if (ent.isDirectory()) { await visit(key); continue; }
-      if (!ent.isFile()) throw new Error("工作区含链接或特殊文件");
+      const link = ent.isSymbolicLink();
+      // Sockets, pipes and devices have no content, and reading one can block forever.
+      if (!link && !ent.isFile()) continue;
       const stat = await lstat(file, { bigint: true });
-      bytes += Number(stat.size);
-      if (!stat.isFile() || stat.size > 32 * 1024 ** 2 || bytes > 1024 ** 3 || digests.length >= 60_000)
-        throw new Error("文件异常或超出安全校验范围");
-      const sha256 = digest(await readFile(file));
+      if (link ? !stat.isSymbolicLink() : !stat.isFile()) throw new Error("校验期间工作区有文件被修改");
+      if (digests.length >= limit.files) {
+        const top = key.split("/")[0];
+        if (!rest.has(top)) rest.set(top, createHash("sha256"));
+        rest.get(top)!.update(key + "\0" + identity(stat) + "\n");
+        continue;
+      }
+      let sha256: string;
+      // Where a link points is part of the project, what lies there is not.
+      if (link) sha256 = text("link:" + await readlink(file));
+      else if (stat.size > limit.file || bytes + Number(stat.size) > limit.bytes) sha256 = text("stat:" + identity(stat));
+      else {
+        bytes += Number(stat.size);
+        sha256 = digest(await readFile(file));
+      }
       seen.push([file, stamp(stat)]);
       digests.push({ path: key, sha256 });
     }
   };
   await visit("");
+  for (const [top, hash] of rest) digests.push({ path: top + "/（其余文件）", sha256: hash.digest("hex") });
   // After the last read, recheck the whole set (including directory entries).
   // This catches a save, rename or new file during a long walk. Bound the
   // number of concurrent filesystem operations without blocking the UI.

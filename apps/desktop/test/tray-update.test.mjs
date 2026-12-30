@@ -99,7 +99,7 @@ test("only the version shown to the user can restart the app, even across an ope
   let managed = false, activity = 0;
   tray.setupTray({
     win: () => null, runs: () => [{ status: "running" }], update: () => status, installUpdate: () => installs.push(status.version),
-    idleUpdate: { protects: () => managed, activity: () => activity++ },
+    idleUpdate: { protects: () => managed, holds: () => managed, activity: () => activity++ },
   });
   const accepted = tray.requestUpdate("ready", status.version);
   managed = true;
@@ -111,4 +111,12 @@ test("only the version shown to the user can restart the app, even across an ope
   assert.equal(activity, 1);
   assert.deepEqual(installs, ["1.3.53"]);
   assert.equal(tray.isQuitting(), false);
+
+  // Kept from installing itself on quit, but no approval to wait for: the click counts.
+  tray.setupTray({
+    win: () => null, runs: () => [], update: () => status, installUpdate: () => installs.push("clicked"),
+    idleUpdate: { protects: () => true, holds: () => false, activity: () => activity++ },
+  });
+  await tray.requestUpdate("ready", status.version);
+  assert.deepEqual(installs, ["1.3.53", "clicked"]);
 });

@@ -7,6 +7,7 @@ import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises
 import os from "node:os";
 import path from "node:path";
 import type { ReleaseInput, ReleaseProgress } from "../shared/coordination";
+import { skipEntry } from "../../../../packages/bridge/src/verification.ts";
 import { buildAndPublish } from "./coordinationGithub.ts";
 
 const sha = /^[a-f0-9]{40}$/;
@@ -23,10 +24,10 @@ function environment() {
   return env;
 }
 
-function command(cwd: string, program: "git" | "gh", args: string[]) {
+function command(cwd: string, program: "git" | "gh", args: string[], timeout = program === "gh" ? 900_000 : 180_000) {
   return new Promise<string>((resolve, reject) => {
     execFile(program, program === "git" ? [...options, ...args] : args,
-      { cwd, env: environment(), windowsHide: true, timeout: program === "gh" ? 900_000 : 180_000, maxBuffer: 4 * 1024 * 1024 },
+      { cwd, env: environment(), windowsHide: true, timeout, maxBuffer: 4 * 1024 * 1024 },
       (error, out) => {
         // Never persist argv, remote diagnostics, provider credentials or release notes in a failure.
         if (!error) resolve(out.trimEnd());
@@ -60,14 +61,97 @@ export function registeredTree(root: string, dir: string, branch: string, expect
   } catch { return false; }
 }
 
-export async function createModuleTree(root: string, dir: string, branch: string): Promise<void> {
+const tracking = (target: string) => "refs/remotes/origin/" + target;
+const resolved = async (root: string, ref: string) => {
+  const commit = await git(root, "rev-parse", "--verify", "--quiet", ref + "^{commit}").catch(() => "");
+  return sha.test(commit) ? commit : undefined;
+};
+const contains = (root: string, older: string, newer: string) =>
+  git(root, "merge-base", "--is-ancestor", older, newer).then(() => true, () => false);
+
+/** Releases move the remote branch from a temporary clone, so nothing else
+ * brings the project's own record of it up to date. Only that one tracking
+ * ref changes: no branch, index, tag or FETCH_HEAD of the user. Returns false
+ * when the remote cannot be reached (the last known state stays usable). */
+export async function refreshTarget(root: string, target: string): Promise<boolean> {
+  if (!branchName.test(target)) return false;
+  try {
+    await git(root, "check-ref-format", tracking(target));
+    // The manager's tool call gives up after 45 seconds.
+    await command(root, "git", ["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--no-auto-maintenance",
+      "origin", "+refs/heads/" + target + ":" + tracking(target)], 20_000);
+    return true;
+  } catch { return false; }
+}
+
+/** A module that is going to be released must start at the released branch,
+ * otherwise it lacks the previous version and can never be accepted. Without
+ * a release plan the user's unpushed commits stay part of the project. */
+async function startPoint(root: string, target: string | undefined, release: boolean) {
+  const head = await git(root, "rev-parse", "--verify", "HEAD^{commit}");
+  if (!target) return head;
+  await refreshTarget(root, target);
+  const tip = await resolved(root, tracking(target));
+  return tip && (release || await contains(root, head, tip)) ? tip : head;
+}
+
+/** Returns how many local commits the module does not contain. */
+export async function createModuleTree(root: string, dir: string, branch: string, target?: string, release = false): Promise<number> {
   if (!branchName.test(branch) || !path.isAbsolute(dir) || realpathSync(await git(root, "rev-parse", "--show-toplevel")) !== realpathSync(root))
     throw new Error("模块需要 Git 项目根目录、独立工作树和有效的分支名。");
   await git(root, "check-ref-format", "refs/heads/" + branch);
   await mkdir(path.dirname(dir), { recursive: true });
   if (await lstat(dir).catch(() => null)) throw new Error("模块目录已存在，请使用新的工作树。");
-  await git(root, "worktree", "add", "-b", branch, "--", dir, "HEAD");
+  const start = await startPoint(root, target, release);
+  await git(root, "worktree", "add", "-b", branch, "--", dir, start);
   if (!registeredTree(root, dir, branch)) throw new Error("模块工作树登记校验失败，请检查仓库。");
+  return Number(await git(root, "rev-list", "--count", start + "..HEAD")) || 0;
+}
+
+// git removes ignored files without asking. Only what a build makes again may go.
+const disposable = (file: string) => {
+  const name = path.posix.basename(file);
+  return skipEntry(name) || /^(?:out|build|target|\.eslintcache)$|\.(?:log|tsbuildinfo|pyc)$/.test(name);
+};
+
+/** Remove the worktree and branch of a finished module. Uncommitted files and
+ * commits that are not in the target branch yet are work, so they stay. */
+export async function removeModuleTree(root: string, tree: { dir: string; branch: string; start?: string }, target: string): Promise<boolean> {
+  try {
+    if (!tree.branch.startsWith("studio/modules/") || !registeredTree(root, tree.dir, tree.branch)) return false;
+    const ref = "refs/heads/" + tree.branch;
+    const tip = await resolved(root, ref);
+    if (!tip) return false;
+    const files = (await git(tree.dir, "status", "--porcelain", "-z", "--untracked-files=normal", "--ignored")).split("\0").filter(Boolean);
+    if (files.some(line => !line.startsWith("!! ") || !disposable(line.slice(3)))) return false;
+    if (tip !== tree.start) {
+      const merged = branchName.test(target) ? await resolved(root, tracking(target)) : undefined;
+      if (!merged || !(await contains(root, tip, merged))) return false;
+    }
+    // Neither command is forced: git itself refuses a tree that changed in
+    // the meantime, and the branch only goes while it is still at this commit.
+    await git(root, "worktree", "remove", "--", tree.dir);
+    await git(root, "update-ref", "-d", ref, tip);
+    return true;
+  } catch { return false; }
+}
+
+/** Candidate branches on GitHub are only needed until their batch is over.
+ * A published one lives on in its version tag, an abandoned one is named in
+ * the plan's own history. Everything else may belong to another computer. */
+export async function dropCandidates(root: string, remote: string, abandoned: string[], keep?: string): Promise<number> {
+  await binding(root, remote);
+  const prefix = "refs/heads/studio/candidates/";
+  const lines = (await git(root, "ls-remote", "--refs", "origin", prefix + "*", "refs/tags/v*")).split("\n").map(line => line.split("\t"));
+  const over = new Set([...abandoned, ...lines.filter(([, name]) => name?.startsWith("refs/tags/")).map(([commit]) => commit)]);
+  let dropped = 0;
+  for (const [commit, name] of lines) {
+    if (!name?.startsWith(prefix) || name === prefix + keep || !sha.test(commit) || !over.has(commit)) continue;
+    // The lease refuses a branch that moved after it was listed.
+    await git(root, "push", "--quiet", "--no-follow-tags", "--force-with-lease=" + name + ":" + commit, "origin", ":" + name);
+    dropped++;
+  }
+  return dropped;
 }
 
 async function binding(root: string, remote: string) {

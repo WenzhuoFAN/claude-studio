@@ -856,6 +856,9 @@ test("项目对话工具只使用组长当轮身份，单人组也可读取和�
   assert.equal(done.error,false,done.text);
   assert.deepEqual(JSON.parse(done.text),{action:"coordinate",...decision});
   assert.equal((await manager.call("coordinate_project",{...decision,mode:"auto"})).error,true);
+  const review = {kind:"assess", id:"peer", verdict:"passed", evidence:"tests ran", commit:"b".repeat(40), commits:["a".repeat(40)]};
+  assert.deepEqual(JSON.parse((await manager.call("coordinate_project", review)).text),{action:"coordinate",...review});
+  assert.equal((await manager.call("coordinate_project",{...review,commits:["HEAD~1"]})).error,true);
   for (const override of [{ MAO_PROJECT_TOKEN: "" }, { MAO_PERMISSION: "plan" }, { MAO_PROJECT_READ_ONLY: "1" }]) {
     const other = await setup(t, { ...env, ...override });
     const names = (await other.client.listTools()).tools.map(x => x.name);

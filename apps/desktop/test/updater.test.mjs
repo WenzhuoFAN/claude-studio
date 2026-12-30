@@ -58,6 +58,16 @@ for (const [os, Updater] of [
     assert.deepEqual(state.installs, []);
   });
 
+  test(os + " a click installs what is only kept from installing itself on quit", async () => {
+    const updater = await withPending();
+    updater.setInstallGuard(() => true, () => false);
+    assert.equal(autoUpdater.autoInstallOnAppQuit, false);
+    app.emit("will-quit");
+    assert.deepEqual(state.installs, []);
+    assert.equal(updater.install(), true);
+    assert.equal(state.installs.length, 1);
+  });
+
   test(os + " same version with changed digest cannot reuse an old authorization", async () => {
     const updater = await withPending();
     updater.setInstallGuard(() => true);
