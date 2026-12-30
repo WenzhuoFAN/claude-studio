@@ -572,7 +572,7 @@ function Sidebar(props: {
         r.quotaPause?.state === "saving" ? "保存续做进度" : STATUS_TEXT[r.status];
       const usage = r.id === selRunId ? props.currentUsage : savedUsageLabel(r);
       const waiting = r.status === "running" && bc?.status === "waiting";
-      const asking = need && <span className="hist-now ask"><span title={need.title}>{NEEDS[need.kind]}：{need.title}</span></span>;
+      const asking = need && <span className="hist-now ask"><span title={need.title}>{need.kind === "interrupted" ? "任务中断，等你继续" : NEEDS[need.kind] + "：" + need.title}</span></span>;
       const waitTitle = waiting && bc?.waitingFor ? (props.boards[p.id]?.conversations[bc.waitingFor.conversationId]?.title ?? "其他对话") : "";
       return (
         <button key={r.id} className={"hist " + (r.id === selRunId ? "active" : "") + (r.status === "interrupted" ? " interrupted" : "") + (r.archivedAt ? " archived" : "")}

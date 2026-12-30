@@ -10,7 +10,7 @@ module.exports = (win) =>
     field.dispatchEvent(new Event("input", {bubbles: true}));
     await wait();
   };
-  const { startRun, steerRun, stopRun } = window.mao;
+  const { startRun, steerRun, stopRun, listActions, handleAction } = window.mao;
   try {
     document.querySelector('[data-page="control"]').click();
     await wait();
@@ -39,9 +39,11 @@ module.exports = (win) =>
 
     const started = [];
     window.mao.startRun = async (text, project, options) => { started.push([text, project, options.permission, options.groupId]); throw new Error("暂时无法启动"); };
-    const task = page().querySelector(".cc-assign textarea");
-    task.focus();
+    check(!page().querySelector(".cc-assign"), "the field for new tasks must stay out of the way");
+    page().querySelector('[data-command="assign"]').click();
     await wait();
+    const task = page().querySelector(".cc-assign textarea");
+    check(document.activeElement === task, "the field for new tasks must take the focus");
     await type(task, "更新依赖");
     const send = () => page().querySelector(".cc-send .primary");
     check(send().disabled, "a task without a project must not start");
@@ -71,8 +73,41 @@ module.exports = (win) =>
     button(result(), "知道了").click();
     await wait();
     check(!result(), "a result that was waved away must go");
+
+    // Two interrupted tasks of one conversation are one entry, in words for the user and not for an agent.
+    const b = before.find(r => r.id === "b"), handled = [];
+    let stuck = ["t1", "t2"].map((key, i) => ({ key, runId: "b", projectId: b.projectId, thread: b.title, taskId: key, who: "codex",
+      kind: "interrupted", title: "Implement src/part" + i + ".ts", detail: "应用退出", since: Date.now() - 60000, recoveryAt: 1, seq: 1, blocked: 0 }));
+    window.mao.listActions = async () => stuck;
+    window.mao.handleAction = async (id, key, command, ticket) => {
+      handled.push([id, key, command, ticket]);
+      if (!ticket) return { warning: "文件有新版本", changed: ["src/part0.ts"], ticket: "ok" };
+      stuck = stuck.filter(item => item.key !== key);
+      window.dispatchEvent(new Event("focus"));
+      return {};
+    };
+    window.changed(before.map(r => r.id === "b" ? { ...r, status: "interrupted", endedAt: Date.now() } : r));
+    window.dispatchEvent(new Event("focus"));
+    await wait(); await wait();
+    const needs = () => [...page().querySelectorAll('[data-group="pending"] .cc-row')];
+    check(needs().length === 1 && needs()[0].innerText.includes("2 项任务") && !needs()[0].innerText.includes("Implement"), "one entry per conversation, without the instruction for the agent");
+    needs()[0].querySelector(".cc-side [aria-expanded]").click();
+    await wait();
+    const resume = () => needs()[0].querySelector('[data-command="resume"]');
+    check(needs()[0].querySelectorAll(".cc-needs li").length === 2, "each interrupted task needs its own line");
+    resume().click();
+    await wait();
+    check(needs()[0].querySelector("[role=alert]").innerText.includes("src/part0.ts"), "changed files must be shown before the task goes on");
+    resume().click();
+    await wait(); await wait();
+    check(JSON.stringify(handled) === '[["b","t1","resume",null],["b","t1","resume","ok"]]' && needs().length === 1 && needs()[0].innerText.includes("Codex 的任务"), "wrong resume " + JSON.stringify(handled) + needs()[0]?.innerText);
+    // A lead at work picks up its interrupted tasks by itself.
     window.changed(before);
     await wait();
+    check(!needs().length && rows().length === 2, "an interrupted task of a running conversation must not ask for the user");
+    stuck = [];
+    window.dispatchEvent(new Event("focus"));
+    await wait(); await wait();
 
     document.activeElement.blur();
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
@@ -84,6 +119,7 @@ module.exports = (win) =>
     await wait();
     check(!page() && document.querySelector(".top-title").innerText === "接口与回归测试", "the row must open its conversation");
   } finally {
-    Object.assign(window.mao, { startRun, steerRun, stopRun });
+    Object.assign(window.mao, { startRun, steerRun, stopRun, listActions, handleAction });
+    window.dispatchEvent(new Event("focus"));
   }
 })()`);

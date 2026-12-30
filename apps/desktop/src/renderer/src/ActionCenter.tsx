@@ -6,6 +6,7 @@ import { waitReasonText } from "./derive";
 import { affectedTasks } from "../../shared/actions";
 import { ResumeControls } from "./QuotaResume";
 import { WorkspaceIcon } from "./WorkspaceIcon";
+import { needText, taskLabel } from "./needs";
 import { Reply } from "./ControlReply";
 import { coordinatorItem } from "./useCoordination";
 import "./actions.css";
@@ -114,7 +115,8 @@ function ActionCard({ item, project, jump, now, run, takesSteering }: {
           <span className="action-thread" title={item.thread}>{item.thread}</span>
           {!!item.suspended && <span className="action-blocked">挂起 {item.suspended} 项</span>}
         </div>
-        <h2 title={item.title}>{item.title}</h2>
+        <h2 title={item.title}>{kind === "interrupted" ? needText(item) : item.title}</h2>
+        {kind === "interrupted" && item.taskId && <div className="action-task" title={item.title}>{taskLabel(item.title)}</div>}
         {(!archived || kind === "failed" || kind === "verification") && <div className="action-detail">{item.detail}</div>}
         {!archived && reason && <div className="action-reason" title={reason}>{reason}</div>}
       </div>

@@ -45,6 +45,7 @@
 .action-thread::before { content: "/"; margin-right: 8px; }
 .action-copy h2 { margin: 2px 0 3px; font-size: 14.5px; font-weight: 600; line-height: 1.55; overflow-wrap: anywhere; }
 .action-detail, .action-reason { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.action-task { overflow: hidden; color: var(--muted); font-size: 13px; white-space: nowrap; text-overflow: ellipsis; }
 .action-reason { margin-top: 2px; color: var(--dim); }
 .action-side { align-self: stretch; display: flex; flex-direction: column; justify-content: space-between; gap: 14px; }
 .action-time { justify-content: flex-end; gap: 12px; color: var(--dim); font-size: 12px; }

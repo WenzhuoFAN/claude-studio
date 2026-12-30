@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { actionLabels, filterActions, type ActionItem } from "../../shared/actions";
+import { filterActions, type ActionItem, type ActionResult } from "../../shared/actions";
 import { latestSuggestions } from "../../shared/suggestions";
 import type { AgentDef, Board, Project, RunMeta, WorkGroup } from "../../shared/types";
-import { Avatar, PresenceAvatar, STATUS_TEXT, Ticking, cleanError } from "./display";
+import { Avatar, STATUS_TEXT, Ticking, cleanError } from "./display";
 import { who } from "./derive";
 import { progress } from "./progress";
+import { NEED_ACTION, needText, needsByRun, taskLabel, type Need } from "./needs";
 import { WorkspaceIcon } from "./WorkspaceIcon";
 import { ActionCenter } from "./ActionCenter";
 import { Field, Reply } from "./ControlReply";
@@ -75,11 +76,12 @@ function LastReply({ run, render, steer, done }: { run: RunMeta; render: Control
   );
 }
 
-function Row({ kind, project, title, children, side, more }: {
-  kind: string; project: string; title: string; children: ReactNode; side: ReactNode; more?: ReactNode;
+function Row({ kind, project, title, icon, children, side, more }: {
+  icon?: ReactNode; kind: string; project: string; title: string; children: ReactNode; side: ReactNode; more?: ReactNode;
 }) {
   return (
     <article className="cc-row" data-kind={kind} aria-label={project + " · " + title}>
+      {icon}
       <div className="cc-main">
         <div className="cc-name"><b title={project}>{project}</b><span title={title}>{title}</span></div>
         <div className="cc-state">{children}</div>
@@ -121,18 +123,71 @@ function RunningRow({ run, project, waitingFor, steer, open }: {
   );
 }
 
-function PendingRow({ item, run, project, jump }: { item: ActionItem; run?: RunMeta; project: string; jump: () => void }) {
-  const [replying, setReplying] = useState(false);
-  const answer = item.kind === "question" && !!run && run.status !== "running";
+/** Picks up one interrupted task. It asks again when files changed since the interruption. */
+function useResume(item: ActionItem) {
+  const [busy, setBusy] = useState(false);
+  const [warning, setWarning] = useState<ActionResult>();
+  const [error, setError] = useState("");
+  const resume = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      const result = await api.handleAction(item.runId, item.key, "resume", warning?.ticket);
+      setWarning(result?.warning ? result : undefined);
+    } catch (e) { setError(cleanError(e)); }
+    finally { setBusy(false); }
+  };
+  return {
+    button: <button className="btn small primary" data-command="resume" disabled={busy} onClick={() => void resume()}>
+      {busy ? "正在继续" : warning ? "确认按新版本继续" : "继续任务"}
+    </button>,
+    note: (error || warning) && <div className="cc-error" role="alert">{error || warning!.warning}
+      {!error && !!warning?.changed?.length && <div>{warning.changed.join("、")}</div>}</div>,
+  };
+}
+
+/** One of several things a conversation waits for. */
+function NeedLine({ item, jump }: { item: ActionItem; jump: () => void }) {
+  const { button, note } = useResume(item);
+  const task = item.kind !== "question" && item.kind !== "approval" && item.title;
   return (
-    <Row kind={item.kind} project={project} title={item.thread}
+    <li>
+      <div><b>{needText(item)}</b>{task && <span title={task}>{taskLabel(task)}</span>}</div>
+      {item.kind === "interrupted" ? button : <button className="btn small" onClick={jump}>{NEED_ACTION[item.kind]}</button>}
+      {note}
+    </li>
+  );
+}
+
+function PendingRow({ need, items, run, project, jump }: {
+  need: Need; items: ActionItem[]; run?: RunMeta; project: string; jump: (item: ActionItem) => void;
+}) {
+  const { item, alike, others, blocked } = need;
+  const [open, setOpen] = useState(false);
+  const { button, note } = useResume(item);
+  const several = items.length > 1;
+  const answer = !several && item.kind === "question" && !!run && run.status !== "running";
+  // Only something to look at.
+  const calm = ["conflict", "stall", "failed", "verification"].includes(item.kind) || item.quotaPause?.state === "scheduled";
+  const text = needText(item, alike);
+  const icon = coordinatorItem(item) ? "control" : item.kind === "approval" ? "permissions" : item.kind === "verification" ? "verify" : item.kind;
+  const look = "btn small" + (calm || open ? "" : " primary");
+  return (
+    <Row kind={item.kind} project={project} title={item.thread} icon={<span className="action-glyph"><WorkspaceIcon name={icon} size={20} /></span>}
       side={<>
-        {item.blocked > 0 && <span className="action-blocked">阻塞 {item.blocked} 项</span>}
-        {answer && <button className="action-minor" aria-expanded={replying} onClick={() => setReplying(!replying)}>直接回复</button>}
-        <button className="action-jump" onClick={jump}>去处理<WorkspaceIcon name="forward" size={15} /></button>
+        {blocked > 0 && <span className="action-blocked">阻塞 {blocked} 项</span>}
+        {(several || answer || item.kind === "interrupted") && <button className="action-minor" onClick={() => jump({ ...item, taskId: undefined, seq: 0 })}>打开对话</button>}
+        {several ? <button className={look} aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "收起" : "处理 " + items.length + " 项"}</button>
+          : answer ? <button className={look} aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "收起" : "直接回复"}</button>
+          : item.kind === "interrupted" ? button
+          : <button className={look} onClick={() => jump(item)}>{coordinatorItem(item) ? "查看统筹" : NEED_ACTION[item.kind]}</button>}
       </>}
-      more={replying && run && <Reply run={run} steer={false} placeholder="回复组长" done={() => setReplying(false)} />}>
-      <b>{coordinatorItem(item) ? "项目统筹" : actionLabels[item.kind]}</b><span title={item.title}>{item.title}</span>
+      more={several ? open && <ul className="cc-needs">{items.map(i => <NeedLine key={i.key} item={i} jump={() => jump(i)} />)}</ul>
+        : answer ? open && <Reply run={run} steer={false} placeholder="回复组长" done={() => setOpen(false)} />
+        : note}>
+      <span className="cc-need" title={text}>{text}</span>
+      {others > 0 && <span className="cc-others">另有 {others} 项</span>}
+      <span className="cc-since">{ago(item.since)}</span>
     </Row>
   );
 }
@@ -162,8 +217,8 @@ export function ago(t: number, now = Date.now()) {
 }
 
 /** One task for as many projects as are ticked. Each gets a conversation of its own. */
-function Assign({ projects, account, start, groups, preferredGroup, manageGroups, wanted }:
-  Pick<ControlProps, "projects" | "account" | "start" | "groups" | "preferredGroup" | "manageGroups"> & { wanted?: { id: string } }) {
+function Assign({ projects, account, start, groups, preferredGroup, manageGroups, wanted, used }:
+  Pick<ControlProps, "projects" | "account" | "start" | "groups" | "preferredGroup" | "manageGroups"> & { wanted?: { id?: string }; used: () => void }) {
   if (kept.account !== account) kept = { account, text: "", to: [] };
   const [text, setText] = useState(kept.text);
   const [to, setTo] = useState(kept.to);
@@ -172,16 +227,15 @@ function Assign({ projects, account, start, groups, preferredGroup, manageGroups
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   const [errors, setErrors] = useState<string[]>([]);
-  const box = useRef<HTMLElement>(null);
   useEffect(() => { kept = { account, text, to }; }, [account, text, to]);
+  const box = useRef<HTMLElement>(null);
+  // The user asked for the field, with a project or without one.
   useEffect(() => {
     if (!wanted) return;
-    setTo([wanted.id]);
-    setOpen(true);
+    if (wanted.id) setTo([wanted.id]);
     box.current?.scrollIntoView({ block: "nearest" });
     box.current?.querySelector("textarea")?.focus();
   }, [wanted]);
-  const [open, setOpen] = useState(!!kept.text || kept.to.length > 0);
   const chosen = projects.filter(p => to.includes(p.id));
   const send = async () => {
     const task = text.trim();
@@ -199,9 +253,9 @@ function Assign({ projects, account, start, groups, preferredGroup, manageGroups
     setBusy(false);
   };
   return (
-    <section className="cc-assign" ref={box} aria-label="派新任务" onFocus={() => setOpen(true)}>
+    <section className="cc-assign" ref={box} id="cc-assign" aria-label="派新任务" onFocus={used}>
       <Field value={text} onChange={t => { setText(t); setNote(""); }} onSend={() => void send()} label="新任务" placeholder="写一项任务，再选择派给哪些项目" />
-      {open && <><div className="cc-targets" role="group" aria-label="派给哪些项目">
+      <div className="cc-targets" role="group" aria-label="派给哪些项目">
         {projects.map(p => <button key={p.id} aria-pressed={to.includes(p.id)} title={p.folder}
           onClick={() => setTo(ids => ids.includes(p.id) ? ids.filter(id => id !== p.id) : [...ids, p.id])}>{p.name}</button>)}
       </div>
@@ -216,30 +270,21 @@ function Assign({ projects, account, start, groups, preferredGroup, manageGroups
         <button className="btn small primary" disabled={busy || !text.trim() || !chosen.length || !group} onClick={() => void send()}>
           {busy ? "正在派出" : chosen.length > 1 ? "派给 " + chosen.length + " 个项目" : "派出任务"}
         </button>
-      </div></>}
+      </div>
       {errors.length > 0 && <div className="cc-error" role="alert">{errors.map(e => <div key={e}>{e}</div>)}</div>}
     </section>
   );
 }
 
-/** Who is busy, and where. */
-function Team({ agents, running, names }: { agents: AgentDef[]; running: RunMeta[]; names: Map<string, string> }) {
+/** Who could take more work. Those at work are on the rows below. */
+function Free({ agents, running }: { agents: AgentDef[]; running: RunMeta[] }) {
   // One string, so that a step without a change of members draws nothing.
-  const work = useSyncExternalStore(progress.subscribe, () => running.map(r => (progress.get(r.id)?.members.join() || r.turnLead || "claude")).join("|")).split("|");
-  const team = ["claude", ...agents.filter(a => a.enabled && a.id !== "claude").map(a => a.id)];
-  return (
-    <ul className="cc-team" aria-label="成员在忙什么">
-      {team.map(id => {
-        const places = [...new Set(running.filter((_, i) => work[i]?.split(",").includes(id)).map(r => names.get(r.projectId ?? "") ?? "未归类"))];
-        return (
-          <li key={id} data-busy={places.length > 0} title={places.join("、") || undefined}>
-            <PresenceAvatar who={id} size={30} />
-            <span><b>{who(id).name}</b><small>{places.length > 1 ? places.length + " 个项目" : places[0] ?? "空闲"}</small></span>
-          </li>
-        );
-      })}
-    </ul>
-  );
+  const busy = useSyncExternalStore(progress.subscribe, () => running.map(r => (progress.get(r.id)?.members.join() || r.turnLead || r.managedLead || "claude")).join()).split(",");
+  const free = ["claude", ...agents.filter(a => a.enabled && a.id !== "claude").map(a => a.id)].filter(id => !busy.includes(id));
+  if (!free.length) return null;
+  const names = free.map(id => who(id).name).join("、");
+  return <span className="cc-free" title={names} aria-label={"空闲成员：" + names}>空闲
+    <span className="cc-members">{free.map(id => <Avatar key={id} who={id} size={20} />)}</span></span>;
 }
 
 export function ControlCenter(props: ControlProps) {
@@ -252,7 +297,9 @@ export function ControlCenter(props: ControlProps) {
     select(item.projectId);
     navigate({ tab: "coordination" });
   };
-  const [wanted, setWanted] = useState<{ id: string }>();
+  const [wanted, setWanted] = useState<{ id?: string }>();
+  const [assigning, setAssigning] = useState(kept.account === props.account && !!(kept.text || kept.to.length));
+  const assign = (id?: string) => { setAssigning(true); setWanted({ id }); };
   /** Results read here stay in the list until the user is done with them. */
   const [reading, setReading] = useState<string[]>([]);
   const [, tick] = useState(0);
@@ -278,12 +325,15 @@ export function ControlCenter(props: ControlProps) {
     if (page.tab === "coordination" && selected && selected.id !== selection) select(selected.id);
   }, [selected, selection, page.tab]);
   const pending = useMemo(() => filterActions(items, {}, names), [items, names]);
-  const asked = new Set(pending.map(a => a.runId));
+  // A lead at work picks up its interrupted tasks by itself, so these do not wait for the user.
+  const waiting = pending.filter(a => a.kind !== "interrupted" || byId.get(a.runId)?.status !== "running");
+  const needs = needsByRun(waiting);
+  const asked = new Set(waiting.map(a => a.runId));
   const known = (r: RunMeta) => !r.archivedAt && names.has(r.projectId ?? "");
   const running = runs.filter(r => r.status === "running" && known(r)).sort((a, b) => a.startedAt - b.startedAt);
   const results = runs.filter(r => r.status !== "running" && r.status !== "waiting" && known(r) && !asked.has(r.id) && (unseen.includes(r.id) || reading.includes(r.id)))
     .sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0));
-  const active = new Set([...pending, ...running, ...results].map(x => x.projectId));
+  const active = new Set([...waiting, ...running, ...results].map(x => x.projectId));
   const idle = recent.filter(p => !active.has(p.id));
   const name = (id?: string) => names.get(id ?? "") ?? "未归类";
   const waitingFor = (r: RunMeta) => {
@@ -299,11 +349,12 @@ export function ControlCenter(props: ControlProps) {
         <header className="action-heading">
           <div>
             <h1>控制中心</h1>
-            <p aria-live="polite">{active.size
-              ? [pending.length && pending.length + " 项等你处理", running.length && running.length + " 个对话在推进", results.length && results.length + " 个新结果"].filter(Boolean).join(" · ")
-              : "目前没有正在推进的项目"}</p>
           </div>
-          <button className="action-back" onClick={close}>返回工作区 <kbd>Esc</kbd></button>
+          <div className="cc-head">
+            {page.tab === "overview" && projects.length > 0 && active.size > 0 && <button className="btn small" data-command="assign" aria-expanded={assigning} aria-controls="cc-assign"
+              onClick={() => assigning ? setAssigning(false) : assign()}><WorkspaceIcon name="plus" size={14} />派新任务</button>}
+            <button className="action-back" onClick={close}>返回工作区 <kbd>Esc</kbd></button>
+          </div>
         </header>
         <nav className="cc-tabs" aria-label="控制中心页面">
           {(Object.keys(tabs) as ControlPage["tab"][]).map(tab =>
@@ -325,16 +376,17 @@ export function ControlCenter(props: ControlProps) {
         {page.tab === "history" && <ExecutionHistory plans={coordination.plans} projects={projects}
           runs={byId} open={props.open} initialProject={selection} />}
         {page.tab === "overview" && <>
-          {projects.length > 0 ? <Assign projects={recent} account={props.account} start={props.start} groups={props.groups} preferredGroup={props.preferredGroup} manageGroups={props.manageGroups} wanted={wanted} />
+          {projects.length > 0 ? (assigning || !active.size) && <Assign projects={recent} account={props.account} start={props.start} groups={props.groups} preferredGroup={props.preferredGroup} manageGroups={props.manageGroups} wanted={wanted} used={() => setAssigning(true)} />
             : <div className="action-empty"><WorkspaceIcon name="folder" size={38} /><h2>先建一个项目，再从这里派任务</h2>
               <button className="btn small primary" onClick={props.newProject}>新项目</button></div>}
-          {projects.length > 0 && <Team agents={props.agents} running={running} names={names} />}
-          {pending.length > 0 && <section className="cc-group" data-group="pending">
-            <h2>等你处理<span>{pending.length}</span><button className="action-minor" onClick={() => navigate({ tab: "actions" })}>查看全部</button></h2>
-            {pending.map(a => <PendingRow key={a.runId + ":" + a.key} item={a} run={byId.get(a.runId)} project={name(a.projectId)} jump={() => jump(a)} />)}
+          {projects.length > 0 && <section className="cc-group cc-lead" data-group="pending">
+            <h2 aria-live="polite">{needs.length ? <>{needs.length} 个对话等你处理</> : <><WorkspaceIcon name="check" size={20} />没有等你处理的事</>}
+              {needs.length > 0 && <button className="action-minor" onClick={() => navigate({ tab: "actions" })}>查看全部</button>}</h2>
+            {needs.map(n => <PendingRow key={n.runId + ":" + (coordinatorItem(n.item) ? "coordination" : "")} need={n} run={byId.get(n.runId)} project={name(n.item.projectId)} jump={jump}
+              items={waiting.filter(a => a.runId === n.runId && coordinatorItem(a) === coordinatorItem(n.item))} />)}
           </section>}
           {running.length > 0 && <section className="cc-group" data-group="running">
-            <h2>正在推进<span>{running.length}</span></h2>
+            <h2>正在推进<span>{running.length}</span><Free agents={props.agents} running={running} /></h2>
             {running.map(r => <RunningRow key={r.id} run={r} project={name(r.projectId)} waitingFor={waitingFor(r)}
               steer={props.takesSteering(r)} open={() => props.open(r.id)} />)}
           </section>}
@@ -343,14 +395,14 @@ export function ControlCenter(props: ControlProps) {
             {results.map(r => <ResultRow key={r.id} run={r} project={name(r.projectId)} render={props.reply} steer={props.takesSteering(r)}
               seen={() => { setReading(list => [...list, r.id]); props.seen(r.id); }} open={() => props.open(r.id)} dismiss={() => dismiss(r.id)} />)}
           </section>}
-          {idle.length > 0 && <section className="cc-group" data-group="idle">
-            <h2>空闲项目<span>{idle.length}</span></h2>
+          {idle.length > 0 && <details className="cc-rest" data-group="idle">
+            <summary><WorkspaceIcon name="right" size={14} />{active.size ? "其他 " + idle.length + " 个项目" : idle.length + " 个项目"}<small>目前没有进展中的工作</small></summary>
             <div className="cc-idle">
-              {idle.map(p => <button key={p.id} title={"给「" + p.name + "」派任务"} onClick={() => setWanted({ id: p.id })}>
+              {idle.map(p => <button key={p.id} title={"给「" + p.name + "」派任务"} onClick={() => assign(p.id)}>
                 <b>{p.name}</b><small>{last.has(p.id) ? ago(last.get(p.id)!) : "还没有对话"}</small><WorkspaceIcon name="plus" size={14} />
               </button>)}
             </div>
-          </section>}
+          </details>}
         </>}
       </div>
     </main>
