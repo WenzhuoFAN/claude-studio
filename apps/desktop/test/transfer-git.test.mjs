@@ -14,7 +14,7 @@ function fixture(t, git = true) {
   mkdirSync(dest);
   const command = (cwd) => (...args) => execFileSync("git", ["--no-optional-locks", ...args], {
     cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"]
-  }).trimEnd();
+  }).trimEnd().replace(/\r\n/g, "\n");
   const src = command(source), dst = command(dest);
   if (git) {
     src("init", "-b", "main");
@@ -83,6 +83,23 @@ test("moves unpushed refs, all stashes, staged and unstaged versions, deletions 
   assert.ok(selected.some(f => f.path === "ignored/private"));
   assert.ok(!selected.some(f => f.path === ".env"));
   await assert.rejects(selectCode(source, scan, ["../unlisted"]), /清单/);
+});
+
+test("restoring Git does not read the destination user's global config", async t => {
+  const { dir, source, dest, bundle, src, dst } = fixture(t);
+  src("commit", "--allow-empty", "-m", "portable");
+  const { git } = await scanCode(source);
+  await writeBundle(source, bundle, git);
+  const home = process.env.HOME;
+  writeFileSync(path.join(dir, ".gitconfig"), "[invalid config\n");
+  process.env.HOME = dir;
+  try {
+    await restoreGit(dest, bundle, git);
+  } finally {
+    if (home === undefined) delete process.env.HOME;
+    else process.env.HOME = home;
+  }
+  assert.equal(dst("rev-parse", "HEAD"), git.commit);
 });
 
 test("keeps an unborn Git branch and a staged file without any local commit", async t => {

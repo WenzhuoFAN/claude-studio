@@ -1,6 +1,7 @@
 // Copy working files byte-for-byte outside Git. Git only transports objects,
 // never remotes, repository config, hook programs, or a live worktree/index.
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { lstat, mkdir, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -19,7 +20,10 @@ export type CodeScan = {
 
 const badGit = () => new Error("交接包中的 Git 信息不完整或不安全。");
 const hex = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-const gitArgs = ["--no-optional-locks", "--no-replace-objects", "-c", "core.hooksPath=" + os.devNull,
+// Git for Windows can reject Node's Win32 device path for the null device.
+// An absent absolute path disables both global config and hooks on every OS.
+const disabled = path.join(os.tmpdir(), "studio-disabled-" + randomUUID()).split(path.sep).join("/");
+const gitArgs = ["--no-optional-locks", "--no-replace-objects", "-c", "core.hooksPath=" + disabled,
   "-c", "core.fsmonitor=false", "-c", "protocol.allow=never", "-c", "gc.auto=0", "-c", "transfer.fsckObjects=true",
   "-c", "core.protectHFS=true", "-c", "core.protectNTFS=true", "-c", "log.showSignature=false"];
 
@@ -30,8 +34,9 @@ function command(dir: string, signal?: AbortSignal, options: { objects?: string;
     GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0",
     GIT_COMMITTER_NAME: "Starweave Studio", GIT_COMMITTER_EMAIL: "studio@localhost"
   });
-  if (!options.localSettings) Object.assign(env, { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: os.devNull });
-  if (options.objects) env.GIT_ALTERNATE_OBJECT_DIRECTORIES = JSON.stringify(options.objects);
+  if (!options.localSettings) Object.assign(env, { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: disabled });
+  if (options.objects) env.GIT_ALTERNATE_OBJECT_DIRECTORIES =
+    options.objects.includes(path.delimiter) || options.objects.startsWith('"') ? JSON.stringify(options.objects) : options.objects;
   return (args: string[], stdin?: string, allowMissing = false) => new Promise<string>((resolve, reject) => {
     signal?.throwIfAborted();
     // Do not launch Git in the imported directory (it could contain git.exe).
@@ -258,14 +263,14 @@ export async function writeBundle(folder: string, bundlePath: string, snapshot: 
     const entries = await source(["ls-files", "--stage", "-z"]);
     await git(["update-index", "-z", "--index-info"], entries);
     const tree = await git(["write-tree"]);
-    const refs = (await source(["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/tags"])).split("\n").filter(Boolean);
+    const refs = (await source(["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/tags"])).split(/\r?\n/).filter(Boolean);
     const seen = new Set<string>();
     for (const ref of refs) {
       const name = refName(ref.split(" ")[0]), key = name.normalize("NFC").toUpperCase();
       if (seen.has(key)) throw new Error("Git 引用重名或仅大小写不同，请先重命名 " + name);
       seen.add(key);
     }
-    const stashes = (await source(["stash", "list", "--format=%H"])).split("\n").filter(Boolean).reverse();
+    const stashes = (await source(["stash", "list", "--format=%H"])).split(/\r?\n/).filter(Boolean).reverse();
     refs.push("refs/studio/index " + tree);
     if (snapshot.commit) refs.push("refs/studio/head " + snapshot.commit);
     stashes.forEach((hash, index) => refs.push("refs/studio/stash/" + index + " " + hash));
@@ -291,7 +296,7 @@ export async function restoreGit(folder: string, bundlePath: string, snapshot: G
     const output = await git(["bundle", "unbundle", path.resolve(bundlePath)]);
     const names = new Set<string>(), refs = new Map<string, string>(), stashes = new Map<number, string>();
     let head = "", index = "";
-    for (const line of output.split("\n")) {
+    for (const line of output.split(/\r?\n/)) {
       const [hash, name, ...rest] = line.split(" ");
       if (!hex.test(hash) || !name || rest.length) throw badGit();
       const key = name.normalize("NFC").toUpperCase();
