@@ -18,7 +18,7 @@ import { getPresets, migrateCustomGroup, migrateProjectGroups, orderPresets, pre
 import { checkPath, cleanGrants } from "./grants";
 import { execFile } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
-import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, statSync, writeFileSync, promises as fsp } from "node:fs";
 import { readBoard } from "../../../../packages/bridge/src/board";
 import path from "node:path";
 import { redactText } from "../shared/redact";
@@ -565,6 +565,16 @@ function registerIpc() {
     return transfer.import(folder, group);
   });
   ipcMain.handle("cancelTransfer", () => transfer.cancel());
+  ipcMain.handle("projectFolders", async () => Object.fromEntries(await Promise.all(projects.list().map(async p =>
+    [p.id, await fsp.stat(p.folder).then(s => s.isDirectory(), () => false)]))));
+  ipcMain.handle("folderChoices", (_e, id, folder) => {
+    transferReady();
+    return transfer.folderChoices(String(id), String(folder ?? ""));
+  });
+  ipcMain.handle("relocateProject", (_e, id, choice) => {
+    transferReady();
+    return transfer.relocate(String(id), { folder: String(choice?.folder ?? ""), copy: choice?.copy === true });
+  });
   ipcMain.handle("listAgents", () => agents.all());
   ipcMain.handle("agentAvatars", () => Object.fromEntries(agents.all().map((a) => [a.id, agents.avatarDataUrl(a.id)]).filter(([, v]) => v)));
   ipcMain.handle("agentPresets", () => agentPresets());
@@ -775,7 +785,7 @@ function registerIpc() {
     return runs.send(id, resumeMessage(m, last ? [last] : []));
   });
   const checkExport = (id: string) => {
-    if (runs.isTransferring(id)) throw new Error("项目正在导出，请稍后重试");
+    if (runs.isTransferring(id)) throw new Error("项目正在导出或更改文件夹，请稍后重试");
   };
   ipcMain.handle("renameProject", (_e, id: string, name: string) => { checkExport(id); projects.rename(id, name); });
   ipcMain.handle("setProjectPermission", (_e, id: string, p: string) => {
@@ -822,7 +832,7 @@ function registerIpc() {
     task = String(task ?? "");
     const project = projects.get(projectId);
     if (!project || project.removed) throw new Error("请先选择一个项目");
-    if (!existsSync(project.folder)) throw new Error(`项目文件夹不存在：${project.folder}`);
+    if (!existsSync(project.folder)) throw new Error(`项目文件夹不存在：${project.folder}。如果已经挪走，请在「控制中心 → 项目文件夹」重新指定。`);
     const workdir = project.folder;
     const opts = cleanOptions(options);
     const group = savedGroup(getPresets(), opts.groupId, agents.all());

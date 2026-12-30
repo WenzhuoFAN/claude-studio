@@ -120,7 +120,28 @@ test("broken UTF-8 history is rejected with a readable integrity error", async t
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const source = path.join(dir, "invalid");
   writeFileSync(source, Buffer.from([0xe2, 0x82]));
-  await assert.rejects(copyHistory(source, path.join(dir, "events"), plain, new AbortController().signal), /不完整/);
+  await assert.rejects(copyHistory(source, path.join(dir, "events"), { ...plain, dest: "/local" }, new AbortController().signal), /不完整/);
+});
+
+test("a crash or a deleted attachment on the old computer does not keep the rest of a conversation there", async t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "transfer-tail-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const source = path.join(dir, "old"), packed = path.join(dir, "packed");
+  const row = (seq, e) => JSON.stringify({ seq, t: seq, ...e }) + "\n";
+  writeFileSync(source, Buffer.concat([
+    Buffer.from(row(1, { k: "user", text: "看图", attachments: [
+      { name: "gone.png", path: "/x/gone.png", size: 3 }, { name: "a:b.png", path: "/x/a:b.png", size: 3 }, { name: "here.png", path: "/x/here.png", size: 9 }] })),
+    Buffer.from('{"k":"text","seq":2,"t":2,"text":"写到一半'), Buffer.from([0xe2, 0x82]), Buffer.from("\n"),
+    Buffer.from(row(2, { k: "text", text: "重启后的回复" }) + row(3, { k: "delegate", id: "x", task: [] }) + row(3, { k: "text", text: "同一编号" }) + '{"k":"te'),
+  ]));
+  const attachments = new Map([["here.png", 10]]);
+  await copyHistory(source, packed, { ids, attachments }, new AbortController().signal);
+  const rows = readFileSync(packed, "utf8").trim().split("\n").map(line => JSON.parse(line));
+  assert.deepEqual(rows.map(e => [e.k, e.seq]), [["user", 1], ["text", 2], ["notice", 3], ["text", 4]]);
+  assert.deepEqual(rows[0].attachments.map(a => [a.name, a.size]), [["here.png", 10]]);
+  assert.match(rows[2].text, /损坏/);
+  // What was packed passes the strict check on the other side.
+  await copyHistory(packed, path.join(dir, "new"), { ids, attachments, dest: "/local" }, new AbortController().signal);
 });
 
 test("a preflight pass cannot mark an unreviewed delivery complete in the handover", async t => {

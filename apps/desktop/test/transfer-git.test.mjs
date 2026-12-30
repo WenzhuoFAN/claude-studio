@@ -1,10 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { checkWorktrees, readGitStatus, restoreGit, scanCode, selectCode, validateGit, writeBundle } from "../src/main/transferGit.ts";
+import { pathToFileURL } from "node:url";
+import { checkWorktrees, readGitStatus, repairWorktrees, restoreGit, scanCode, selectCode, validateGit, validateLink, writeBundle } from "../src/main/transferGit.ts";
 
 function fixture(t, git = true) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "studio transfer-"));
@@ -152,8 +153,137 @@ test("non-Git scans list skipped dependencies, isolate secrets and never follow 
   assert.ok(!selected.some(f => f.path.includes(".env")));
   if (process.platform !== "win32") {
     symlinkSync("..", path.join(source, "out"));
-    await assert.rejects(scanCode(source), /符号链接.*out/);
+    const again = await scanCode(source);
+    assert.deepEqual(again.files.map(f => f.path), ["index.html"]);
+    assert.ok(again.warnings.some(w => /不会带走.*项目外面.*out/.test(w)));
   }
+});
+
+const posix = { skip: process.platform === "win32" };
+const mentions = (scan, reason, name) => scan.warnings.some(w => w.includes(reason) && w.includes(name));
+
+test("one odd file never blocks a project, links inside it move and everything left behind is named", posix, async t => {
+  const { dir, source, write } = fixture(t, false);
+  const cache = path.join(dir, "build cache");
+  mkdirSync(cache);
+  write("app/main.swift", "print(1)");
+  write("app/.build~/debug/app.o", "object");
+  symlinkSync(cache, path.join(source, "app/.build~/cache"));
+  symlinkSync(cache, path.join(source, "app/shared"));
+  write("Lib.framework/Versions/A/Lib", "binary");
+  symlinkSync("A", path.join(source, "Lib.framework/Versions/Current"));
+  symlinkSync("Versions/Current/Lib", path.join(source, "Lib.framework/Lib"));
+  symlinkSync(path.join(source, "app/main.swift"), path.join(source, "entry.swift"));
+  symlinkSync("missing/../../outside", path.join(source, "tricky"));
+  write("Icon\r", "");
+  write("为什么?.md", "note");
+  write(".DS_Store", "finder");
+  execFileSync("mkfifo", [path.join(source, "pipe")]);
+  const scan = await scanCode(source);
+  assert.deepEqual(scan.files.filter(f => !f.link).map(f => f.path).sort(), ["Lib.framework/Versions/A/Lib", "app/main.swift"]);
+  assert.deepEqual(scan.files.filter(f => f.link).map(f => [f.path, f.link]).sort(), [
+    ["Lib.framework/Lib", "Versions/Current/Lib"], ["Lib.framework/Versions/Current", "A"], ["entry.swift", "app/main.swift"]]);
+  assert.deepEqual(scan.optional.map(f => f.path), ["app/.build~/"]);
+  assert.ok(scan.excluded.includes("app/.build~/"));
+  for (const name of ["app/.build~/cache", "app/shared", "tricky"]) assert.ok(mentions(scan, "项目外面", name), name);
+  for (const name of ["Icon\r", "为什么?.md"]) assert.ok(mentions(scan, "改名", name), name);
+  assert.ok(mentions(scan, "普通文件", "pipe"));
+  assert.ok(!JSON.stringify(scan).includes("DS_Store"));
+  const chosen = await selectCode(source, scan, ["app/.build~/"]);
+  assert.deepEqual(chosen.slice(scan.files.length).map(f => f.path), ["app/.build~/debug/app.o"]);
+});
+
+test("a folder without read permission is named instead of ending the scan", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async t => {
+  const { source, write } = fixture(t, false);
+  write("a", "a");
+  write("locked/b", "b");
+  write("c", "c");
+  chmodSync(path.join(source, "locked"), 0);
+  chmodSync(path.join(source, "c"), 0);
+  try {
+    const scan = await scanCode(source);
+    assert.deepEqual(scan.files.map(f => f.path), ["a"]);
+    assert.ok(mentions(scan, "读取权限", "locked/") && mentions(scan, "读取权限", "c"));
+  } finally { chmodSync(path.join(source, "locked"), 0o700); }
+});
+
+test("repositories in subfolders and submodules bring their own history, a build folder that Git does not ignore is optional", async t => {
+  const { dir, source, src, command, write } = fixture(t);
+  const library = path.join(dir, "library");
+  mkdirSync(library);
+  const make = (folder, file) => {
+    const git = command(folder);
+    git("init", "-b", "main");
+    git("config", "user.name", "Test");
+    git("config", "user.email", "test@example.com");
+    writeFileSync(path.join(folder, file), "one");
+    git("add", ".");
+    git("commit", "-m", "base");
+    return git;
+  };
+  make(library, "lib.c");
+  write("readme", "root");
+  src("add", ".");
+  src("-c", "protocol.file.allow=always", "submodule", "add", library, "vendor/lib");
+  src("commit", "-m", "with a submodule");
+  write("app/.gitignore", "dist/\n");
+  const app = make(path.join(source, "app"), "app.js");
+  write("app/dist/bundle.js", "built");
+  write("app/new.js", "not committed");
+  write(".build-ios/x.o", "object");
+  const scan = await scanCode(source);
+  assert.deepEqual(scan.repos.map(r => r.path).sort(), ["app", "vendor/lib"]);
+  assert.equal(scan.repos.find(r => r.path === "app").git.commit, app("rev-parse", "HEAD"));
+  assert.equal(scan.git.commit, src("rev-parse", "HEAD"));
+  assert.deepEqual(scan.files.map(f => f.path).sort(), [".gitmodules", "app/.gitignore", "app/app.js", "app/new.js", "readme", "vendor/lib/lib.c"]);
+  assert.deepEqual(scan.optional.map(f => f.path).sort(), [".build-ios/", "app/dist/"]);
+  assert.deepEqual(scan.warnings, []);
+});
+
+test("without a usable history the files still move and the reason is shown", async t => {
+  const { dir, source, src, command, write } = fixture(t);
+  write("a", "1");
+  src("add", ".");
+  src("commit", "-m", "one");
+  src("commit", "--allow-empty", "-m", "two");
+  const shallow = path.join(dir, "shallow");
+  execFileSync("git", ["clone", "-q", "--depth", "1", pathToFileURL(source).href, shallow]);
+  const top = await scanCode(shallow);
+  assert.equal(top.git, undefined);
+  assert.deepEqual(top.files.map(f => f.path), ["a"]);
+  assert.ok(top.warnings.some(w => /这个项目.*历史带不走.*浅克隆/.test(w)));
+  renameSync(shallow, path.join(source, "copy"));
+  const nested = await scanCode(source);
+  assert.ok(nested.git && !nested.repos.length);
+  assert.ok(nested.warnings.some(w => /「copy」.*浅克隆/.test(w)));
+  write("part/b", "2");
+  const part = await scanCode(path.join(source, "part"));
+  assert.deepEqual(part.files.map(f => f.path), ["b"]);
+  assert.ok(part.warnings.some(w => /上级目录的仓库/.test(w)));
+});
+
+test("a package cannot smuggle in a link that leaves the project", () => {
+  assert.deepEqual(validateLink({ path: "a/b", target: "../c" }), { path: "a/b", target: "../c" });
+  for (const target of ["", "..", "../..", "../../x", "/etc", "x/../../y", "./x", "c/", "..\\..\\x", "../.git/hooks", 7, undefined])
+    assert.throws(() => validateLink({ path: "a/b", target }), undefined, String(target));
+  assert.throws(() => validateLink({ path: "../a", target: "b" }));
+  assert.throws(() => validateLink({ path: ".git/hooks", target: "b" }));
+});
+
+test("coordination worktrees follow a repository to its new folder", async t => {
+  const { dir, source, src, command } = fixture(t);
+  src("commit", "--allow-empty", "-m", "empty");
+  const tree = path.join(dir, "module"), moved = path.join(dir, "moved");
+  src("worktree", "add", "-b", "studio/modules/foo", tree);
+  renameSync(source, moved);
+  assert.throws(() => command(tree)("status"));
+  await repairWorktrees(moved, [tree]);
+  assert.equal(command(tree)("branch", "--show-current"), "studio/modules/foo");
+  mkdirSync(source);
+  await assert.rejects(repairWorktrees(source, [tree]), /同一个 Git 仓库/);
+  src("init", "-b", "main");
+  await assert.rejects(repairWorktrees(source, [tree]), /同一个 Git 仓库/);
+  await repairWorktrees(source, []);
 });
 
 test("rejects malformed refs and import over an existing Git directory", async t => {

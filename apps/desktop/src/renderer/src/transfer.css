@@ -28,6 +28,10 @@
 .transfer-dialog :is(input, progress) { margin: 0; accent-color: var(--claude); }
 .transfer-dialog progress { width: 100%; }
 .transfer-dialog summary, .transfer-dialog label, .transfer-dialog input:not([type="search"]) { cursor: pointer; }
+.transfer-options { display: grid; gap: 10px; color: var(--text); }
+.transfer-options label:not(.field) { align-items: flex-start; }
+.transfer-options input { flex: none; margin-top: 4px; }
+.transfer-options small { display: block; color: var(--muted); font-size: 12px; }
 .transfer-files { background: var(--well); border-radius: var(--round); padding: 9px 12px; }
 .transfer-files input[type="search"] { width: 100%; margin: 8px 0 2px; }
 .transfer-list { max-height: 175px; overflow: auto; margin: 5px -5px 0; padding: 3px 5px; }

@@ -349,6 +349,8 @@ export interface RunMeta {
   /** Local-only, bounded summary built during import. Consumed on successful delivery. */
   transfer?: {
     pending: boolean;
+    /** Same computer, only the project folder is another one. */
+    moved?: boolean;
     from: string;
     git?: { branch: string; commit: string; changes: string[] };
     planStep?: string;
@@ -563,7 +565,15 @@ export interface TransferImport {
   warnings: string[];
 }
 
+/** One way to give a project another folder. copy: bring the present files along, the old folder stays. */
+export interface FolderChoice { folder: string; copy: boolean }
+
 export interface MaoApi {
+  /** Which project folders are still there, by project id. */
+  projectFolders(): Promise<Record<string, boolean>>;
+  /** What can be done with a folder that the user picked, the most likely wish first. */
+  folderChoices(projectId: string, folder: string): Promise<FolderChoice[]>;
+  relocateProject(projectId: string, choice: FolderChoice): Promise<Project>;
   previewTransfer(projectId: string): Promise<TransferPreview>;
   exportTransfer(projectId: string, withCode: boolean, selected: string[]): Promise<string | null>;
   openTransfer(): Promise<TransferImport | null>;

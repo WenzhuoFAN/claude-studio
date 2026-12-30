@@ -164,7 +164,7 @@ export function TransferDialog({ source, agents, onClose, onImported }: Props) {
               {withCode && preview.codeError && <div className="modal-err">{preview.codeError}</div>}
               {withCode && preview.optional.length > 0 &&
                 <OptionalFiles files={preview.optional} selected={selected} toggle={toggle} />}
-              {withCode && preview.excluded.length > 0 && <div>默认排除 {preview.excluded.join("、")}</div>}
+              {withCode && preview.excluded.length > 0 && <div>默认排除 {preview.excluded.slice(0, 8).join("、")}{preview.excluded.length > 8 && " 等 " + preview.excluded.length + " 项"}</div>}
               <div>不带走工作室的账号、登录信息、API 密钥、权限、原始日志、浏览器和调度数据，也不带走外部程序的会话。</div>
             </>}
             {incoming && <>
@@ -185,7 +185,7 @@ export function TransferDialog({ source, agents, onClose, onImported }: Props) {
               ) : <div>本机还没有可用的工作组。请先 <button className="linkbtn transfer-new-group" onClick={() => setCreating(true)}>创建工作组</button>。</div>)}
               <div>权限将恢复为白名单。旧审批失效，未完成的对话会显示为已停止。</div>
             </>}
-            {ready.warnings.map((message, i) => <div key={i} className="transfer-warning">{message}</div>)}
+            {(withCode || incoming) && ready.warnings.map((message, i) => <div key={i} className="transfer-warning">{message}</div>)}
           </>}
           {done && (typeof done === "string" ? <>
             <div>把这个文件带到新电脑，在「新项目」旁选择「导入交接包」。</div>

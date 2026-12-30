@@ -9,8 +9,9 @@ app.getAppPath = () => path.resolve(__dirname, "..");
 app.getVersion = () => require("../package.json").version;
 let saveAttempts = 0;
 dialog.showSaveDialog = async () => ++saveAttempts === 1 ? { canceled: true } : { canceled: false, filePath };
+let shelf = false;
 dialog.showOpenDialog = async (...args) => ({
-  canceled: false, filePaths: [args.at(-1).properties?.includes("openDirectory") ? path.join(HOME, "图册") : filePath],
+  canceled: false, filePaths: [args.at(-1).properties?.includes("openDirectory") ? path.join(HOME, shelf ? "书架" : "图册") : filePath],
 });
 
 async function check(machine) {
@@ -58,6 +59,7 @@ async function check(machine) {
       q(".proj-main").focus();
       await click('.proj-actions [title="导出交接包"]');
       await wait(() => q(".modal")?.innerText.includes("未加密"), "export inventory");
+      if (!q(".modal").innerText.includes("app/shared") || q(".modal-actions .primary:disabled")) throw new Error("a link must be named, not block the export");
       const choices = [...document.querySelectorAll('.modal input[type="radio"]')];
       if (!choices[0]?.checked || !choices[1]) throw new Error("missing export modes");
       choices[1].click();
@@ -105,6 +107,21 @@ async function check(machine) {
       await wait(() => q(".lightbox img")?.naturalWidth === 127, "original image");
       q(".lightbox").click();
       await send("继续", "继续绘制插图");
+      console.log("other-folder");
+      await click('[data-page="control"]');
+      await click('[data-tab="folders"]');
+      await click('.cc-folders [data-command="folder"]');
+      await click(".modal .row .btn");
+      await wait(() => q('.modal input[type="radio"]')?.checked && q(".modal").innerText.includes("书架/图册"), "offer to copy the files");
+      await click(".modal-actions .primary");
+      await wait(() => q(".modal")?.innerText.includes("已更改"), "folder changed");
+      await click(".modal-actions .primary");
+      await click(".action-back");
+      await wait(() => q(".chat")?.innerText.includes("项目文件夹已改为"), "note about the new folder");
+      const replies = () => q(".chat").innerText.split("继续绘制插图").length;
+      const before = replies();
+      await send("再继续", "继续绘制插图");
+      await wait(() => replies() > before, "reply from the new folder");
     }
   } catch (e) { return e.message + "\n" + document.body.innerText.slice(-1800); }
 }
@@ -113,6 +130,7 @@ app.once("browser-window-created", (_event, win) => {
   nativeTheme.themeSource = COMPUTER === "source" ? "dark" : "light";
   win.setContentSize(1100, 640);
   win.webContents.on("console-message", msg => {
+    if (msg.message === "other-folder") shelf = true;
     if (msg.message === "capture-transfer" && STUDIO_TRANSFER_PREVIEW) {
       setTimeout(async () => fs.writeFileSync(path.join(STUDIO_TRANSFER_PREVIEW, COMPUTER + ".png"), (await win.webContents.capturePage()).toPNG()), 200);
     }

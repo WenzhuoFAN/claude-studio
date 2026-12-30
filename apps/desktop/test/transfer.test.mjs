@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { openPromise } from "yauzl";
-import { main, project, studio } from "./run-fixture.mjs";
+import { calls, finish, main, opts, project, studio } from "./run-fixture.mjs";
 
 const root = path.dirname(project);
 const { ProjectStore } = await import(new URL("projects.ts", main));
@@ -19,6 +19,7 @@ const events = (id) =>
     .readFileSync(file("runs", id, "events.jsonl"), "utf8")
     .trim()
     .split("\n")
+    .filter(Boolean)
     .map((s) => JSON.parse(s));
 const groups = () => [{ id: "second", name: "本机组" }];
 const code = file("workspace", "source");
@@ -384,4 +385,138 @@ test("a closed window cannot turn a committed transfer into a failed import", as
   assert.equal(projects.findByFolder(dir).id, p.id);
   assert.equal(runs.transferMetas(p.id).length, 2);
   assert.equal(new ProjectStore().findByFolder(dir).id, p.id);
+});
+
+const row = (seq, e) => JSON.stringify({ seq, t: seq, ...e }) + "\n";
+const conversation = (p, id, text, extra = {}) => {
+  const m = { id, title: text, projectId: p.id, workdir: p.folder, startedAt: 1, lastAt: 5, status: "done", options: { groupId: "second" }, ...extra };
+  write(file("runs", id, "meta.json"), m);
+  write(file("runs", id, "events.jsonl"), row(1, { k: "user", text }) + row(2, { k: "text", text: "做到一半" }));
+  return m;
+};
+
+test("a package that writes through its own links or outside the project is refused before anything is created", async () => {
+  const { transfer } = make();
+  const { writeArchive } = await import(new URL("transferArchive.ts", main));
+  const payload = file("payload");
+  write(payload, "evil");
+  const n = { v: 0 };
+  const pack = async (extra, paths = []) => {
+    const pkg = file("evil-" + ++n.v + ".starweave");
+    await writeArchive(pkg, "2.7.2", { name: "x", folder: "/x", createdAt: 1, withCode: true, runs: [], board: {}, ...extra },
+      paths.map((name) => ({ source: payload, path: name, size: 4, mode: 0o644 })), { format: 2 });
+    return pkg;
+  };
+  for (const [extra, paths] of [
+    [{ links: [{ path: "a", target: "../../outside" }] }],
+    [{ links: [{ path: "a", target: "/etc" }] }],
+    [{ links: [{ path: "a", target: "b" }] }, ["code/a/hook"]],
+    [{ links: [{ path: "a", target: "b" }, { path: "A", target: "c" }] }],
+    [{ links: [null] }],
+    [{ links: "a" }],
+    [{ repos: [{ path: "../x", git: {} }] }],
+    [{ repos: [] }, ["repos/0.bundle"]],
+    [{ withCode: false, links: [] }],
+  ]) await assert.rejects(transfer.open(await pack(extra, paths)), undefined, JSON.stringify(extra));
+});
+
+test("a project can be pointed to where its folder went, or be copied to a better place", async () => {
+  const { projects, runs, transfer } = make();
+  const folder = file("数据迁移");
+  write(path.join(folder, "main.py"), "print(1)");
+  write(path.join(folder, "lib/util.py"), "x");
+  if (process.platform !== "win32") fs.symlinkSync("main.py", path.join(folder, "entry"));
+  const p = projects.create("数据迁移", folder);
+  projects.setPermission(p.id, "full");
+  const metas = [
+    conversation(p, "move-a", "迁移旧库", { sessionId: "sid", leadSessions: { codex: "t" }, turnLead: "codex", tokens: { codex: 5 } }),
+    conversation(p, "move-b", "被打断的", { status: "interrupted", archivedAt: 9 }),
+    conversation(p, "move-c", "别处的", { workdir: file("workspace", "legacy") }),
+  ];
+  runs.registerTransfer(metas);
+  write(board(p.id), { conversations: { "move-a": { planStep: "写回滚脚本" } } });
+
+  // An empty folder takes the files, a folder with other things in it gets a new one inside.
+  const empty = file("workspace", "空"), shelf = file("workspace", "书架");
+  fs.mkdirSync(empty);
+  write(path.join(empty, ".DS_Store"), "");
+  write(path.join(shelf, "别的项目", "a"), "a");
+  assert.deepEqual(await transfer.folderChoices(p.id, empty), [{ folder: empty, copy: true }, { folder: empty, copy: false }]);
+  const target = path.join(shelf, "数据迁移");
+  assert.deepEqual(await transfer.folderChoices(p.id, shelf), [{ folder: target, copy: true }, { folder: shelf, copy: false }]);
+  assert.deepEqual(await transfer.folderChoices(p.id, path.join(folder, "lib")), [{ folder: path.join(folder, "lib"), copy: false }]);
+  await assert.rejects(transfer.folderChoices(p.id, folder), /就是现在/);
+  await assert.rejects(transfer.folderChoices(p.id, file("logins")), /工作室自己的数据/);
+  await assert.rejects(transfer.folderChoices(p.id, code), /已经属于/);
+
+  await transfer.relocate(p.id, { folder: target, copy: true });
+  assert.equal(projects.get(p.id).folder, target);
+  assert.equal(new ProjectStore().get(p.id).folder, target);
+  assert.equal(projects.get(p.id).permission, "full");
+  for (const dir of [folder, target]) {
+    assert.equal(fs.readFileSync(path.join(dir, "main.py"), "utf8"), "print(1)");
+    assert.equal(fs.readFileSync(path.join(dir, "lib/util.py"), "utf8"), "x");
+  }
+  if (process.platform !== "win32") assert.equal(fs.readlinkSync(path.join(target, "entry")), "main.py");
+  assert.deepEqual(fs.readdirSync(shelf).sort(), ["别的项目", "数据迁移"].sort());
+  const a = read(file("runs", "move-a", "meta.json"));
+  assert.equal(a.workdir, target);
+  assert.equal(a.sessionId, undefined);
+  assert.equal(a.leadSessions, undefined);
+  assert.deepEqual([a.tokens, a.lastAt, a.status], [{ codex: 5 }, 5, "done"]);
+  assert.deepEqual([a.transfer.moved, a.transfer.from, a.transfer.planStep, a.transfer.digest.goal], [true, folder, "写回滚脚本", "迁移旧库"]);
+  assert.deepEqual(events("move-a").slice(-2).map((e) => e.k), ["transfer", "notice"]);
+  assert.deepEqual([runs.meta("move-b").status, runs.meta("move-b").archivedAt], ["stopped", 9]);
+  assert.equal(runs.meta("move-c").workdir, file("workspace", "legacy"));
+
+  // Moved in Finder: only the entry is wrong, and the files are recognised.
+  const finder = file("workspace", "搬走了");
+  fs.renameSync(target, finder);
+  assert.match((await transfer.preview(p.id)).codeError, /重新指定/);
+  assert.deepEqual(await transfer.folderChoices(p.id, finder), [{ folder: finder, copy: false }]);
+  await transfer.relocate(p.id, { folder: finder, copy: false });
+  assert.equal(runs.meta("move-a").workdir, finder);
+  assert.equal((await transfer.preview(p.id)).codeError, undefined);
+
+  // The lead works in the new folder and starts a session of its own, told about the old one.
+  const text = "继续";
+  await runs.send("move-a", text);
+  const call = calls.at(-1);
+  assert.ok(call.input.includes("[换文件夹接续说明]") && call.input.includes(finder) && call.input.includes("写回滚脚本"));
+  assert.ok(!call.args.includes("--resume"));
+  finish(call);
+  await assert.rejects(transfer.folderChoices(p.id, "relative"), /请选择/);
+});
+
+test("a change of folder that fails or is cancelled leaves the project where it was", async () => {
+  const { projects, runs } = make();
+  const folder = file("留在原地");
+  for (let i = 0; i < 20; i++) write(path.join(folder, "f" + i), String(i));
+  const p = projects.create("留在原地", folder);
+  const metas = [conversation(p, "stay-a", "一"), conversation(p, "stay-b", "二")];
+  runs.registerTransfer(metas);
+  const target = file("workspace", "去不了");
+  let transfer;
+  transfer = new ProjectTransfer({ projects, runs, root, version: "2.7.2", groups, boardPath: board, progress: (step) => {
+    if (step.label === "正在复制文件") transfer.cancel();
+  } });
+  await assert.rejects(transfer.relocate(p.id, { folder: target, copy: true }), /已取消/);
+  assert.ok(!fs.existsSync(target));
+  transfer = new ProjectTransfer({ projects, runs, root, version: "2.7.2", groups, boardPath: board });
+  const { relocate } = runs;
+  runs.relocate = (id, ...rest) => { if (id === "stay-a") throw new Error("磁盘写不进去"); return relocate.call(runs, id, ...rest); };
+  fs.mkdirSync(target);
+  await assert.rejects(transfer.relocate(p.id, { folder: target, copy: true }), /磁盘写不进去/);
+  delete runs.relocate;
+  assert.deepEqual(fs.readdirSync(target), []);
+  assert.equal(new ProjectStore().get(p.id).folder, folder);
+  for (const m of metas) assert.equal(read(file("runs", m.id, "meta.json")).workdir, folder);
+  write(path.join(target, "mine"), "keep");
+  await assert.rejects(transfer.relocate(p.id, { folder: target, copy: true }), /空文件夹/);
+  assert.deepEqual(fs.readdirSync(target), ["mine"]);
+  assert.deepEqual(fs.readdirSync(file("workspace")).filter((n) => n.startsWith(".starweave")), []);
+  const unlock = runs.lockTransfer(p.id);
+  await assert.rejects(transfer.relocate(p.id, { folder: target, copy: false }), /更改文件夹/);
+  unlock();
+  assert.equal(runs.isTransferring(p.id), false);
 });

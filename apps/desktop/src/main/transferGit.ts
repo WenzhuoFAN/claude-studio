@@ -2,13 +2,15 @@
 // never remotes, repository config, hook programs, or a live worktree/index.
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
+import { access, constants, lstat, mkdir, mkdtemp, readdir, readlink, realpath, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { portable } from "./transferArchive.ts";
 
 type GitStatus = { branch: string; commit: string; changes: string[] };
 export type GitSnapshot = GitStatus & { bytes: number; format: "sha1" | "sha256" };
-export type CodeFile = { path: string; size: number; mode: number };
+/** link: a symbolic link, with a target relative to its own folder. */
+export type CodeFile = { path: string; size: number; mode: number; link?: string };
 export type CodeScan = {
   files: CodeFile[];
   candidates: Map<string, CodeFile[]>;
@@ -16,6 +18,8 @@ export type CodeScan = {
   excluded: string[];
   warnings: string[];
   git?: GitSnapshot;
+  /** Repositories in subfolders, each with a history of its own. */
+  repos: { path: string; git: GitSnapshot }[];
 };
 
 const badGit = () => new Error("交接包中的 Git 信息不完整或不安全。");
@@ -118,6 +122,19 @@ export async function checkWorktrees(folder: string, workdirs: string[], signal?
   if (requested.size) throw new Error("统筹工作树不属于这个项目，请先检查目录 " + [...requested][0]);
 }
 
+/** Coordination worktrees name the repository they belong to by its path. */
+export async function repairWorktrees(folder: string, workdirs: string[], signal?: AbortSignal): Promise<void> {
+  if (!workdirs.length) return;
+  const wrong = () => new Error("这个项目的统筹还有独立工作树，新文件夹里要有同一个 Git 仓库。");
+  if (!await exists(path.join(folder, ".git"))) throw wrong();
+  const git = command(folder, signal);
+  const real = (dir: string) => realpath(dir).catch(() => path.resolve(dir));
+  const listed = (await git(["worktree", "list", "--porcelain", "-z"])).split("\0").filter(f => f.startsWith("worktree ")).map(f => real(f.slice(9)));
+  const known = new Set(await Promise.all(listed));
+  for (const dir of workdirs) if (!known.has(await real(dir))) throw wrong();
+  await git(["worktree", "repair", ...workdirs]);
+}
+
 function refName(name: string) {
   if (!name || name.startsWith("-") || /[\x00-\x20\x7f~^:?*\[\\<>|"]|\.\.|@\{/.test(name) ||
       name.split("/").some(part => !part || part.startsWith(".") || /(?:\.lock|\.)$/i.test(part) ||
@@ -137,98 +154,179 @@ export function validateGit(value: unknown): GitSnapshot {
   return { branch, commit, changes, bytes, format };
 }
 
-const generated = /^(?:node_modules|\.venv|__pycache__|\.cache|\.next|\.gradle|\.pytest_cache|\.turbo)$/i;
+const generated = /^(?:node_modules|\.venv|__pycache__|\.cache|\.next|\.gradle|\.pytest_cache|\.turbo|DerivedData|\.build(?:[~._-].*|\d+)?)$/i;
 const sensitive = /(?:^|\/)(?:\.env(?:rc|\..*)?|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.ssh|\.aws|\.gnupg|id_(?:rsa|ed25519|ecdsa|dsa)|[^/]*\.(?:pem|key|p8|pfx|p12)|(?:secrets?|credentials?|tokens?|auth)\.(?:json|ya?ml|toml|ini))(?:$|\/)/i;
 const cliPrivate = /(?:^|\/)(?:\.claude\.json|\.claude\/(?:projects|sessions|history\.jsonl|\.credentials\.json|debug)|\.codex\/(?:sessions|archived_sessions|auth\.json|log|history\.jsonl|[^/]+\.sqlite.*)|\.gemini\/(?:tmp|oauth_creds\.json|google_accounts\.json))(?:$|\/)/i;
-const linkError = (name: string) => new Error("无法安全迁移符号链接或特殊文件，请先处理 " + name);
+const inside = (parent: string, child: string) => {
+  const rel = path.relative(parent, child);
+  return !path.isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + path.sep);
+};
+const slashes = (name: string) => name.split(path.sep).join("/");
 
-async function inventory(folder: string, signal?: AbortSignal) {
+/** Where a link leads, as long as that is inside the project. The new computer
+ * has another project path, so an absolute target becomes a relative one. */
+async function linkTarget(root: string, name: string): Promise<string | undefined> {
+  const full = path.join(root, name), dir = path.dirname(full);
+  const raw = await readlink(full);
+  const plain = !path.isAbsolute(raw) && path.normalize(raw) === raw;
+  const target = plain ? path.join(dir, raw) : await realpath(full).catch(() => "");
+  if (!target || !inside(root, target)) return;
+  try { portable(slashes(path.relative(root, target))); }
+  catch { return; }
+  return slashes(path.relative(dir, target));
+}
+
+/** The importer creates links last. Until then every folder is a real one, so
+ * the text of a normalized target decides whether it stays in the project. */
+export function validateLink(link: { path: string; target: string }) {
+  const { path: name, target } = link;
+  const base = path.posix.dirname(portable(name));
+  if (typeof target !== "string" || !target || target.startsWith("/") || target.includes("\\") || path.posix.normalize(target) !== target || target.endsWith("/"))
+    throw new Error("交接包中的链接不安全：" + name);
+  portable(path.posix.join(base, target));
+  return { path: name, target };
+}
+
+type Inventory = { ignored: Set<string>; modes: Map<string, number>; git?: GitSnapshot; filesOnly?: string };
+
+async function inventory(folder: string, signal?: AbortSignal): Promise<Inventory> {
   const marker = await exists(path.join(folder, ".git"));
   const ignored = new Set<string>(), modes = new Map<string, number>();
   if (!marker) {
     if (await exists(path.join(folder, "HEAD")) && await exists(path.join(folder, "objects")) && await exists(path.join(folder, "refs")))
       throw new Error("这是 Git 数据目录，请从工作区根目录导出。");
     for (let dir = path.dirname(folder); path.dirname(dir) !== dir; dir = path.dirname(dir)) {
-      if (await exists(path.join(dir, ".git"))) throw new Error("这是 Git 项目的子目录，请从仓库根目录导出，或只带对话。");
+      if (await exists(path.join(dir, ".git"))) return { ignored, modes, filesOnly: "它属于上级目录的仓库 " + dir };
     }
     return { ignored, modes };
   }
-  if (marker.isSymbolicLink()) throw linkError(".git");
   const git = command(folder, signal);
   if (await realpath(await git(["rev-parse", "--show-toplevel"])) !== folder) throw new Error("请从 Git 工作区根目录导出。");
-  if (await git(["rev-parse", "--is-shallow-repository"]) !== "false") throw new Error("这是浅克隆，请先补全历史，或只带对话。");
   const state = await status(folder, signal, ignored);
   const index = await git(["ls-files", "-t", "--stage", "-z"]);
   for (const entry of index.split("\0").filter(Boolean)) {
     const at = entry.indexOf("\t"), name = entry.slice(at + 1);
     const [flag, mode, , stage] = entry.slice(0, at).split(" ");
-    if (mode === "160000") throw new Error("请先单独处理 Git 子模块 " + name);
-    if (mode === "120000") throw linkError(name);
     if (cliPrivate.test(name)) throw new Error("Git 已跟踪本机凭据或会话，请先移除并核对历史 " + name);
     if (flag === "S" || stage !== "0") throw new Error("请先补全稀疏检出或解决 Git 冲突 " + name);
     modes.set(name.normalize("NFC"), mode === "100755" ? 0o755 : 0o644);
   }
+  if (await git(["rev-parse", "--is-shallow-repository"]) !== "false") return { ignored, modes, filesOnly: "这是浅克隆，历史不完整" };
   const sizes = await git(["count-objects", "-v"]);
   const bytes = [...sizes.matchAll(/^size(?:-pack)?: (\d+)$/gm)].reduce((n, m) => n + Number(m[1]) * 1024, 0);
   const format = await git(["rev-parse", "--show-object-format"]);
   return { git: validateGit({ ...state, bytes, format }), ignored, modes };
 }
 
+const denied = (error: unknown) => ["EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "");
+
+/** Everything in the folder that can move. What cannot is named in a warning,
+ * so that one odd file never keeps the rest of a project on the old computer. */
 export async function scanCode(folder: string, signal?: AbortSignal): Promise<CodeScan> {
   folder = await realpath(folder);
-  const { ignored, modes, git } = await inventory(folder, signal);
   const files: CodeFile[] = [], optional = new Map<string, CodeScan["optional"][number]>();
-  const candidates = new Map<string, CodeFile[]>();
+  const candidates = new Map<string, CodeFile[]>(), repos: CodeScan["repos"] = [];
   const warnings = new Set<string>(), excluded = new Set<string>();
-  if (git) {
-    excluded.add(".git 配置、远程地址和钩子");
-    if ([...modes.keys()].some(name => sensitive.test(name)))
-      warnings.add("Git 已跟踪疑似密钥文件。未勾选的文件在新电脑上会显示为已删除，暂存区和历史里的内容仍会带走。");
-  }
-  async function visit(prefix: string, group?: string) {
-    signal?.throwIfAborted();
-    const dir = path.join(folder, prefix);
-    for (const entry of await readdir(dir, { withFileTypes: true })) {
+  const left = new Map<string, string[]>();
+  const leave = (reason: string, name: string) => {
+    if (!left.has(reason)) left.set(reason, []);
+    left.get(reason)!.push(name);
+  };
+  let root: GitSnapshot | undefined;
+
+  async function repository(base: string) {
+    let repo: Inventory;
+    try { repo = await inventory(path.resolve(folder, base), signal); }
+    catch (error) {
       signal?.throwIfAborted();
-      const name = prefix + entry.name;
-      if (cliPrivate.test(name)) {
-        excluded.add(name);
-        continue;
+      // The project itself must be put in order first. A repository somewhere inside it is not worth stopping for.
+      if (!base) throw error;
+      repo = { ignored: new Set(), modes: new Map(), filesOnly: (error as Error).message };
+    }
+    const { git, ignored, modes, filesOnly } = repo;
+    if (filesOnly) warnings.add((base ? "「" + base.slice(0, -1) + "」" : "这个项目") + "的 Git 历史带不走，只带现有文件。原因：" + filesOnly);
+    if (git) {
+      if (base) repos.push({ path: base.slice(0, -1), git });
+      else root = git;
+      excluded.add(".git 配置、远程地址和钩子");
+      if ([...modes.keys()].some(name => sensitive.test(name)))
+        warnings.add("Git 已跟踪疑似密钥文件。未勾选的文件在新电脑上会显示为已删除，暂存区和历史里的内容仍会带走。");
+    }
+    const own = (name: string) => name.slice(base.length).normalize("NFC");
+    const tracked = (dir: string) => { for (const name of modes.keys()) if (name.startsWith(dir)) return true; return false; };
+
+    async function visit(prefix: string, group?: string) {
+      signal?.throwIfAborted();
+      let entries;
+      try { entries = await readdir(path.join(folder, prefix), { withFileTypes: true }); }
+      catch (error) {
+        if (!prefix || !denied(error)) throw error;
+        return leave("没有读取权限", prefix);
       }
-      if (/^\.git$/i.test(entry.name)) {
-        if (prefix && !group) throw new Error("嵌套 Git 仓库请单独迁移 " + prefix);
-        if (prefix) excluded.add(name);
-        continue;
-      }
-      const full = path.join(folder, name);
-      const stat = await lstat(full);
-      const relative = name + (stat.isDirectory() ? "/" : "");
-      const skip = !git && stat.isDirectory() && generated.test(entry.name);
-      if (skip && !group) excluded.add(relative);
-      const secret = sensitive.test(name);
-      const key = secret && (!group || !sensitive.test(group)) ? relative :
-        group ?? (ignored.has(relative.normalize("NFC")) || skip ? relative : undefined);
-      if (stat.isDirectory()) {
-        await visit(relative, key);
-        continue;
-      }
-      const mode = process.platform === "win32" ? modes.get(name.normalize("NFC")) ?? 0o644 : stat.mode & 0o111 ? 0o755 : 0o644;
-      const file = { path: name, size: stat.size, mode };
-      if (key) {
-        const option = optional.get(key) ?? { path: key, size: 0, secret };
-        option.size += stat.size;
-        optional.set(key, option);
-        if (!candidates.has(key)) candidates.set(key, []);
-        candidates.get(key)!.push(file);
-        if (!stat.isFile()) warnings.add("包含符号链接或特殊文件的选项无法打包，请保持未勾选 " + key);
-      } else {
-        if (!stat.isFile()) throw linkError(name);
-        files.push(file);
+      for (const entry of entries) {
+        signal?.throwIfAborted();
+        const name = prefix + entry.name;
+        if (cliPrivate.test(name)) {
+          excluded.add(name);
+          continue;
+        }
+        if (/^\.git$/i.test(entry.name)) {
+          if (prefix !== base) excluded.add(name);
+          continue;
+        }
+        // Finder rewrites these while a folder is open.
+        if (entry.name === ".DS_Store" && !modes.has(own(name))) continue;
+        const full = path.join(folder, name);
+        const stat = await lstat(full);
+        const directory = stat.isDirectory();
+        const relative = name + (directory ? "/" : "");
+        const skip = directory && generated.test(entry.name) && !tracked(own(relative));
+        if (skip && !group && !ignored.has(own(relative))) excluded.add(relative);
+        const secret = sensitive.test(name);
+        const key = secret && (!group || !sensitive.test(group)) ? relative :
+          group ?? (ignored.has(own(relative)) || skip ? relative : undefined);
+        try { portable(name); }
+        catch {
+          leave("名称在其他电脑上不能用，想带走请先改名", relative);
+          continue;
+        }
+        if (directory) {
+          if (!key && await exists(path.join(full, ".git")).catch(() => undefined)) await repository(relative);
+          else await visit(relative, key);
+          continue;
+        }
+        const file: CodeFile = { path: name, size: 0, mode: 0o644 };
+        if (stat.isSymbolicLink()) {
+          file.link = await linkTarget(folder, name);
+          if (!file.link) {
+            leave("链接指向项目外面", name);
+            continue;
+          }
+        } else if (!stat.isFile()) {
+          leave("不是普通文件", name);
+          continue;
+        } else if (await access(full, constants.R_OK).then(() => false, denied)) {
+          leave("没有读取权限", name);
+          continue;
+        } else {
+          file.size = stat.size;
+          file.mode = process.platform === "win32" ? modes.get(own(name)) ?? 0o644 : stat.mode & 0o111 ? 0o755 : 0o644;
+        }
+        if (key) {
+          const option = optional.get(key) ?? { path: key, size: 0, secret };
+          option.size += file.size;
+          optional.set(key, option);
+          if (!candidates.has(key)) candidates.set(key, []);
+          candidates.get(key)!.push(file);
+        } else files.push(file);
       }
     }
+    await visit(base);
   }
-  await visit("");
-  return { files, candidates, optional: [...optional.values()], excluded: [...excluded], warnings: [...warnings], git };
+  await repository("");
+  for (const [reason, names] of left)
+    warnings.add(names.length + " 项不会带走（" + reason + "）：" + names.slice(0, 5).join("、") + (names.length > 5 ? " 等" : ""));
+  return { files, candidates, optional: [...optional.values()], excluded: [...excluded], warnings: [...warnings], git: root, repos };
 }
 
 export async function selectCode(folder: string, scan: CodeScan, selected: string[], signal?: AbortSignal): Promise<CodeFile[]> {
@@ -238,7 +336,8 @@ export async function selectCode(folder: string, scan: CodeScan, selected: strin
     if (!selectedFiles) throw new Error("选择的文件不在导出清单内，请重新扫描。");
     for (const file of selectedFiles) {
       signal?.throwIfAborted();
-      if (!(await lstat(path.join(folder, file.path))).isFile()) throw linkError(file.path);
+      const stat = await lstat(path.join(folder, file.path));
+      if (file.link ? !stat.isSymbolicLink() : !stat.isFile()) throw new Error("文件已改变，请重新打开导出清单 " + file.path);
       files.push(file);
     }
   }

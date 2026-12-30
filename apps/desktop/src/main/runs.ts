@@ -146,7 +146,7 @@ function leadHooks(env: Record<string, string>) {
 /** Node reports a missing working folder as "spawn <program> ENOENT" too, which blames the wrong thing. */
 function startError(name: string, e: NodeJS.ErrnoException, workdir: string): string {
   if (e.code !== "ENOENT") return `启动 ${name} 失败：${e.message}`;
-  if (!existsSync(workdir)) return `启动 ${name} 失败：项目文件夹不存在或已被移走：${workdir}`;
+  if (!existsSync(workdir)) return `启动 ${name} 失败：项目文件夹不存在或已被移走：${workdir}。请在「控制中心 → 项目文件夹」重新指定。`;
   resetLocateCache();
   return `启动 ${name} 失败：程序已不在原来的位置，可能刚更新过。请再发一次消息，工作室会重新查找。\n${e.message}`;
 }
@@ -492,7 +492,7 @@ export class RunManager extends EventEmitter {
   }
 
   private checkTransfer(projectId?: string) {
-    if (projectId && this.transfers.has(projectId)) throw new Error("项目正在导出交接包，请稍后再试");
+    if (projectId && this.transfers.has(projectId)) throw new Error("项目正在导出交接包或更改文件夹，请稍后再试");
   }
 
   transferMetas(projectId: string): RunMeta[] {
@@ -504,7 +504,7 @@ export class RunManager extends EventEmitter {
   lockTransfer(projectId: string): () => void {
     this.checkTransfer(projectId);
     const busy = (title: string) => {
-      throw new Error(`「${title}」正在运行、排队或有后台委派，请等它结束或先停止再导出。`);
+      throw new Error(`「${title}」正在运行、排队或有后台委派，请等它结束或先停止再试。`);
     };
     for (const m of this.preparing.values()) if (m.projectId === projectId) busy(m.title);
     const profile = this.dispatchDirectory;
@@ -532,6 +532,24 @@ export class RunManager extends EventEmitter {
       throw new Error("导入的对话编号重复，请重新导入");
     for (const m of metas) this.metas.set(m.id, m);
     this.notifyRuns();
+  }
+
+  /** The project has another folder. Sessions, approvals and unfinished tasks belong to the old one,
+   * so the lead starts a new session with a summary. The conversation itself stays as it is. */
+  relocate(id: string, workdir: string, transfer: NonNullable<RunMeta["transfer"]>): void {
+    this.push(id, { k: "transfer" });
+    this.push(id, { k: "notice", text: `项目文件夹已改为 ${workdir}。下次发消息时，组长会收到新位置和接续说明。` });
+    const m = this.meta(id)!;
+    this.saveMeta({
+      ...m, workdir, transfer, status: m.status === "done" || m.status === "failed" ? m.status : "stopped",
+      sessionId: undefined, leadSessions: undefined, leadSeen: undefined, leadUsage: undefined, claudeCost: undefined,
+      nativeBrief: undefined, claudePromptHash: undefined, claudeTextOnly: undefined, replyLead: undefined, quotaPause: undefined,
+    });
+  }
+
+  /** Back to a record from before, after something else in the same step failed. */
+  restoreMeta(m: RunMeta): void {
+    this.saveMeta(m);
   }
 
   // Antigravity stores MCP registrations globally. Share one pending registration

@@ -12,6 +12,7 @@ import { Field, Reply } from "./ControlReply";
 import { coordinatorItem, type CoordinationState } from "./useCoordination";
 import { CoordinationPanel, ExecutionHistory } from "./CoordinationPanel";
 import { EfficiencyView } from "./EfficiencyView";
+import { ProjectFolders } from "./ProjectFolders";
 import "./control.css";
 
 const api = window.mao;
@@ -19,7 +20,7 @@ const api = window.mao;
 /** What the user typed for several projects at once. It survives a look into a conversation, until the account changes. */
 let kept = { account: "", text: "", to: [] as string[] };
 
-const tabs = { overview: "项目总览", coordination: "项目统筹", actions: "待我处理", history: "执行记录", efficiency: "效率与预算" };
+const tabs = { overview: "项目总览", coordination: "项目统筹", actions: "待我处理", history: "执行记录", efficiency: "效率与预算", folders: "项目文件夹" };
 export interface ControlPage {
   tab: keyof typeof tabs;
   focusRun?: string;
@@ -366,6 +367,7 @@ export function ControlCenter(props: ControlProps) {
           <button className="btn small" onClick={coordination.refresh}>重新加载</button>
         </div>}
         {page.tab === "efficiency" && <EfficiencyView projects={projects} />}
+        {page.tab === "folders" && <ProjectFolders projects={recent} runs={runs} />}
         {page.tab === "actions" && <ActionCenter key={page.entry} account={props.account} focusRun={page.focusRun} items={items}
           projects={projects} error={props.error} jump={jump} runs={byId} takesSteering={props.takesSteering} />}
         {page.tab === "coordination" && (selected

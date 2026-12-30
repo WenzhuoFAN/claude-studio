@@ -15,7 +15,7 @@ function cli() {
   if (process.argv[2] !== "-p" || process.argv.includes("--no-session-persistence")) return;
   require("node:readline").createInterface({ input: process.stdin }).once("line", line => {
     const fs = require("node:fs");
-    fs.writeFileSync(process.env.HOME + "/request.json", JSON.stringify({ request: JSON.parse(line), args: process.argv }));
+    fs.appendFileSync(process.env.HOME + "/requests.jsonl", JSON.stringify({ request: JSON.parse(line), args: process.argv, cwd: process.cwd() }) + "\n");
     const first = process.env.COMPUTER === "source";
     const text = first ? "目录已排好，下一步补插图。" : "继续绘制插图。";
     output({ type: "system", subtype: "init", session_id: first ? "session-on-original-computer" : "new-session" });
@@ -77,6 +77,20 @@ test("a project can move offline, reopen its image, drop approvals and continue 
   fs.writeFileSync(path.join(src, "index.md"), "新目录");
   fs.writeFileSync(path.join(src, ".env"), "SECRET=private-token-for-test");
   fs.writeFileSync(path.join(src, "notes.txt"), "插图索引");
+  // A program with a repository of its own, a link inside it and one to a build cache.
+  const app = path.join(src, "app"), cache = path.join(root, "cache");
+  fs.mkdirSync(cache);
+  fs.mkdirSync(path.join(app, ".build~"), { recursive: true });
+  fs.symlinkSync(cache, path.join(app, ".build~/cache"));
+  fs.symlinkSync(cache, path.join(app, "shared"));
+  fs.symlinkSync("main.txt", path.join(app, "entry"));
+  fs.writeFileSync(path.join(app, "main.txt"), "程序");
+  git(app, "init", "-q", "-b", "main");
+  git(app, "add", "main.txt");
+  git(app, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "App");
+  const shelf = path.join(root, "target/书架"), final = path.join(shelf, "图册");
+  fs.mkdirSync(shelf);
+  fs.writeFileSync(path.join(shelf, "别的"), "x");
   const original = launch("source");
   assert.equal(original.sessionId, "session-on-original-computer");
   fs.renameSync(path.join(root, "source"), path.join(root, "offline"));
@@ -86,14 +100,21 @@ test("a project can move offline, reopen its image, drop approvals and continue 
   const local = JSON.parse(fs.readFileSync(path.join(root, "target/profile/data/settings.json"), "utf8")).groupPresets[0];
   assert.equal(local.name, "新插画组");
   assert.equal(moved.options.groupId, local.id);
-  assert.equal(moved.workdir, dest);
-  assert.equal(moved.tokens.claude, 260);
+  assert.equal(moved.workdir, final);
+  assert.equal(moved.tokens.claude, 390);
+  for (const dir of [dest, final]) {
+    assert.equal(fs.readFileSync(path.join(dir, "app/entry"), "utf8"), "程序");
+    assert.equal(git(path.join(dir, "app"), "log", "--format=%s"), "App");
+    assert.equal(fs.existsSync(path.join(dir, "app/shared")), false);
+  }
   assert.equal(fs.readFileSync(path.join(dest, "index.md"), "utf8"), "新目录");
   assert.equal(fs.readFileSync(path.join(dest, "notes.txt"), "utf8"), "插图索引");
   assert.equal(fs.existsSync(path.join(dest, ".env")), false);
   assert.equal(git(dest, "branch", "--show-current"), "art");
-  assert.equal(git(dest, "status", "--porcelain"), "M index.md");
-  const prompt = fs.readFileSync(path.join(root, "target/request.json"), "utf8");
-  for (const part of ["继续", "目录已排好", "index.md", "git status", src, dest]) assert.ok(prompt.includes(part), part);
-  assert.doesNotMatch(prompt, /session-on-original-computer|--resume/);
+  assert.equal(git(dest, "status", "--porcelain"), "M index.md\n?? app/");
+  const [first, second] = fs.readFileSync(path.join(root, "target/requests.jsonl"), "utf8").trim().split("\n");
+  for (const part of ["继续", "目录已排好", "index.md", "git status", src, dest]) assert.ok(first.includes(part), part);
+  for (const part of ["再继续", "换文件夹接续说明", dest, final]) assert.ok(second.includes(part), part);
+  assert.equal(fs.realpathSync(JSON.parse(second).cwd), fs.realpathSync(final));
+  assert.doesNotMatch(first + second, /session-on-original-computer|--resume/);
 });

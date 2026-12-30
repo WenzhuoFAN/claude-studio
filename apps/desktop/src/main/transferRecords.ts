@@ -183,11 +183,17 @@ function attachmentMapper(map: Mapping) {
   return (a: Attachment) => {
     // On export recognize both source path conventions. The archive itself
     // contains a basename, never a relative directory or an absolute path.
-    const base = portable(path.win32.basename(a.path));
+    let base: string;
+    try { base = portable(path.win32.basename(a.path)); }
+    catch (error) { if (map.dest) throw error; return; }
     if (map.dest && a.path !== base) throw new Error("附件路径不安全：" + base);
     const name = names.get(base.normalize("NFC"));
-    if (!name || a.size !== map.attachments.get(name)) throw new Error("附件缺失或大小不符：" + base);
-    return { name, path: map.dest ? path.join(map.dest, name) : name, size: a.size,
+    if (!name || (map.dest && a.size !== map.attachments.get(name))) {
+      // A file that is gone on the old computer cannot come along. The message still can.
+      if (!map.dest) return;
+      throw new Error("附件缺失或大小不符：" + base);
+    }
+    return { name, path: map.dest ? path.join(map.dest, name) : name, size: map.attachments.get(name)!,
       mime: typeof a.mime === "string" ? a.mime : "application/octet-stream", image: a.image === true };
   };
 }
@@ -205,7 +211,7 @@ function event(line: string, ids: Mapping["ids"], attachment: ReturnType<typeof 
   }
   if (e.k === "user") {
     if (e.projectFrom) e.projectFrom.id = ids.get(e.projectFrom.id) ?? "app";
-    if (e.attachments) e.attachments = e.attachments.map(attachment);
+    if (e.attachments) e.attachments = e.attachments.flatMap(a => attachment(a) ?? []);
   }
   const holder = e.k === "delegate_result" ? e.conflict?.holder :
     (e.k === "task_wait" || e.k === "task_interrupted") && e.waitReason?.kind === "external_files" ? e.waitReason.holder : undefined;
@@ -240,23 +246,43 @@ function event(line: string, ids: Mapping["ids"], attachment: ReturnType<typeof 
   return e;
 }
 
+function parsed(line: string) {
+  try {
+    const value = JSON.parse(line);
+    return isRecord(value) ? value : undefined;
+  } catch { return; }
+}
+
 export async function copyHistory(source: string, dst: string, map: Mapping, signal: AbortSignal) {
   const digest = new TransferDigest();
   const attachment = attachmentMapper(map);
+  // The app itself writes the history that is exported. A crash can leave half
+  // a line in it, which the conversation skips as well. A package comes from elsewhere and must be exact.
+  const exporting = !map.dest;
   let seq = -1;
   function convert(line: string) {
     if (!line.trim()) return "";
     if (line.length > 16 * 1024 ** 2) throw new Error("单条对话记录过长，无法安全迁移");
     let e: RunEvent;
     try { e = event(line, map.ids, attachment); }
-    catch (error: any) { if (error.message?.startsWith("附件")) throw error; throw invalid(); }
-    if (e.seq <= seq) throw invalid();
+    catch (error: any) {
+      if (exporting) {
+        const raw = parsed(line);
+        if (!raw || !Object.hasOwn(fields, String(raw.k)) || !validTime(raw.t as number)) return "";
+        e = { k: "notice", seq: seq + 1, t: raw.t as number, text: "这条记录已损坏，没有带过来。旧电脑上的原对话里还有它。" };
+      } else if (error.message?.startsWith("附件")) throw error;
+      else throw invalid();
+    }
+    if (e.seq <= seq) {
+      if (!exporting) throw invalid();
+      e.seq = seq + 1;
+    }
     seq = e.seq;
     if (map.dest) digest.accept(e);
     return JSON.stringify(e) + "\n";
   }
   async function* records(input: AsyncIterable<Buffer>) {
-    const decoder = new TextDecoder("utf-8", { fatal: true });
+    const decoder = new TextDecoder("utf-8", { fatal: !exporting });
     function decode(chunk?: Buffer) {
       try { return decoder.decode(chunk, { stream: !!chunk }); }
       catch { throw invalid(); }

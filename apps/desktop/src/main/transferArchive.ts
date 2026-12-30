@@ -42,7 +42,7 @@ export function portable(name: string) {
 }
 
 // Detect aliases in parent directories too, including Unicode normalization on macOS.
-function pathRegistry() {
+export function pathRegistry() {
   const names = new Map<string, string>();
   let directoryBytes = 0;
   return (name: string) => {
@@ -68,7 +68,8 @@ const checkSize = (n: number, limit: number) => {
   if (!Number.isSafeInteger(n) || n < 0 || n > limit) throw new Error("交接包超过解压上限或大小无效");
 };
 
-export async function writeArchive(file: string, appVersion: string, data: unknown, sources: ArchiveSource[], io: IO = {}) {
+/** format 2 (2.7.2): links and repositories in subfolders. Older apps ask for an update instead of losing them. */
+export async function writeArchive(file: string, appVersion: string, data: unknown, sources: ArchiveSource[], io: IO & { format?: 1 | 2 } = {}) {
   const register = pathRegistry();
   register(MANIFEST);
   if (sources.length > MAX_FILES) throw new Error("文件数量超过 25 万，请改用只带对话");
@@ -113,7 +114,7 @@ export async function writeArchive(file: string, appVersion: string, data: unkno
           size,
           mode: 0o100000 | mode,
           forceZip64Format: true,
-          compressionLevel: item.path === "repo.bundle" ? 0 : 3,
+          compressionLevel: /^repos?(?:\/\d+)?\.bundle$/.test(item.path) ? 0 : 3,
         });
         await pipeline(input.createReadStream({ autoClose: false }), tap, { signal });
         const after = await input.stat();
@@ -124,7 +125,7 @@ export async function writeArchive(file: string, appVersion: string, data: unkno
         await input.close();
       }
     }
-    const manifest = Buffer.from(JSON.stringify({ version: 1, appVersion, createdAt: Date.now(), data, files }));
+    const manifest = Buffer.from(JSON.stringify({ version: io.format ?? 1, appVersion, createdAt: Date.now(), data, files }));
     checkSize(manifest.length, MAX_MANIFEST);
     zip.addBuffer(manifest, MANIFEST, { mode: 0o100600 });
     zip.end({ forceZip64Format: true, comment: digest(manifest) });
@@ -210,9 +211,9 @@ export async function readArchive(
     if (hash !== reader.comment || crc32(raw) !== index.crc32) throw new Error("交接包清单校验失败，可能已损坏");
     if (io.expected && io.expected !== hash) throw new Error("交接包已变化，请重新选择");
     const m = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw));
-    if (m.version > 1) throw new Error("交接包版本过新，请更新工作室后重试");
+    if (m.version > 2) throw new Error("交接包版本过新，请更新工作室后重试");
     if (
-      m.version !== 1 ||
+      ![1, 2].includes(m.version) ||
       typeof m.appVersion !== "string" ||
       !Number.isSafeInteger(m.createdAt) ||
       !Array.isArray(m.files) ||

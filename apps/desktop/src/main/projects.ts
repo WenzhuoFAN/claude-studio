@@ -92,6 +92,18 @@ export class ProjectStore extends EventEmitter {
     this.save();
   }
 
+  /** The files are somewhere else now. ProjectTransfer checks the folder and brings the conversations along. */
+  setFolder(id: string, folder: string) {
+    const p = this.get(id);
+    if (!p || p.removed) throw new Error("没有这个项目");
+    const dup = this.findByFolder(folder);
+    if (dup && dup.id !== id) throw new Error(`这个文件夹已经属于项目「${dup.name}」`);
+    const before = p.folder;
+    p.folder = path.resolve(folder);
+    try { this.persist(); }
+    catch (e) { p.folder = before; throw e; }
+  }
+
   /** Default permission for new conversations here. */
   setPermission(id: string, permission: Permission) {
     const p = this.get(id);

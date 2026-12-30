@@ -10,7 +10,7 @@ module.exports = (win) =>
     field.dispatchEvent(new Event("input", {bubbles: true}));
     await wait();
   };
-  const { startRun, steerRun, stopRun, listActions, handleAction } = window.mao;
+  const { startRun, steerRun, stopRun, listActions, handleAction, projectFolders, pickDir, folderChoices, relocateProject } = window.mao;
   try {
     document.querySelector('[data-page="control"]').click();
     await wait();
@@ -109,6 +109,47 @@ module.exports = (win) =>
     window.dispatchEvent(new Event("focus"));
     await wait(); await wait();
 
+    // Folders: a lost one stands out, and the most likely way to go on is chosen already.
+    const asked = [];
+    Object.assign(window.mao, {
+      projectFolders: async () => ({ project: false }),
+      pickDir: async () => "/new/place",
+      folderChoices: async (id, folder) => { asked.push([id, folder]); return [{ folder: folder + "/demo", copy: true }, { folder, copy: false }]; },
+      relocateProject: async (id, choice) => { asked.push([id, choice.folder, choice.copy]); if (asked.length < 3) throw new Error("磁盘空间不足"); },
+    });
+    window.changed(before.map(r => ({ ...r, status: "done" })));
+    page().querySelector('[data-tab="folders"]').click();
+    await wait();
+    const folders = () => page().querySelector(".cc-folders .cc-row");
+    check(folders().innerText.includes("找不到这个文件夹") && folders().innerText.includes("/demo"), "a lost folder must be named");
+    folders().querySelector('[data-command="folder"]').click();
+    await wait();
+    const dialog = () => page().querySelector("dialog[open]");
+    const change = () => button(dialog(), "更改");
+    check(change().disabled, "nothing to change before a folder is chosen");
+    button(dialog(), "选择文件夹…").click();
+    await wait();
+    const radios = () => [...dialog().querySelectorAll("input[type=radio]")];
+    check(radios().length === 2 && radios()[0].checked && dialog().innerText.includes("原文件夹保留"), "both ways must be offered, the likely one first");
+    check(dialog().querySelector(".modal").scrollWidth <= dialog().querySelector(".modal").clientWidth + 1, "folder dialog overflow");
+    change().click();
+    await wait();
+    check(dialog().querySelector("[role=alert]").innerText.includes("磁盘空间不足") && !change().disabled, "a failure must keep the choice");
+    radios()[1].click();
+    await wait();
+    dialog().querySelector(".modal").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await wait();
+    check(page(), "Esc in the dialog must not close the page behind it");
+    change().click();
+    await wait();
+    check(JSON.stringify(asked) === '[["project","/new/place"],["project","/new/place/demo",true],["project","/new/place",false]]', "wrong folder " + JSON.stringify(asked));
+    button(dialog(), "完成").click();
+    await wait();
+    check(!dialog(), "the dialog must close when it is done");
+    window.changed(before);
+    page().querySelector('[data-tab="overview"]').click();
+    await wait();
+
     document.activeElement.blur();
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     await wait();
@@ -119,7 +160,7 @@ module.exports = (win) =>
     await wait();
     check(!page() && document.querySelector(".top-title").innerText === "接口与回归测试", "the row must open its conversation");
   } finally {
-    Object.assign(window.mao, { startRun, steerRun, stopRun, listActions, handleAction });
+    Object.assign(window.mao, { startRun, steerRun, stopRun, listActions, handleAction, projectFolders, pickDir, folderChoices, relocateProject });
     window.dispatchEvent(new Event("focus"));
   }
 })()`);
