@@ -623,6 +623,7 @@ export interface MaoApi {
   setProjectBudget(projectId: string, tokens: number): Promise<void>;
   quotaAction(runId: string, ticket: string, command: "cancel" | "resume"): Promise<void>;
   defaultWorkdir(): Promise<string>;
+  setDefaultWorkdir(folder: string): Promise<string>;
   pickDir(current?: string): Promise<string | null>;
   listRuns(): Promise<RunMeta[]>;
   listActions(view?: ActionView): Promise<ActionItem[]>;
@@ -635,11 +636,9 @@ export interface MaoApi {
   coordinate(projectId: string, command: import("./coordination").CoordinationCommand): Promise<import("./coordination").Coordination>;
   onCoordinationChanged(fn: () => void): () => void;
   listProjects(): Promise<Project[]>;
-  createProject(name: string, folder: string): Promise<Project>;
+  createProject(name: string, folder?: string): Promise<Project>;
   renameProject(id: string, name: string): Promise<void>;
   removeProject(id: string): Promise<void>;
-  /** Create <parent>\<name> (reuses it if it already exists); returns the path. */
-  createFolder(parent: string, name: string): Promise<string>;
   onProjectsChanged(cb: (projects: Project[]) => void): () => void;
   getBoard(projectId: string): Promise<Board>;
   getActivity(): Promise<Activity>;

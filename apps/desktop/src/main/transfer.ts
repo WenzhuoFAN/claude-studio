@@ -298,8 +298,6 @@ export class ProjectTransfer {
       if (!m.isolatedModule) elsewhere.push("「" + m.title + "」在另一个文件夹里工作，那里的文件不会带走：" + m.workdir);
       else if (existsSync(m.workdir)) workdirs.push(m.workdir);
     }
-    const exists = await stat(p.folder);
-    if (exists) await checkWorktrees(p.folder, workdirs, signal);
     const attachments: ArchiveSource[] = [];
     const histories: ArchiveSource[] = [];
     for (const m of metas) {
@@ -325,8 +323,9 @@ export class ProjectTransfer {
     let scan: CodeScan | undefined, codeError: string | undefined;
     if (includeCode) {
       try {
-        if (!exists) throw new Error("找不到项目文件夹 " + p.folder + "，请在「控制中心 → 项目文件夹」重新指定。");
+        if (!(await stat(p.folder))) throw new Error("找不到项目文件夹 " + p.folder + "，请在「控制中心 → 项目文件夹」重新指定。");
         await protectProfile(root, p.folder, "不能连代码一起打包，可以改选「只带对话」");
+        await checkWorktrees(p.folder, workdirs, signal);
         scan = await scanCode(p.folder, signal);
       } catch (e: any) {
         signal.throwIfAborted();
@@ -399,7 +398,16 @@ export class ProjectTransfer {
           runs,
           ids
         );
-        const status = git ?? (existsSync(p.folder) ? await readGitStatus(p.folder, signal) : undefined);
+        let status: State | undefined = git;
+        if (!status && existsSync(p.folder)) {
+          try {
+            status = await readGitStatus(p.folder, signal);
+          } catch (error) {
+            // The Git summary is optional for a conversation-only handoff.
+            signal.throwIfAborted();
+            if (withCode) throw error;
+          }
+        }
         const data: PackageData = {
           name: p.name,
           folder: p.folder,

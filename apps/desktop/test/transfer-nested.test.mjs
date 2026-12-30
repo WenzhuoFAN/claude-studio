@@ -90,6 +90,39 @@ test("a real workspace with a nested repository, build links and a history cut s
   assert.ok(fs.readFileSync(file("runs", run.id, "events.jsonl"), "utf8").includes("做到一半"));
 });
 
+test("an unavailable Git checkout blocks code export but conversations and attachments can still move", async t => {
+  const { projects, runs, transfer, file } = make(t);
+  const folder = file("旧仓库"), dest = file("新仓库"), out = file("只带对话.starweave");
+  // The project was copied from a Git worktree whose original checkout is offline.
+  write(path.join(folder, ".git"), "gitdir: ../missing/worktrees/a\n");
+  write(path.join(folder, "说明.md"), "old");
+  write(path.join(dest, "说明.md"), "local");
+  const p = projects.create("旧仓库", folder);
+  const m = { id: "kept", title: "读附件", projectId: p.id, workdir: folder, startedAt: 1, status: "done", options: { groupId: "second" } };
+  const attachment = file("attachments", m.id, "清单.txt");
+  write(attachment, "hello");
+  write(file("runs", m.id, "events.jsonl"), { k: "user", seq: 1, t: 1, text: "请阅读", attachments: [{ path: attachment, size: 5 }] });
+  runs.registerTransfer([m]);
+
+  const view = await transfer.preview(p.id);
+  assert.match(view.codeError, /Git/);
+  assert.equal(view.attachmentBytes, 5);
+  await assert.rejects(transfer.export(p.id, true, [], out), /Git/);
+  assert.ok(!fs.existsSync(out));
+  await transfer.export(p.id, false, [], out);
+  const info = await transfer.open(out);
+  assert.equal(info.withCode, false);
+  assert.equal(info.runs, 1);
+  const moved = await transfer.import(dest);
+  const [run] = runs.transferMetas(moved.id);
+  const entry = JSON.parse(fs.readFileSync(file("runs", run.id, "events.jsonl"), "utf8").split("\n")[0]);
+  assert.equal(entry.text, "请阅读");
+  assert.equal(entry.attachments[0].path, file("attachments", run.id, "清单.txt"));
+  assert.equal(fs.readFileSync(entry.attachments[0].path, "utf8"), "hello");
+  assert.deepEqual(fs.readdirSync(dest), ["说明.md"]);
+  assert.equal(fs.readFileSync(path.join(dest, "说明.md"), "utf8"), "local");
+});
+
 test("a copied repository keeps its history, its uncommitted work and its coordination worktree", async t => {
   const { projects, transfer, trees, file } = make(t);
   const folder = file("仓库"), target = file("别处", "仓库"), tree = file("module");

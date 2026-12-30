@@ -1,3 +1,4 @@
+import { invalidDirectoryName } from "../shared/workspace.ts";
 // Archive paths are portable keys, never instructions to a general-purpose unzipper.
 import { createHash } from "node:crypto";
 import { constants, createWriteStream, promises as fs } from "node:fs";
@@ -31,9 +32,7 @@ export function portable(name: string) {
       .some(
         (s) =>
           !s ||
-          /[\\<>:"|?*\x00-\x1f\ufffd]|[ .]$/.test(s) ||
-          /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]|conin\$|conout\$)(?:\s*\.|$)/i.test(s) ||
-          /^(?:\.git|git~\d+)$/i.test(s.replace(/[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g, "")) ||
+          invalidDirectoryName(s) ||
           Buffer.byteLength(s) > 255
       )
   )

@@ -82,7 +82,7 @@ Expand a task to see which files were written and which still need review. A com
 
 1. Open Settings (设置) → Account & Sync (账号与同步). Sign in by email code or Google. Under Agents (智能体), connect the CLI or API you want to use. Model services have their own authentication and billing.
 2. Create a preset under Settings → Workgroups. Choose a lead, an optional deputy and any members you need. Pick a preset for each new conversation or set a default.
-3. Select New Project (新项目), choose a folder and start a conversation. Try Plan (计划) mode for a read-only first pass.
+3. Select New Project (新项目) and enter a name to create a folder in the default workspace, or choose an existing folder. Change this device’s workspace in Settings → Data and Logs (设置 → 数据与日志). Try Plan (计划) mode for a read-only first pass.
 
 > Find the entry point and test commands. Ask one member to trace how saving works and another to identify missing edge cases. Cite the relevant files. Do not change files or run commands.
 

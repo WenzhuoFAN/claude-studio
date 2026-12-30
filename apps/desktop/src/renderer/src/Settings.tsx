@@ -352,6 +352,39 @@ function UpdateRow({ status: s }: { status: UpdateStatus | null }) {
   );
 }
 
+function WorkspaceSetting() {
+  const [folder, setFolder] = useState("");
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    mao.defaultWorkdir().then(setFolder).catch((e) => setError(cleanError(e))).finally(() => setBusy(false));
+  }, []);
+  const change = async () => {
+    setBusy(true);
+    try {
+      const next = await mao.pickDir(folder || undefined);
+      if (!next) return;
+      setFolder(await mao.setDefaultWorkdir(next));
+      setError("");
+    } catch (e) {
+      setError(cleanError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="set-row path-row workspace-path">
+      <span className="set-label">
+        默认工作区<span className="path-kind">仅此电脑</span>
+        <code title={folder}>{folder}</code>
+        <small>新项目会在这里创建同名文件夹。更改位置不会移动已有项目。</small>
+        {error && <span role="alert" className="bad-text">{error}</span>}
+      </span>
+      <button className="btn small" aria-label="更改默认工作区" disabled={busy} onClick={change}>更改…</button>
+    </div>
+  );
+}
+
 // ------------------------------------------------------------------ settings page
 /** The team, then the app itself, then its version. */
 const settingsPages = [
@@ -630,25 +663,24 @@ export function SettingsPage({
           <div className="settings-page" hidden={page !== "data"}>
             <section className="s-data">
               <header className="page-head"><h2>数据与日志</h2></header>
-              {info && (
-                <div className="set-group">
-                  {[
-                    ["用户数据", "项目、看板、智能体、设置", info.dataDir],
-                    ["对话记录", "每次运行的完整日志", info.runsDir],
-                    info.packaged ? ["程序文件", "", info.resDir] : ["源码目录", "开发版", info.resDir],
-                  ].map(([label, hint, p]) => (
-                    <div key={label} className="set-row path-row">
-                      <span className="set-label">
-                        {label}{hint && <span className="path-kind">{hint}</span>}
-                        <code title={p}>{p}</code>
-                      </span>
-                      <button className="btn small" onClick={() => mao.openPath(p)}>
-                        打开
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
+              <div className="set-group">
+                <WorkspaceSetting />
+                {info && [
+                  ["用户数据", "项目列表、看板、智能体、设置", info.dataDir],
+                  ["对话记录", "每次运行的完整日志", info.runsDir],
+                  info.packaged ? ["程序文件", "", info.resDir] : ["源码目录", "开发版", info.resDir],
+                ].map(([label, hint, p]) => (
+                  <div key={label} className="set-row path-row">
+                    <span className="set-label">
+                      {label}{hint && <span className="path-kind">{hint}</span>}
+                      <code title={p}>{p}</code>
+                    </span>
+                    <button className="btn small" onClick={() => mao.openPath(p)}>
+                      打开
+                    </button>
+                  </div>
+                ))}
+              </div>
             </section>
           </div>
         )}

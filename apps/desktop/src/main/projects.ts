@@ -1,11 +1,24 @@
-// Projects: a named folder that holds conversations (runs). Stored in <repo>/data/projects.json.
+// Projects and their default parent are local to this device, independent of synced account settings.
 // Removing a project only hides it from the list; files on disk and run logs are never touched.
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { EventEmitter } from "node:events";
 import type { Permission, Project } from "../shared/types";
 import { DATA } from "./paths";
+import { writePrivateJson } from "./profileStorage";
+import { projectFolderError } from "../shared/workspace.ts";
 const FILE = path.join(DATA, "projects.json");
+const WORKSPACE = path.join(DATA, "workspace.json");
+
+function checkWorkspace(dir: string) {
+  try {
+    if (path.isAbsolute(dir) && statSync(dir).isDirectory()) {
+      accessSync(dir, constants.W_OK | constants.X_OK);
+      return;
+    }
+  } catch { /* The disk may be offline. Keep the preference and offer a way back. */ }
+  throw new Error(`默认工作区不可用或无法写入，请检查磁盘连接与权限，或在「设置 → 数据与日志」更改位置：${dir}`);
+}
 
 function newId() {
   return "p" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
@@ -13,9 +26,11 @@ function newId() {
 
 export class ProjectStore extends EventEmitter {
   private all: Project[] = [];
+  private readonly initialWorkspace: () => string;
 
-  constructor() {
+  constructor(initialWorkspace: () => string) {
     super();
+    this.initialWorkspace = initialWorkspace;
     mkdirSync(DATA, { recursive: true });
     if (existsSync(FILE)) {
       try {
@@ -70,17 +85,62 @@ export class ProjectStore extends EventEmitter {
     return this.list().find((p) => path.resolve(p.folder).toLowerCase() === f);
   }
 
-  create(name: string, folder: string): Project {
+  private workspace() {
+    try {
+      const { folder } = JSON.parse(readFileSync(WORKSPACE, "utf8"));
+      if (typeof folder === "string" && path.isAbsolute(folder)) return { folder, builtin: false };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT")
+        return { folder: this.initialWorkspace(), builtin: true };
+    }
+    throw new Error("无法读取默认工作区，请在「设置 → 数据与日志」重新选择");
+  }
+
+  defaultWorkdir(): string {
+    return this.workspace().folder;
+  }
+
+  setDefaultWorkdir(folder: string): string {
+    checkWorkspace(folder);
+    const dir = path.resolve(folder);
+    writePrivateJson(WORKSPACE, { folder: dir });
+    return dir;
+  }
+
+  create(name: string, folder?: string): Project {
     name = name.trim();
     if (!name) throw new Error("项目名称不能为空");
+    const automatic = folder === undefined;
+    if (automatic) {
+      const error = projectFolderError(name);
+      if (error) throw new Error(error);
+      const { folder: root, builtin } = this.workspace();
+      // Only bootstrap the built-in Documents folder. Never recreate a disconnected volume.
+      if (builtin && !existsSync(root)) mkdirSync(root, { recursive: true });
+      checkWorkspace(root);
+      folder = path.join(root, name);
+    }
     if (!folder || !path.isAbsolute(folder)) throw new Error("请选择项目文件夹（绝对路径）");
     folder = path.resolve(folder);
-    if (!existsSync(folder)) throw new Error(`文件夹不存在：${folder}`);
     const dup = this.findByFolder(folder);
     if (dup) throw new Error(`这个文件夹已经属于项目「${dup.name}」`);
+    if (automatic) {
+      try { mkdirSync(folder); }
+      catch (e) {
+        if ((e as NodeJS.ErrnoException).code === "EEXIST")
+          throw new Error("同名文件或文件夹已存在，请更改名称或选择已有文件夹");
+        throw e;
+      }
+    } else if (!statSync(folder, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`文件夹不存在：${folder}`);
     const p: Project = { id: newId(), name, folder, createdAt: Date.now() };
-    this.all.push(p);
-    this.save();
+    try { this.commitTransfer(p); }
+    catch (e) {
+      if (automatic) {
+        try { rmdirSync(folder); } catch { /* A nonempty folder belongs to the user. */ }
+      }
+      throw e;
+    }
+    this.emit("changed", this.list());
     return p;
   }
 

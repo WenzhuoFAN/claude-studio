@@ -14,7 +14,7 @@ dialog.showOpenDialog = async (...args) => ({
   canceled: false, filePaths: [args.at(-1).properties?.includes("openDirectory") ? path.join(HOME, shelf ? "书架" : "图册") : filePath],
 });
 
-async function check(machine) {
+async function check(machine, withCode) {
   const q = css => document.querySelector(css);
   const wait = async (lookup, what) => {
     for (let n = 0; n < 180; n++) {
@@ -44,7 +44,7 @@ async function check(machine) {
   try {
     if (machine === "source") {
       await click(".projects-head .new-project");
-      await click(".modal .field .row button");
+      (await wait(() => [...document.querySelectorAll(".modal button:enabled")].find(b => b.innerText.includes("选择已有文件夹")), "existing folder")).click();
       await click(".modal-actions .primary");
       const input = await wait(() => q("#composer-message:enabled"), "composer");
       const canvas = document.createElement("canvas");
@@ -59,28 +59,37 @@ async function check(machine) {
       q(".proj-main").focus();
       await click('.proj-actions [title="导出交接包"]');
       await wait(() => q(".modal")?.innerText.includes("未加密"), "export inventory");
-      if (!q(".modal").innerText.includes("app/shared") || q(".modal-actions .primary:disabled")) throw new Error("a link must be named, not block the export");
+      if (withCode) {
+        if (!q(".modal").innerText.includes("app/shared") || q(".modal-actions .primary:disabled")) throw new Error("a link must be named, not block the export");
+      } else if (!q(".modal-err")?.innerText.includes("Git") || !q(".modal-actions .primary:disabled")) {
+        throw new Error("Git error did not block code export");
+      }
       const choices = [...document.querySelectorAll('.modal input[type="radio"]')];
       if (!choices[0]?.checked || !choices[1]) throw new Error("missing export modes");
       choices[1].click();
-      await wait(() => !q('.modal input[type="checkbox"]'), "conversation-only mode");
-      choices[0].click();
+      await wait(() => !q('.modal input[type="checkbox"]') && q(".modal-actions .primary:enabled"), "conversation-only mode");
       const pick = name => [...document.querySelectorAll('.modal input[type="checkbox"]')].find(el => el.closest("label").innerText.includes(name));
-      await wait(() => pick(".env") && pick("notes.txt"), "ignored file choices");
-      if (pick(".env").checked || pick("notes.txt").checked) throw new Error("ignored files preselected");
-      pick("notes.txt").click();
+      if (withCode) {
+        choices[0].click();
+        await wait(() => pick(".env") && pick("notes.txt"), "ignored file choices");
+        if (pick(".env").checked || pick("notes.txt").checked) throw new Error("ignored files preselected");
+        pick("notes.txt").click();
+      }
       await capture();
       await click(".modal-actions .primary");
-      await wait(() => pick("notes.txt")?.checked, "file selection lost after cancelling save");
+      await wait(() => withCode ? pick("notes.txt")?.checked : document.querySelectorAll('.modal input[type="radio"]')[1]?.checked, "selection lost after cancelling save");
       await click(".modal-actions .primary");
       await wait(() => q(".modal")?.innerText.includes("不会自动合并"), "export complete");
     } else {
       await click('.projects-head [title="导入交接包"]');
       await click(".transfer-new-group");
       const name = await wait(() => q(".modal .gp-editor input"), "local group name");
-      q(".gp-editor .help").focus();
+      // The test window may be behind another Electron instance and unable to take focus.
+      const icon = q(".gp-editor .help");
+      icon.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
       const help = await wait(() => q('[role="tooltip"]'), "group help");
       if (!help.closest("dialog[open]")) throw new Error("group help hidden behind the modal");
+      icon.dispatchEvent(new MouseEvent("mouseout", { bubbles: true }));
       name.focus();
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(name, "新插画组");
       name.dispatchEvent(new Event("input", { bubbles: true }));
@@ -137,7 +146,7 @@ app.once("browser-window-created", (_event, win) => {
   });
   win.webContents.once("did-finish-load", async () => {
     try {
-      const problem = await win.webContents.executeJavaScript("(" + check + ")(" + JSON.stringify(COMPUTER) + ")");
+      const problem = await win.webContents.executeJavaScript("(" + check + ")(" + JSON.stringify(COMPUTER) + "," + (process.env.STUDIO_TRANSFER_WITH_CODE === "1") + ")");
       if (problem) throw new Error(problem);
       console.log("transfer verified");
       app.quit();

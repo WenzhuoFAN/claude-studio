@@ -29,7 +29,9 @@ function cli() {
   });
 }
 
-test("a project can move offline, reopen its image, drop approvals and continue with a different local group", {
+for (const withCode of [true, false]) test(withCode
+  ? "a project can move offline, reopen its image, drop approvals and continue with a different local group"
+  : "conversation-only handoff works offline even with an unavailable Git checkout and leaves the new computer's files intact", {
   skip: process.platform !== "darwin", timeout: 100_000,
 }, t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "studio-transfer-"));
@@ -54,7 +56,8 @@ test("a project can move offline, reopen its image, drop approvals and continue 
         HOME: home, SHELL: "/bin/sh", USER: process.env.USER, LOGNAME: process.env.USER,
         LANG: "en_US.UTF-8", TMPDIR: home + "/", PATH: home + "/bin:/usr/bin:/bin:/usr/sbin:/sbin",
         CLAUDE_PATH: command, MAO_USER_DATA: profile, MAO_SHELL_ENV_DONE: "1", MAO_DEMO_MODE: "1", MAO_NO_AUTO_LOGIN: "1",
-        COMPUTER: machine, STUDIO_TRANSFER_PREVIEW: process.env.STUDIO_TRANSFER_PREVIEW,
+        COMPUTER: machine, STUDIO_TRANSFER_WITH_CODE: withCode ? "1" : "0",
+        STUDIO_TRANSFER_PREVIEW: withCode ? process.env.STUDIO_TRANSFER_PREVIEW : undefined,
       },
     });
     assert.match(output, /transfer verified/);
@@ -88,6 +91,11 @@ test("a project can move offline, reopen its image, drop approvals and continue 
   git(app, "init", "-q", "-b", "main");
   git(app, "add", "main.txt");
   git(app, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "App");
+  if (!withCode) {
+    fs.renameSync(path.join(src, ".git"), path.join(root, "saved-git"));
+    fs.writeFileSync(path.join(src, ".git"), "gitdir: ../unavailable/worktrees/old\n");
+    fs.writeFileSync(path.join(dest, "本地.md"), "保留");
+  }
   const shelf = path.join(root, "target/书架"), final = path.join(shelf, "图册");
   fs.mkdirSync(shelf);
   fs.writeFileSync(path.join(shelf, "别的"), "x");
@@ -102,6 +110,13 @@ test("a project can move offline, reopen its image, drop approvals and continue 
   assert.equal(moved.options.groupId, local.id);
   assert.equal(moved.workdir, final);
   assert.equal(moved.tokens.claude, 390);
+  if (!withCode) {
+    for (const dir of [dest, final]) {
+      assert.deepEqual(fs.readdirSync(dir), ["本地.md"]);
+      assert.equal(fs.readFileSync(path.join(dir, "本地.md"), "utf8"), "保留");
+    }
+    return;
+  }
   for (const dir of [dest, final]) {
     assert.equal(fs.readFileSync(path.join(dir, "app/entry"), "utf8"), "程序");
     assert.equal(git(path.join(dir, "app"), "log", "--format=%s"), "App");

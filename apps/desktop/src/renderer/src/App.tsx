@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import DOMPurify from "dompurify";
 import { PERMISSIONS } from "../../shared/types";
 import { APP_NAME } from "../../shared/brand";
+import { projectFolderError } from "../../shared/workspace";
 import { DEFAULT_OPTS, catalogEfforts, modelChoice, savedModelOptions, setModelChoice } from "../../shared/models";
 import { ModelCatalogs, claudeFamilies, claudeModelName, toolDefault, useModelCatalogs } from "./modelCatalogs";
 import { glmEffort, glmEfforts, glmModelLabel, glmPackModel, glmPackPriority, nextGlmChange } from "../../shared/glm";
@@ -300,63 +301,79 @@ function Modal(props: { title: string; children: ReactNode; onClose: () => void 
 
 function NewProjectModal({ onClose, onCreated, onImport }: { onClose: () => void; onCreated: (p: Project) => void; onImport: () => void }) {
   const [name, setName] = useState("");
-  const [folder, setFolder] = useState("");
-  const [err, setErr] = useState<string | null>(null);
-  const pickExisting = async () => {
-    const d = await mao.pickDir(folder || undefined);
-    if (d) {
-      setFolder(d);
-      if (!name.trim()) setName(d.split(/[\\/]/).filter(Boolean).pop() ?? "");
-    }
-  };
-  const makeNew = async () => {
-    setErr(null);
-    if (!name.trim()) return setErr("先填项目名称，新文件夹会用这个名字");
-    const parent = await mao.pickDir(undefined);
-    if (!parent) return;
+  const [workspace, setWorkspace] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const [existing, setExisting] = useState<string>();
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const pending = useRef(false);
+  useEffect(() => {
+    mao.defaultWorkdir().then(setWorkspace).catch((e) => setLoadError(cleanError(e)));
+  }, []);
+
+  const trimmed = name.trim();
+  const invalid = !existing && trimmed ? projectFolderError(name) : undefined;
+  const error = err || (!existing && loadError) || invalid;
+  const separator = workspace.startsWith("/") ? "/" : "\\";
+  const parent = workspace.endsWith(separator) ? workspace : workspace + separator;
+  const preview = existing || (workspace && trimmed && !invalid ? parent + trimmed : workspace);
+  const canCreate = !!trimmed && !!preview && !invalid && !busy;
+
+  const run = async (work: () => Promise<void>) => {
+    if (pending.current) return;
+    pending.current = true;
+    setBusy(true);
+    setErr("");
     try {
-      setFolder(await mao.createFolder(parent, name));
+      await work();
     } catch (e) {
       setErr(cleanError(e));
+    } finally {
+      pending.current = false;
+      setBusy(false);
     }
   };
-  const create = async () => {
-    setErr(null);
-    try {
-      onCreated(await mao.createProject(name, folder));
-    } catch (e) {
-      setErr(cleanError(e));
-    }
+  const pickExisting = () => run(async () => {
+    const d = await mao.pickDir(existing);
+    if (!d) return;
+    setExisting(d);
+    if (!trimmed) setName(d.split(/[\\/]/).filter(Boolean).pop() ?? "");
+  });
+  const create = () => {
+    if (canCreate) void run(async () => onCreated(await mao.createProject(trimmed, existing)));
   };
+
   return (
-    <Modal title="新项目" onClose={onClose}>
+    <Modal title="新项目" onClose={() => { if (!pending.current) onClose(); }}>
       <label className="field">
         <span>项目名称</span>
-        <input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：我的博客" onKeyDown={(e) => e.key === "Enter" && folder && create()} />
+        <input autoFocus value={name} disabled={busy} placeholder="例如：我的博客"
+          onChange={(e) => { setName(e.target.value); setErr(""); }}
+          onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) create(); }} />
       </label>
       <div className="field">
-        <span>项目文件夹（这个项目的所有对话都在这里工作，可以是空文件夹）</span>
-        <div className="folderbox" title={folder}>
-          {folder || <i>未选择</i>}
+        <span>{existing ? "使用已有文件夹" : "在默认工作区创建同名文件夹"}</span>
+        <div className="folderbox" title={preview}>
+          {preview || <i>{loadError ? "默认工作区不可用" : "正在读取工作区…"}</i>}
         </div>
         <div className="row">
-          <button className="btn" onClick={pickExisting}>
+          <button className="btn" disabled={busy} onClick={pickExisting}>
             选择已有文件夹…
           </button>
-          <button className="btn" onClick={makeNew} title="选一个上级文件夹，在里面新建一个以项目名称命名的文件夹">
-            新建文件夹…
-          </button>
+          {existing && <button className="btn" disabled={busy} onClick={() => { setExisting(undefined); setErr(""); }}>
+            切回默认工作区
+          </button>}
         </div>
       </div>
-      {err && <div className="modal-err">{err}</div>}
+      {error && <div className="modal-err" role="alert">{error}</div>}
       <div className="modal-actions">
-        <button className="btn ghost transfer-start" onClick={onImport}>
+        <button className="btn ghost transfer-start" disabled={busy} onClick={onImport}>
           <WorkspaceIcon name="update" />导入交接包
         </button>
-        <button className="btn" onClick={onClose}>
+        <button className="btn" disabled={busy} onClick={onClose}>
           取消
         </button>
-        <button className="btn primary" disabled={!name.trim() || !folder} onClick={create}>
+        <button className="btn primary" disabled={!canCreate} onClick={create}>
           创建项目
         </button>
       </div>

@@ -118,6 +118,8 @@ label.set-row { cursor: pointer; }
 .path-kind { margin-left: 9px; color: var(--dim); font-size: 12px; }
 .path-row code { display: block; margin-top: 2px; overflow: hidden; color: var(--dim); font-size: 12px; white-space: nowrap; text-overflow: ellipsis; user-select: text; }
 
+.workspace-path code, .workspace-path [role="alert"] { white-space: pre-wrap; overflow-wrap: anywhere; }
+
 /* ---------- version */
 .about-brand { display: flex; flex-direction: column; align-items: center; padding: 14px 0 26px; text-align: center; }
 .about-brand img { width: 92px; height: 92px; margin-bottom: 14px; }

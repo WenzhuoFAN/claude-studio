@@ -506,11 +506,16 @@ function registerIpc() {
     }
     return envStatus();
   });
-  ipcMain.handle("defaultWorkdir", () => DEFAULT_WORKDIR);
+  ipcMain.handle("defaultWorkdir", () => projects.defaultWorkdir());
+  ipcMain.handle("setDefaultWorkdir", (_e, folder: string) => projects.setDefaultWorkdir(folder));
   ipcMain.handle("pickDir", async (_e, current?: string) => {
+    let defaultPath = current;
+    if (!defaultPath) {
+      try { defaultPath = projects.defaultWorkdir(); } catch { /* Allow repairing the setting. */ }
+    }
     const r = await dialog.showOpenDialog(win!, {
       title: "选择工作目录",
-      defaultPath: current || DEFAULT_WORKDIR,
+      defaultPath,
       properties: ["openDirectory", "createDirectory"],
     });
     return r.canceled ? null : r.filePaths[0] ?? null;
@@ -767,7 +772,7 @@ function registerIpc() {
     else if (action === "cancel") auth.cancel(agent);
     else if (action === "retry") auth.retry(agent);
   });
-  ipcMain.handle("createProject", (_e, name: string, folder: string) => projects.create(name, folder));
+  ipcMain.handle("createProject", (_e, name: string, folder?: string) => projects.create(name, folder));
   ipcMain.handle("quotaAction", (_e, id: string, ticket: string, command: "cancel" | "resume") => {
     checkInstalling();
     accounts.requireWorkspace();
@@ -817,14 +822,6 @@ function registerIpc() {
     if (r) projects.setAllowRules(id, r, !!on);
   });
   ipcMain.handle("removeProject", (_e, id: string) => { checkExport(id); projects.remove(id); });
-  ipcMain.handle("createFolder", (_e, parent: string, name: string) => {
-    if (!parent || !path.isAbsolute(parent) || !existsSync(parent)) throw new Error("请先选择一个已存在的上级文件夹");
-    const clean = String(name ?? "").trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").replace(/[. ]+$/, "");
-    if (!clean) throw new Error("文件夹名称无效");
-    const dir = path.join(parent, clean);
-    mkdirSync(dir, { recursive: true });
-    return dir;
-  });
   ipcMain.handle("startRun", (_e, task: string, projectId: string, options?: Partial<RunOptions>, attachments?: Attachment[]) => {
     accounts.requireWorkspace();
     checkInstalling();
@@ -1278,7 +1275,7 @@ app.whenReady().then(async () => {
     },
     browserMode: () => browserMode(),
   });
-  projects = new ProjectStore();
+  projects = new ProjectStore(() => path.join(app.getPath("documents"), "Starweave"));
   try {
     if (accounts.status().mode === "legacy") migrateProjectGroups(projects);
     if (accounts.status().mode !== "guest") migrateCustomGroup(agents.all());
