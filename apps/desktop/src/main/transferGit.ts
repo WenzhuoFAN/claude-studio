@@ -155,6 +155,9 @@ export function validateGit(value: unknown): GitSnapshot {
 }
 
 const generated = /^(?:node_modules|\.venv|__pycache__|\.cache|\.next|\.gradle|\.pytest_cache|\.turbo|DerivedData|\.build(?:[~._-].*|\d+)?)$/i;
+// Xcode can put these caches under a custom -derivedDataPath. Keep build/,
+// exported products and any tracked tree in the normal selection.
+const xcodeCache = /^(?:\.DerivedData|(?:Intermediates|ModuleCache|CompilationCache|SDKStatCaches|Index)\.noindex|SDKExplicitPrecompiledModules)$/i;
 const sensitive = /(?:^|\/)(?:\.env(?:rc|\..*)?|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.ssh|\.aws|\.gnupg|id_(?:rsa|ed25519|ecdsa|dsa)|[^/]*\.(?:pem|key|p8|pfx|p12)|(?:secrets?|credentials?|tokens?|auth)\.(?:json|ya?ml|toml|ini))(?:$|\/)/i;
 const cliPrivate = /(?:^|\/)(?:\.claude\.json|\.claude\/(?:projects|sessions|history\.jsonl|\.credentials\.json|debug)|\.codex\/(?:sessions|archived_sessions|auth\.json|log|history\.jsonl|[^/]+\.sqlite.*)|\.gemini\/(?:tmp|oauth_creds\.json|google_accounts\.json))(?:$|\/)/i;
 const inside = (parent: string, child: string) => {
@@ -280,7 +283,7 @@ export async function scanCode(folder: string, signal?: AbortSignal): Promise<Co
         const stat = await lstat(full);
         const directory = stat.isDirectory();
         const relative = name + (directory ? "/" : "");
-        const skip = directory && generated.test(entry.name) && !tracked(own(relative));
+        const skip = directory && (generated.test(entry.name) || xcodeCache.test(entry.name)) && !tracked(own(relative));
         if (skip && !group && !ignored.has(own(relative))) excluded.add(relative);
         const secret = sensitive.test(name);
         const key = secret && (!group || !sensitive.test(group)) ? relative :

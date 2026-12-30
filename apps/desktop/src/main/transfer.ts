@@ -3,7 +3,7 @@ import { constants, existsSync, lstatSync, mkdirSync, promises as fs, readdirSyn
 import path from "node:path";
 import type { Board, FolderChoice, Project, RunMeta, TransferImport, TransferPreview, TransferProgress } from "../shared/types";
 import type { DevicePreview, HandoffSummary, Machine } from "../shared/handoff";
-import { estimateRestore, forTarget } from "./devicePackage.ts";
+import { checkTargetPaths, estimateRestore, forTarget } from "./devicePackage.ts";
 import type { ProjectStore } from "./projects";
 import type { RunManager } from "./runs";
 import { scanHistory } from "./history.ts";
@@ -404,6 +404,7 @@ export class ProjectTransfer {
       if (existsSync(p.folder) && inside(await fs.realpath(p.folder), parent)) throw new Error("请将交接包保存到项目目录之外");
       if (await stat(file)) throw new Error("交接包已存在，请选择新的文件名");
       const chosen = scan ? await selectCode(p.folder, scan, selected, signal) : [];
+      if (this.ctx.target && selected.length) checkTargetPaths(chosen, this.ctx.target.receiver.platform);
       const git = scan?.git;
       const repos = scan?.repos ?? [];
       const links = chosen.flatMap((f) => (f.link ? [{ path: f.path, target: f.link }] : []));

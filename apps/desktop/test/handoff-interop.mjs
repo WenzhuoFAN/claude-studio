@@ -35,6 +35,7 @@ function seed({ file, runs, projects }) {
   repo("add", "main.txt");
   write(path.join(folder, "main.txt"), "working");
   write(path.join(folder, ".env"), "example");
+  write(path.join(folder, "ios/.derivedData/Logs", "run-output/".repeat(28), "test.log"), "Mac cache");
   write(at(folder, pc), "windows");
   write(at(folder, mac), "mac");
   if (process.platform !== "win32") fs.symlinkSync("main.txt", path.join(folder, "current"));
@@ -57,6 +58,7 @@ async function send({ transfer }, p, to) {
   assert.equal(preview.runs, 2);
   assert.equal(preview.attachments, 2);
   assert.ok(preview.optional.some(f => f.path.endsWith("module.node")));
+  if (to === "windows") assert.ok(preview.optional.some(f => f.path === "ios/.derivedData/"));
   const dest = path.join(handoff, to);
   fs.mkdirSync(dest, { recursive: true });
   const out = path.join(dest, "snapshot.starweave");
@@ -79,7 +81,7 @@ async function receive({ file, transfer, runs }, to) {
   assert.equal(repo("show", ":main.txt"), "staged");
   assert.equal(text(path.join(p.folder, "main.txt")), "working");
   assert.equal(text(path.join(p.folder, "代码", "数据.txt")), "第一行\r\n第二行\r\n");
-  for (const n of ["current", ".env"]) assert.ok(!fs.existsSync(path.join(p.folder, n)));
+  for (const n of ["current", ".env", "ios/.derivedData"]) assert.ok(!fs.existsSync(path.join(p.folder, n)));
   const returning = to === "mac";
   assert.equal(text(at(p.folder, returning ? mac : pc)), returning ? "mac" : "windows");
   assert.ok(!fs.existsSync(at(p.folder, returning ? pc : mac)));

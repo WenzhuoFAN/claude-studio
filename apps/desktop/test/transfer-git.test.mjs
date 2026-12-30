@@ -159,6 +159,29 @@ test("non-Git scans list skipped dependencies, isolate secrets and never follow 
   }
 });
 
+test("a tracked source tree with the Xcode cache name stays in the default selection", async t => {
+  const { source, src, write } = fixture(t);
+  write("code/.derivedData/example.swift", "source");
+  src("add", ".");
+  src("commit", "-m", "tracked");
+  write("local/.derivedData/Logs/session.log", "generated");
+  const scan = await scanCode(source);
+  assert.deepEqual(scan.files.map(f => f.path), ["code/.derivedData/example.swift"]);
+  assert.deepEqual(scan.optional.map(f => f.path), ["local/.derivedData/"]);
+});
+
+test("custom Xcode build locations keep source and exported products, with intermediate and module caches optional", async t => {
+  const { source, write } = fixture(t, false);
+  const caches = ["Build/Intermediates.noindex", "ModuleCache.noindex", "CompilationCache.noindex",
+    "SDKStatCaches.noindex", "SDKExplicitPrecompiledModules", "Index.noindex"];
+  for (const dir of caches) write("build/dd/" + dir + "/cache", "cache");
+  write("build/main.swift", "source");
+  write("build/dd/Build/Products/keep.txt", "export");
+  const scan = await scanCode(source);
+  assert.deepEqual(scan.optional.map(o => o.path).sort(), caches.map(dir => "build/dd/" + dir + "/").sort());
+  assert.deepEqual(scan.files.map(f => f.path).sort(), ["build/dd/Build/Products/keep.txt", "build/main.swift"]);
+});
+
 const posix = { skip: process.platform === "win32" };
 const mentions = (scan, reason, name) => scan.warnings.some(w => w.includes(reason) && w.includes(name));
 

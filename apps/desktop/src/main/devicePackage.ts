@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { Machine } from "../shared/handoff";
 import type { CodeFile, CodeScan } from "./transferGit";
 import { pathRegistry } from "./transferArchive.ts";
@@ -26,6 +27,27 @@ function foreignBuild(file: CodeFile, target: Machine) {
 }
 const length = (name: string, platform: Machine["platform"]) => platform === "win32" ? name.length : Buffer.byteLength(name);
 export const toolList = (files: { path: string }[]) => tools.filter(([pattern]) => files.some(f => pattern.test(f.path))).map(([, tool]) => tool);
+
+// The sender knows only the shortest possible destination. Check the actual
+// directory again on the receiving machine, including the temporary sibling
+// used by ProjectTransfer.import before it publishes the project.
+export function fitsProjectPath(platform: Machine["platform"], longest: number, folder?: string) {
+  const windows = platform === "win32";
+  const paths = windows ? path.win32 : path.posix;
+  const dest = folder ?? (windows ? "C:\\p" : "/p");
+  const staged = paths.join(paths.dirname(dest), ".starweave-XXXXXX", "project");
+  return Math.max(length(dest, platform), length(staged, platform)) + 1 + longest < (windows ? 260 : 1024);
+}
+
+export function checkTargetPaths(files: CodeFile[], platform: Machine["platform"]) {
+  let longest = 0, name = "";
+  for (const f of files) {
+    const width = length(f.path, platform);
+    if (width > longest) { longest = width; name = f.path; }
+  }
+  if (!fitsProjectPath(platform, longest))
+    throw new Error("目标系统无法还原，路径过长。请缩短路径、取消勾选相关可选文件，或只带对话和附件：" + name);
+}
 
 /** Move potentially useful native artifacts into the explicit choices. Never
  * remove source directories just because they are called build, bin or target. */
@@ -71,6 +93,7 @@ export function forTarget(scan: CodeScan, source: Machine, target: Machine): Cod
   if (executables) warnings.push("Windows 不使用 Unix 执行权限，文件内容和换行符会保留。");
   if (target.platform !== "darwin" && toolList(files).includes("xcode"))
     warnings.push("Xcode 项目可以继续编辑，构建和签名仍需 Mac。");
+  checkTargetPaths(files, target.platform);
   if (windows && files.some(f => f.path.length >= 180))
     warnings.push("项目中有较长的路径，接收时请选靠近盘符的短目录。");
   if (rebuild && (scan.git || scan.repos.length)) warnings.push("Git 历史与暂存区会保留。未带走的已跟踪文件会显示为删除。");

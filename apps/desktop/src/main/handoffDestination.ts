@@ -2,6 +2,7 @@ import { constants, promises as fs } from "node:fs";
 import path from "node:path";
 import type { Handoff, HandoffState, ReceivePlan } from "../shared/handoff";
 import { projectFolderError } from "../shared/workspace.ts";
+import { fitsProjectPath } from "./devicePackage.ts";
 import { checkSpace, protectProfile, type TransferContext } from "./transfer.ts";
 
 const exists = (file: string) => fs.lstat(file).catch((e: NodeJS.ErrnoException) => {
@@ -51,12 +52,8 @@ export async function receivePlan(ctx: TransferContext, job: Handoff, links: Han
     }
     if (withCode && dest && (await fs.readdir(folder)).some(n => n !== ".DS_Store"))
       throw new Error("接收项目文件需要新文件夹或空文件夹，已有文件不会覆盖");
-    if (withCode) {
-      const win = process.platform === "win32";
-      const width = (name: string) => win ? name.length : Buffer.byteLength(name);
-      if (Math.max(width(folder), width(parent) + 27) + 1 + longestPath >= (win ? 260 : 1024))
-        throw new Error("目标路径过长，请选择更短的文件夹名称或靠近磁盘根目录的位置");
-    }
+    if (withCode && !fitsProjectPath(job.platform, longestPath, folder))
+      throw new Error("目标路径过长，请选择更短的文件夹名称或靠近磁盘根目录的位置");
     const work = withCode ? parent : folder;
     await fs.access(work, constants.W_OK | constants.X_OK);
     plan.freeLocal = await free(root);

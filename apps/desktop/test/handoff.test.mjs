@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID, createHash } from "node:crypto";
 import { protect, exchangeKey, packetLength, CHUNK } from "../src/main/handoffPackets.ts";
-import { forTarget, estimateRestore } from "../src/main/devicePackage.ts";
+import { forTarget, estimateRestore, fitsProjectPath } from "../src/main/devicePackage.ts";
 
 function sample() {
   const source = exchangeKey(), target = exchangeKey();
@@ -89,4 +89,22 @@ test("a multi-platform project retains the target build, platform-specific sourc
   tree.files.push(...added.map(path => ({ path, size: 10, mode: 0o644 })));
   const result = forTarget(tree, mac, windows);
   for (const path of added) assert.equal(result.files.some(f => f.path === path), path !== "prebuilds/win32-arm64/main.node", path);
+});
+
+test("a source path too long for even a drive-root Windows restore is identified on the sending Mac", () => {
+  const tree = scan();
+  const path = "source/" + "module/".repeat(36) + "history.ts";
+  tree.files.push({ path, mode: 0o644, size: 1 });
+  assert.throws(() => forTarget(tree, mac, windows), /路径过长.*history\.ts/);
+  assert.ok(forTarget(tree, mac, mac).files.some(f => f.path === path));
+});
+
+test("destination checks cover the temporary directory, drive-root boundary and the target's path units", () => {
+  assert.equal(fitsProjectPath("win32", 230), true);
+  assert.equal(fitsProjectPath("win32", 231), false);
+  assert.equal(fitsProjectPath("win32", 198, "C:\\Starweave\\项目"), true);
+  assert.equal(fitsProjectPath("win32", 198, "C:\\Users\\Example\\Documents\\Starweave\\项目"), false);
+  const files = [{ path: "code/文档/项目.txt", size: 1 }];
+  assert.equal(estimateRestore(files, "darwin").longestPath, Buffer.byteLength("文档/项目.txt"));
+  assert.equal(estimateRestore(files, "win32").longestPath, "文档/项目.txt".length);
 });

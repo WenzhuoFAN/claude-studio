@@ -578,6 +578,34 @@ test("a device snapshot uses the chosen target, includes archived files, and ref
   assert.equal(fs.existsSync(path.join(dest, "package.json")), true);
 });
 
+test("the sender keeps Xcode sources but does not offer an unusable Windows snapshot with deeply nested hidden DerivedData", {
+  skip: process.platform === "win32",
+}, async () => {
+  const ctx = make(), folder = file("workspace", "derived");
+  const cache = "ios-agent/.derivedData/";
+  const log = cache + "Logs/Test/" + "session-data/".repeat(22) + "test.log";
+  write(path.join(folder, log), "generated");
+  write(path.join(folder, "ios-agent/main.swift"), "source");
+  const p = ctx.projects.create("长路径", folder);
+  const transfer = new ProjectTransfer({ ...ctx, target: {
+    source: { platform: "darwin", arch: "arm64", git: true }, receiver: { platform: "win32", arch: "x64", git: true },
+  } });
+  const out = file("derived.starweave");
+  const view = await transfer.preview(p.id);
+  assert.equal(view.codeError, undefined);
+  assert.deepEqual(view.optional.map(f => f.path), [cache]);
+  await assert.rejects(transfer.export(p.id, true, [cache], out), /路径过长.*test\.log/);
+  assert.equal(fs.existsSync(out), false);
+  await transfer.export(p.id, true, [], out);
+  assert.equal(transfer.deviceSummary().longestPath, "ios-agent/main.swift".length);
+  await transfer.open(out);
+  const dest = file("workspace", "derived-copy");
+  await transfer.import(dest, "second");
+  assert.equal(fs.readFileSync(path.join(dest, "ios-agent/main.swift"), "utf8"), "source");
+  assert.equal(fs.existsSync(path.join(dest, cache)), false);
+  assert.equal(fs.readFileSync(path.join(folder, log), "utf8"), "generated");
+});
+
 test("Windows delivery shortens a long attachment path without changing the displayed name, extension, bytes or references", async () => {
   const ctx = make();
   const folder = file("workspace", "device-long");
