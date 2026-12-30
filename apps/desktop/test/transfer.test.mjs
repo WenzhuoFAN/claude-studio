@@ -247,17 +247,41 @@ test("a profile or a stored login cannot be used as source or target, even when 
   const folder = file("logins", "codex");
   write(path.join(folder, "auth.json"), "private-login-token");
   const inside = projects.create("错误目录", folder);
-  assert.match((await transfer.preview(inside.id)).codeError, /工作室数据/);
+  assert.match((await transfer.preview(inside.id)).codeError, /工作室自己的数据/);
   const out = file("private.starweave");
-  await assert.rejects(transfer.export(inside.id, true, [], out), /工作室数据/);
+  await assert.rejects(transfer.export(inside.id, true, [], out), /工作室自己的数据/);
   assert.ok(!fs.existsSync(out));
   await transfer.open(archive);
-  await assert.rejects(transfer.import(file("data", "private"), "second"), /工作室数据/);
+  await assert.rejects(transfer.import(file("data", "private"), "second"), /工作室自己的数据/);
   assert.ok(!fs.existsSync(file("data", "private")));
+  // The data folder itself, the folders Chromium keeps in it, and any parent.
+  for (const [name, dir] of [["整个数据目录", root], ["浏览器", file("Local Storage", "leveldb")], ["上级", path.dirname(root)]]) {
+    fs.mkdirSync(dir, { recursive: true });
+    const p = projects.create(name, dir);
+    const { codeError } = await transfer.preview(p.id);
+    assert.match(codeError, /工作室自己的数据/);
+    assert.match(codeError, /只带对话/);
+    projects.remove(p.id);
+  }
   if (process.platform !== "win32") {
     fs.symlinkSync(folder, file("alias"));
-    await assert.rejects(transfer.import(file("alias", "private"), "second"), /工作室数据/);
+    await assert.rejects(transfer.import(file("alias", "private"), "second"), /工作室自己的数据/);
   }
+});
+
+test("a project folder created next to the app's own folders can be exported and imported", async () => {
+  const { projects, transfer } = make();
+  const folder = file("自动化脚本");
+  write(path.join(folder, "main.py"), "print(1)");
+  const p = projects.create("自动化脚本", folder);
+  const view = await transfer.preview(p.id);
+  assert.equal(view.codeError, undefined);
+  assert.equal(view.codeBytes, 8);
+  const out = file("sibling.starweave");
+  await transfer.export(p.id, true, [], out);
+  await transfer.open(out);
+  const moved = await transfer.import(file("自动化脚本 2"), "second");
+  assert.equal(fs.readFileSync(path.join(moved.folder, "main.py"), "utf8"), "print(1)");
 });
 
 test("cancelling after packaging starts removes partial outputs and releases the project", async () => {

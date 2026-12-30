@@ -61,15 +61,26 @@ const inside = (parent: string, child: string) => {
   return !path.isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + path.sep);
 };
 
-// Only the default workspace is intended to be used for projects inside
-// userData. Resolve ancestors first, including a symlink to an account folder.
-async function protectProfile(root: string, folder: string) {
+// Folders that the app, its updater and Chromium keep in userData. Projects
+// may live next to them: people do create project folders there.
+const PRIVATE = new Set(
+  (
+    "data|runs|attachments|logins|tools|update|logs|cache|code cache|crashpad|dawngraphitecache|dawnwebgpucache|" +
+    "dictionaries|extension state|extensions|file system|gpucache|gpupersistentcache|grshadercache|shadercache|indexeddb|" +
+    "local extension settings|local storage|network|partitions|service worker|session storage|shared dictionary|" +
+    "sharedstorage|videodecodestats|webstorage|blob_storage|databases"
+  ).split("|")
+);
+
+// Resolve ancestors first, including a symlink to an account folder.
+async function protectProfile(root: string, folder: string, advice: string) {
   const profile = await fs.realpath(root);
   const dir = (await stat(folder))
     ? await fs.realpath(folder)
     : path.join(await fs.realpath(path.dirname(folder)), path.basename(folder));
-  if (inside(dir, profile) || (inside(profile, dir) && !inside(path.join(profile, "workspace"), dir)))
-    throw new Error("请选择工作室数据目录之外的项目文件夹");
+  const top = path.relative(profile, dir).split(path.sep)[0].toLowerCase();
+  if (inside(dir, profile) || (inside(profile, dir) && (PRIVATE.has(top) || top.startsWith("."))))
+    throw new Error("这个文件夹里有工作室自己的数据（登录信息、对话记录等），" + advice + "：" + dir);
 }
 
 function summary(status?: State): State | undefined {
@@ -276,7 +287,7 @@ export class ProjectTransfer {
     if (includeCode) {
       try {
         if (!exists) throw new Error("原项目文件夹不存在");
-        await protectProfile(root, p.folder);
+        await protectProfile(root, p.folder, "不能连代码一起打包，可以改选「只带对话」");
         scan = await scanCode(p.folder, signal);
       } catch (e: any) {
         signal.throwIfAborted();
@@ -421,7 +432,7 @@ export class ProjectTransfer {
       const { root, runs, projects } = this.ctx;
       if (!folder || !path.isAbsolute(folder)) throw new Error("请选择项目文件夹");
       folder = path.resolve(folder);
-      await protectProfile(root, folder);
+      await protectProfile(root, folder, "请换一个文件夹");
       const parent = path.dirname(folder);
       const existing = await stat(folder);
       if (existing && !existing.isDirectory()) throw new Error("请选择普通文件夹，不能选择链接");
