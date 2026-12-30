@@ -64,6 +64,9 @@ async function open(t, legacy, otherDeviceChanged, checkHistory = false) {
   const changes = Object.keys(api).filter((k) => JSON.stringify(loaded.agents.at(-1)[k]) !== JSON.stringify(profile.agents.at(-1)[k]));
   let writes = 0;
   t.mock.method(globalThis, "fetch", async (url, opt) => {
+    const caps = JSON.parse(Buffer.from(opt.headers["X-Studio-Device"], "base64url").toString());
+    assert.equal(caps.handoff, 1);
+    assert.ok(caps.arch && caps.systemVersion && caps.version && caps.platform);
     const { deviceId } = JSON.parse(opt.body ?? "{}");
     const revision = otherDeviceChanged ? 4 : 3;
     const devices = [{ id: deviceId, name: "Mac", revision, updatedAt: 1234 }];

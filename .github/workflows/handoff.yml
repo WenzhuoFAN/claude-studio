@@ -1,0 +1,80 @@
+# Cross the OS boundary with a synthetic project. No live service, secrets or user data.
+name: handoff
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  send:
+    runs-on: macos-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --prefix apps/desktop --ignore-scripts --no-audit --no-fund
+      - name: Pack the synthetic project on macOS
+        env:
+          STUDIO_INTEROP_STAGE: send
+        run: node --test apps/desktop/test/handoff-interop.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fixture-to-windows
+          path: handoff-interop/windows
+          retention-days: 1
+          if-no-files-found: error
+
+  reply:
+    needs: send
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --prefix apps/desktop --ignore-scripts --no-audit --no-fund
+      - uses: actions/download-artifact@v4
+        with:
+          name: fixture-to-windows
+          path: handoff-interop/windows
+      - name: Check the Mac snapshot and send an edited copy back from Windows
+        env:
+          STUDIO_INTEROP_STAGE: reply
+        run: node --test apps/desktop/test/handoff-interop.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fixture-to-mac
+          path: handoff-interop/mac
+          retention-days: 1
+          if-no-files-found: error
+
+  check:
+    needs: reply
+    runs-on: macos-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --prefix apps/desktop --ignore-scripts --no-audit --no-fund
+      - uses: actions/download-artifact@v4
+        with:
+          name: fixture-to-mac
+          path: handoff-interop/mac
+      - name: Verify the returning history, attachments, Git index and Windows edits
+        env:
+          STUDIO_INTEROP_STAGE: check
+        run: node --test apps/desktop/test/handoff-interop.mjs

@@ -186,7 +186,7 @@ function AccountDevices({ status, disabled, editing, copying, pendingSettings, o
   ) : notice && <p role={notice.error ? "alert" : "status"} className={notice.error ? "account-warning" : "account-device-notice"}>{notice.text}</p>;
   const feedbackRow = sessions && (confirm ? confirm.peerSessionId : notice?.row);
   return <>
-    <h3 className="set-title">跨设备同步 <Help>这里列出保存过设置的设备。退出登录后，这台设备的云端设置仍会保留。</Help></h3>
+    <h3 className="set-title">跨设备同步 <Help>这里列出保存过设置的设备。退出登录后，这台设备的云端设置仍会保留。项目交接请前往「控制中心 → 项目文件夹」。</Help></h3>
     <div className="set-group account-transfer">
       {current && devices.length > 1 ? <DevicePicker key={current.id} current={current} devices={devices}
         disabled={blocked || !!confirm} confirming={!!confirm && !feedbackRow} pendingSettings={pendingSettings}
@@ -208,7 +208,7 @@ function AccountDevices({ status, disabled, editing, copying, pendingSettings, o
           return <div className="set-row account-device" key={d.id} data-device={d.id}>
             <div className="set-label">
               <span>{name}{d.current && <em>这台设备</em>}</span>
-              <small>{[d.platform && platforms[d.platform], d.version && "v" + d.version,
+              <small>{[d.platform && [platforms[d.platform], d.systemVersion].filter(Boolean).join(" "), d.arch, d.version && "v" + d.version,
                 d.current ? "正在使用" : d.seen ? "最近使用 " + ago(d.seen) : "更新应用后显示名称"].filter(Boolean).join(" · ")}</small>
               {!d.current && <small>{unavailable || (profile && "设置 · " + deviceLabel(profile))}</small>}
             </div>
@@ -410,14 +410,14 @@ export function AccountPage({ status, onStatus, pendingSettings = false, active 
               <button className="btn small" disabled={!!busy} onClick={() => void logout()}>{busy === "logout" ? "正在退出…" : "退出登录"}</button>
             </div>
             {canDelete && <div className="set-row">
-              <div className="set-label">删除账号<small>永久删除账号和云端的全部设置，所有设备随即退出登录。</small></div>
+              <div className="set-label">删除账号<small>永久删除账号、全部云端设置、项目信息和交接记录，所有设备随即退出登录。</small></div>
               {deleting === null && <button className="btn small danger" disabled={!!busy} onClick={() => { setError(""); setDeleting(""); }}>删除账号</button>}
             </div>}
             {deleting !== null && <form className="account-form account-identity-form" onSubmit={e => {
               e.preventDefault();
               void act("delete", async () => onStatus(await mao.deleteAccount(deleting.trim())));
             }}>
-              <div className="account-warning">智能体、工作组、保存的 API Key 和头像会从云端和这台设备上删除，无法恢复。本机的项目和对话会保留。</div>
+              <div className="account-warning">智能体、工作组、保存的 API Key 和头像会从云端和这台设备上删除，无法恢复。账号中的项目信息和交接记录也会删除。本机的项目、对话和附件会保留。</div>
               <label className="field">
                 <span data-exact>输入 {status.user?.email} 确认</span>
                 <input type="email" aria-label="输入账号邮箱确认删除" autoFocus autoComplete="off" value={deleting} disabled={!!busy} onChange={e => setDeleting(e.target.value)} />

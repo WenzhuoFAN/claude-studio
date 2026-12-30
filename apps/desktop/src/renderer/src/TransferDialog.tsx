@@ -6,12 +6,12 @@ import { WorkspaceIcon } from "./WorkspaceIcon";
 import "./transfer.css";
 
 const mao = window.mao;
-function size(bytes: number) {
+export function size(bytes: number) {
   const unit = Math.min(4, Math.floor(Math.log2(Math.max(1, bytes)) / 10));
   return +(bytes / 1024 ** unit).toFixed(1) + " " + ["B", "KB", "MB", "GB", "TB"][unit];
 }
 
-function OptionalFiles({ files, selected, toggle }: {
+export function OptionalFiles({ files, selected, toggle }: {
   files: TransferPreview["optional"];
   selected: Set<string>;
   toggle: (path: string) => void;

@@ -64,7 +64,7 @@ interface Remote {
   profile: AccountProfile | null;
   unchanged?: boolean;
 }
-class AccountError extends Error {
+export class AccountError extends Error {
   constructor(readonly code: number, message: string) { super(message); }
 }
 
@@ -76,9 +76,15 @@ function origin() {
 }
 
 /** How this device appears in the account's list of devices. */
+const deviceArch = () => {
+  const machine = os.machine().toLowerCase();
+  if (machine === "aarch64" || machine === "arm64" || (process.platform === "darwin" && app.runningUnderARM64Translation)) return "arm64";
+  if (machine === "x86_64" || machine === "amd64") return "x64";
+  return process.arch;
+};
 const deviceHeader = () => Buffer.from(JSON.stringify({
   name: os.hostname().replace(/\.(local|lan|home)$/i, "").replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 80) || "未命名设备",
-  platform: process.platform, version: app.getVersion(),
+  platform: process.platform, version: app.getVersion(), arch: deviceArch(), systemVersion: (process.getSystemVersion?.() || os.release()).slice(0, 64), handoff: 1,
 })).toString("base64url");
 
 function checkedDevices(value: any): AccountDevice[] {
@@ -89,6 +95,9 @@ function checkedDevices(value: any): AccountDevice[] {
     ...(isDeviceId(d.profileId) ? { profileId: d.profileId } : {}),
     ...(typeof d.name === "string" ? { name: d.name.slice(0, 80) } : {}),
     ...(["darwin", "win32", "linux"].includes(d.platform) ? { platform: d.platform } : {}),
+    ...(["arm64", "x64", "arm", "ia32"].includes(d.arch) ? { arch: d.arch } : {}),
+    ...(typeof d.systemVersion === "string" ? { systemVersion: d.systemVersion.slice(0, 64) } : {}),
+    ...(d.handoff === 1 ? { handoff: 1 } : {}),
     ...(typeof d.version === "string" ? { version: d.version.slice(0, 30) } : {}),
   }));
 }
@@ -116,32 +125,44 @@ const delay = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, r
   signal.addEventListener("abort", onAbort, { once: true });
 });
 
-async function request(route: string, method: "GET" | "POST" | "PUT", body?: unknown, token?: string, signal?: AbortSignal): Promise<any> {
-  const timeout = AbortSignal.timeout(30_000);
+type Packet = { id: string; index: number; bytes: Buffer };
+type HandoffRoute = "state" | "share" | "forget" | "offer" | "accept" | "cancel" | "fail" | "next" | "pull" | "push" | "install" | "finish";
+async function request(route: string, method: "GET" | "POST" | "PUT", body?: unknown, token?: string, signal?: AbortSignal, packet?: Packet): Promise<any> {
+  const pull = route === "/v1/handoffs/pull";
+  const timeout = AbortSignal.timeout(packet || pull ? 90_000 : 30_000);
   let response: Response;
   try {
     response = await fetch(origin() + route, {
       method, redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-      headers: { Accept: "application/json", "X-Studio-Device": deviceHeader(), ...(body !== undefined ? { "Content-Type": "application/json" } : {}), ...(token ? { Authorization: "Bearer " + token } : {}) },
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      headers: {
+        Accept: pull ? "application/octet-stream, application/json" : "application/json",
+        "X-Studio-Device": deviceHeader(),
+        ...(packet ? { "Content-Type": "application/octet-stream", "X-Studio-Transfer": packet.id, "X-Studio-Index": String(packet.index) }
+          : body !== undefined ? { "Content-Type": "application/json" } : {}),
+        ...(token ? { Authorization: "Bearer " + token } : {}),
+      },
+      ...(packet ? { body: packet.bytes as Buffer<ArrayBuffer> } : body !== undefined ? { body: JSON.stringify(body) } : {}),
     });
   } catch {
     throw new AccountError(0, signal?.aborted ? "已取消登录" : "暂时无法连接账号服务器");
   }
+  if (pull && response.status === 204) return null;
   const reader = response.body?.getReader();
   if (!reader) throw new AccountError(response.status, "账号服务返回空数据");
   const chunks: Buffer[] = [];
   let bytes = 0;
   for (;;) {
-    const item = await reader.read();
+    const item = await reader.read().catch(() => { throw new AccountError(0, "连接中断，正在重试"); });
     if (item.done) break;
     bytes += item.value.byteLength;
-    if (bytes > 13 * 1024 * 1024) {
+    if (bytes > (pull ? 2 * 1024 ** 2 + 28 : 13 * 1024 ** 2)) {
       await reader.cancel();
       throw new AccountError(413, "云端资料过大");
     }
     chunks.push(Buffer.from(item.value));
   }
+  if (pull && response.ok && response.headers.get("content-type") === "application/octet-stream")
+    return Buffer.concat(chunks);
   let result: any;
   try { result = JSON.parse(Buffer.concat(chunks).toString("utf8")); }
   catch { throw new AccountError(response.status, "账号服务暂时不可用"); }
@@ -610,6 +631,20 @@ export class Accounts extends EventEmitter {
     if (this.mode !== "account" || !this.saved || !this.token || this.switching || this.syncState === "expired")
       throw new Error("请先登录工作室账号");
     return this.token;
+  }
+
+  /** Main-process only. Never expose the session token or arbitrary routes over IPC. */
+  async handoff(userId: string, action: HandoffRoute, data: unknown, signal?: AbortSignal, packet?: Packet) {
+    const token = this.online();
+    if (this.saved?.user.id !== userId) throw new Error("交接期间账号已切换");
+    try {
+      const result = await request("/v1/handoffs/" + action, packet ? "PUT" : "POST", data, token, signal, packet);
+      if (this.token !== token || this.saved?.user.id !== userId) throw new Error("交接期间账号已切换");
+      return result;
+    } catch (error) {
+      if (error instanceof AccountError && error.code === 401 && token === this.token) this.report("expired", error.message);
+      throw error;
+    }
   }
 
   /** The devices signed in to this account. null while the server is older than the app. */

@@ -1,5 +1,6 @@
 // One stroke weight for navigation at both normal and compact window sizes.
 const paths = {
+  devices: "M10 16H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v1M8 16v4m-3 0h5M15 10h6a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-6a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1ZM17.5 18h1",
   control: "M4 4h7v9H4zM15 4h5v5h-5zM15 13h5v7h-5zM4 17h7v3H4z",
   stall: "M3 12h4l3-8 4 16 3-8h4",
   quota: "M12 3a9 9 0 1 1-8.4 5.8M3 3v6h6M12 7v5l4 2",

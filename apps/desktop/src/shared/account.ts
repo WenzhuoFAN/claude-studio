@@ -67,6 +67,9 @@ export interface AccountDevice {
   name?: string;
   platform?: "darwin" | "win32" | "linux";
   version?: string;
+  arch?: "arm64" | "x64" | "arm" | "ia32";
+  systemVersion?: string;
+  handoff?: number;
   created: number | null;
   seen: number | null;
 }

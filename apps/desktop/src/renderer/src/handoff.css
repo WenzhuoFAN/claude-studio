@@ -1,0 +1,37 @@
+.handoff-line, .handoff-title, .handoff-inbox, .handoff-banner, .handoff-local, .handoff-local label, .cc-folders h2 button {
+  display: flex; align-items: center; gap: 7px;
+}
+.handoff-inbox { flex: none; background: var(--fill2); color: var(--claude); font-size: 12.5px; padding: 9px 10px; border: 0; border-radius: 9px; margin-top: 4px; }
+.handoff-inbox:hover { background: var(--fill3); }
+.handoff-inbox span { color: var(--muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.handoff-banner { flex: none; font-size: 12.5px; padding: 9px 18px; gap: 10px; color: var(--warn); background: var(--fill); }
+.handoff-banner button { margin-left: auto; flex: none; }
+.handoff-banner span { overflow-wrap: anywhere; }
+.cc-folders > h2:not(:first-child) { margin-top: 12px; }
+.cc-folders .handoff-focus { box-shadow: inset 0 0 0 1px var(--claude); }
+.handoff-local { flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--dim); line-height: 18px; margin-top: 5px; }
+.handoff-local label { color: var(--muted); cursor: pointer; }
+.handoff-local label:hover { color: var(--text); }
+.handoff-local input { accent-color: var(--claude); margin: 0; cursor: pointer; }
+.handoff-old { color: var(--warn); }
+.handoff-job.pending { background: var(--fill2); }
+.handoff-job[data-status=done] .cc-state b { color: var(--ok); }
+.handoff-job small { font-size: 12px; color: var(--muted); }
+.handoff-job progress { width: 100%; height: 7px; accent-color: var(--claude); }
+.handoff-history { justify-self: start; }
+.device-dialog.modal { width: 548px; }
+.handoff-line { justify-content: space-between; flex-wrap: wrap; }
+.handoff-title { flex-wrap: wrap; font-size: 15px; font-weight: 600; color: var(--text); }
+.handoff-title .workspace-icon { color: var(--dim); }
+.handoff-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 12px 0; background: var(--well); border-radius: var(--round); text-align: center; font-size: 12px; font-variant-numeric: tabular-nums; }
+.handoff-stats span + span { border-inline-start: 1px solid var(--line2); }
+.handoff-stats strong { display: block; font-size: 15px; font-weight: 600; }
+.peer-choice { display: grid; align-items: center; grid-template-columns: 26px minmax(0, 1fr) auto; gap: 8px; text-align: left; padding: 13px 16px; border: 1px solid var(--line2); border-radius: 12px; background: var(--fill); }
+.peer-choice:enabled:hover { background: var(--fill2); border-color: var(--claude); }
+.peer-choice b, .peer-choice small { display: block; overflow-wrap: anywhere; }
+.peer-choice b { font-size: 14px; color: var(--text); }
+.peer-choice small, .peer-choice em { font-size: 12px; color: var(--muted); font-style: normal; line-height: 1.6; }
+.peer-choice:enabled em { color: var(--ok); }
+.device-dialog .modal-actions .ghost { margin-right: auto; }
+.device-dialog .transfer-warning { display: block; }
+.device-dialog .handoff-line button, .handoff-banner button { font-size: inherit; }

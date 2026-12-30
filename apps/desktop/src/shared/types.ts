@@ -1,4 +1,5 @@
 // Types shared by main, preload and renderer.
+import type { DevicePreview, HandoffState, ReceivePlan } from "./handoff";
 import type { AccountDevice, AccountIdentityPatch, AccountStatus, DeviceCopy, SyncChoice } from "./account";
 import type { ClaudeProfile } from "./claudeProfile";
 import type { Board } from "../../../../packages/bridge/src/board";
@@ -580,6 +581,15 @@ export interface MaoApi {
   importTransfer(folder: string, groupId?: string): Promise<Project>;
   cancelTransfer(): Promise<void>;
   onTransferProgress(cb: (progress: TransferProgress) => void): () => void;
+  getHandoffs(refresh?: boolean): Promise<HandoffState>;
+  onHandoffs(cb: (state: HandoffState) => void): () => void;
+  shareProject(localId: string): Promise<void>;
+  forgetProject(projectId: string, revision: number): Promise<void>;
+  previewHandoff(localId: string, target: string): Promise<DevicePreview>;
+  sendHandoff(localId: string, target: string, withCode: boolean, selected: string[]): Promise<void>;
+  planHandoff(id: string, folder?: string): Promise<ReceivePlan>;
+  acceptHandoff(id: string, folder: string, groupId?: string): Promise<void>;
+  cancelHandoff(id?: string): Promise<void>;
   getAccount(): Promise<AccountStatus>;
   onAccountChanged(cb: (status: AccountStatus) => void): () => void;
   requestAccountEmail(email: string): Promise<string>;

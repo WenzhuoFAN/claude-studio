@@ -100,6 +100,14 @@ export class ProjectStore extends EventEmitter {
     return this.workspace().folder;
   }
 
+  prepareWorkspace(): string {
+    const { folder: root, builtin } = this.workspace();
+    // Only bootstrap the built-in folder, never recreate a disconnected volume.
+    if (builtin && !existsSync(root)) mkdirSync(root, { recursive: true });
+    checkWorkspace(root);
+    return root;
+  }
+
   setDefaultWorkdir(folder: string): string {
     checkWorkspace(folder);
     const dir = path.resolve(folder);
@@ -114,11 +122,7 @@ export class ProjectStore extends EventEmitter {
     if (automatic) {
       const error = projectFolderError(name);
       if (error) throw new Error(error);
-      const { folder: root, builtin } = this.workspace();
-      // Only bootstrap the built-in Documents folder. Never recreate a disconnected volume.
-      if (builtin && !existsSync(root)) mkdirSync(root, { recursive: true });
-      checkWorkspace(root);
-      folder = path.join(root, name);
+      folder = path.join(this.prepareWorkspace(), name);
     }
     if (!folder || !path.isAbsolute(folder)) throw new Error("请选择项目文件夹（绝对路径）");
     folder = path.resolve(folder);

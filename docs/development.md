@@ -91,11 +91,14 @@ npm --prefix apps/desktop run test:transfer
 
 ### 账号服务
 
-仅开发账号服务或验证登录同步时需要额外安装此子项目的依赖。最后一项是 macOS 专用的 Electron 集成测试，使用本地测试服务器及隔离目录。详见[账号服务文档](../apps/accounts/README.md)。
+开发账号服务或验证登录和项目交接时需要额外安装此子项目的依赖。`test:handoff` 在 Windows 和 macOS 上分别启动两个独立的 Electron 进程，使用本机测试服务器和临时账号，核对确认、接收、拒绝、回传和丢失回执。`test:accounts` 适用于 macOS。详见[账号服务文档](../apps/accounts/README.md)。
+
+发布前还会运行 [handoff](../.github/workflows/handoff.yml) 工作流。macOS 生成测试项目，Windows 校验并导入、修改后传回，另一台 macOS 再核对归档对话、附件原始字节与显示名称、Git 历史、暂存区和未提交改动。这里用临时工作流文件交换测试包，不连接真实账号。两个安装包工作流单独验证在线交接。
 
 ```sh
 npm ci --prefix apps/accounts
 npm --prefix apps/accounts test
+npm --prefix apps/desktop run test:handoff
 npm --prefix apps/desktop run test:accounts
 ```
 
@@ -115,7 +118,7 @@ npm --prefix apps/desktop run bench
 | [apps/desktop/build](../apps/desktop/build) | Windows 和 macOS 图标、Mac 签名及校验脚本 |
 | [packages/bridge/src](../packages/bridge/src) | `index.ts` 注册 MCP 工具，`agents.ts`、`registry.ts`、`lead.ts` 接入成员和组长，`tasks.ts`、`coordination.ts`、`review.ts` 管理依赖、共享资料和隔离审查 |
 | [Bridge 运行层](../packages/bridge/src/runner.ts) | `runner.ts` 管理进程、超时与日志，`collab.ts` 和 `board.ts` 协调同项目对话，`auth.ts` 与 `locate.ts` 处理登录恢复和程序定位，`snapshot.ts` 统计改动，`selftest.ts` 运行连通性自测 |
-| [apps/accounts](../apps/accounts) | 独立的账号登录与配置同步服务 |
+| [apps/accounts](../apps/accounts) | 独立的登录、配置同步、项目索引与加密分块中转服务 |
 | [config](../config) | Claude 工具白名单、桌面辅助程序源码和 Mac 签名身份配置 |
 | [scripts](../scripts) | Windows 本地启动、CLI 任务入口和双平台发布脚本 |
 | [docs/screenshots](screenshots) | 使用演示数据的产品截图 |

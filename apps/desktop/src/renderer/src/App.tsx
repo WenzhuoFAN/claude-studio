@@ -38,6 +38,8 @@ import { ActivityIcon, Avatar, Brand, IS_MAC, PresenceAvatar, STUDIO_ICON, STATU
 import { DispatchPanel } from "./DispatchPanel";
 import { reveal } from "./DispatchTasks";
 import { duration, useActions } from "./ActionCenter";
+import { emptyHandoffs, type HandoffState } from "../../shared/handoff";
+import { localVersion, ownerName } from "./DeviceTransfer";
 import { ControlCenter, type ControlPage } from "./ControlCenter";
 import { managedGroup, useCoordination, withCoordination } from "./useCoordination";
 import { LEAD, PORTRAIT, teamPicture } from "./teamPicture";
@@ -517,6 +519,8 @@ function Sidebar(props: {
   onActions: (runId?: string) => void;
   controlOpen: boolean;
   onControl: () => void;
+  incoming?: string;
+  onFolders: (projectId?: string) => void;
   projects: Project[];
   runs: RunMeta[];
   boards: Record<string, Board>;
@@ -708,6 +712,9 @@ function Sidebar(props: {
         <button title="打开项目文件夹" onClick={() => mao.openPath(p.folder)}>
           <WorkspaceIcon name="folder" size={14} />
         </button>
+        {props.account.mode === "account" && <button title="在我的设备上显示或转移项目" aria-label="管理跨设备项目" onClick={() => props.onFolders(p.id)}>
+          <WorkspaceIcon name="devices" size={14} />
+        </button>}
         <button title="导出交接包" aria-label="导出交接包" onClick={() => props.onTransfer(p)}>
           <WorkspaceIcon name="upload" size={14} />
         </button>
@@ -843,6 +850,8 @@ function Sidebar(props: {
             title="打开待我处理" onClick={() => props.onActions()}>{props.items.length}</button>
         )}
       </nav>
+      {props.incoming && <button className="handoff-inbox" onClick={() => props.onFolders()} title={props.incoming}>
+        <WorkspaceIcon name="inbox" size={16} />待接收项目<span>{props.incoming}</span></button>}
       <div className="projects-head">
         <span>{term ? "搜索结果" : grouped ? "正在推进 " + ahead.length : "项目"}</span>
         <button className="btn small icon ghost transfer-start-icon" title="导入交接包" aria-label="导入交接包"
@@ -2461,6 +2470,18 @@ function AppInner() {
   const [regVer, setRegVer] = useState(0);
   const [showSettings, setShowSettings] = useState<boolean | "groups" | "permissions" | "account" | "claude" | "codex" | "deepseek">(false);
   const [account, setAccount] = useState<AccountStatus>({ mode: "legacy", sync: "idle", legacyAvailable: false, profileEpoch: 0 });
+  const [devices, setDevices] = useState<HandoffState>(emptyHandoffs);
+  const userId = account.mode === "account" && account.sync !== "expired" ? account.user?.id : undefined;
+  useEffect(() => {
+    if (!userId) { setDevices(emptyHandoffs()); return; }
+    let alive = true;
+    const show = (next?: HandoffState) => { if (alive && next?.account === userId) setDevices(next); };
+    const off = mao.onHandoffs(show);
+    void mao.getHandoffs(true).then(show).catch(() => {});
+    return () => { alive = false; off(); };
+  }, [userId]);
+  const handoffs = userId ? devices.account === userId ? devices : emptyHandoffs() : undefined;
+  const incoming = handoffs?.jobs.find(j => j.status === "offered" && j.target === handoffs.devices.find(d => d.current)?.id)?.name;
   const [accountLoaded, setAccountLoaded] = useState(false);
   const [page, setPage] = useState<ControlPage>();
   const pageOpen = !!page;
@@ -2798,6 +2819,7 @@ function AppInner() {
   const projectId = meta?.projectId ?? (sel?.kind === "new" ? sel.projectId : null);
   trayProject.current = projectId ?? projects.find((p) => !p.removed)?.id ?? null;
   const project = projects.find((p) => p.id === projectId) ?? null;
+  const version = handoffs && localVersion(handoffs, project?.id);
   const showRight = !pageOpen && !!(project || meta) && (narrow ? narrowRightOpen : rightOpen);
   const board = projectId ? boards[projectId] : undefined;
   const running = meta?.status === "running";
@@ -3062,6 +3084,8 @@ function AppInner() {
         onActions={openActions}
         controlOpen={pageOpen}
         onControl={() => setPage({ tab: "overview" })}
+        incoming={incoming}
+        onFolders={focusProject => setPage({ tab: "folders", focusProject })}
         projects={projects}
         runs={runs}
         boards={boards}
@@ -3082,13 +3106,13 @@ function AppInner() {
         env={env}
       />
     ),
-    [projects, runs, boards, usage.total, usage.reported, usage.missing, activity, quota, auth, sel, env, projectId, regVer, account, pending, pageOpen, unseen],
+    [projects, runs, boards, usage.total, usage.reported, usage.missing, activity, quota, auth, sel, env, projectId, regVer, account, pending, pageOpen, unseen, incoming],
   );
 
   const workspace = (
     <div inert={!!showSettings} className={"app" + (leftOpen ? "" : " left-closed") + (showRight ? "" : " right-closed")}>
       {sidebar}
-      {page && <PresenceContext.Provider value={{ env, activity, quota, auth, agents }}><ControlCenter key={actionAccount} account={actionAccount} projects={projects} runs={runs} boards={boards}
+      {page && <PresenceContext.Provider value={{ env, activity, quota, auth, agents }}><ControlCenter key={actionAccount} account={actionAccount} handoffs={handoffs} projects={projects} runs={runs} boards={boards}
         page={page} navigate={setPage} coordination={coordination} initialProject={project?.id} items={pending} error={actions.error}
         unseen={unseen} agents={agents} takesSteering={ledByClaude}
         reply={(text, runId) => <Md text={text} runId={runId} />}
@@ -3147,6 +3171,12 @@ function AppInner() {
           onOpenPaths={setShowSettings}
         />
         <AuthBanner auth={auth} />
+        {handoffs && version?.cloud && (version.stale || version.sending) &&
+          <div className="handoff-banner" role="status"><WorkspaceIcon name="devices" size={16} />
+            <span>{version.stale ? "这是旧副本，当前工作设备为「" + ownerName(handoffs, version.cloud) + "」。两边的新改动不会自动合并。" :
+              "正在转移这个项目。打包后的新改动不会送到接收设备。"}</span>
+            <button className="linkbtn" onClick={() => setPage({ tab: "folders" })}>查看交接</button>
+          </div>}
         <UpdateBanner />
         <div className="chat-frame">{chat}</div>
         {suggestions.length > 0 && (

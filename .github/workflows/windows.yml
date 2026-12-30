@@ -59,6 +59,7 @@ jobs:
         run: |
           npm ci --prefix packages/bridge --no-audit --no-fund
           npm ci --prefix apps/desktop --no-audit --no-fund
+          npm ci --prefix apps/accounts --no-audit --no-fund
 
       - name: Test desktop control, scoped reads and Windows tool-call recovery
         run: |
@@ -77,6 +78,11 @@ jobs:
           node --test --test-name-pattern='redirect|handoff of a queued follow-up|MCP guidance|Codex lead reports|a native CLI member shares|Claude budget-only' apps/desktop/test/lead-outcomes.test.mjs apps/desktop/test/runs.test.mjs packages/bridge/test/mcp.test.mjs
       - name: Test quota refresh, GLM pack selection, API retries and command checks
         run: node --test apps/desktop/test/branding.test.mjs apps/desktop/test/glm.test.mjs apps/desktop/test/quota.test.mjs packages/bridge/test/api-reliability.test.mjs packages/bridge/test/cmdpolicy.test.mjs
+
+      - name: Test device transfers with two isolated desktop profiles
+        run: |
+          node --test apps/desktop/test/handoff.test.mjs
+          npm --prefix apps/desktop run test:handoff
 
       - name: Test portable project archives, Git, attachments and conversation recovery
         run: node --test apps/desktop/test/transfer.test.mjs apps/desktop/test/transfer-archive.test.mjs apps/desktop/test/transfer-git.test.mjs apps/desktop/test/transfer-nested.test.mjs apps/desktop/test/transfer-records.test.mjs

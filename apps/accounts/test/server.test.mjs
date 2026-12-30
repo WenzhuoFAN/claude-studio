@@ -22,7 +22,9 @@ async function deviceService(t) {
   const host = "http://127.0.0.1:" + server.address().port;
   const request = token => async (route, data, method = "POST", extraHeaders = {}) => {
     const res = await fetch(host + "/v1/" + route, { method, headers: { "Content-Type": "application/json", ...extraHeaders, ...(token ? { Authorization: "Bearer " + token } : {}) },
-      ...(data ? { body: JSON.stringify(data) } : {}) });
+      ...(data ? { body: Buffer.isBuffer(data) ? data : JSON.stringify(data) } : {}) });
+    if (res.status === 204) return { status: 204 };
+    if (res.headers.get("content-type") === "application/octet-stream") return { status: res.status, bytes: Buffer.from(await res.arrayBuffer()) };
     return { status: res.status, ...await res.json() };
   };
   const guest = request();
@@ -226,6 +228,8 @@ test("verified accounts, per-account encrypted profiles, optimistic updates, and
     assert.match(html, /Starweave Studio<\/title>/);
     assert.match(html, /<img src="\/icon.png"/);
     assert.doesNotMatch(html, /Claude 的工作室/);
+    if (route === "/privacy") for (const word of ["项目名称", "架构", "加密分块", "24 小时", "7 天", "停止同步"])
+      assert.ok(html.includes(word), word);
   }
   const icon = await fetch(host + "/icon.png");
   assert.equal(icon.headers.get("content-type"), "image/png");
@@ -476,4 +480,167 @@ test("login mail uses the studio name and keeps the configured sender address", 
   assert.equal(mail.from, "Starweave Studio <login@example.test>");
   assert.equal(mail.subject, "Starweave Studio · 邮箱登录验证码");
   assert.match(mail.text, /Starweave Studio$/);
+});
+
+async function transferDevices(t) {
+  const { login, db, guest } = await deviceService(t);
+  async function desktop(name, platform, arch, email = "desk@example.test") {
+    const call = await login(email);
+    const profile = device(name);
+    const headers = { "X-Studio-Device": Buffer.from(JSON.stringify({
+      name, platform, version: "2.8.0", arch, systemVersion: "15.5", handoff: 1,
+    })).toString("base64url") };
+    assert.equal((await call("devices/profile", { ...profile, profile: deviceProfile("glass"), baseRevision: 0 }, "PUT", headers)).status, 200);
+    const api = (action, data = {}) => call("handoffs/" + action, data, "POST", headers);
+    const state = () => api("state", { git: true });
+    const push = (id, index, data) => call("handoffs/push", data, "PUT", {
+      ...headers, "Content-Type": "application/octet-stream", "X-Studio-Transfer": id, "X-Studio-Index": String(index),
+    });
+    const result = await state();
+    assert.equal(result.status, 200, result.error);
+    const session = result.devices.find(d => d.current);
+    assert.equal(session.online, true);
+    assert.equal(session.profileId, profile.deviceId);
+    return { api, id: session.id, profile: profile.deviceId, state, call, push };
+  }
+  const a = await desktop("家里", "darwin", "arm64");
+  const b = await desktop("单位", "win32", "x64");
+  const c = await desktop("备用", "linux", "x64");
+  const stranger = await desktop("他人", "win32", "x64", "outsider@example.test");
+  const name = "计划书-测试-9876";
+  const projectId = randomUUID(), id = randomUUID();
+  const share = { projectId, name, revision: 0, modified: 12345 };
+  const offer = { id, projectId, revision: 1, target: b.id, platform: "win32", arch: "x64",
+    sourceKey: randomBytes(32).toString("base64url"), sha256: randomBytes(32).toString("hex"), bytes: 70,
+    summary: { withCode: true, runs: 3, attachments: 7, localBytes: 222, workBytes: 444,
+      git: true, longestPath: 20, links: 0, omitted: 0, tools: ["node"] } };
+  const accept = { id, targetKey: randomBytes(32).toString("base64url") };
+  return { a, b, c, stranger, guest, db, share, offer, accept, id, projectId };
+}
+
+test("only opted-in metadata syncs, scoped to one account, with a bound online target and encrypted names", async t => {
+  const { a, b, c, stranger, guest, db, share, offer, id, projectId } = await transferDevices(t);
+  assert.equal((await guest("handoffs/state", {})).status, 401);
+  const start = await a.state();
+  assert.deepEqual(start.projects, []);
+  const win = start.devices.find(d => d.id === b.id);
+  assert.deepEqual([win.platform, win.arch, win.systemVersion, win.handoff, win.git], ["win32", "x64", "15.5", 1, true]);
+  assert.equal((await a.api("share", { ...share, folder: "/private" })).status, 400);
+  assert.equal((await a.api("share", share)).status, 200);
+  const p = (await b.state()).projects[0];
+  assert.equal(p.name, share.name);
+  assert.equal(p.owner, a.profile);
+  assert.equal(p.revision, 1);
+  assert.equal(p.id, projectId);
+  assert.deepEqual((await stranger.state()).projects, []);
+  assert.equal((await b.api("share", { ...share, revision: 1 })).status, 409);
+  assert.equal((await a.api("share", { ...share, revision: 1, name: "换名" })).status, 200);
+  assert.equal((await b.state()).projects[0].name, "换名");
+  for (const patch of [{ target: stranger.id }, { target: a.id }, { platform: "linux" }, { arch: "arm64" }, { revision: 2 }])
+    assert.equal((await a.api("offer", { ...offer, ...patch })).status, 409);
+  assert.equal((await a.api("offer", { ...offer, summary: { ...offer.summary, title: "私密标题" } })).status, 400);
+  assert.equal((await a.api("offer", offer)).status, 200);
+  assert.equal((await a.api("offer", offer)).status, 200, "lost responses may be retried");
+  assert.equal((await a.api("offer", { ...offer, id: randomUUID() })).status, 409);
+  assert.deepEqual((await c.state()).jobs, []);
+  assert.equal((await a.api("forget", { projectId, revision: 1 })).status, 409);
+  for (const file of [db, db + "-wal"]) {
+    const bytes = readFileSync(file);
+    for (const text of [share.name, "换名", offer.sourceKey, offer.sha256]) assert.equal(bytes.includes(Buffer.from(text)), false);
+  }
+  assert.equal((await b.api("cancel", { id })).status, 200);
+  assert.equal((await a.state()).jobs[0].status, "cancelled");
+  assert.equal((await a.api("forget", { projectId, revision: 1 })).status, 200);
+  assert.deepEqual((await b.state()).projects, []);
+});
+
+test("authenticated relay resumes at the receiver's durable cursor, then switches owner exactly once on receipt", async t => {
+  const { a, b, c, stranger, share, offer, accept, id, db } = await transferDevices(t);
+  const chunk = 2 * 1024 ** 2;
+  offer.bytes += chunk;
+  await a.api("share", share);
+  assert.equal((await a.api("offer", offer)).status, 200);
+  assert.equal((await b.state()).jobs[0].status, "offered");
+  const first = randomBytes(chunk + 28), last = randomBytes(70 + 28);
+  assert.equal((await a.push(id, 0, first)).status, 409, "nothing before consent");
+  for (const peer of [a, c, stranger]) assert.notEqual((await peer.api("accept", accept)).status, 200);
+  assert.equal((await b.api("accept", accept)).status, 200);
+  assert.equal((await b.api("accept", { ...accept, targetKey: offer.sourceKey })).status, 409);
+  assert.equal((await a.state()).jobs[0].targetKey, accept.targetKey);
+  for (const peer of [b, c, stranger]) assert.notEqual((await peer.push(id, 1, last)).status, 200);
+  assert.equal((await b.api("pull", { id, index: 1 })).status, 409);
+  assert.equal((await a.push(id, 0, last)).status, 400);
+  assert.equal((await a.push(id, 0, first)).next, 1);
+  for (const peer of [a, c, stranger]) assert.notEqual((await peer.api("pull", { id, index: 0 })).status, 200);
+  for (let i = 0; i < 2; i++) assert.deepEqual((await b.api("pull", { id, index: 0 })).bytes, first);
+  assert.equal((await b.api("install", { id })).status, 409);
+  assert.equal((await a.push(id, 1, last)).status, 200);
+  assert.deepEqual((await b.api("pull", { id, index: 1 })).bytes, last);
+  assert.equal((await a.state()).jobs[0].cursor, 1);
+  assert.equal((await b.api("finish", { id })).status, 409);
+  assert.equal((await b.api("install", { id })).status, 200);
+  assert.equal((await a.api("cancel", { id })).status, 409, "cannot race with import commit");
+  assert.equal((await a.state()).projects[0].owner, a.profile);
+  assert.equal((await a.api("finish", { id })).status, 409);
+  for (let i = 0; i < 2; i++) assert.equal((await b.api("finish", { id })).status, 200);
+  const final = await a.state();
+  assert.equal(final.jobs[0].status, "done");
+  assert.equal(final.projects[0].owner, b.profile);
+  assert.equal(final.projects[0].revision, 2);
+  assert.equal((await a.api("share", { ...share, revision: 1 })).status, 409);
+  assert.equal((await b.api("share", { ...share, revision: 2 })).status, 200);
+  for (const file of [db, db + "-wal"]) assert.equal(readFileSync(file).includes(last), false);
+});
+
+test("logout, expiry or revocation kills the relay and account deletion removes its metadata", async t => {
+  const { a, b, c, db, share, offer, accept, id } = await transferDevices(t);
+  await a.api("share", share);
+  await a.api("offer", offer);
+  await b.api("accept", accept);
+  await a.push(id, 0, randomBytes(98));
+  await a.call("devices/revoke", { id: b.id });
+  assert.equal((await b.api("pull", { id, index: 0 })).status, 401);
+  const current = await a.state();
+  assert.equal(current.jobs[0].status, "expired");
+  assert.equal(current.projects[0].owner, a.profile);
+  const second = { ...offer, id: randomUUID(), target: c.id, platform: "linux" };
+  assert.equal((await a.api("offer", second)).status, 200);
+  const raw = new DatabaseSync(db);
+  raw.exec("UPDATE handoffs SET updated=1 WHERE status='offered'");
+  assert.equal((await c.api("accept", { ...accept, id: second.id })).status, 409);
+  assert.equal((await a.call("account/delete", { email: "desk@example.test" })).status, 200);
+  for (const table of ["handoffs","shared_projects"]) assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM " + table).get().n, 0);
+  raw.close();
+});
+
+test("a partial handoff releases its project after a device is rebound or an installation is revoked", async t => {
+  const { a, b, c, share, offer, accept, id } = await transferDevices(t);
+  await a.api("share", share);
+  await a.api("offer", offer);
+  await b.api("accept", accept);
+  await a.push(id, 0, randomBytes(98));
+  await b.api("pull", { id, index: 0 });
+  assert.equal((await b.api("install", { id })).status, 200);
+  await c.call("devices/revoke", { id: a.id });
+  assert.equal((await b.api("install", { id })).status, 409);
+  assert.equal((await b.api("finish", { id })).status, 409);
+  const state = await b.state();
+  assert.equal(state.jobs[0].status, "expired");
+  assert.equal(state.projects[0].owner, a.profile);
+  assert.equal(state.projects[0].ownerName, "家里", "an offline owner keeps a recognizable name");
+  assert.equal(state.projects[0].revision, 1);
+});
+
+test("offline and old clients cannot be selected, rebinding never leaks another session's offers", async t => {
+  const { a, b, c, share, offer } = await transferDevices(t);
+  const old = { "X-Studio-Device": Buffer.from(JSON.stringify({ name: "旧版本", version: "2.7.3", platform: "win32" })).toString("base64url") };
+  await a.api("share", share);
+  await b.call("devices", null, "GET", old);
+  assert.equal((await a.api("offer", offer)).status, 409);
+  await b.state();
+  assert.equal((await a.api("offer", offer)).status, 200);
+  await b.call("devices/open", { deviceId: c.profile, name: "另一个绑定" });
+  const changed = await b.state();
+  assert.deepEqual(changed.jobs, []);
+  assert.equal((await a.state()).jobs[0].status, "expired");
 });

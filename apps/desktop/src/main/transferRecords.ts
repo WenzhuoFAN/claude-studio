@@ -1,6 +1,6 @@
 // Both directions use the same allow-list. Nothing from a foreign meta.json or
 // board can confer a permission, select a CLI session, or revive a scheduler.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -172,7 +172,17 @@ function pick(value: unknown, keys: string[]) {
   return out;
 }
 
-type Mapping = { ids: Map<string, string>; attachments: Map<string, number>; dest?: string };
+/** Keep an image's extension even when the device cannot store the original
+ * filename. The display name is never interpreted as a filesystem path. */
+export function attachmentAlias(name: string) {
+  const ext = path.posix.extname(name);
+  return "attachment-" + createHash("sha256").update(name.normalize("NFC")).digest("hex").slice(0, 24) +
+    (/^\.[a-z0-9]{1,14}$/i.test(ext) ? ext : ".bin");
+}
+type Mapping = {
+  ids: Map<string, string>; attachments: Map<string, number>; dest?: string; strict?: boolean;
+  aliases?: Map<string, string>;
+};
 function attachmentMapper(map: Mapping) {
   const names = new Map<string, string>();
   for (const name of map.attachments.keys()) {
@@ -184,16 +194,21 @@ function attachmentMapper(map: Mapping) {
     // On export recognize both source path conventions. The archive itself
     // contains a basename, never a relative directory or an absolute path.
     let base: string;
-    try { base = portable(path.win32.basename(a.path)); }
-    catch (error) { if (map.dest) throw error; return; }
+    try {
+      const original = path.win32.basename(a.path);
+      base = portable(map.aliases?.get(original.normalize("NFC")) ?? original);
+    }
+    catch (error) { if (map.dest || map.strict) throw new Error("附件路径不安全"); return; }
     if (map.dest && a.path !== base) throw new Error("附件路径不安全：" + base);
     const name = names.get(base.normalize("NFC"));
     if (!name || (map.dest && a.size !== map.attachments.get(name))) {
       // A file that is gone on the old computer cannot come along. The message still can.
-      if (!map.dest) return;
+      if (!map.dest && !map.strict) return;
       throw new Error("附件缺失或大小不符：" + base);
     }
-    return { name, path: map.dest ? path.join(map.dest, name) : name, size: map.attachments.get(name)!,
+    const display = typeof a.name === "string" && a.name.length <= 255 && !/[\\/\x00-\x1f\x7f]/.test(a.name)
+      && name === attachmentAlias(a.name) ? a.name : name;
+    return { name: display, path: map.dest ? path.join(map.dest, name) : name, size: map.attachments.get(name)!,
       mime: typeof a.mime === "string" ? a.mime : "application/octet-stream", image: a.image === true };
   };
 }
@@ -266,7 +281,7 @@ export async function copyHistory(source: string, dst: string, map: Mapping, sig
     let e: RunEvent;
     try { e = event(line, map.ids, attachment); }
     catch (error: any) {
-      if (exporting) {
+      if (exporting && !map.strict) {
         const raw = parsed(line);
         if (!raw || !Object.hasOwn(fields, String(raw.k)) || !validTime(raw.t as number)) return "";
         e = { k: "notice", seq: seq + 1, t: raw.t as number, text: "这条记录已损坏，没有带过来。旧电脑上的原对话里还有它。" };
@@ -282,7 +297,7 @@ export async function copyHistory(source: string, dst: string, map: Mapping, sig
     return JSON.stringify(e) + "\n";
   }
   async function* records(input: AsyncIterable<Buffer>) {
-    const decoder = new TextDecoder("utf-8", { fatal: !exporting });
+    const decoder = new TextDecoder("utf-8", { fatal: !exporting || map.strict });
     function decode(chunk?: Buffer) {
       try { return decoder.decode(chunk, { stream: !!chunk }); }
       catch { throw invalid(); }

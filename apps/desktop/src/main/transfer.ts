@@ -2,6 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants, existsSync, lstatSync, mkdirSync, promises as fs, readdirSync, renameSync, rmSync, rmdirSync } from "node:fs";
 import path from "node:path";
 import type { Board, FolderChoice, Project, RunMeta, TransferImport, TransferPreview, TransferProgress } from "../shared/types";
+import type { DevicePreview, HandoffSummary, Machine } from "../shared/handoff";
+import { estimateRestore, forTarget } from "./devicePackage.ts";
 import type { ProjectStore } from "./projects";
 import type { RunManager } from "./runs";
 import { scanHistory } from "./history.ts";
@@ -20,9 +22,10 @@ import {
   type GitSnapshot,
 } from "./transferGit.ts";
 import { TransferDigest } from "./transferBrief.ts";
-import { checkedId, copyHistory, portableBoard, portableMeta } from "./transferRecords.ts";
+import { attachmentAlias, checkedId, copyHistory, portableBoard, portableMeta } from "./transferRecords.ts";
 
-type Context = {
+export type TransferContext = {
+  target?: { source: Machine; receiver: Machine };
   root: string;
   version: string;
   projects: ProjectStore;
@@ -80,7 +83,7 @@ const PRIVATE = new Set(
 );
 
 // Resolve ancestors first, including a symlink to an account folder.
-async function protectProfile(root: string, folder: string, advice: string) {
+export async function protectProfile(root: string, folder: string, advice: string) {
   const profile = await fs.realpath(root);
   const dir = (await stat(folder))
     ? await fs.realpath(folder)
@@ -167,7 +170,7 @@ function checkContents({ data, files }: CheckedArchive) {
   };
 }
 
-async function checkSpace(dirs: [string, number][]) {
+export async function checkSpace(dirs: [string, number][]) {
   const disks = new Map<number, { available: number; required: number }>();
   for (const [dir, required] of dirs) {
     const { dev } = await fs.stat(dir);
@@ -215,7 +218,7 @@ function pathLength(name: string) {
 // All files are prepared on their destination volumes. The final, synchronous
 // section makes no copy, never replaces a non-empty directory, and undoes its
 // own renames if the atomic project list write fails.
-function publish(ctx: Context, p: Project, metas: RunMeta[], moves: [string, string][], code?: string) {
+function publish(ctx: TransferContext, p: Project, metas: RunMeta[], moves: [string, string][], code?: string) {
   const undo: (() => void)[] = [];
   try {
     if (metas.some((m) => ctx.runs.meta(m.id))) throw new Error("对话编号冲突，请重试");
@@ -233,12 +236,17 @@ function publish(ctx: Context, p: Project, metas: RunMeta[], moves: [string, str
 }
 
 export class ProjectTransfer {
-  private ctx: Context;
+  private ctx: TransferContext;
   private active?: AbortController;
+  private summary?: HandoffSummary;
+  deviceSummary(): HandoffSummary {
+    if (!this.summary) throw new Error("请先校验交接包");
+    return this.summary;
+  }
   private previewed?: { id: string; stamp: string; codeStamp: string };
   private finished?: Promise<void>;
   private incoming?: { file: string; checked: CheckedArchive; data: ReturnType<typeof checkContents> };
-  constructor(ctx: Context) {
+  constructor(ctx: TransferContext) {
     this.ctx = ctx;
   }
 
@@ -312,12 +320,20 @@ export class ProjectTransfer {
       const entry = await stat(dir);
       if (!entry) continue;
       if (!entry.isDirectory()) throw new Error("无法安全读取附件目录：" + dir);
+      const claimed = new Set<string>();
       for (const name of await fs.readdir(dir)) {
         const source = path.join(dir, name);
         const item = await fs.lstat(source);
         // Members may keep folders of their own here. No message refers to them.
-        if (!item.isFile() || !usable(name)) continue;
-        attachments.push({ path: "attachments/" + run + "/" + name, source, root: dir, size: item.size, mode: 0o644 });
+        if (this.ctx.target && !item.isDirectory() && !item.isFile())
+          throw new Error("附件无法安全转移，请在原项目中核对：" + name);
+        if (!item.isFile()) continue;
+        let filename = usable(name);
+        if (this.ctx.target && (!filename || claimed.has(name.normalize("NFC").toUpperCase()) ||
+            (this.ctx.target.receiver.platform === "win32" && name.length > 80))) filename = attachmentAlias(name);
+        if (!filename) continue;
+        claimed.add(filename.normalize("NFC").toUpperCase());
+        attachments.push({ path: "attachments/" + run + "/" + filename, source, root: dir, size: item.size, mode: 0o644 });
       }
     }
     let scan: CodeScan | undefined, codeError: string | undefined;
@@ -326,13 +342,20 @@ export class ProjectTransfer {
         if (!(await stat(p.folder))) throw new Error("找不到项目文件夹 " + p.folder + "，请在「控制中心 → 项目文件夹」重新指定。");
         await protectProfile(root, p.folder, "不能连代码一起打包，可以改选「只带对话」");
         await checkWorktrees(p.folder, workdirs, signal);
-        scan = await scanCode(p.folder, signal);
+        const code = await scanCode(p.folder, signal);
+        scan = this.ctx.target ? forTarget(code, this.ctx.target.source, this.ctx.target.receiver) : code;
       } catch (e: any) {
         signal.throwIfAborted();
         codeError = e.message;
       }
     }
-    const view: TransferPreview = {
+    const storage = this.ctx.target && estimateRestore([
+      ...attachments, ...histories, ...(scan?.files ?? []).map(f => ({ path: "code/" + f.path, size: f.size })),
+      ...[scan?.git, ...(scan?.repos ?? []).map(r => r.git)].flatMap(g => g ? [{ path: "repo.bundle", size: g.bytes }] : []),
+    ], this.ctx.target.receiver.platform);
+    const view: TransferPreview & Partial<DevicePreview> = {
+      ...(storage && { historyBytes: size(histories), attachments: attachments.length, localBytes: storage.localBytes,
+        workBytes: storage.workBytes, tools: storage.tools }),
       name: p.name,
       runs: metas.length,
       attachmentBytes: size(attachments),
@@ -369,6 +392,7 @@ export class ProjectTransfer {
 
   export(id: string, withCode: boolean, selected: string[], file: string) {
     return this.job(async (signal) => {
+      this.summary = undefined;
       this.report("正在核对项目状态");
       const preview = this.previewed;
       if (preview?.id !== id || !Array.isArray(selected)) throw new Error("请先打开导出清单");
@@ -431,8 +455,10 @@ export class ProjectTransfer {
         for (const [i, h] of histories.entries()) {
           const source = path.join(staging, "events-" + i);
           const prefix = "attachments/" + runs[i].id + "/";
-          const map = new Map(attachments.filter((a) => a.path.startsWith(prefix)).map((a) => [a.path.slice(prefix.length), a.size]));
-          await copyHistory(h.source, source, { ids, attachments: map }, signal);
+          const attached = attachments.filter(a => a.path.startsWith(prefix));
+          const map = new Map(attached.map(a => [a.path.slice(prefix.length), a.size]));
+          const aliases = new Map(attached.map(a => [path.basename(a.source).normalize("NFC"), a.path.slice(prefix.length)]));
+          await copyHistory(h.source, source, { ids, attachments: map, strict: !!this.ctx.target, aliases }, signal);
           sources.push({ ...h, source, size: (await fs.stat(source)).size });
           progress(i + 1, histories.length);
         }
@@ -444,7 +470,14 @@ export class ProjectTransfer {
           format: repos.length || links.length ? 2 : 1,
         });
         await rm(staging);
-        checkContents(await readArchive(tmp, { signal, expected, progress: this.report("正在校验交接包") }));
+        const checked = await readArchive(tmp, { signal, expected, progress: this.report("正在校验交接包") });
+        checkContents(checked);
+        if (this.ctx.target) {
+          this.summary = {
+            ...estimateRestore(checked.files, this.ctx.target.receiver.platform), runs: runs.length, withCode, links: links.length,
+            omitted: scan ? new Set([...scan.excluded, ...scan.optional.map(o => o.path)].filter(p => !selected.includes(p))).size : 0,
+          };
+        }
         signal.throwIfAborted();
         if (await stat(file)) throw new Error("交接包已存在，请选择新的文件名");
         signal.throwIfAborted();
@@ -471,6 +504,8 @@ export class ProjectTransfer {
       if (process.platform === "win32" && checked.files.some((f) => f.mode === 0o755))
         warnings.push("Windows 不使用 Unix 可执行权限，文件内容和换行符原样保留。");
       this.incoming = { file, checked, data };
+      this.summary = { ...estimateRestore(checked.files, process.platform as Machine["platform"]),
+        runs: data.runs.length, withCode: data.withCode, links: data.links.length, omitted: 0 };
       return {
         name: data.name,
         withCode: data.withCode,
@@ -483,7 +518,7 @@ export class ProjectTransfer {
     });
   }
 
-  import(folder: string, groupId?: string) {
+  import(folder: string, groupId?: string, delivery?: { projectId: string; beforePublish: () => Promise<void> | void }) {
     return this.job(async (signal) => {
       if (!this.incoming) throw new Error("请先选择交接包");
       const { file, checked, data } = this.incoming;
@@ -500,22 +535,17 @@ export class ProjectTransfer {
       } else if (!existing) throw new Error("请为只带对话的交接包选择已有项目文件夹");
       const groups = this.ctx.groups();
       const ids = new Map(data.runs.map((m) => [m.id, randomUUID()]));
-      const p: Project = { id: "p" + randomUUID(), name: data.name, folder, createdAt: data.createdAt, permission: "whitelist" };
+      if (delivery && (!/^p[0-9a-f-]{36}$/.test(delivery.projectId) || projects.get(delivery.projectId)))
+        throw new Error("项目已接收，请核对本机列表");
+      const p: Project = { id: delivery?.projectId ?? "p" + randomUUID(), name: data.name, folder, createdAt: data.createdAt, permission: "whitelist" };
       const board = portableBoard(data.board, data.runs, ids);
       const metas: RunMeta[] = data.runs.map((m) => {
         const local = groups.find((g) => g.id === m.options.groupId) ?? groups.find((g) => g.id === groupId);
         if (!local) throw new Error("原工作组不可用，请先创建并选择本机工作组");
         return { ...m, id: ids.get(m.id)!, projectId: p.id, workdir: folder, options: { ...m.options, groupId: local.id } };
       });
-      let workBytes = 0,
-        localBytes = 0;
-      for (const f of checked.files) {
-        if (f.path.startsWith("code/")) {
-          pathLength(path.join(folder, f.path.slice(5)));
-          workBytes += f.size + 4096;
-        } else if (f.path.endsWith(".bundle") && !f.path.startsWith("attachments/")) workBytes += f.size * 3;
-        else localBytes += f.size * (f.path.startsWith("runs/") ? 3 : 1) + 4096;
-      }
+      const { workBytes, localBytes } = this.deviceSummary();
+      for (const f of checked.files) if (f.path.startsWith("code/")) pathLength(path.join(folder, f.path.slice(5)));
       const disks: [string, number][] = [[root, localBytes]];
       if (data.withCode) disks.push([parent, workBytes]);
       await checkSpace(disks);
@@ -576,6 +606,10 @@ export class ProjectTransfer {
         await fs.writeFile(path.join(temp, "board", path.basename(boardFile)), JSON.stringify(board), { flag: "wx", mode: 0o600 });
         moves.push([path.join(temp, "board"), path.dirname(boardFile)]);
         for (const dir of new Set(moves.map(([, to]) => path.dirname(to)))) await fs.mkdir(dir, { recursive: true });
+        signal.throwIfAborted();
+        // A multi-gigabyte unpack can outlive the original login. Validate
+        // both peers again immediately before the synchronous commit.
+        if (delivery) await delivery.beforePublish();
         signal.throwIfAborted();
         const current = this.ctx.groups();
         if (metas.some((m) => !current.some((g) => g.id === m.options!.groupId))) throw new Error("工作组已变化，请重新导入");

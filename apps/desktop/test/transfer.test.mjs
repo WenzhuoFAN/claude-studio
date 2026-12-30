@@ -520,3 +520,108 @@ test("a change of folder that fails or is cancelled leaves the project where it 
   unlock();
   assert.equal(runs.isTransferring(p.id), false);
 });
+
+test("a device snapshot uses the chosen target, includes archived files, and refuses missing attachments or unreadable events", async () => {
+  const ctx = make();
+  const folder = file("workspace", "device-source");
+  write(path.join(folder, "package.json"), "{}");
+  write(path.join(folder, "addon.node"), "native");
+  write(path.join(folder, "node_modules/a"), "ignored");
+  const project = ctx.projects.create("设备完整性", folder);
+  const m = { id: "device-source-archived", title: "归档", status: "done", startedAt: 123, archivedAt: 456,
+    options: { groupId: "old" }, projectId: project.id, workdir: folder };
+  const history = file("runs", m.id, "events.jsonl");
+  const attachment = file("attachments", m.id, "旧文件.png");
+  const record = { k: "user", seq: 1, t: 123, text: "附件", attachments: [{ path: attachment, name: "旧文件.png", size: 3 }] };
+  write(history, record);
+  ctx.runs.registerTransfer([m]);
+  const transfer = new ProjectTransfer({ ...ctx, target: {
+    source: { platform: "darwin", arch: "arm64", git: true }, receiver: { platform: "win32", arch: "x64", git: true },
+  } });
+  const out = file("snapshot.starweave");
+  let preview = await transfer.preview(project.id);
+  assert.ok(preview.optional.some(f => f.path === "addon.node"));
+  await assert.rejects(transfer.export(project.id, true, [], out), /附件/);
+  write(attachment, "abc");
+  write(history, JSON.stringify(record) + "\n{broken\n");
+  await transfer.preview(project.id);
+  await assert.rejects(transfer.export(project.id, true, [], out), /记录|对话/);
+  write(history, record);
+  preview = await transfer.preview(project.id);
+  assert.equal(preview.attachments, 1);
+  assert.equal(preview.runs, 1);
+  await transfer.export(project.id, true, [], out);
+  const summary = transfer.deviceSummary();
+  assert.equal(summary.attachments, 1);
+  assert.equal(summary.runs, 1);
+  assert.deepEqual(summary.tools, ["node"]);
+  assert.equal(summary.omitted, 2, "count each native or generated path once");
+  const incoming = ctx.transfer;
+  await incoming.open(out);
+  const dest = file("workspace", "device-dest");
+  const targetId = "p" + crypto.randomUUID();
+  await assert.rejects(incoming.import(dest, "second", { projectId: targetId, beforePublish() { throw new Error("账号已切换"); } }), /账号已切换/);
+  assert.equal(fs.existsSync(dest), false);
+  assert.equal(ctx.projects.get(targetId), undefined);
+  await assert.rejects(incoming.import(dest, "second", { projectId: targetId,
+    async beforePublish() { await Promise.resolve(); throw new Error("设备已撤销"); },
+  }), /设备已撤销/);
+  assert.equal(fs.existsSync(dest), false);
+  assert.equal(ctx.projects.get(targetId), undefined);
+  await incoming.import(dest, "second", { projectId: targetId, beforePublish() {} });
+  assert.equal(ctx.projects.get(targetId).folder, dest);
+  const [run] = ctx.runs.transferMetas(targetId);
+  assert.equal(run.archivedAt, m.archivedAt);
+  const [user] = events(run.id);
+  assert.equal(fs.readFileSync(user.attachments[0].path, "utf8"), "abc");
+  assert.equal(fs.existsSync(path.join(dest, "addon.node")), false);
+  assert.equal(fs.existsSync(path.join(dest, "package.json")), true);
+});
+
+test("Windows delivery shortens a long attachment path without changing the displayed name, extension, bytes or references", async () => {
+  const ctx = make();
+  const folder = file("workspace", "device-long");
+  fs.mkdirSync(folder, { recursive: true });
+  const p = ctx.projects.create("长附件", folder);
+  const m = { id: "rw", title: "文件", status: "done", startedAt: 1, projectId: p.id, workdir: folder, options: {} };
+  const name = "a".repeat(106) + ".png";
+  const original = file("attachments", m.id, name);
+  write(original, "example");
+  write(file("runs", m.id, "events.jsonl"), { k: "user", seq: 1, t: 2, text: "图", attachments: [{ name, path: original, size: 7, image: true }] });
+  ctx.runs.registerTransfer([m]);
+  const transfer = new ProjectTransfer({ ...ctx, target: {
+    source: { platform: "darwin", arch: "arm64", git: true }, receiver: { platform: "win32", arch: "x64", git: true },
+  } });
+  const out = file("short-name.starweave");
+  await transfer.preview(p.id);
+  await transfer.export(p.id, true, [], out);
+  await transfer.open(out);
+  const imported = await transfer.import(file("workspace", "device-long-copy"), "second");
+  const [run] = ctx.runs.transferMetas(imported.id);
+  const [image] = events(run.id)[0].attachments;
+  assert.ok(path.basename(image.path).length < 80);
+  assert.equal(path.extname(image.path), ".png");
+  assert.equal(image.name, name);
+  assert.equal(fs.readFileSync(image.path, "utf8"), "example");
+});
+
+test("project transfer caches respect account boundaries and logout removes temporary packages but preserves local version links", async () => {
+  const { HandoffStore } = await import(new URL("handoffStore.ts", main));
+  const a = new HandoffStore(file("private", "account-a")), b = new HandoffStore(file("private", "account-b"));
+  const link = { localId: "local", projectId: crypto.randomUUID(), revision: 1 };
+  a.link(link);
+  assert.deepEqual(b.links(), []);
+  const id = crypto.randomUUID(), other = crypto.randomUUID();
+  const alive = a.prepare(id), ended = a.prepare(other), theirs = b.prepare(id);
+  for (const name of [alive, ended, theirs]) write(name, "private");
+  a.prune({ projects: [{ id: link.projectId }], jobs: [{ id, status: "sending" }] });
+  assert.equal(fs.existsSync(ended), false);
+  assert.equal(fs.existsSync(alive), true);
+  assert.throws(() => a.remove("../other"));
+  a.clearSessions();
+  assert.equal(fs.existsSync(alive), false);
+  assert.equal(fs.existsSync(theirs), true);
+  assert.deepEqual(a.links(), [link]);
+  a.prune({ projects: [], jobs: [] });
+  assert.deepEqual(a.links(), []);
+});

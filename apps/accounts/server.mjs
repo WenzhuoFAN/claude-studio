@@ -1,3 +1,4 @@
+import { createHandoffs } from "./handoffs.mjs";
 import { createServer } from "node:http";
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
@@ -146,10 +147,14 @@ function deviceOf(req) {
   const header = req.headers["x-studio-device"];
   if (typeof header !== "string" || header.length > 800 || !/^[A-Za-z0-9_-]+$/.test(header)) return null;
   try {
-    const { name, platform, version } = JSON.parse(Buffer.from(header, "base64url").toString("utf8"));
+    const { name, platform, version, systemVersion, arch, handoff } = JSON.parse(Buffer.from(header, "base64url").toString("utf8"));
     if (typeof name !== "string" || !name.trim() || name.length > 80 || /[\u0000-\u001f\u007f]/.test(name) ||
         !["darwin", "win32", "linux"].includes(platform) || typeof version !== "string" || !/^[\w.+-]{1,30}$/.test(version)) return null;
-    return { name: name.trim(), platform, version };
+    return { name: name.trim(), platform, version,
+      ...(["arm64", "x64", "ia32", "arm"].includes(arch) ? { arch } : {}),
+      ...(typeof systemVersion === "string" && /^[a-zA-Z0-9.+_-]{1,64}$/.test(systemVersion) ? { systemVersion } : {}),
+      ...(handoff === 1 ? { handoff: 1 } : {}),
+    };
   } catch { return null; }
 }
 
@@ -431,6 +436,11 @@ export function createAccountServer(config, test = {}) {
     res.end(html(title, content));
   }
 
+  const handoffs = createHandoffs({
+    db, authenticate, devices, profileDevices, deviceId, touch, respond, jsonBody, HttpError,
+    seal: (uid, label, data) => crypt(key, uid, label, data),
+    unseal: (uid, label, cipher) => decrypt(key, uid, label, cipher),
+  });
   const server = createServer(async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("X-Content-Type-Options", "nosniff");
@@ -447,9 +457,9 @@ export function createAccountServer(config, test = {}) {
       // The service is bound to loopback and exposed only through its dedicated tunnel.
       if (route === "GET /health" || route === "GET /v1/status")
         return respond(res, 200, { ok: true, google: !!google, email: !!(config.resendKey && config.mailFrom) || !!test.sendCode });
-      if (route === "GET /") return page(res, 200, "账号与同步", '<p>每台设备可单独保存智能体、API 接入信息和工作组设置，也可以从另一台设备复制设置。请从桌面应用登录。</p><p><a href="https://github.com/WenzhuoFAN/claude-studio/releases">下载工作室</a> · <a href="/privacy">隐私政策</a></p>');
+      if (route === "GET /") return page(res, 200, "账号与同步", '<p>每台设备可单独保存智能体、API 接入信息和工作组设置，也可以从另一台设备复制设置。你可以选择同步项目基本信息，在两台在线设备之间加密交接项目。请从桌面应用登录。</p><p><a href="https://github.com/WenzhuoFAN/claude-studio/releases">下载工作室</a> · <a href="/privacy">隐私政策</a></p>');
       if (route === "GET /privacy") return page(res, 200, "隐私政策",
-        '<p>工作室账号服务使用你的邮箱或 Google 账号标识完成登录。Google 登录只请求基本身份、邮箱和个人资料。</p><p>你登录并同步后，服务器保存账号昵称和头像，按设备保存智能体、头像、工作组、应用偏好和已保存的 API Key。新版应用使用随机生成的设备标识。服务器还记录设备设置的名称、版本和更新时间，以及已登录设备的名称、系统、应用版本、登录时间和最近使用时间。手动复制设置也会复制已保存的 API Key。</p><p>同步使用 HTTPS 传输。自定义昵称、头像、设备名称和配置在服务端加密存储，仅通过你自己的已认证账号读取。服务由工作室维护者的 Mac 运行。Cloudflare 提供 HTTPS 转接，Resend 投递邮箱验证码。</p><p>项目文件、对话历史、CLI 登录凭据及系统权限仍由各设备管理。退出登录会保留云端设置。可在应用的「设置 → 账号与同步」退出登录、让其他设备退出，或删除账号。删除后服务器上的账号和云端资料会立即移除，每日备份中的加密副本随备份更替清除。咨询隐私相关问题，请联系 <a href="mailto:' + escapeHtml(config.supportEmail ?? "") + '">' + escapeHtml(config.supportEmail ?? "") + '</a>。</p>');
+        '<p>工作室账号服务使用你的邮箱或 Google 账号标识完成登录。Google 登录只请求基本身份、邮箱和个人资料。</p><p>你登录并同步后，服务器保存账号昵称和头像，按设备保存智能体、头像、工作组、应用偏好和已保存的 API Key。新版应用使用随机生成的设备标识。服务器还记录设备设置的名称、版本和更新时间，以及已登录设备的名称、操作系统及版本、处理器架构、工作室版本、交接格式、登录时间和最近使用时间。交接时还会确认设备在线状态和 Git 可用性。手动复制设置也会复制已保存的 API Key。</p><p>同步使用 HTTPS 传输。自定义昵称、头像、设备名称和配置在服务端加密存储，仅通过你自己的已认证账号读取。服务由工作室维护者的 Mac 运行。Cloudflare 提供 HTTPS 转接，Resend 投递邮箱验证码。</p><p>在「控制中心 → 项目文件夹」勾选「在我的设备上显示」或发起转移后，账号会记录项目标识、项目名称、工作设备、交接版本和更新时间。项目名称加密保存。可随时在项目列表停止同步，清除这项记录。工作区路径保存在本机。</p><p>发起转移时，服务会记录双方设备、进度、时间和交接编号，并加密保存交接摘要，包括对话和附件数量、大小、所需工具类别、校验值和临时公钥。接收端确认后，桌面应用才会在两台设备间传送项目文件、对话和附件。服务在内存中短暂中转加密分块，不保存完整交接包或设备私钥。设备上的交接包和对话可能包含私人信息、旧路径和凭据，请先核对接收设备及文件范围。连续 24 小时无进展时转移过期，服务在交接结束约 7 天后清除交接记录。项目及本机副本不会随记录一起删除。</p><p>CLI 登录凭据及系统权限由各设备管理。退出登录会保留云端设置和已开启同步的项目基本信息。可在应用的「设置 → 账号与同步」退出登录、让其他设备退出，或删除账号。删除后服务器上的账号和云端资料会立即移除，每日备份中的加密副本随备份更替清除。咨询隐私相关问题，请联系 <a href="mailto:' + escapeHtml(config.supportEmail ?? "") + '">' + escapeHtml(config.supportEmail ?? "") + '</a>。</p>');
       if (route === "POST /v1/auth/email/start") {
         const { email: address } = await jsonBody(req);
         const email = cleanEmail(address);
@@ -550,6 +560,8 @@ export function createAccountServer(config, test = {}) {
         googleChallenges.delete(challenge);
         return respond(res, 200, newSession(byId(pending.userId), req));
       }
+      if (url.pathname.startsWith("/v1/handoffs/"))
+        return await handoffs.handle(req, res, url.pathname.slice("/v1/handoffs/".length));
       const allowed = ["GET /v1/profile", "PUT /v1/profile", "PUT /v1/account", "POST /v1/auth/logout",
         "GET /v1/devices", "POST /v1/devices/revoke", "POST /v1/account/delete"];
       if (!allowed.includes(route) && !deviceRoutes.has(route)) throw new HttpError(404, "接口不存在");
@@ -646,7 +658,7 @@ export function createAccountServer(config, test = {}) {
   server.requestTimeout = 30_000;
   server.headersTimeout = 10_000;
   server.maxHeadersCount = 40;
-  server.on("close", () => db.close());
+  server.on("close", () => { handoffs.close(); db.close(); });
   return server;
 }
 

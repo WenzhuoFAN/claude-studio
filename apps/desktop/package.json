@@ -1,7 +1,7 @@
 {
   "name": "claude-studio",
   "productName": "Starweave Studio",
-  "version": "2.7.3",
+  "version": "2.8.0",
   "private": true,
   "description": "Starweave Studio 是一款多智能体协作工作室，支持自选组长、并行分工、代码审查和结果验证。",
   "author": "Starweave Studio",
@@ -14,6 +14,7 @@
     "bench": "electron-vite build && node --test test/bench.mjs && node test/stream-memory.mjs && electron test/renderer.cjs --bench",
     "test:workflow": "npm --prefix ../../packages/bridge run build && electron-vite build && node --test test/workflow.mjs",
     "test:transfer": "npm --prefix ../../packages/bridge run build && electron-vite build && node --test test/transfer-workflow.mjs",
+    "test:handoff": "npm --prefix ../../packages/bridge run build && electron-vite build && node --test test/handoff-workflow.mjs",
     "test:accounts": "electron-vite build && node --test test/account-workflow.mjs",
     "test:renderer": "electron-vite build && electron test/renderer.cjs",
     "test:phase3": "npm --prefix ../../packages/bridge run build && electron-vite build && node --test test/phase3-workflow.mjs",

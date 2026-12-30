@@ -53,6 +53,9 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
 
+  interop:
+    uses: ./.github/workflows/handoff.yml
+
   windows:
     needs: check
     uses: ./.github/workflows/windows.yml
@@ -66,17 +69,22 @@ jobs:
     secrets: inherit
 
   publish:
-    needs: [windows, mac]
+    needs: [windows, mac, interop]
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
       V: ${{ inputs.version }}
       NOTES: ${{ inputs.notes }}
     steps:
+      # Only installers and updater manifests belong in a public release.
       - uses: actions/download-artifact@v4
         with:
+          name: windows
           path: files
-          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac
+          path: files
       - name: Check
         run: |
           ls -la files

@@ -8,6 +8,15 @@ const on = (channel: string, cb: (...a: any[]) => void) => {
 };
 
 const api: MaoApi = {
+  getHandoffs: force => ipcRenderer.invoke("getHandoffs", force === true),
+  onHandoffs: cb => on("handoffsChanged", cb),
+  shareProject: id => ipcRenderer.invoke("shareProject", id),
+  forgetProject: (project, revision) => ipcRenderer.invoke("forgetProject", project, revision),
+  previewHandoff: (id, peer) => ipcRenderer.invoke("previewHandoff", id, peer),
+  sendHandoff: (id, peer, files, selected) => ipcRenderer.invoke("sendHandoff", id, peer, files, selected),
+  planHandoff: (id, folder) => ipcRenderer.invoke("planHandoff", id, folder),
+  acceptHandoff: (id, folder, group) => ipcRenderer.invoke("acceptHandoff", id, folder, group),
+  cancelHandoff: id => ipcRenderer.invoke("cancelHandoff", id),
   getAccount: () => ipcRenderer.invoke("getAccount"),
   onAccountChanged: (cb) => on("accountChanged", cb),
   requestAccountEmail: email => ipcRenderer.invoke("requestAccountEmail", email),

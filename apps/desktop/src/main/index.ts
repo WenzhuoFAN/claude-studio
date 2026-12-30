@@ -47,7 +47,8 @@ import { APP_NAME, BRIDGE, DATA, DEFAULT_WORKDIR, PACKAGED, ROOT, RUNS, USER_DIR
 import { takeOverOldKeys } from "./secretstore";
 import { RunManager } from "./runs";
 import { ProjectStore } from "./projects";
-import { ProjectTransfer } from "./transfer";
+import { ProjectTransfer, type TransferContext } from "./transfer";
+import { DeviceHandoffs } from "./handoffs";
 import { QuotaTracker } from "./quota";
 import { profileIsGuest } from "./profileStorage";
 import { AuthManager } from "./auth";
@@ -92,6 +93,7 @@ let win: BrowserWindow | null = null;
 let runs: RunManager;
 let projects: ProjectStore;
 let transfer: ProjectTransfer;
+let handoffs: DeviceHandoffs;
 const importedNotes = new Map<string, number>();
 let quota: QuotaTracker;
 let auth: AuthManager;
@@ -482,6 +484,14 @@ function createWindow() {
 }
 
 function registerIpc() {
+  ipcMain.handle("getHandoffs", (_e, force) => force === true ? handoffs.refresh() : handoffs.get());
+  ipcMain.handle("shareProject", (_e, id) => handoffs.share(String(id)));
+  ipcMain.handle("forgetProject", (_e, id, revision) => handoffs.forget(String(id), revision));
+  ipcMain.handle("previewHandoff", (_e, id, peer) => handoffs.previewSend(String(id), String(peer)));
+  ipcMain.handle("sendHandoff", (_e, id, peer, files, selected) => handoffs.send(String(id), String(peer), files === true, selected));
+  ipcMain.handle("planHandoff", (_e, id, folder) => handoffs.plan(String(id), folder ? String(folder) : undefined));
+  ipcMain.handle("acceptHandoff", (_e, id, folder, group) => handoffs.accept(String(id), String(folder ?? ""), group ? String(group) : undefined));
+  ipcMain.handle("cancelHandoff", (_e, id) => handoffs.cancel(id ? String(id) : undefined));
   ipcMain.handle("getAccount", () => accounts.status());
   ipcMain.handle("requestAccountEmail", (_e, email: string) => accounts.requestEmail(String(email ?? "")));
   ipcMain.handle("loginAccountEmail", (_e, challenge: string, code: string, migrate: boolean) => accounts.loginEmail(String(challenge ?? ""), String(code ?? ""), migrate === true));
@@ -1316,7 +1326,7 @@ app.whenReady().then(async () => {
   accounts.on("changed", status => win?.webContents.send("accountChanged", status));
   let quotaOwner = accounts.status().user?.id ?? accounts.status().mode;
   accounts.attach(
-    () => !transfer?.busy && !coordination?.busy() && !idleUpdate?.installing && !runs.list().some(r => r.status === "running"),
+    () => !transfer?.busy && !handoffs?.busy && !coordination?.busy() && !idleUpdate?.installing && !runs.list().some(r => r.status === "running"),
     () => {
       const owner = accounts.status().user?.id ?? accounts.status().mode;
       const ownerChanged = owner !== quotaOwner;
@@ -1444,7 +1454,7 @@ app.whenReady().then(async () => {
   idleUpdate = new IdleUpdate({
     updater, file: path.join(DATA, "idle-update.json"),
     valid: grant => coordination.valid(grant),
-    busy: () => transfer?.busy || hasPendingUploads() || coordination.busy() || runs.busyForUpdate(),
+    busy: () => transfer?.busy || handoffs?.transferring || hasPendingUploads() || coordination.busy() || runs.busyForUpdate(),
     inventory: () => [...projects.list().map(p => "p:" + p.id), ...runs.list().map(r => "r:" + r.id)],
     managed: (version, click) => coordination.managesUpdate(app.getVersion(), version, click),
     changed,
@@ -1455,7 +1465,7 @@ app.whenReady().then(async () => {
     git: coordinationGit, update: idleUpdate, changed: () => { changed(); idleUpdate.activity(); },
   });
   runs.coordination = coordination;
-  transfer = new ProjectTransfer({
+  const transferContext: TransferContext = {
     root: USER_DIR, version: app.getVersion(), projects, runs, boardPath,
     workdirs: id => coordination.transferWorkdirs(id),
     groups: () => {
@@ -1464,6 +1474,10 @@ app.whenReady().then(async () => {
     },
     progress: progress => win?.webContents.send("transferProgress", progress),
     importedBoard: (id, board) => importedNotes.set(id, board.notes.reduce((max, n) => Math.max(max, n.at), 0)),
+  };
+  transfer = new ProjectTransfer(transferContext);
+  handoffs = new DeviceHandoffs({ ...transferContext, accounts, installing: () => idleUpdate.installing,
+    changed: state => { if (win && !win.isDestroyed()) win.webContents.send("handoffsChanged", state); },
   });
   const observe = () => { coordination.observe(); idleUpdate.activity(); };
   runs.on("runs", observe);
@@ -1493,9 +1507,12 @@ app.whenReady().then(async () => {
   setupTray({ idleUpdate, win: () => win, runs: () => runs.list(), update: () => updater.status, installUpdate: () => updater.install() });
   // Let the transfer clean up its private staging directories before Electron exits.
   app.on("before-quit", event => {
-    if (transfer.busy && !event.defaultPrevented) {
+    if (event.defaultPrevented) return;
+    const wait = transfer.busy || handoffs.busy;
+    const stopped = handoffs.close();
+    if (wait) {
       event.preventDefault();
-      void transfer.cancel()?.then(() => app.quit());
+      void Promise.all([stopped, transfer.cancel()]).then(() => app.quit());
     }
   });
   watchForNotifications();

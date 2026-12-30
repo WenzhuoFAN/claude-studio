@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { FolderChoice, Project, RunMeta, TransferProgress } from "../../shared/types";
+import { ongoing, type HandoffState, type SharedProject } from "../../shared/handoff";
+import { DevicePanel, FolderSharing, ForgetProject, localVersion, SendProject } from "./DeviceTransfer";
+import type { AgentDef, FolderChoice, Project, RunMeta, TransferProgress } from "../../shared/types";
 import { cleanError } from "./display";
 import { WorkspaceIcon } from "./WorkspaceIcon";
 import "./transfer.css";
@@ -101,7 +103,17 @@ function FolderDialog({ project, missing, onClose }: { project: Project; missing
 }
 
 /** Where every project lives, with the lost ones first. */
-export function ProjectFolders({ projects, runs }: { projects: Project[]; runs: RunMeta[] }) {
+export function ProjectFolders({ projects, runs, devices, agents, focus }: {
+  projects: Project[]; runs: RunMeta[]; devices?: HandoffState; agents: AgentDef[]; focus?: string;
+}) {
+  const [sending, setSending] = useState<Project>();
+  const [forget, setForget] = useState<SharedProject>();
+  const [problem, setProblem] = useState("");
+  const focusRow = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (devices) void mao.getHandoffs(true).catch(e => setProblem(cleanError(e)));
+    if (focus) requestAnimationFrame(() => focusRow.current?.scrollIntoView({ block: "center" }));
+  }, [focus]);
   const [found, setFound] = useState<Record<string, boolean>>({});
   const [error, setError] = useState("");
   const [changing, setChanging] = useState<Project>();
@@ -118,21 +130,28 @@ export function ProjectFolders({ projects, runs }: { projects: Project[]; runs: 
   const busy = useMemo(() => new Set(runs.filter(r => r.status === "running").map(r => r.projectId)), [runs]);
   return (
     <section className="cc-group cc-folders" aria-label="项目文件夹">
-      <p className="cc-note">项目换了位置，或者想放到别处，都在这里改。对话、附件和设置会保留。</p>
+      {devices && <DevicePanel state={devices} locals={projects} agents={agents} forget={setForget} error={setProblem} />}
+      {problem && <div className="cc-error" role="alert">{problem}</div>}
+      <p className="cc-note">更改本机文件夹会保留对话、附件和设置。{!devices && "登录工作室账号后，可将项目转移到其他设备。"}</p>
       {error && <div className="cc-error" role="alert">读取文件夹失败：{error}</div>}
       {list.map(p => (
-        <article key={p.id} className="cc-row" data-kind={lost(p) ? "failed" : "folder"} aria-label={p.name}>
+        <article key={p.id} data-local={p.id} ref={focus === p.id ? focusRow : undefined} className={"cc-row" + (p.id === focus ? " handoff-focus" : "")} data-kind={lost(p) ? "failed" : "folder"} aria-label={p.name}>
           <div className="cc-main">
             <div className="cc-name"><b title={p.name}>{p.name}</b></div>
             <div className="cc-state">{lost(p) && <b>找不到这个文件夹</b>}<span title={p.folder}>{p.folder}</span>
               {busy.has(p.id) && <small>有对话正在运行，结束后可以更改</small>}</div>
+            {devices && <FolderSharing state={devices} project={p} forget={setForget} error={setProblem} />}
           </div>
           <div className="cc-side">
             {!lost(p) && <button className="action-minor" onClick={() => void mao.openPath(p.folder)}>打开</button>}
+            {devices && !localVersion(devices, p.id).stale && <button className="btn small" data-command="send"
+              disabled={busy.has(p.id) || devices.jobs.some(j => ongoing(j.status))} onClick={() => setSending(p)}>转移到设备</button>}
             <button className={"btn small" + (lost(p) ? " primary" : "")} data-command="folder" disabled={busy.has(p.id)} onClick={() => setChanging(p)}>更改位置</button>
           </div>
         </article>
       ))}
+      {sending && devices && <SendProject project={sending} state={devices} onClose={() => setSending(undefined)} />}
+      {forget && <ForgetProject project={forget} onClose={() => setForget(undefined)} />}
       {changing && <FolderDialog project={changing} missing={lost(changing)} onClose={() => setChanging(undefined)} />}
     </section>
   );

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { filterActions, type ActionItem, type ActionResult } from "../../shared/actions";
 import { latestSuggestions } from "../../shared/suggestions";
+import type { HandoffState } from "../../shared/handoff";
 import type { AgentDef, Board, Project, RunMeta, WorkGroup } from "../../shared/types";
 import { Avatar, STATUS_TEXT, Ticking, cleanError } from "./display";
 import { who } from "./derive";
@@ -24,6 +25,7 @@ const tabs = { overview: "项目总览", coordination: "项目统筹", actions: 
 export interface ControlPage {
   tab: keyof typeof tabs;
   focusRun?: string;
+  focusProject?: string;
   entry?: number;
 }
 
@@ -34,6 +36,7 @@ export interface ControlProps {
   initialProject?: string;
   error: string;
   account: string;
+  handoffs?: HandoffState;
   projects: Project[];
   runs: RunMeta[];
   boards: Record<string, Board>;
@@ -360,14 +363,14 @@ export function ControlCenter(props: ControlProps) {
         <nav className="cc-tabs" aria-label="控制中心页面">
           {(Object.keys(tabs) as ControlPage["tab"][]).map(tab =>
             <button key={tab} data-tab={tab} aria-current={page.tab === tab ? "page" : undefined} onClick={() => navigate({ tab })}>
-              {tabs[tab]}{tab === "actions" && !!pending.length && <span>{pending.length}</span>}
+              {tabs[tab]}{tab === "folders" && props.handoffs?.jobs.some(j => j.status === "offered" && j.target === props.handoffs?.devices.find(d => d.current)?.id) && <span>1</span>}{tab === "actions" && !!pending.length && <span>{pending.length}</span>}
             </button>)}
         </nav>
         {coordination.error && <div role="alert" className="action-warning">无法读取统筹记录 · {coordination.error}
           <button className="btn small" onClick={coordination.refresh}>重新加载</button>
         </div>}
         {page.tab === "efficiency" && <EfficiencyView projects={projects} />}
-        {page.tab === "folders" && <ProjectFolders projects={recent} runs={runs} />}
+        {page.tab === "folders" && <ProjectFolders projects={recent} runs={runs} devices={props.handoffs} agents={props.agents} focus={page.focusProject} />}
         {page.tab === "actions" && <ActionCenter key={page.entry} account={props.account} focusRun={page.focusRun} items={items}
           projects={projects} error={props.error} jump={jump} runs={byId} takesSteering={props.takesSteering} />}
         {page.tab === "coordination" && (selected
