@@ -10,6 +10,7 @@ import { createReadStream, existsSync, readFileSync, statSync, writeFileSync } f
 import { createInterface } from "node:readline";
 import path from "node:path";
 import { EventEmitter } from "node:events";
+import type { BrowserWindow } from "electron";
 import type { AgentDef, ApiBalance, Quota, QuotaWindow, SubQuota } from "../shared/types";
 import { deepseekKey, locateAgy, locateCodex } from "../../../../packages/bridge/src/locate";
 import { agyUsage } from "./antigravity";
@@ -39,6 +40,17 @@ const demoMode = () => process.env.MAO_DEMO_MODE === "1" || profileIsGuest();
 const codexAuthFile = () => path.join(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), "auth.json");
 /** A Codex reading older than this is not trusted for "used up" (the account may have changed, the window reset). */
 export const CODEX_FRESH_MS = 15 * 60 * 1000;
+
+/** The timer may already be queued when Electron tears down the renderer. */
+export function shownRefreshMinutes(
+  window: Pick<BrowserWindow, "isDestroyed" | "isVisible" | "isMinimized" | "isFocused"> | null,
+  reset: boolean,
+  attempts: number,
+) {
+  if (!window || window.isDestroyed()) return Infinity;
+  if (reset && attempts < 3 && window.isVisible() && !window.isMinimized()) return 1;
+  return window.isFocused() ? 5 : Infinity;
+}
 
 /** One of its windows was reset since it was read, so that number is not shown any more. */
 const expired = (q?: SubQuota) => [q?.short, q?.weekly].some((w) => !!w?.resetsAt && w.resetsAt <= Date.now());

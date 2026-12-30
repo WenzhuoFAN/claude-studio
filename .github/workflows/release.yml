@@ -55,6 +55,8 @@ jobs:
 
   interop:
     uses: ./.github/workflows/handoff.yml
+    with:
+      mac_intel: ${{ inputs.mac_intel }}
 
   windows:
     needs: check

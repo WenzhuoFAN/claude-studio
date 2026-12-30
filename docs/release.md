@@ -40,10 +40,11 @@
 
 | 阶段 | 检查或操作 |
 | --- | --- |
-| `check` | 核对版本参数与桌面 `package.json` 一致，检查同版本 Release 是否已存在，安装并测试账号服务 |
+| `check` | 核对版本参数与桌面 `package.json` 一致，检查同版本 Release 是否已存在，运行账号服务、Bridge 和桌面应用的测试 |
+| [跨系统交接](../.github/workflows/handoff.yml) | macOS 创建测试项目，Windows 导入、修改并回传，另一台 Mac 核对对话、附件、Git 和文件。测试包只在本次工作流中使用 |
 | [Windows](../.github/workflows/windows.yml) | 运行桌面控制、调度和品牌等测试，生成 NSIS 安装包，核对清单版本及安装包摘要，运行启动冒烟测试和程序、窗口、任务栏图标检查 |
 | [macOS](../.github/workflows/mac.yml) | 检查发布签名身份，打包 Universal 应用，核对两种架构及辅助程序签名，启动测试应用，并用独立副本验证 ZIP 自更新。挂载 DMG 后再校验其中的应用 |
-| `publish` | 两个平台都通过后合并构建产物，再次核对清单和安装文件。使用工作流对应的提交创建 `v<版本>` Release，写入发布说明并上传双平台产物 |
+| `publish` | 两个平台和跨系统交接都通过后，仅下载 Windows 与 Mac 的安装和更新文件，再次核对清单和安装文件。使用工作流对应的提交创建 `v<版本>` Release，写入发布说明并上传双平台产物 |
 
 ### 发布页核验
 

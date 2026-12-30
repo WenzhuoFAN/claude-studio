@@ -24,7 +24,7 @@ const hook = registerHooks({
     return next(id, context);
   },
 });
-const { QuotaTracker, CODEX_FRESH_MS } = await import(new URL("quota.ts", main));
+const { QuotaTracker, CODEX_FRESH_MS, shownRefreshMinutes } = await import(new URL("quota.ts", main));
 const { memberState } = await import(new URL("memberstatus.ts", main));
 const { forgetAgyStatus } = await import(new URL("antigravity.ts", main));
 process.env.CODEX_HOME = root;
@@ -45,6 +45,20 @@ afterEach(() => {
 
 const info = (utilization) => ({ unifiedWindows: { five_hour: { utilization, resetsAt: Math.ceil(Date.now() / 1000) + 3600 } } });
 const record = (n) => JSON.stringify({ type: "rate_limit_event", rate_limit_info: info(n) });
+test("a refresh queued during desktop shutdown never calls methods on a destroyed window", () => {
+  const destroyed = () => { throw new Error("Object has been destroyed"); };
+  const closed = { isDestroyed: () => true, isVisible: destroyed, isMinimized: destroyed, isFocused: destroyed };
+  for (const expired of [true, false]) {
+    assert.equal(shownRefreshMinutes(null, expired, 0), Infinity);
+    assert.equal(shownRefreshMinutes(closed, expired, 0), Infinity);
+  }
+  const open = { isDestroyed: () => false, isVisible: () => true, isMinimized: () => false, isFocused: () => true };
+  assert.equal(shownRefreshMinutes(open, true, 2), 1);
+  assert.equal(shownRefreshMinutes(open, true, 3), 5);
+  assert.equal(shownRefreshMinutes(open, false, 0), 5);
+  assert.equal(shownRefreshMinutes({ ...open, isFocused: () => false, isMinimized: () => true }, true, 0), Infinity);
+});
+
 function transcript(text) {
   const log = path.join(root, "claude.jsonl");
   fs.writeFileSync(log, text);

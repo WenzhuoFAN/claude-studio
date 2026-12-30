@@ -9,7 +9,7 @@ import { git, make, write } from "./transfer-fixture.mjs";
 
 const stage = process.env.STUDIO_INTEROP_STAGE;
 const handoff = path.resolve(process.env.STUDIO_INTEROP_DIR || "handoff-interop");
-const mac = { platform: "darwin", arch: "arm64", git: true };
+const mac = { platform: "darwin", arch: process.env.STUDIO_INTEROP_MAC_ARCH || "arm64", git: true };
 const pc = { platform: "win32", arch: "x64", git: true };
 const title = "星环 · 跨设备";
 const long = "附件-" + "example-".repeat(13) + ".png";
@@ -99,8 +99,13 @@ async function receive({ file, transfer, runs }, to) {
   return p;
 }
 
-test("transfer a macOS arm64 snapshot to Windows x64, edit it there and send it back", async t => {
+test("transfer a macOS snapshot to Windows x64, edit it there and send it back", async t => {
   assert.ok(["send", "reply", "check"].includes(stage), "set STUDIO_INTEROP_STAGE to send, reply or check");
+  if (process.env.GITHUB_ACTIONS) {
+    const host = stage === "reply" ? pc : mac;
+    assert.equal(process.platform, host.platform);
+    assert.equal(process.arch, host.arch);
+  }
   const ctx = make(t, stage === "reply" ? { source: pc, receiver: mac } : { source: mac, receiver: pc });
   t.diagnostic(stage + " on " + process.platform + " " + process.arch);
   if (stage === "send") return send(ctx, seed(ctx), "windows");

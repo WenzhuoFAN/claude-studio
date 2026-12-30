@@ -49,7 +49,7 @@ import { RunManager } from "./runs";
 import { ProjectStore } from "./projects";
 import { ProjectTransfer, type TransferContext } from "./transfer";
 import { DeviceHandoffs } from "./handoffs";
-import { QuotaTracker } from "./quota";
+import { QuotaTracker, shownRefreshMinutes } from "./quota";
 import { profileIsGuest } from "./profileStorage";
 import { AuthManager } from "./auth";
 import { AgentStore } from "./agents";
@@ -452,6 +452,9 @@ function createWindow() {
   win.on("page-title-updated", (e) => e.preventDefault());
   // X hides to the tray (设置 → 关闭窗口时最小化到托盘); Ctrl+Q quits for real.
   win.on("close", (e) => onWindowClose(e));
+  // Late account and project notifications must not target a destroyed webContents.
+  const window = win;
+  window.webContents.once("destroyed", () => { if (win === window) win = null; });
   win.on("session-end", markQuitting); // Windows is logging off / shutting down
   installEditContextMenu(win);
   win.webContents.on("before-input-event", (e, i) => {
@@ -1188,10 +1191,11 @@ app.whenReady().then(async () => {
   let shownAt = 0;
   let sooner = 0;
   const refreshShown = () => {
-    if (!quota.expired) sooner = 0;
-    const wait = quota.expired && sooner < 3 && seen() ? 1 : win?.isFocused() ? 5 : Infinity;
+    const expired = quota.expired;
+    if (!expired) sooner = 0;
+    const wait = shownRefreshMinutes(win, expired, sooner);
     if (Date.now() - shownAt < wait * 60_000) return;
-    if (quota.expired) sooner++;
+    if (expired) sooner++;
     shownAt = Date.now();
     refreshStale();
   };
@@ -1427,7 +1431,8 @@ app.whenReady().then(async () => {
   app.on("browser-window-focus", (_event, focused) => {
     if (focused === win) refreshShown();
   });
-  setInterval(refreshShown, 30_000).unref();
+  const shownTimer = setInterval(refreshShown, 30_000).unref();
+  app.once("will-quit", () => clearInterval(shownTimer));
   const idle = () => !runs.list().some((r) => r.status === "running");
   const idleUpdates = () => {
     if (accounts.status().mode === "guest" || !idle()) return;

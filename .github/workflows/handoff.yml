@@ -3,14 +3,26 @@ name: handoff
 
 on:
   workflow_dispatch:
+    inputs:
+      mac_intel:
+        description: "Use Intel Macs for both ends of the round trip"
+        type: boolean
+        default: false
   workflow_call:
+    inputs:
+      mac_intel:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+env:
+  STUDIO_INTEROP_MAC_ARCH: ${{ inputs.mac_intel && 'x64' || 'arm64' }}
+
 jobs:
   send:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.mac_intel && 'macos-15-intel' || 'macos-latest' }}
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
@@ -60,7 +72,7 @@ jobs:
 
   check:
     needs: reply
-    runs-on: macos-latest
+    runs-on: ${{ inputs.mac_intel && 'macos-15-intel' || 'macos-latest' }}
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
