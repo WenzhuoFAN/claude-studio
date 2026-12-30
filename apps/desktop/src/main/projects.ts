@@ -34,10 +34,26 @@ export class ProjectStore extends EventEmitter {
     }
   }
 
-  private save() {
+  private persist() {
     const tmp = FILE + ".tmp";
     writeFileSync(tmp, JSON.stringify(this.all, null, 2));
     renameSync(tmp, FILE);
+  }
+
+  private save() {
+    this.persist();
+    this.emit("changed", this.list());
+  }
+
+  /** The ID is allocated before staging run directories. Commit the list last. */
+  commitTransfer(project: Project) {
+    if (this.get(project.id) || this.findByFolder(project.folder)) throw new Error("这个项目文件夹已经使用，请另选文件夹");
+    this.all.push(project);
+    try { this.persist(); }
+    catch (e) { this.all.pop(); throw e; }
+  }
+
+  notifyTransfer() {
     this.emit("changed", this.list());
   }
 

@@ -13,6 +13,7 @@
     "test": "node --test test/*.test.mjs",
     "bench": "electron-vite build && node --test test/bench.mjs && node test/stream-memory.mjs && electron test/renderer.cjs --bench",
     "test:workflow": "npm --prefix ../../packages/bridge run build && electron-vite build && node --test test/workflow.mjs",
+    "test:transfer": "npm --prefix ../../packages/bridge run build && electron-vite build && node --test test/transfer-workflow.mjs",
     "test:accounts": "electron-vite build && node --test test/account-workflow.mjs",
     "test:renderer": "electron-vite build && electron test/renderer.cjs",
     "test:phase3": "npm --prefix ../../packages/bridge run build && electron-vite build && node --test test/phase3-workflow.mjs",
@@ -27,6 +28,8 @@
     "@types/node": "^26.6.10",
     "@types/react": "^19.3.2",
     "@types/react-dom": "^19.3.0",
+    "@types/yauzl": "^3.4.0",
+    "@types/yazl": "^3.3.1",
     "@vitejs/plugin-react": "^6.3.0",
     "dompurify": "^3.5.0",
     "electron": "^45.5.0",
@@ -155,6 +158,8 @@
     }
   },
   "dependencies": {
-    "electron-updater": "^6.8.11"
+    "electron-updater": "^6.8.11",
+    "yauzl": "^3.4.0",
+    "yazl": "^3.3.1"
   }
 }

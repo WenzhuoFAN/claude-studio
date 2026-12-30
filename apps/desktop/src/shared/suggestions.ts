@@ -41,7 +41,7 @@ export function latestSuggestions(events: RunEvent[]): { seq: number; items: str
   let answerSeq: number | undefined;
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i];
-    if (e.k === "user" || (e.k === "exit" && (e.stopped || e.code !== 0))) return;
+    if (e.k === "transfer" || e.k === "user" || (e.k === "exit" && (e.stopped || e.code !== 0))) return;
     if (e.k === "result") {
       if (!e.ok || e.answerSeq === null || answerSeq !== undefined) return;
       answerSeq = e.answerSeq;

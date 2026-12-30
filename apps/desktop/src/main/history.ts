@@ -39,7 +39,7 @@ export async function scanHistory(file: string, accept: (event: RunEvent) => voi
 
 const WORK = new Set<RunEvent["k"]>([
   "delegate", "delegate_detached", "delegate_result", "task_wait", "task_started", "task_interrupted", "task_review_progress",
-  "task_review", "verification", "verdict", "worker", "worker_tokens", "tool", "result", "exit",
+  "task_review", "verification", "verdict", "worker", "worker_tokens", "tool", "result", "exit", "transfer",
 ]);
 
 /** Who did what before a page of the chat. The chat goes back page by page, the dispatch panel covers the whole conversation. */

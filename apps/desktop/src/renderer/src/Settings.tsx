@@ -115,7 +115,7 @@ function GroupPresetsSection({ agents, presets }: { agents: AgentDef[]; presets:
   );
 }
 
-function GroupPresetEditor({ agents, group, onClose }: { agents: AgentDef[]; group: WorkGroup; onClose: () => void }) {
+export function GroupPresetEditor({ agents, group, onClose }: { agents: AgentDef[]; group: WorkGroup; onClose: (saved?: WorkGroup) => void }) {
   const [g, setG] = useState<WorkGroup>(group);
   const [err, setErr] = useState("");
   const leads = leadChoices(agents);
@@ -140,8 +140,8 @@ function GroupPresetEditor({ agents, group, onClose }: { agents: AgentDef[]; gro
   const save = async () => {
     setErr("");
     try {
-      await mao.saveGroupPreset({ ...g, members: g.members.filter((m) => m.id !== g.lead) });
-      onClose();
+      const saved = await mao.saveGroupPreset({ ...g, members: g.members.filter((m) => m.id !== g.lead) });
+      onClose(saved ?? undefined);
     } catch (e) {
       setErr(cleanError(e));
     }
@@ -223,7 +223,7 @@ function GroupPresetEditor({ agents, group, onClose }: { agents: AgentDef[]; gro
       </div>
       <div className="row wg-actions">
         {err && <span role="alert" className="small bad-text">{err}</span>}
-        <button className="btn" onClick={onClose}>
+        <button className="btn" onClick={() => onClose()}>
           取消
         </button>
         <button className="btn primary" disabled={missing} onClick={save}>

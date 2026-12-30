@@ -82,9 +82,12 @@ node --test apps/desktop/test/branding.test.mjs apps/desktop/test/updater.test.m
 ```sh
 npm --prefix apps/desktop run test:workflow
 npm --prefix apps/desktop run test:actions
+npm --prefix apps/desktop run test:transfer
 ```
 
 工作流测试在临时项目中启动真实 Electron 和 MCP 服务，用模拟 CLI 和本地接口核对模型参数、留言、隔离编辑、审批、任务依赖、用量和退出顺序。长对话场景使用 2 万条消息和真实 PNG 检查分页、粘贴及原图加载。第二项检查待处理事项与恢复流程。运行时可能短暂显示测试窗口。
+
+交接测试依次启动两份独立的 Electron 应用，使用临时 Git 项目、模拟 CLI 和文件选择框，检查旧电脑离线后能否打开图片并继续对话。另可在至少有 10 GB 剩余空间的临时盘上执行 `MAO_LARGE_TRANSFER=1 node --max-old-space-size=256 --test apps/desktop/test/transfer-archive.test.mjs`，实测单文件及整包超过 4 GiB 的读写和校验。
 
 ### 账号服务
 

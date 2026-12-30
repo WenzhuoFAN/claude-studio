@@ -88,7 +88,7 @@ export class CoordinationRuntime {
   private timers = new Map<string, NodeJS.Timeout>();
   private running = new Set<string>();
   private inspected = new Map<string, string>();
-  private creating = new Set<string>();
+  private creating = new Map<string, string>();
   private signaled = new Map<string, string>();
   private tidied = new Set<string>();
   private tidying = new Map<string, Promise<void>>();
@@ -139,8 +139,16 @@ export class CoordinationRuntime {
     return Object.fromEntries(this.ctx.projects().map((p) => [p.id, this.view(this.store.get(p.id))]));
   }
 
-  busy() {
+  busy(projectId?: string) {
+    if (projectId) return this.running.has(projectId) || this.timers.has(projectId) ||
+      this.tidying.has(projectId) || this.tidying.has("candidates/" + projectId) ||
+      [...this.creating.values()].includes(projectId);
     return this.running.size > 0 || this.creating.size > 0 || this.timers.size > 0 || this.tidying.size > 0;
+  }
+
+  transferWorkdirs(projectId: string): string[] {
+    return Object.values(this.store.get(projectId).modules).flatMap(m =>
+      m.tree && !m.tree.removed ? [m.tree.dir] : []);
   }
 
   /** Only a version that this plan publishes itself waits for its approval.
@@ -309,6 +317,7 @@ export class CoordinationRuntime {
   }
 
   async command(projectId: string, cmd: CoordinationCommand) {
+    if (this.ctx.runs.isTransferring?.(projectId)) throw new Error("项目正在导出交接包，请稍后再试");
     const p = this.project(projectId);
     const c = this.store.get(projectId);
     const runs = this.ctx.runs;
@@ -443,21 +452,29 @@ export class CoordinationRuntime {
   async restoreTree(m?: RunMeta | null) {
     if (!m?.projectId || !m.managedLead || this.closed || this.ctx.owner() === "guest") return;
     await this.tidying.get(m.projectId);
+    if (this.ctx.runs.isTransferring?.(m.projectId)) throw new Error("项目正在导出交接包，请稍后再试");
     if (existsSync(m.workdir)) return;
     const plans = this.store;
     const c = plans.get(m.projectId);
     const tree = c.modules[m.id]?.tree;
     if (!tree?.removed || tree.dir !== m.workdir) return;
     const p = this.project(m.projectId);
-    await this.ctx.git.createModuleTree(p.folder, tree.dir, tree.branch, c.target, !!c.remote);
-    const start = await head(tree.dir);
-    const active = plans.get(p.id);
-    const kept = active.modules[m.id]?.tree;
-    if (!kept || kept.dir !== tree.dir) return;
-    kept.start = start;
-    delete kept.removed;
-    this.tidied.delete(p.id + "/" + m.id);
-    plans.save(active);
+    const key = "restore/" + m.id;
+    if (this.creating.has(key)) throw new Error("正在恢复独立工作树");
+    this.creating.set(key, p.id);
+    try {
+      await this.ctx.git.createModuleTree(p.folder, tree.dir, tree.branch, c.target, !!c.remote);
+      const start = await head(tree.dir);
+      const active = plans.get(p.id);
+      const kept = active.modules[m.id]?.tree;
+      if (!kept || kept.dir !== tree.dir) return;
+      kept.start = start;
+      delete kept.removed;
+      this.tidied.delete(p.id + "/" + m.id);
+      plans.save(active);
+    } finally {
+      this.creating.delete(key);
+    }
   }
 
   async tool(m: RunMeta, op: Operation, guard: () => void) {
@@ -516,7 +533,7 @@ export class CoordinationRuntime {
       const key = hash(JSON.stringify([p.id, c.epoch, lead, op.task]));
       if (c.sent?.[key]) return c.sent[key];
       if (this.creating.has(key)) throw new Error("模块正在创建");
-      this.creating.add(key);
+      this.creating.set(key, p.id);
       try {
         let tree: ModulePlan["tree"], unpushed = 0;
         if (existsSync(path.join(p.folder, ".git"))) {
@@ -629,6 +646,7 @@ export class CoordinationRuntime {
   observe() {
     if (this.closed || this.ctx.owner() === "guest") return;
     for (const p of this.ctx.projects()) {
+      if (this.ctx.runs.isTransferring?.(p.id)) continue;
       try {
         const c = this.store.get(p.id);
         if (!c.runId || c.paused) continue;

@@ -47,6 +47,7 @@ import { APP_NAME, BRIDGE, DATA, DEFAULT_WORKDIR, PACKAGED, ROOT, RUNS, USER_DIR
 import { takeOverOldKeys } from "./secretstore";
 import { RunManager } from "./runs";
 import { ProjectStore } from "./projects";
+import { ProjectTransfer } from "./transfer";
 import { QuotaTracker } from "./quota";
 import { profileIsGuest } from "./profileStorage";
 import { AuthManager } from "./auth";
@@ -90,6 +91,8 @@ import { PERMISSIONS } from "../shared/types";
 let win: BrowserWindow | null = null;
 let runs: RunManager;
 let projects: ProjectStore;
+let transfer: ProjectTransfer;
+const importedNotes = new Map<string, number>();
 let quota: QuotaTracker;
 let auth: AuthManager;
 let agents: AgentStore;
@@ -536,6 +539,32 @@ function registerIpc() {
   });
   ipcMain.handle("getWork", (_e, id: string, before: number) => (runs.meta(id) ? runs.workBefore(id, before) : []));
   ipcMain.handle("listProjects", () => projects.list());
+  const transferReady = () => { accounts.requireWorkspace(); checkInstalling(); };
+  const filters = [{ name: "工作室交接包", extensions: ["starweave"] }];
+  ipcMain.handle("previewTransfer", (_e, id) => {
+    transferReady();
+    return transfer.preview(id);
+  });
+  ipcMain.handle("exportTransfer", async (_e, id, withCode, selected) => {
+    transferReady();
+    const title = (projects.get(id)?.name || "项目").replace(/[\\/<>:"|?*\x00-\x1f]/g, "_");
+    const save = await dialog.showSaveDialog(win!, { title: "导出交接包", defaultPath: title + ".starweave", filters });
+    if (save.canceled || !save.filePath) return null;
+    transferReady();
+    return transfer.export(id, withCode === true, selected, save.filePath);
+  });
+  ipcMain.handle("openTransfer", async () => {
+    transferReady();
+    const open = await dialog.showOpenDialog(win!, { title: "导入交接包", filters, properties: ["openFile"] });
+    if (open.canceled || !open.filePaths[0]) return null;
+    transferReady();
+    return transfer.open(open.filePaths[0]);
+  });
+  ipcMain.handle("importTransfer", (_e, folder, group) => {
+    transferReady();
+    return transfer.import(folder, group);
+  });
+  ipcMain.handle("cancelTransfer", () => transfer.cancel());
   ipcMain.handle("listAgents", () => agents.all());
   ipcMain.handle("agentAvatars", () => Object.fromEntries(agents.all().map((a) => [a.id, agents.avatarDataUrl(a.id)]).filter(([, v]) => v)));
   ipcMain.handle("agentPresets", () => agentPresets());
@@ -745,7 +774,10 @@ function registerIpc() {
     const last = edgeEvent(path.join(runs.runDir(id), "events.jsonl"), "lastUser");
     return runs.send(id, resumeMessage(m, last ? [last] : []));
   });
-  ipcMain.handle("renameProject", (_e, id: string, name: string) => projects.rename(id, name));
+  const checkExport = (id: string) => {
+    if (runs.isTransferring(id)) throw new Error("项目正在导出，请稍后重试");
+  };
+  ipcMain.handle("renameProject", (_e, id: string, name: string) => { checkExport(id); projects.rename(id, name); });
   ipcMain.handle("setProjectPermission", (_e, id: string, p: string) => {
     if (!PERMISSIONS.includes(p as Permission)) throw new Error("未知的权限模式");
     projects.setPermission(id, p as Permission);
@@ -774,7 +806,7 @@ function registerIpc() {
     const r = cleanRules(rules);
     if (r) projects.setAllowRules(id, r, !!on);
   });
-  ipcMain.handle("removeProject", (_e, id: string) => projects.remove(id));
+  ipcMain.handle("removeProject", (_e, id: string) => { checkExport(id); projects.remove(id); });
   ipcMain.handle("createFolder", (_e, parent: string, name: string) => {
     if (!parent || !path.isAbsolute(parent) || !existsSync(parent)) throw new Error("请先选择一个已存在的上级文件夹");
     const clean = String(name ?? "").trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").replace(/[. ]+$/, "");
@@ -1038,7 +1070,8 @@ function watchBoards() {
       const s = seen.get(p.id);
       if (!stat || (s && s.mtime === stat.mtimeMs && s.ino === stat.ino)) continue;
       const b = readBoard(f);
-      const since = s?.lastNoteAt ?? openedAt - 1;
+      const since = s?.lastNoteAt ?? importedNotes.get(p.id) ?? openedAt - 1;
+      importedNotes.delete(p.id);
       const notes = b.notes.filter((n) => n.at > since);
       if (notes.length) {
         const conversations = runs.list().filter((r) => r.projectId === p.id && !r.coordinator && !r.isolatedModule);
@@ -1276,7 +1309,7 @@ app.whenReady().then(async () => {
   accounts.on("changed", status => win?.webContents.send("accountChanged", status));
   let quotaOwner = accounts.status().user?.id ?? accounts.status().mode;
   accounts.attach(
-    () => !coordination?.busy() && !idleUpdate?.installing && !runs.list().some(r => r.status === "running"),
+    () => !transfer?.busy && !coordination?.busy() && !idleUpdate?.installing && !runs.list().some(r => r.status === "running"),
     () => {
       const owner = accounts.status().user?.id ?? accounts.status().mode;
       const ownerChanged = owner !== quotaOwner;
@@ -1404,7 +1437,7 @@ app.whenReady().then(async () => {
   idleUpdate = new IdleUpdate({
     updater, file: path.join(DATA, "idle-update.json"),
     valid: grant => coordination.valid(grant),
-    busy: () => hasPendingUploads() || coordination.busy() || runs.busyForUpdate(),
+    busy: () => transfer?.busy || hasPendingUploads() || coordination.busy() || runs.busyForUpdate(),
     inventory: () => [...projects.list().map(p => "p:" + p.id), ...runs.list().map(r => "r:" + r.id)],
     managed: (version, click) => coordination.managesUpdate(app.getVersion(), version, click),
     changed,
@@ -1415,6 +1448,16 @@ app.whenReady().then(async () => {
     git: coordinationGit, update: idleUpdate, changed: () => { changed(); idleUpdate.activity(); },
   });
   runs.coordination = coordination;
+  transfer = new ProjectTransfer({
+    root: USER_DIR, version: app.getVersion(), projects, runs, boardPath,
+    workdirs: id => coordination.transferWorkdirs(id),
+    groups: () => {
+      const available = new Set(leadChoices(agents.all()).map(a => a.id));
+      return allGroups(getPresets(), agents.all()).filter(g => available.has(g.lead)).map(({ id, name }) => ({ id, name }));
+    },
+    progress: progress => win?.webContents.send("transferProgress", progress),
+    importedBoard: (id, board) => importedNotes.set(id, board.notes.reduce((max, n) => Math.max(max, n.at), 0)),
+  });
   const observe = () => { coordination.observe(); idleUpdate.activity(); };
   runs.on("runs", observe);
   const checkStalls = setInterval(() => {
@@ -1441,6 +1484,13 @@ app.whenReady().then(async () => {
   registerIpc();
   createWindow();
   setupTray({ idleUpdate, win: () => win, runs: () => runs.list(), update: () => updater.status, installUpdate: () => updater.install() });
+  // Let the transfer clean up its private staging directories before Electron exits.
+  app.on("before-quit", event => {
+    if (transfer.busy && !event.defaultPrevented) {
+      event.preventDefault();
+      void transfer.cancel()?.then(() => app.quit());
+    }
+  });
   watchForNotifications();
   updater.start();
   win!.webContents.once("did-finish-load", () => {

@@ -78,6 +78,9 @@ jobs:
       - name: Test quota refresh, GLM pack selection, API retries and command checks
         run: node --test apps/desktop/test/branding.test.mjs apps/desktop/test/glm.test.mjs apps/desktop/test/quota.test.mjs packages/bridge/test/api-reliability.test.mjs packages/bridge/test/cmdpolicy.test.mjs
 
+      - name: Test portable project archives, Git, attachments and conversation recovery
+        run: node --test apps/desktop/test/transfer.test.mjs apps/desktop/test/transfer-archive.test.mjs apps/desktop/test/transfer-git.test.mjs apps/desktop/test/transfer-records.test.mjs
+
       - name: Test Windows shortcut ownership and icon resources
         run: node --test apps/desktop/test/windows-icon.test.mjs
 

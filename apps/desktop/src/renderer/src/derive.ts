@@ -208,6 +208,7 @@ export function deriveCards(events: RunEvent[]): Card[] {
   const previous = new Map<string, Card>();
   const eligible = new Map<string, Card>();
   let turnStart = 0;
+  let transferStart = 0;
   for (const ev of events) {
     if (ev.k === "delegate") {
       // Older logs lack retryOf. Only link a clear follow-up to the same
@@ -347,6 +348,22 @@ export function deriveCards(events: RunEvent[]): Card[] {
         c.verdict = { pass: ev.pass, text: ev.text };
         eligible.delete(c.id);
       }
+    } else if (ev.k === "transfer") {
+      // Imported task records remain readable, including old file decisions.
+      // No old queue, review, or verification can resume on this computer.
+      for (let i = transferStart; i < cards.length; i++) {
+        const c = cards[i];
+        c.waitReason = undefined;
+        if (c.status === "running" || c.reviewId || taskState(c).tone === "waiting") {
+          Object.assign(c, { status: "failed", interrupted: true, queued: false, detached: false,
+            reviewId: undefined, endedAt: c.endedAt ?? ev.t });
+        }
+      }
+      transferStart = cards.length;
+      turnStart = cards.length;
+      byId.clear();
+      eligible.clear();
+      previous.clear();
     } else if (ev.k === "exit") {
       for (let i = turnStart; i < cards.length; i++) {
         const c = cards[i];
@@ -379,7 +396,7 @@ export function leadWaiting(events: RunEvent[]): boolean {
   let lastIsWait = false;
   const open = new Set<string>();
   for (const e of events) {
-    if (e.k === "exit" || (e.k === "user" && !e.steer)) {
+    if (e.k === "exit" || e.k === "transfer" || (e.k === "user" && !e.steer)) {
       open.clear();
       lastIsWait = false;
     } else if (e.k === "delegate") {

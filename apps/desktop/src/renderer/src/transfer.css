@@ -1,0 +1,65 @@
+.btn.transfer-start { margin-right: auto; }
+.projects-head .transfer-start-icon { margin-left: auto; min-height: 24px; height: 24px; }
+.transfer-bg.modal-bg { width: 100vw; height: 100vh; max-height: none; max-width: none; border: 0; padding: 0; }
+.transfer-bg::backdrop { background: transparent; }
+.transfer-bg:not([open]) { display: none; }
+.transfer-dialog.modal { width: 526px; gap: 16px; font-size: 13px; overflow-wrap: anywhere; }
+.transfer-dialog h3, .transfer-summary, .transfer-choices, .transfer-warning, .transfer-dialog label:not(.field), .transfer-secret {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.transfer-body {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow: auto;
+  margin: 0 -6px;
+  padding: 3px 6px;
+  color: var(--muted);
+  line-height: 1.6;
+}
+.transfer-body > * { flex: none; }
+.transfer-body strong, .transfer-choices, .transfer-files label { color: var(--text); }
+.transfer-summary { flex-wrap: wrap; gap: 5px 18px; font-variant-numeric: tabular-nums; }
+.transfer-summary strong { width: 100%; font-size: 14px; }
+.transfer-choices { flex-wrap: wrap; gap: 8px 20px; }
+.transfer-dialog :is(input, progress) { margin: 0; accent-color: var(--claude); }
+.transfer-dialog progress { width: 100%; }
+.transfer-dialog summary, .transfer-dialog label, .transfer-dialog input:not([type="search"]) { cursor: pointer; }
+.transfer-files { background: var(--well); border-radius: var(--round); padding: 9px 12px; }
+.transfer-files input[type="search"] { width: 100%; margin: 8px 0 2px; }
+.transfer-list { max-height: 175px; overflow: auto; margin: 5px -5px 0; padding: 3px 5px; }
+.transfer-list label { padding: 4px 0; }
+.transfer-secret { flex: none; gap: 4px; font-size: 12px; }
+.transfer-size { margin-left: auto; color: var(--muted); font-size: 12px; flex: none; }
+.transfer-body .row .folderbox { flex: 1; min-width: 0; }
+.transfer-body .row { align-items: flex-start; }
+.transfer-warning { align-items: flex-start; }
+.transfer-warning, .transfer-secret { color: var(--warn); }
+.transfer-warning .workspace-icon { margin-top: 2px; }
+.transfer-dialog .modal-err { white-space: pre-line; }
+.transfer-dialog > .modal-err { max-height: 25vh; overflow: auto; }
+@media (max-height: 580px) {
+  .transfer-dialog.modal { gap: 12px; }
+  .transfer-body { gap: 10px; }
+}
+@media (prefers-color-scheme: light) {
+  .transfer-dialog.modal {
+    color-scheme: light;
+    --raised: #fff;
+    --text: #1a1c23;
+    --muted: #525865;
+    --dim: #656c79;
+    --well: #f3f4f6;
+    --fill: #f6f7f9;
+    --fill2: #e9ebef;
+    --fill3: #dde0e6;
+    --line2: #caced6;
+    --claude: #b4532c;
+    --accent-ink: #fff;
+    --warn: #8b580f;
+    --bad: #af2430;
+  }
+}

@@ -29,10 +29,11 @@ import { isRateLimit, isUsageLimit } from "./memberstatus";
 import { attachmentTitle, modelTitle, plainTitle } from "./titles";
 import { LEGACY_GROUP_ID, CLAUDE_MEMBER, claudeMemberProfile, canLeadPlan, leadKind, leadName } from "../shared/groups";
 import { resumeMessage } from "./resume";
+import { transferBrief } from "./transferBrief";
 import { ActionJournal } from "./actionJournal";
 import { existingStore, RecoveryChecks, recoveryMessage, scanDispatch } from "./recovery";
 import type { ActionCommand, ActionItem, ActionResult, ActionView } from "../shared/actions";
-import type { StoredTask } from "../../../../packages/bridge/src/dispatchStore";
+import { legacyLeases, type StoredTask } from "../../../../packages/bridge/src/dispatchStore";
 import { ClaudeLines, writeUserMessage } from "./messageStream";
 import { adopt, runAttachDir } from "./attachments";
 import { claudeRule, cleanGrants, grantsPrompt } from "./grants";
@@ -470,7 +471,7 @@ export class RunManager extends EventEmitter {
   // Check live state as well as the persisted index. In particular there may
   // be work between adopting a file and recording the next turn as running.
   busyForUpdate() {
-    if (this.active.size || this.preparing.size || this.handoffs.size || this.orphanRuns.size ||
+    if (this.transfers.size || this.active.size || this.preparing.size || this.handoffs.size || this.orphanRuns.size ||
         this.quotaSaves || this.quotaChecks.size || this.quotaOwners.size ||
         this.list().some(m => m.status === "running")) return true;
     // A scheduled continuation still belongs to a live project. A purely
@@ -483,7 +484,56 @@ export class RunManager extends EventEmitter {
   }
 
   private active = new Map<string, Active>();
-  private preparing = new Set<string>();
+  private preparing = new Map<string, { projectId?: string; title: string }>();
+  private transfers = new Set<string>();
+
+  isTransferring(projectId?: string) {
+    return projectId === undefined ? this.transfers.size > 0 : this.transfers.has(projectId);
+  }
+
+  private checkTransfer(projectId?: string) {
+    if (projectId && this.transfers.has(projectId)) throw new Error("项目正在导出交接包，请稍后再试");
+  }
+
+  transferMetas(projectId: string): RunMeta[] {
+    return this.list().filter(m => m.projectId === projectId);
+  }
+
+  /** Check and acquire in one synchronous step, including the gap before
+   * start() has a meta record and the gap after a detached lead exits. */
+  lockTransfer(projectId: string): () => void {
+    this.checkTransfer(projectId);
+    const busy = (title: string) => {
+      throw new Error(`「${title}」正在运行、排队或有后台委派，请等它结束或先停止再导出。`);
+    };
+    for (const m of this.preparing.values()) if (m.projectId === projectId) busy(m.title);
+    const profile = this.dispatchDirectory;
+    const live = scanDispatch(profile).live;
+    for (const lease of legacyLeases(profile)) if (lease.runId) live.add(lease.runId);
+    for (const m of this.transferMetas(projectId)) {
+      if (this.isRunning(m.id) || m.status === "running" || live.has(m.id) || this.handoffs.has(m.id) ||
+          this.quotaChecks.has(m.id) || this.quotaOwners.has(m.id) || m.quotaPause?.state === "saving" ||
+          this.quotaWaiting.has(m.id)) busy(m.title);
+    }
+    if (this.coordination?.busy(projectId)) busy("项目统筹");
+    this.transfers.add(projectId);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.transfers.delete(projectId);
+    };
+  }
+
+  /** The importer has committed all directories and the project registry.
+   * Publish one snapshot without replaying old events into notifications. */
+  registerTransfer(metas: RunMeta[]): void {
+    if (metas.some(m => this.metas.has(m.id)) || new Set(metas.map(m => m.id)).size !== metas.length)
+      throw new Error("导入的对话编号重复，请重新导入");
+    for (const m of metas) this.metas.set(m.id, m);
+    this.notifyRuns();
+  }
+
   // Antigravity stores MCP registrations globally. Share one pending registration
   // and wait for the preceding removal before adding it again.
   private agyBridge?: { refs: number; ready: Promise<void>; remove: () => Promise<void> };
@@ -636,7 +686,8 @@ export class RunManager extends EventEmitter {
     for (const id of [...this.quotaWaiting]) {
       const m = this.meta(id);
       const p = m?.quotaPause;
-      if (!m || !p || p.state !== "scheduled" || !p.waitReason || p.waitReason.retryAt > Date.now()) continue;
+      if (!m || !p || p.state !== "scheduled" || !p.waitReason || p.waitReason.retryAt > Date.now() ||
+          (m.projectId && this.transfers.has(m.projectId))) continue;
       if (p.owner !== ownerKey(this.dispatchDirectory) || this.preparing.has(id) || this.quotaChecks.has(id) || this.isRunning(id)) continue;
       await this.resumeQuota(m, p, false);
     }
@@ -660,6 +711,7 @@ export class RunManager extends EventEmitter {
 
   async quotaAction(id: string, ticket: string, command: "cancel" | "resume") {
     const m = this.meta(id);
+    this.checkTransfer(m?.projectId);
     const p = m?.quotaPause;
     if (!m || !p || p.id !== ticket || m.status !== "waiting") throw new Error("计划已失效");
     if (p.owner !== ownerKey(this.dispatchDirectory)) throw new Error("请切换至创建续做计划的工作账号");
@@ -1026,6 +1078,7 @@ export class RunManager extends EventEmitter {
     const items = await this.listActions(undefined, id);
     const m = this.metas.get(id);
     if (!m || profile !== this.dispatchDirectory) throw new Error("原对话已不存在");
+    this.checkTransfer(m.projectId);
     // A permission card in the original thread can still record a decision
     // after the lead has exited and its reminder has left the global inbox.
     const item = items.find(a => a.key === key);
@@ -1132,10 +1185,14 @@ export class RunManager extends EventEmitter {
   }
 
   private saveMeta(m: RunMeta) {
+    const prior = this.metas.get(m.id);
+    // Atomically consume a brief with a successful turn. Process creation,
+    // session initialization and failed requests are not delivery receipts.
+    if (prior?.status === "running" && m.status === "done" && m.transfer?.pending)
+      m = { ...m, transfer: undefined };
     const file = path.join(this.dir(m.id), "meta.json");
     writeFileSync(file + ".tmp", JSON.stringify(m, null, 2));
     renameSync(file + ".tmp", file);
-    const prior = this.metas.get(m.id);
     if (m.status === "waiting" && m.quotaPause?.state === "scheduled") this.quotaWaiting.add(m.id);
     else this.quotaWaiting.delete(m.id);
     const owner = this.quotaOwners.get(m.id);
@@ -1152,6 +1209,10 @@ export class RunManager extends EventEmitter {
     // Finishing one lead can immediately start another. Publish only the final
     // snapshot for this tick so the tray never announces a spurious failure.
     if (prior?.status === m.status && prior.quotaPause !== m.quotaPause) this.emit("actions");
+    this.notifyRuns();
+  }
+
+  private notifyRuns() {
     if (this.notifyPending || !this.listenerCount("runs")) return;
     this.notifyPending = true;
     queueMicrotask(() => {
@@ -1286,6 +1347,7 @@ export class RunManager extends EventEmitter {
   }
 
   startManaged(task: string, workdir: string, projectId: string, options: RunOptions, lead: string, coordinator: boolean, register: (id: string) => void, from?: ProjectFrom) {
+    this.checkTransfer(projectId);
     this.ctx.beforeTurn?.();
     const id = newId();
     const meta: RunMeta = {id, projectId, title: coordinator ? "项目统筹" : plainTitle(task),
@@ -1303,6 +1365,7 @@ export class RunManager extends EventEmitter {
   wakeManager(id:string, text:string) {
     const m = this.meta(id);
     if (!m?.coordinator || m.status !== "done" || m.archivedAt || this.preparing.has(id) ||
+        (m.projectId && this.transfers.has(m.projectId)) ||
         this.isRunning(id) || m.options?.allowOnce?.length) return false;
     this.coordination?.assertRun(m);
     this.continueTurn(m,text,[]);
@@ -1310,8 +1373,10 @@ export class RunManager extends EventEmitter {
   }
 
   async start(task: string, workdir: string, projectId: string, options: RunOptions, attachments?: Attachment[]): Promise<RunMeta> {
+    this.checkTransfer(projectId);
     const id = newId();
-    this.preparing.add(id);
+    const title = task ? plainTitle(task) : attachmentTitle((attachments ?? []).map((a) => a.name));
+    this.preparing.set(id, { projectId, title });
     try {
       mkdirSync(workdir, { recursive: true });
       const files = attachments?.length ? await adopt(id, attachments) : [];
@@ -1319,7 +1384,7 @@ export class RunManager extends EventEmitter {
       const meta: RunMeta = {
         id,
         usageVersion: 2,
-        title: task ? plainTitle(task) : attachmentTitle((attachments ?? []).map((a) => a.name)),
+        title,
         titleBy: "auto",
         workdir,
         projectId,
@@ -1369,6 +1434,7 @@ export class RunManager extends EventEmitter {
 
   /** 重新生成标题 (the user asked: also over a title of their own). */
   async retitle(id: string) {
+    this.checkTransfer(this.meta(id)?.projectId);
     if (!this.meta(id)) throw new Error("没有这个对话");
     if (!this.firstMessage(id)) throw new Error("这个对话没有文字消息，没法生成标题");
     if (!(await this.makeTitle(id))) throw new Error("现在没有可用的模型来生成标题（Claude 或 DeepSeek 没有额度或没登录），请稍后再试");
@@ -1379,6 +1445,7 @@ export class RunManager extends EventEmitter {
   async send(id: string, text: string, attachments?: Attachment[], mode?: "steer" | "redirect" | "queue") {
     const before = this.meta(id);
     if (!before) throw new Error("没有这个任务");
+    this.checkTransfer(before.projectId);
     if (!this.active.has(id) && !this.groupFor(before)) throw new Error("请先为这个对话选择工作组");
     if (this.orphanRuns.has(id)) throw new Error("仍有运行中的成员，请等原进程退出后再继续");
     if (this.preparing.has(id)) throw new Error("附件正在准备中，请稍后再发送");
@@ -1386,7 +1453,7 @@ export class RunManager extends EventEmitter {
     const origin = this.active.get(id);
     if (!mode && origin) throw new Error("任务仍在运行，请等它结束或先停止");
     if (!text.trim() && !attachments?.length) throw new Error("消息不能为空");
-    this.preparing.add(id);
+    this.preparing.set(id, before);
     try {
       const files = attachments?.length ? await adopt(id, attachments, () => {
         if (origin?.stopped && !origin.redirect) throw new Error("任务已停止，附件仍在草稿中");
@@ -1404,6 +1471,7 @@ export class RunManager extends EventEmitter {
   }
 
   private continueTurn(m: RunMeta, text: string, files: Attachment[], from?: ProjectFrom) {
+    this.checkTransfer(m.projectId);
     if (m.coordinator) this.coordination?.resumeManager(m);
     m = this.revokeQuota(m);
     // A failed/stopped turn may have left only a partial transcript.
@@ -1416,6 +1484,7 @@ export class RunManager extends EventEmitter {
   /** 归档: out of the project's list; continuing the conversation brings it back. */
   archive(id: string, on: boolean) {
     const m = this.meta(id);
+    this.checkTransfer(m?.projectId);
     if (!m) throw new Error("没有这个对话");
     if (on && this.isRunning(id)) throw new Error("任务还在运行，先停止或等它结束再归档");
     this.saveMeta({ ...(on ? this.revokeQuota(m) : m), archivedAt: on ? Date.now() : undefined });
@@ -1424,6 +1493,7 @@ export class RunManager extends EventEmitter {
   /** Rename a conversation (its first instruction stays in the log). */
   rename(id: string, title: string) {
     const m = this.meta(id);
+    this.checkTransfer(m?.projectId);
     if (!m) throw new Error("没有这个对话");
     const t = title.replace(/\s+/g, " ").trim().slice(0, 80);
     if (!t) throw new Error("标题不能为空");
@@ -1433,6 +1503,7 @@ export class RunManager extends EventEmitter {
   /** Options for the next turns of a conversation (model / effort switched mid-conversation). */
   setOptions(id: string, options: RunOptions) {
     const m = this.meta(id);
+    this.checkTransfer(m?.projectId);
     if (!m) throw new Error("没有这个对话");
     this.saveMeta({ ...m, options });
   }
@@ -1807,7 +1878,15 @@ export class RunManager extends EventEmitter {
 
   /** One turn of a conversation, by the lead of its work group. */
   private turn(id: string, text: string, first: boolean, files: Attachment[] = [], steer?: SteerTurn, silent = false): number | undefined {
-    const meta = this.meta(id)!;
+    let meta = this.meta(id)!;
+    this.checkTransfer(meta.projectId);
+    // An unsuccessful attempt may have emitted a new thread ID before it
+    // failed. Start clean on retry even after a process crash or quota switch.
+    if (meta.transfer?.pending && (meta.sessionId || meta.leadSessions || meta.leadSeen)) {
+      meta = { ...meta, sessionId: undefined, leadSessions: undefined, leadSeen: undefined,
+        leadUsage: undefined, claudeCost: undefined, nativeBrief: undefined, claudePromptHash: undefined };
+      this.saveMeta(meta);
+    }
     // resumeQuota already checked before claiming, and blocks updates until
     // the worker exits. Never throw a second installation check after claiming.
     if (!silent || !meta.resumedTicket) this.ctx.beforeTurn?.();
@@ -1820,7 +1899,8 @@ export class RunManager extends EventEmitter {
       this.saveMeta({ ...this.meta(id)!, status: "failed", endedAt: Date.now() });
       return;
     }
-    const handoff = first || meta.turnLead === g.lead ? "" : this.handoff(id, g.lead, silent);
+    const handoff = meta.transfer?.pending ? transferBrief(meta, this.dir(id))
+      : first || meta.turnLead === g.lead ? "" : this.handoff(id, g.lead, silent);
     if (!silent) {
       const preceding = this.seqs.get(id) ?? edgeEvent(path.join(this.dir(id), "events.jsonl"), "last")?.seq ?? 0;
       this.saveMeta({ ...meta, turnLead: g.lead, taskFromSeq: preceding + 1, triedGroups: undefined, resumedTicket: undefined });
@@ -1946,6 +2026,7 @@ export class RunManager extends EventEmitter {
     let failedClaudeResult = false;
     let transferred = false;
     for (const e of reverseHistory(path.join(this.dir(id), "events.jsonl"))) {
+      if (e.k === "transfer") break;
       // An automatic handoff starts no new user request. Follow it across the
       // previous exit even if a queued follow-up has already been acknowledged.
       if (e.k === "notice" && e.quotaHandoff) transferred = true;
@@ -1983,7 +2064,7 @@ export class RunManager extends EventEmitter {
     const text =
       `[换工作组接手] 原来的组长 ${name(lead)} 额度用完，中途停下了。现在由你担任组长接着做，直到完成用户的任务。\n` +
       `这次的要求（原文）：\n${asked.map((e) => e.projectFrom ? projectMessage(e.projectFrom, e.text) : e.text || "（见附件）").join("\n---\n")}\n\n` +
-      resumeMessage(meta, asked, { quotaHandoff: true });
+      (meta.transfer?.pending ? "" : resumeMessage(meta, asked, { quotaHandoff: true }));
     this.push(id, { k: "notice", quotaHandoff: true, text: `组长 ${name(lead)} 的额度用完了${why ? `（${why}）` : ""}，已自动换到工作组「${next.name}」，由 ${name(next.lead)} 接着做。想换回来，在右侧「工作组」里选。` });
     this.saveMeta({
       ...meta,
@@ -2011,7 +2092,7 @@ export class RunManager extends EventEmitter {
     // Stop at this lead’s last checkpoint. Bound both the digest and the old
     // user excerpts. A quota transfer still passes the current request verbatim.
     for (const e of reverseHistory(path.join(this.dir(id), "events.jsonl"))) {
-      if (e.seq <= (seen ?? 0)) break;
+      if (e.k === "transfer" || e.seq <= (seen ?? 0)) break;
       if (quotaTransfer && e.k === "exit" && ++exits > 1) break;
       if (quotaTransfer && e.k === "user") continue;
       if (++scanned > 2048 && byWho.size) {
@@ -2103,7 +2184,8 @@ export class RunManager extends EventEmitter {
 
   /** Same Claude session, model, effort and user policies in both cases. A
    * normal follow-up always re-evaluates the current group and permissions. */
-  private claudeLaunch(meta: RunMeta, runDir: string, first: boolean, body: string, mode: LeadMode, canRefresh: boolean, steer?: SteerTurn) {
+  private claudeLaunch(meta: RunMeta, runDir: string, first: boolean, body: string, mode: LeadMode, canRefresh: boolean,
+    steer?: SteerTurn, preamble = "") {
     const id = meta.id;
     const args = ["-p", "--input-format", "stream-json", "--replay-user-messages", "--output-format", "stream-json", "--verbose", "--strict-mcp-config"];
     if (!first && meta.sessionId) args.push("--resume", meta.sessionId);
@@ -2219,7 +2301,7 @@ export class RunManager extends EventEmitter {
     const opening = first || meta.claudeTextOnly || !meta.claudePromptHash
       ? `项目根目录：${meta.workdir}\n` + (meta.projectId ? `你的对话编号：${meta.id}\n` : "") + `本对话的附件文件夹：${attDir}\n`
       : "";
-    return { args, prompt: opening + currentTeam + "\n" + requestHeader(steer) + "\n" + body, turnId: bridgeEnv.MAO_TURN_ID, promptHash, project };
+    return { args, prompt: opening + currentTeam + "\n" + preamble + requestHeader(steer) + "\n" + body, turnId: bridgeEnv.MAO_TURN_ID, promptHash, project };
   }
 
   /** The other conversations working in this project as a turn starts, "" when there are none. */
@@ -2242,17 +2324,17 @@ export class RunManager extends EventEmitter {
       this.saveMeta({ ...this.meta(id)!, status: "failed", endedAt: Date.now() });
       return;
     }
-    const body = preamble + steerPrefix(steer) + (text.trim() || "（见附件）");
+    const body = steerPrefix(steer) + (text.trim() || "（见附件）");
     const canRefresh = claude === this.snapshotCli;
     const canChat = canRefresh && (first || meta.claudeTextOnly) && this.canReply(meta, files, silent, steer, preamble);
-    this.runClaudeProcess(meta, claude, first, text, body, files, canChat ? leadMode(text, !first) : undefined, undefined, steer);
+    this.runClaudeProcess(meta, claude, first, text, body, files, canChat ? leadMode(text, !first) : undefined, undefined, steer, preamble);
   }
 
   private runClaudeProcess(meta: RunMeta, claude: string, first: boolean, text: string, body: string, files: Attachment[],
-    mode: LeadMode, restore?: { receipt: ClaudeResult; after: Active["after"] }, steer?: SteerTurn) {
+    mode: LeadMode, restore?: { receipt: ClaudeResult; after: Active["after"] }, steer?: SteerTurn, preamble = "") {
     const id = meta.id;
     const runDir = this.dir(id);
-    const { args, prompt, turnId, promptHash, project } = this.claudeLaunch(meta, runDir, first, body, mode, claude === this.snapshotCli, steer);
+    const { args, prompt, turnId, promptHash, project } = this.claudeLaunch(meta, runDir, first, body, mode, claude === this.snapshotCli, steer, preamble);
 
     const child = spawn(claude, args, {
       cwd: meta.workdir,
@@ -2515,7 +2597,7 @@ export class RunManager extends EventEmitter {
     let remaining = 12000;
     let scanned = 0;
     for (const e of reverseHistory(path.join(this.dir(meta.id), "events.jsonl"))) {
-      if (++scanned > 2048 || lines.length >= 20) break;
+      if (e.k === "transfer" || ++scanned > 2048 || lines.length >= 20) break;
       if (e.seq > seen) continue;
       if (e.k === "text" && e.who !== lead) break;
       if (e.k === "result") afterRead = e.who === lead && e.ok && e.replyMode === "files";

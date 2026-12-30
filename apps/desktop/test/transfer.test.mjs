@@ -1,0 +1,363 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+import { openPromise } from "yauzl";
+import { main, project, studio } from "./run-fixture.mjs";
+
+const root = path.dirname(project);
+const { ProjectStore } = await import(new URL("projects.ts", main));
+const { ProjectTransfer } = await import(new URL("transfer.ts", main));
+const file = (...args) => path.join(root, ...args);
+function write(name, data) {
+  fs.mkdirSync(path.dirname(name), { recursive: true });
+  fs.writeFileSync(name, typeof data === "string" || Buffer.isBuffer(data) ? data : JSON.stringify(data));
+}
+const read = (p) => JSON.parse(fs.readFileSync(p, "utf8"));
+const events = (id) =>
+  fs
+    .readFileSync(file("runs", id, "events.jsonl"), "utf8")
+    .trim()
+    .split("\n")
+    .map((s) => JSON.parse(s));
+const groups = () => [{ id: "second", name: "本机组" }];
+const code = file("workspace", "source");
+const oldPath = String.raw`D:\代码\项目\文档`;
+const board = (id) => file("data", "boards", id, "board.json");
+const make = () => {
+  const projects = new ProjectStore();
+  const runs = studio();
+  const ctx = { projects, runs, groups, root, version: "2.7.0", boardPath: board };
+  return { ...ctx, transfer: new ProjectTransfer(ctx) };
+};
+const archive = file("move.starweave");
+test("offline project round trip remaps all IDs and attachments, preserves history and usage, excludes credentials and live state", async () => {
+  const { projects, runs, transfer } = make();
+  write(path.join(code, "文档"), "a\r\nb");
+  write(path.join(code, ".env"), "API_KEY=fixture-api-key");
+  write(path.join(code, "node_modules/index.js"), "private-test-file");
+  const p = projects.create("样稿", code);
+  projects.setPermission(p.id, "full");
+  projects.setAllowRules(p.id, ["Bash(*)"], true);
+  const unsafe = {
+    sessionId: "old-sid",
+    nativeBrief: { session: "old-sid" },
+    leadSeen: {},
+    leadUsage: {},
+    claudeCost: {},
+    leadSessions: {},
+    triedGroups: ["old"],
+    managedLead: "test",
+    coordinator: true,
+    taskFromSeq: 1,
+    quotaPause: { owner: "old-token" },
+  };
+  const old = {
+    id: "run-a",
+    title: "正文",
+    titleBy: "user",
+    projectId: p.id,
+    workdir: code,
+    startedAt: 1,
+    endedAt: 200,
+    lastAt: 220,
+    archivedAt: 230,
+    options: { groupId: "away", permission: "full", allowOnce: ["Bash(*)"], paths: [{ path: "/private" }] },
+    status: "interrupted",
+    tokens: { claude: 500 },
+    cachedTokens: { claude: 100 },
+    missingUsage: { api: 1 },
+    costUsd: 0.3,
+    usageVersion: 2,
+    ...unsafe,
+  };
+  const b = { ...old, id: "run-b", title: "图片", status: "done", options: { groupId: "second" } };
+  const attachment = Buffer.from("89504e470d0a1a0a", "hex");
+  write(file("attachments", old.id, "图.png"), attachment);
+  for (const m of [old, b]) {
+    write(file("runs", m.id, "meta.json"), m);
+    write(file("runs", m.id, "raw.jsonl"), "old-login-test-token");
+    write(file("runs", m.id, "sessions.json"), { id: "old-sid" });
+    write(
+      file("runs", m.id, "events.jsonl"),
+      (m === old
+        ? [
+            {
+              k: "user",
+              text: oldPath,
+              attachments: [
+                { name: "图.png", size: 8, mime: "image/png", image: true, path: String.raw`D:\profile\attachments\run-a\图.png` },
+              ],
+            },
+            { k: "init", sessionId: "old-sid", model: "claude", mcp: "" },
+            { k: "delegate", who: "codex", id: "d1", task: "写文档" },
+            { k: "note", from: b.id, to: old.id, text: "图片来了", fromTitle: b.title, kind: "note", mine: false },
+            { k: "user", projectFrom: { id: b.id, title: "图片" }, text: "收到" },
+            { k: "text", text: "已经写到第二章" },
+            { k: "stderr", text: "Authorization: Bearer old-login-test-token" },
+            { k: "tool_result", id: "key", preview: "API_KEY=fixture-api-key", isError: true },
+          ]
+        : [{ k: "text", text: "已完成" }]
+      )
+        .map((e, i) => JSON.stringify({ ...e, seq: i + 1, t: i + 7 }))
+        .join("\n") + "\n"
+    );
+  }
+  write(file("data", "apikeys.json"), { key: "fixture-api-key" });
+  write(board(p.id), {
+    conversations: {
+      [old.id]: { title: "正文", status: "interrupted", planStep: "写第二章", goal: "完成", claims: [{ path: "x" }], waitingFor: {} },
+    },
+    notes: [{ id: "n", from: b.id, to: old.id, kind: "note", at: 123, text: "图片来了" }],
+    readUpTo: {},
+  });
+  runs.registerTransfer([old, b]);
+  const before = fs.readFileSync(file("runs", old.id, "events.jsonl"), "utf8");
+  const view = await transfer.preview(p.id);
+  assert.equal(view.attachmentBytes, 8);
+  assert.equal(view.runs, 2);
+  assert.equal(view.codeBytes, 4);
+  assert.ok(view.optional.find((f) => f.path === ".env" && f.secret));
+  await transfer.export(p.id, true, [], archive);
+  assert.equal(fs.readFileSync(file("runs", old.id, "events.jsonl"), "utf8"), before);
+  assert.equal(read(file("runs", old.id, "meta.json")).sessionId, "old-sid");
+  const zip = await openPromise(archive);
+  for await (const e of zip.eachEntry()) {
+    const pieces = [];
+    for await (const chunk of await zip.openReadStreamPromise(e)) pieces.push(chunk);
+    assert.doesNotMatch(
+      Buffer.concat(pieces).toString(),
+      /old-sid|fixture-api-key|old-login-test-token|old-token|private-test-file|Bash\(\*\)/
+    );
+  }
+  const info = await transfer.open(archive);
+  assert.equal(info.missingGroups, 1);
+  await assert.rejects(transfer.import(file("workspace", "one")), /工作组/);
+  assert.equal(fs.existsSync(file("workspace", "one")), false);
+  const first = await transfer.import(file("workspace", "one"), "second");
+  await transfer.open(archive);
+  fs.mkdirSync(file("workspace", "two"));
+  const second = await transfer.import(file("workspace", "two"), "second");
+  const again = file("again.starweave");
+  await transfer.preview(first.id);
+  await transfer.export(first.id, true, [], again);
+  await transfer.open(again);
+  const third = await transfer.import(file("workspace", "back"));
+  const ids = new Set([old.id, b.id]);
+  assert.equal(new Set([p, first, second, third].map((p) => p.id)).size, 4);
+  for (const current of [first, second, third]) {
+    assert.equal(current.permission, "whitelist");
+    assert.equal(current.allowRules, undefined);
+    assert.deepEqual(fs.readdirSync(current.folder), ["文档"]);
+    assert.equal(fs.readFileSync(path.join(current.folder, "文档"), "utf8"), "a\r\nb");
+    const metas = runs.list().filter((m) => m.projectId === current.id);
+    const m = metas.find((m) => m.title === "正文"),
+      other = metas.find((m) => m.title === "图片");
+    assert.equal(m.status, "stopped");
+    assert.equal(other.status, "done");
+    for (const run of metas) {
+      assert.ok(!ids.has(run.id));
+      ids.add(run.id);
+    }
+    assert.equal(m.workdir, current.folder);
+    assert.equal(m.options.permission, "whitelist");
+    assert.equal(m.options.groupId, "second");
+    assert.ok(!m.options.paths && !m.options.allowOnce);
+    for (const key of Object.keys(unsafe)) assert.equal(m[key], undefined, key);
+    for (const key of ["title", "lastAt", "archivedAt", "startedAt", "endedAt", "tokens", "cachedTokens", "missingUsage", "costUsd"])
+      assert.deepEqual(m[key], old[key]);
+    assert.equal(m.transfer.planStep, "写第二章");
+    assert.equal(m.transfer.pending, true);
+    assert.equal(m.transfer.digest.goal, oldPath);
+    const rows = events(m.id);
+    assert.equal(rows.at(-1).k, "transfer");
+    assert.equal(rows[0].text, oldPath);
+    assert.equal(rows[3].from, other.id);
+    assert.equal(rows[3].to, m.id);
+    assert.equal(rows[4].projectFrom.id, other.id);
+    assert.equal(rows[5].text, "已经写到第二章");
+    assert.equal(rows[0].attachments[0].path, file("attachments", m.id, "图.png"));
+    assert.deepEqual(fs.readFileSync(rows[0].attachments[0].path), attachment);
+    const local = read(board(current.id));
+    assert.deepEqual(local.conversations[m.id].claims, []);
+    assert.equal(local.conversations[m.id].waitingFor, undefined);
+    assert.equal(local.notes[0].from, other.id);
+    assert.equal(local.readUpTo[m.id], 123);
+    assert.deepEqual(await runs.listActions(undefined, m.id), []);
+  }
+  assert.equal(studio().meta(runs.list().find((m) => m.projectId === first.id).id).projectId, first.id);
+});
+test("space, occupied target, failure and cancellation leave existing data alone, conversations-only import never touches code", async () => {
+  const { projects, runs, transfer } = make();
+  const old = projects.findByFolder(code);
+  const n = projects.list().length;
+  const folder = file("workspace", "existing");
+  write(path.join(folder, "safe"), "do not overwrite");
+  await transfer.open(archive);
+  await assert.rejects(transfer.import(folder, "second"), /空文件夹/);
+  const { statfs } = fs.promises;
+  try {
+    fs.promises.statfs = async () => ({ bavail: 0, bsize: 4096 });
+    await assert.rejects(transfer.import(file("workspace", "low"), "second"), /空间不足/);
+  } finally {
+    fs.promises.statfs = statfs;
+  }
+  assert.equal(fs.existsSync(file("workspace", "low")), false);
+  const backup = fs.readdirSync(file("runs"));
+  const fail = projects.commitTransfer;
+  try {
+    projects.commitTransfer = () => {
+      throw new Error("模拟登记失败");
+    };
+    await assert.rejects(transfer.import(file("workspace", "rollback"), "second"), /模拟登记失败/);
+  } finally {
+    projects.commitTransfer = fail;
+  }
+  assert.equal(fs.existsSync(file("workspace", "rollback")), false);
+  assert.deepEqual(fs.readdirSync(file("runs")), backup);
+  assert.equal(projects.list().length, n);
+  let cancel;
+  cancel = new ProjectTransfer({
+    projects,
+    runs,
+    root,
+    version: "2.7.0",
+    groups,
+    boardPath: board,
+    progress: (p) => {
+      if (p.label.includes("写入") && p.percent > 0) cancel.cancel();
+    },
+  });
+  await cancel.open(archive);
+  await assert.rejects(cancel.import(file("workspace", "cancel"), "second"), /取消/);
+  assert.equal(fs.existsSync(file("workspace", "cancel")), false);
+  assert.deepEqual(fs.readdirSync(file("runs")), backup);
+  const small = file("no-code.starweave");
+  await transfer.preview(old.id);
+  await transfer.export(old.id, false, [], small);
+  assert.equal((await transfer.open(small)).withCode, false);
+  await assert.rejects(transfer.import(file("workspace", "missing"), "second"), /已有|不存在/);
+  await transfer.import(folder, "second");
+  assert.deepEqual(fs.readdirSync(folder), ["safe"]);
+  assert.equal(fs.readFileSync(path.join(folder, "safe"), "utf8"), "do not overwrite");
+});
+
+test("a profile or a stored login cannot be used as source or target, even when aliased", async () => {
+  const { projects, transfer } = make();
+  const folder = file("logins", "codex");
+  write(path.join(folder, "auth.json"), "private-login-token");
+  const inside = projects.create("错误目录", folder);
+  assert.match((await transfer.preview(inside.id)).codeError, /工作室数据/);
+  const out = file("private.starweave");
+  await assert.rejects(transfer.export(inside.id, true, [], out), /工作室数据/);
+  assert.ok(!fs.existsSync(out));
+  await transfer.open(archive);
+  await assert.rejects(transfer.import(file("data", "private"), "second"), /工作室数据/);
+  assert.ok(!fs.existsSync(file("data", "private")));
+  if (process.platform !== "win32") {
+    fs.symlinkSync(folder, file("alias"));
+    await assert.rejects(transfer.import(file("alias", "private"), "second"), /工作室数据/);
+  }
+});
+
+test("cancelling after packaging starts removes partial outputs and releases the project", async () => {
+  const { projects, runs } = make();
+  const p = projects.findByFolder(code);
+  const out = file("never.starweave");
+  let transfer;
+  const before = fs.readdirSync(root);
+  transfer = new ProjectTransfer({
+    projects,
+    runs,
+    root,
+    version: "2.7.0",
+    groups,
+    boardPath: board,
+    progress: (update) => {
+      if (update.label === "正在打包" && update.percent > 0) transfer.cancel();
+    },
+  });
+  await transfer.preview(p.id);
+  await assert.rejects(transfer.export(p.id, true, [], out), /已取消/);
+  assert.deepEqual(fs.readdirSync(root), before);
+  assert.equal(runs.isTransferring(p.id), false);
+});
+
+test("import archives with foreign machine roots without rebasing paths in ordinary text", async () => {
+  const { transfer, runs } = make();
+  const { writeArchive } = await import(new URL("transferArchive.ts", main));
+  for (const [tag, folder] of [
+    ["win", String.raw`C:\Users\Alice\程序`],
+    ["mac", "/Users/李明/桌面/程序"],
+  ]) {
+    const source = file("foreign-" + tag),
+      text = "上次保存到 " + folder;
+    write(source, JSON.stringify({ k: "user", seq: 1, t: 123, text }) + "\n");
+    const pkg = file("foreign-" + tag + ".starweave");
+    await writeArchive(
+      pkg,
+      "2.7.0",
+      {
+        name: "项目",
+        folder,
+        createdAt: 10,
+        withCode: true,
+        board: { notes: [], conversations: {} },
+        runs: [
+          { id: "foreign", title: "任务", startedAt: 123, options: { groupId: "second", permission: "full" }, status: "running" },
+        ],
+      },
+      [{ source, path: "runs/foreign/events.jsonl", size: fs.statSync(source).size, mode: 420 }]
+    );
+    await transfer.open(pkg);
+    const target = file("workspace", "to-" + tag);
+    const p = await transfer.import(target);
+    const run = runs.transferMetas(p.id)[0];
+    assert.equal(run.transfer.from, folder);
+    assert.equal(run.workdir, target);
+    assert.equal(events(run.id)[0].text, text);
+    assert.equal(run.status, "stopped");
+  }
+});
+
+test("adding a conversation or attachment after preview requires a new inventory even without code", async () => {
+  const { projects, transfer } = make();
+  const p = projects.findByFolder(code);
+  await transfer.preview(p.id);
+  const late = file("attachments", "run-a", "late.txt");
+  write(late, "not in preview");
+  try {
+    await assert.rejects(transfer.export(p.id, false, [], file("late.starweave")), /清单/);
+  } finally {
+    fs.unlinkSync(late);
+  }
+});
+
+test("if a user puts a file in the target while importing, it survives and no project is published", async () => {
+  const ctx = make();
+  const dir = file("workspace", "race");
+  fs.mkdirSync(dir);
+  const keep = path.join(dir, "existing-file");
+  const transfer = new ProjectTransfer({
+    ...ctx,
+    progress: (step) => {
+      if (step.label.includes("写入")) write(keep, "new local file");
+    },
+  });
+  await transfer.open(archive);
+  await assert.rejects(transfer.import(dir, "second"), /空文件夹/);
+  assert.deepEqual(fs.readdirSync(dir), ["existing-file"]);
+  assert.equal(fs.readFileSync(keep, "utf8"), "new local file");
+  assert.ok(!ctx.projects.findByFolder(dir));
+});
+
+test("a closed window cannot turn a committed transfer into a failed import", async () => {
+  const { projects, runs, transfer } = make();
+  const dir = file("workspace", "closing-window");
+  await transfer.open(archive);
+  projects.once("changed", () => { throw new Error("window closed"); });
+  const p = await transfer.import(dir, "second");
+  assert.equal(projects.findByFolder(dir).id, p.id);
+  assert.equal(runs.transferMetas(p.id).length, 2);
+  assert.equal(new ProjectStore().findByFolder(dir).id, p.id);
+});

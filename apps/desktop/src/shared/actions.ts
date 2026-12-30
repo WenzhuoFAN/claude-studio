@@ -173,6 +173,21 @@ export class ActionIndex {
   accept(e: RunEvent) {
     if (e.seq <= this.lastSeq) return;
     this.lastSeq = e.seq;
+    // Imported conversations have no live tools, leases, approvals or dispatch
+    // journal. Keep historical task numbering, but no actionable references.
+    if (e.k === "transfer") {
+      this.open.clear();
+      this.priorApprovals.clear();
+      this.tasks.clear();
+      this.waits.clear();
+      this.commands.clear();
+      this.question = undefined;
+      this.betweenTurns = false;
+      this.lastExit = e.seq;
+      this.lastExitAt = e.t;
+      this.resolvedRun = e.seq;
+      return;
+    }
     // A peer cannot answer a question or dismiss a pending permission request.
     if (e.k === "user" && e.projectFrom) return;
     // A new turn supersedes old failures and permission errors, including

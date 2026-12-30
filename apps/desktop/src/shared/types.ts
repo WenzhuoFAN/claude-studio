@@ -109,6 +109,8 @@ export interface AgentTestResult {
 
 /** Normalized events. The main process parses claude's stream-json into these. */
 export type RunEventBody =
+  /** Imported records before this boundary are history only. */
+  | { k: "transfer" }
   /** steer: sent while Claude was working (live = straight into the running turn, queued = after the turn, redirect = turn interrupted for it) */
   | { k: "user"; text: string; attachments?: Attachment[]; steer?: "live" | "queued" | "redirect"; sid?: string;
       /** Same-project instructions use the input queue but carry no user approval. */
@@ -344,6 +346,14 @@ export interface Project {
 }
 
 export interface RunMeta {
+  /** Local-only, bounded summary built during import. Consumed on successful delivery. */
+  transfer?: {
+    pending: boolean;
+    from: string;
+    git?: { branch: string; commit: string; changes: string[] };
+    planStep?: string;
+    digest: { goal: string; recent: string[]; step: string; unfinished: string[] };
+  };
   coordinator?: boolean;
   managedLead?: string;
   isolatedModule?: boolean;
@@ -532,7 +542,34 @@ export interface SetupInfo {
   node: string | null;
 }
 
+export interface TransferProgress { label: string; percent?: number }
+export interface TransferPreview {
+  name: string;
+  runs: number;
+  attachmentBytes: number;
+  codeBytes: number;
+  optional: { path: string; size: number; secret: boolean }[];
+  excluded: string[];
+  warnings: string[];
+  codeError?: string;
+}
+export interface TransferImport {
+  name: string;
+  runs: number;
+  withCode: boolean;
+  bytes: number;
+  missingGroups: number;
+  groups: { id: string; name: string }[];
+  warnings: string[];
+}
+
 export interface MaoApi {
+  previewTransfer(projectId: string): Promise<TransferPreview>;
+  exportTransfer(projectId: string, withCode: boolean, selected: string[]): Promise<string | null>;
+  openTransfer(): Promise<TransferImport | null>;
+  importTransfer(folder: string, groupId?: string): Promise<Project>;
+  cancelTransfer(): Promise<void>;
+  onTransferProgress(cb: (progress: TransferProgress) => void): () => void;
   getAccount(): Promise<AccountStatus>;
   onAccountChanged(cb: (status: AccountStatus) => void): () => void;
   requestAccountEmail(email: string): Promise<string>;

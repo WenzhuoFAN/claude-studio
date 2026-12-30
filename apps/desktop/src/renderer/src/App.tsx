@@ -47,6 +47,7 @@ import { SettingsPage } from "./Settings";
 import { AccountAvatar, AccountPage } from "./AccountPage";
 import type { AccountStatus } from "../../shared/account";
 import { WorkspaceIcon } from "./WorkspaceIcon";
+import { TransferDialog } from "./TransferDialog";
 import { shortToolName, TOOL_LABEL, summarizeToolGroup } from "./toolActivity";
 import { useUpdateStatus } from "./useUpdateStatus";
 import { inProgress, progress, splitProjects } from "./progress";
@@ -297,7 +298,7 @@ function Modal(props: { title: string; children: ReactNode; onClose: () => void 
   );
 }
 
-function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreated: (p: Project) => void }) {
+function NewProjectModal({ onClose, onCreated, onImport }: { onClose: () => void; onCreated: (p: Project) => void; onImport: () => void }) {
   const [name, setName] = useState("");
   const [folder, setFolder] = useState("");
   const [err, setErr] = useState<string | null>(null);
@@ -349,6 +350,9 @@ function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreate
       </div>
       {err && <div className="modal-err">{err}</div>}
       <div className="modal-actions">
+        <button className="btn ghost transfer-start" onClick={onImport}>
+          <WorkspaceIcon name="update" />导入交接包
+        </button>
         <button className="btn" onClick={onClose}>
           取消
         </button>
@@ -507,6 +511,7 @@ function Sidebar(props: {
   onSelectRun: (id: string) => void;
   onNewConversation: (projectId: string) => void;
   onNewProject: () => void;
+  onTransfer: (project?: Project) => void;
   onSettings: () => void;
   account: AccountStatus;
   onAccount: () => void;
@@ -686,6 +691,9 @@ function Sidebar(props: {
         <button title="打开项目文件夹" onClick={() => mao.openPath(p.folder)}>
           <WorkspaceIcon name="folder" size={14} />
         </button>
+        <button title="导出交接包" aria-label="导出交接包" onClick={() => props.onTransfer(p)}>
+          <WorkspaceIcon name="upload" size={14} />
+        </button>
         <button title="重命名" onClick={() => props.onRename(p)}>
           <WorkspaceIcon name="edit" size={14} />
         </button>
@@ -820,6 +828,10 @@ function Sidebar(props: {
       </nav>
       <div className="projects-head">
         <span>{term ? "搜索结果" : grouped ? "正在推进 " + ahead.length : "项目"}</span>
+        <button className="btn small icon ghost transfer-start-icon" title="导入交接包" aria-label="导入交接包"
+          onClick={() => { setQuery(""); props.onTransfer(); }}>
+          <WorkspaceIcon name="update" size={15} />
+        </button>
         <button
           className="new-project"
           onClick={() => {
@@ -1123,14 +1135,15 @@ function buildChat(events: RunEvent[]): ChatItem[] {
         if (last?.type === "stderr") last.lines.push(ev.text);
         else out.push({ type: "stderr", seq: ev.seq, lines: [ev.text] });
         break;
+      case "transfer":
       case "exit":
         settleTools(ev.t);
         // delegations still running when claude exited were killed with it
         for (const d of delIdx.values()) if (!d.result && !d.ended) {
-          d.ended = ev.redirect ? "已打断" : ev.stopped ? "已停止" : "已中断";
+          d.ended = ev.k === "transfer" ? "已停止" : ev.redirect ? "已打断" : ev.stopped ? "已停止" : "已中断";
           d.endedT = ev.t;
         }
-        if (ev.stopped || ev.code !== 0 || !lastResult) {
+        if (ev.k === "exit" && (ev.stopped || ev.code !== 0 || !lastResult)) {
           if (lastResult) lastResult.aborted = true;
           out.push({ type: "exit", ev, stderr: ev.stopped ? [] : [...stderrTail] });
         }
@@ -1307,9 +1320,10 @@ export interface WelcomeProps {
   group?: WorkGroup;
   onPick: (projectId: string) => void;
   onNewProject: () => void;
+  onImport: () => void;
 }
 
-function Welcome({ projects, project, group, onPick, onNewProject }: WelcomeProps) {
+function Welcome({ projects, project, group, onPick, onNewProject, onImport }: WelcomeProps) {
   const others = group ? group.members.length - (group.deputy ? 1 : 0) : 0;
   const team = group && [
     who(group.lead).name + " 带队",
@@ -1349,9 +1363,14 @@ function Welcome({ projects, project, group, onPick, onNewProject }: WelcomeProp
             </button>
           </div>
         ) : (
-          <button className="btn primary wstart" onClick={onNewProject}>
-            <WorkspaceIcon name="plus" size={17} />新项目
-          </button>
+          <div className="row wrap">
+            <button className="btn primary wstart" onClick={onNewProject}>
+              <WorkspaceIcon name="plus" size={17} />新项目
+            </button>
+            <button className="btn wstart" onClick={onImport}>
+              <WorkspaceIcon name="update" size={17} />导入交接包
+            </button>
+          </div>
         )}
       </div>
     </div>
@@ -1464,7 +1483,15 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
     paused: pausedResult, foldThrough, assignments: props.assignments,
     ordinaryTools: items => toolSections(items).every(s => s.kind === "log"),
   }), [flat, pausedResult, foldThrough, props.assignments]);
-  const resolved = useMemo(() => new Set(props.events.flatMap(e => e.k === "action_resolved" ? [e.key] : [])), [props.events]);
+  const { resolved, transferred } = useMemo(() => {
+    const resolved = new Set<string>();
+    let transferred = -1;
+    for (const e of props.events) {
+      if (e.k === "transfer") { transferred = e.seq; resolved.clear(); }
+      if (e.k === "action_resolved") resolved.add(e.key);
+    }
+    return { resolved, transferred };
+  }, [props.events]);
   const hasPendingTools = useMemo(() => props.running && items.some(group => group.type === "tools" && group.items.some(item => item.pending)), [items, props.running]);
   const ref = useRef<HTMLDivElement>(null);
   // The view follows the newest record until the reader moves up, however little, or opens something large. Back at the end it follows again.
@@ -1726,7 +1753,7 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
                   return (
                     <Fragment key={ev.seq}>
                       <ToolLine item={section.item} />
-                      {props.meta && (
+                      {props.meta && ev.seq > transferred && (
                         <DenyCard toolId={ev.id} tool={ev.name} cmd={ev.cmd ?? ev.summary} meta={props.meta} project={props.project}
                           running={props.running} resolved={resolved.has("approval:" + ev.id)} />
                       )}
@@ -2730,10 +2757,19 @@ function AppInner() {
     setError(null);
   };
 
+  const openTransfer = (source?: Project) => setModal(
+    <TransferDialog source={source} agents={agents} onClose={() => setModal(null)} onImported={async (p) => {
+      setModal(null);
+      const latest = (await mao.listRuns().catch(() => [])).find(r => r.projectId === p.id && !r.archivedAt);
+      if (latest) void selectRun(latest.id);
+      else newConversation(p.id);
+    }} />,
+  );
   const openNewProject = () =>
     setModal(
       <NewProjectModal
         onClose={() => setModal(null)}
+        onImport={() => openTransfer()}
         onCreated={(p) => {
           setModal(null);
           newConversation(p.id);
@@ -2961,7 +2997,7 @@ function AppInner() {
         project={project}
         annots={meta ? annots.filter((a) => a.runId === meta.id) : []}
         onAnnotate={meta ? (a) => setAnnots((l) => [...l, { ...a, id: Math.random().toString(36).slice(2), runId: meta.id }]) : undefined}
-        welcome={{ projects, group, onPick: newConversation, onNewProject: openNewProject }}
+        welcome={{ projects, group, onPick: newConversation, onNewProject: openNewProject, onImport: () => openTransfer() }}
         authWait={(id) => !!auth?.[id] && auth[id].state !== "ok" && auth[id].state !== "missing" && auth[id].state !== "signed_out"}
       />
     ),
@@ -3020,6 +3056,7 @@ function AppInner() {
         onSelectRun={selectRun}
         onNewConversation={newConversation}
         onNewProject={openNewProject}
+        onTransfer={openTransfer}
         onRename={(p) => setModal(<RenameModal project={p} onClose={() => setModal(null)} />)}
         onSettings={() => setShowSettings(true)}
         account={account}

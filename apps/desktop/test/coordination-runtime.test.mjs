@@ -323,8 +323,10 @@ test("archived modules give back their worktree once released, and get it again 
   assert.equal(existsSync(done.workdir), false);
   assert.equal(existsSync(open.workdir), true, "unreleased work is never thrown away");
   assert.equal(git(root, "branch", "--list", "studio/modules/*").split("\n").length, 1);
+  assert.deepEqual(control.transferWorkdirs("p"), [open.workdir]);
   await control.restoreTree(open);
   await control.restoreTree(done);
+  assert.deepEqual(new Set(control.transferWorkdirs("p")), new Set([open.workdir, done.workdir]));
   delete done.archivedAt;
   assert.ok(existsSync(path.join(done.workdir, done.id)), "starts again from the released state");
   assert.equal(control.access(modules[1], done, true), true);
@@ -434,4 +436,20 @@ test("quota resumption respects the current supervisor, manual takeover, deferra
   assert.equal(control.resumeEpoch(worker), undefined);
   data.owner = "guest";
   assert.equal(control.resumeEpoch(manager), undefined);
+});
+
+test("project export excludes coordination changes and accounts for queued follow-ups", async t => {
+  const { env, control, setup, modules } = example(t);
+  env.runs.isTransferring = id => id === "p";
+  await assert.rejects(setup("managed"), /导出/);
+  env.runs.isTransferring = () => false;
+  await setup("managed");
+  modules.push({ id: "another", startedAt: 5, projectId: "p", workdir: env.folder, status: "done" });
+  env.runs.isTransferring = () => true;
+  control.observe();
+  assert.equal(control.busy("p"), false);
+  env.runs.isTransferring = () => false;
+  control.observe();
+  assert.equal(control.busy("p"), true);
+  assert.equal(control.busy("another-project"), false);
 });

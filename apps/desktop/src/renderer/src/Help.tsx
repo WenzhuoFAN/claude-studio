@@ -39,7 +39,7 @@ export function Help({ children, wide }: { children: ReactNode; wide?: boolean }
           <div ref={bubble} className={"help-bubble" + (wide ? " wide" : "")} role="tooltip" style={pos ? { left: pos.left, top: pos.top } : { left: -9999, top: 0 }}>
             {children}
           </div>,
-          document.body,
+          icon.current?.closest("dialog[open]") ?? document.body,
         )}
     </span>
   );
