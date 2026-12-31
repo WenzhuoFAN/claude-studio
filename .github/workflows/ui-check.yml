@@ -1,0 +1,24 @@
+name: ui-check
+on:
+  push:
+    branches: [ui-check-mac]
+permissions:
+  contents: read
+jobs:
+  rename:
+    runs-on: macos-15-intel
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test apps/desktop/test/mac-rename.test.mjs apps/desktop/test/mac-update.test.mjs
+      - run: bash ui-check/rename.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          path: shots

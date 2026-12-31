@@ -8,20 +8,36 @@
 import { app } from "electron";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { accessSync, closeSync, constants, createWriteStream, existsSync, mkdirSync, openSync, writeFileSync } from "node:fs";
+import { accessSync, closeSync, constants, createWriteStream, existsSync, lstatSync, mkdirSync, openSync, realpathSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import macSigning from "../../../../config/mac-signing.json" with { type: "json" };
+import { APP_NAME } from "../shared/brand.ts";
 
 export const RELEASES = "https://github.com/WenzhuoFAN/claude-studio/releases";
 const UPDATE_DIR = () => path.join(app.getPath("userData"), "update");
 export const UPDATE_LOG = () => path.join(UPDATE_DIR(), "update.log");
 
-/** The running .app bundle (…/Starweave Studio.app). */
+/** The running .app bundle (…/Starweave Studio.app), never the link left at its former name. */
 export function currentBundle(): string {
-  return path.resolve(app.getPath("exe"), "..", "..", "..");
+  const bundle = path.resolve(app.getPath("exe"), "..", "..", "..");
+  try {
+    return realpathSync(bundle);
+  } catch {
+    return bundle;
+  }
+}
+
+// macOS shows an app under its file name (Finder, Dock, System Settings → Privacy) when that differs
+// from the display name. Updates used to keep the file name of the first installation.
+const FORMER_NAMES = ["ClaudeStudio.app", "Claude 的工作室.app"];
+
+/** Where this copy belongs: beside itself under the product name. Names the user chose and occupied places are left alone. */
+export function brandedBundle(bundle = currentBundle()): string {
+  const target = path.join(path.dirname(bundle), APP_NAME + ".app");
+  return FORMER_NAMES.includes(path.basename(bundle)) && !lstatSync(target, { throwIfNoEntry: false }) ? target : bundle;
 }
 
 /** Can this copy replace itself? null = yes, otherwise why not (shown to the user). */
@@ -139,11 +155,26 @@ async function unpack(dir: string, version: string, file: MacFile | undefined, o
 }
 
 const HELPER = `#!/bin/bash
-# Starweave Studio: replace the app after it quits. Args: pid old-app new-app relaunch(1/0)
-PID="$1"; OLD="$2"; NEW="$3"; RELAUNCH="$4"
+# Starweave Studio: replace the app after it quits. Args: pid old-app new-app relaunch(1/0) final-app
+# An empty new-app only gives the installed app its final name.
+PID="$1"; OLD="$2"; NEW="$3"; RELAUNCH="$4"; FINAL="\${5:-$OLD}"
+rename_app() {
+  [ "$FINAL" != "$OLD" ] || return 0
+  if [ -e "$FINAL" ] || [ -L "$FINAL" ] || ! mv "$OLD" "$FINAL"; then echo "kept the name $OLD"; FINAL="$OLD"; return 0; fi
+  # Dock items and scripts may still point to the former name: leave a link that Finder does not show.
+  ln -s "$(basename "$FINAL")" "$OLD" && /usr/bin/chflags -h hidden "$OLD" 2>/dev/null
+  echo "$(date '+%F %T') renamed: $OLD -> $FINAL"
+}
 echo "$(date '+%F %T') waiting for pid $PID"
 for i in $(seq 1 240); do kill -0 "$PID" 2>/dev/null || break; sleep 0.5; done
 if kill -0 "$PID" 2>/dev/null; then echo "the app did not quit: update skipped"; exit 1; fi
+if [ -z "$NEW" ]; then
+  # Reopened already, or a background process is still using the files: the next quit tries again.
+  for i in $(seq 1 10); do pgrep -f "$OLD/Contents/" >/dev/null || break; sleep 0.5; done
+  if pgrep -f "$OLD/Contents/" >/dev/null; then echo "still in use: rename skipped"; exit 0; fi
+  rename_app
+  exit 0
+fi
 if [ ! -d "$NEW/Contents/MacOS" ]; then echo "new app missing: $NEW"; exit 1; fi
 /usr/bin/xattr -dr com.apple.quarantine "$NEW" 2>/dev/null
 BAK="$(dirname "$OLD")/.$(basename "$OLD" .app).old-$$.app"
@@ -156,20 +187,32 @@ fi
 rm -rf "$BAK"
 /usr/bin/xattr -dr com.apple.quarantine "$OLD" 2>/dev/null
 echo "$(date '+%F %T') updated: $OLD"
-[ "$RELAUNCH" = 1 ] && /usr/bin/open "$OLD"
+rename_app
+[ "$RELAUNCH" = 1 ] && /usr/bin/open "$FINAL"
 exit 0
 `;
 
 /** Start the helper (detached); the caller quits the app right after. */
 export function spawnMacInstaller(newApp: string, relaunch: boolean, bundle = currentBundle()): void {
+  if (!existsSync(newApp)) throw new Error("下载的新版本不见了，请重新检查更新");
+  startHelper(bundle, newApp, relaunch);
+}
+
+/** On quit without an update: an app still called ClaudeStudio.app gets the product name. */
+export function renameMacBundle(bundle = currentBundle()): boolean {
+  if (cannotSelfUpdate(bundle) || brandedBundle(bundle) === bundle) return false;
+  startHelper(bundle, "", false);
+  return true;
+}
+
+function startHelper(bundle: string, newApp: string, relaunch: boolean) {
   const dir = UPDATE_DIR();
   mkdirSync(dir, { recursive: true });
   const script = path.join(dir, "install.sh");
   writeFileSync(script, HELPER, { mode: 0o755 });
-  if (!existsSync(newApp)) throw new Error("下载的新版本不见了，请重新检查更新");
   const log = openSync(UPDATE_LOG(), "a");
   try {
-    const p = spawn("/bin/bash", [script, String(process.pid), bundle, newApp, relaunch ? "1" : "0"], { detached: true, stdio: ["ignore", log, log] });
+    const p = spawn("/bin/bash", [script, String(process.pid), bundle, newApp, relaunch ? "1" : "0", brandedBundle(bundle)], { detached: true, stdio: ["ignore", log, log] });
     p.once("error", (e) => console.error("[update] 无法启动安装脚本", e.message));
     if (!p.pid) throw new Error("无法启动安装脚本");
     p.unref();
