@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "no
 import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { locateCodex, managedNode, managedNpmCli } from "./locate.js";
+import { findCodex, managedNode, managedNpmCli } from "./locate.js";
 
 /** Run the boundary checks in the same isolated process that launches the
  * project command. The probe only touches files and a listener we own. */
@@ -57,7 +57,7 @@ export function restrictedProfileArgs(profile: string, root: string, tmp: string
  * Unsupported devices and configurations fail before project code runs. */
 export async function prepareWindowsCommand(root: string, cwd: string, tmp: string, program: string, args: string[]) {
   let codex: string;
-  try { codex = locateCodex(); }
+  try { codex = await findCodex(); }
   catch { throw new Error("Windows 尚未安装支持离线命令隔离的 Codex CLI，项目命令未执行。"); }
   if (!/\.exe$/i.test(codex)) throw new Error("Windows 需要原生 Codex 沙箱程序，项目命令未执行。");
   const installed = managedNode() || (!process.versions.electron ? process.execPath : undefined);

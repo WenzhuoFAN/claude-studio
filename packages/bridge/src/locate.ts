@@ -109,13 +109,18 @@ export const DSH_APP_PATHS = () =>
 let codexCache: string | undefined;
 let dshCache: string | undefined;
 
+/** Until when a missing Codex is not looked for again (see findCodex). */
+let codexAbsent = 0;
+
 /** Forget found locations (after the 「程序路径」 setting changed). */
 export function resetLocateCache(): void {
   codexCache = undefined;
   dshCache = undefined;
+  codexAbsent = 0;
 }
 
-export function locateCodex(): string {
+/** Everything that needs no search on Windows. */
+function knownCodex(): string | undefined {
   if (codexCache && existsSync(codexCache)) return codexCache;
   codexCache = undefined;
   const override = process.env.CODEX_PATH;
@@ -126,28 +131,21 @@ export function locateCodex(): string {
   }
   // Installed by the app (Settings → 智能体 → 安装): before anything else.
   const managed = managedCodex();
-  if (managed) return (codexCache = managed);
-  if (!WIN) {
-    // macOS: codex on PATH (npm / Homebrew / nvm), the login shell, then the Codex app bundle.
-    const p = findUnix("codex") ?? firstExisting(CODEX_APP_PATHS());
-    if (p) return (codexCache = p);
-    throw new Error("Codex executable not found. Install Codex (npm i -g @openai/codex, or the Codex app) or set CODEX_PATH.");
+  return managed && (codexCache = managed);
+}
+
+// Ask Windows where the Codex app package is installed.
+const STORE_QUERY = ["-NoProfile", "-NonInteractive", "-Command", "(Get-AppxPackage OpenAI.Codex | Select-Object -First 1).InstallLocation"];
+const STORE_LIMITS = { encoding: "utf8", windowsHide: true, timeout: 20000 } as const;
+
+/** The program in the folder Windows named, or one found without that answer. */
+function windowsCodex(answer: string): string {
+  const folder = answer.trim();
+  if (folder) {
+    const p = path.join(folder, "app", "resources", "codex.exe");
+    if (existsSync(p)) return (codexCache = p);
   }
-  // 1) Ask Windows where the Codex app package is installed.
-  try {
-    const out = execFileSync(
-      "powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-Command", "(Get-AppxPackage OpenAI.Codex | Select-Object -First 1).InstallLocation"],
-      { encoding: "utf8", windowsHide: true, timeout: 20000 },
-    ).trim();
-    if (out) {
-      const p = path.join(out, "app", "resources", "codex.exe");
-      if (existsSync(p)) return (codexCache = p);
-    }
-  } catch {
-    /* fall through */
-  }
-  // 2) Fallback: scan WindowsApps for OpenAI.Codex_* (pick the newest by name).
+  // Fallback: scan WindowsApps for OpenAI.Codex_* (pick the newest by name).
   const root = "C:\\Program Files\\WindowsApps";
   try {
     const dirs = readdirSync(root).filter((d) => d.startsWith("OpenAI.Codex_")).sort().reverse();
@@ -158,7 +156,7 @@ export function locateCodex(): string {
   } catch {
     /* WindowsApps is usually not listable; ignore */
   }
-  // 3) Last resort: codex on PATH.
+  // Last resort: codex on PATH.
   try {
     const out = execFileSync("where.exe", ["codex"], { encoding: "utf8", windowsHide: true }).split(/\r?\n/)[0]?.trim();
     if (out && existsSync(out)) return (codexCache = out);
@@ -166,6 +164,43 @@ export function locateCodex(): string {
     /* ignore */
   }
   throw new Error("Codex executable not found. Install the Codex app or set CODEX_PATH.");
+}
+
+export function locateCodex(): string {
+  const known = knownCodex();
+  if (known) return known;
+  if (!WIN) {
+    // macOS: codex on PATH (npm / Homebrew / nvm), the login shell, then the Codex app bundle.
+    const p = findUnix("codex") ?? firstExisting(CODEX_APP_PATHS());
+    if (p) return (codexCache = p);
+    throw new Error("Codex executable not found. Install Codex (npm i -g @openai/codex, or the Codex app) or set CODEX_PATH.");
+  }
+  let answer = "";
+  try {
+    answer = execFileSync("powershell.exe", STORE_QUERY, STORE_LIMITS);
+  } catch {
+    /* look elsewhere */
+  }
+  return windowsCodex(answer);
+}
+
+/**
+ * The same for a command of an API member. Windows can take 20 seconds to say that there is no Codex, and a
+ * bridge that stands still that long loses its connection to the app. So it goes on meanwhile, and a
+ * missing program is not searched for again with every command.
+ */
+export async function findCodex(): Promise<string> {
+  const known = knownCodex();
+  if (known) return known;
+  if (!WIN) return locateCodex();
+  if (Date.now() < codexAbsent) throw new Error("Codex executable not found.");
+  const answer = await new Promise<string>((done) => execFile("powershell.exe", STORE_QUERY, STORE_LIMITS, (err, out) => done(err ? "" : out)));
+  try {
+    return windowsCodex(answer);
+  } catch (e) {
+    codexAbsent = Date.now() + 5 * 60_000;
+    throw e;
+  }
 }
 
 export function locateDsh(): string {
