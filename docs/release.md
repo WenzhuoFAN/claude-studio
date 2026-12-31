@@ -79,7 +79,7 @@
 | GitHub 更新源 | `WenzhuoFAN/claude-studio` 的正式 Releases |
 | 内部包名与应用 ID | `claude-studio`、`io.github.claude-studio` |
 | Windows | 内部可执行文件 `ClaudeStudio.exe`，对外快捷方式名 `Starweave Studio` |
-| macOS | 既有签名身份、应用与辅助程序标识、钥匙串标识。更新要兼容旧的 `ClaudeStudio.app` 安装路径 |
+| macOS | 既有签名身份、应用与辅助程序标识、钥匙串标识。更新会把旧的 `ClaudeStudio.app` 改名为 `Starweave Studio.app`，不在原路径留链接，否则系统权限列表仍显示旧名 |
 | 应用数据 | 两个平台都沿用 `Claude 的工作室` 子目录，具体路径见[安装与迁移](installation.md) |
 
 Windows 正式安装包当前未签名，更新依据 `latest.yml` 检查摘要，配置未启用发布者签名验证。macOS 使用项目自己的证书，未通过 Apple Developer ID 签名和公证。Mac 更新器下载 ZIP 后校验 SHA-512、应用标识、版本以及两种架构的签名身份。

@@ -27,7 +27,7 @@ The desktop app includes its runtime. You can skip the ZIP, blockmaps, update ma
 
 > **Upgrading from Claude 的工作室**
 >
-> The app was renamed Starweave Studio in v2.1.0. Use Settings → About & Updates in your existing copy. Your installation, accounts, projects and conversations stay in place. On macOS, the updater can replace an existing `ClaudeStudio.app` in place. Keep the original data folder.
+> The app was renamed Starweave Studio in v2.1.0. Use Settings → About & Updates in your existing copy. Your accounts, projects and conversations stay in place. On macOS, an existing `ClaudeStudio.app` is renamed to `Starweave Studio.app` automatically. Keep the original data folder.
 
 ![Starweave Studio on Windows with a sample project, agent conversation and live task progress](docs/screenshots/windows.png)
 
@@ -50,6 +50,8 @@ Expand a task to see which files were written and which still need review. A com
 | --- | --- |
 | Pick a lead, an optional deputy and team members | Settings → Workgroups (工作组) |
 | Control parallel work, scheduling and task splitting | Settings → Task scheduling (任务调度) |
+| Add or change requirements while a task runs | Just [send a message](docs/collaboration.md#输入和修改要求). The lead reads it during the task and decides how to adjust |
+| Decide what to do next | When work pauses, one suggested instruction appears above the message field. Press Tab to use it |
 | Follow dependencies, retries and file changes | Task panel → Progress (任务进度) |
 | Compare available subscription quotas and API balances | Remaining quota (剩余额度), where supported by the provider |
 | Follow several projects at once | In progress (正在推进) in the sidebar shows each conversation's current step and which one waits for you |

@@ -8,12 +8,13 @@
 import { app } from "electron";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { accessSync, closeSync, constants, createWriteStream, existsSync, mkdirSync, openSync, writeFileSync } from "node:fs";
+import { accessSync, closeSync, constants, createWriteStream, existsSync, lstatSync, mkdirSync, openSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import macSigning from "../../../../config/mac-signing.json" with { type: "json" };
+import { brandedMacPath } from "../shared/brand.ts";
 
 export const RELEASES = "https://github.com/WenzhuoFAN/claude-studio/releases";
 const UPDATE_DIR = () => path.join(app.getPath("userData"), "update");
@@ -22,6 +23,12 @@ export const UPDATE_LOG = () => path.join(UPDATE_DIR(), "update.log");
 /** The running .app bundle (…/Starweave Studio.app). */
 export function currentBundle(): string {
   return path.resolve(app.getPath("exe"), "..", "..", "..");
+}
+
+/** Where this copy belongs: beside itself under the product name. Names the user chose and occupied places are left alone. */
+export function brandedBundle(bundle = currentBundle()): string {
+  const target = brandedMacPath(bundle);
+  return target !== bundle && lstatSync(target, { throwIfNoEntry: false }) ? bundle : target;
 }
 
 /** Can this copy replace itself? null = yes, otherwise why not (shown to the user). */
@@ -139,11 +146,49 @@ async function unpack(dir: string, version: string, file: MacFile | undefined, o
 }
 
 const HELPER = `#!/bin/bash
-# Starweave Studio: replace the app after it quits. Args: pid old-app new-app relaunch(1/0)
-PID="$1"; OLD="$2"; NEW="$3"; RELAUNCH="$4"
+# Starweave Studio: replace the app after it quits. Args: pid old-app new-app relaunch(1/0) final-app
+# An empty new-app only gives the installed app its final name.
+PID="$1"; OLD="$2"; NEW="$3"; RELAUNCH="$4"; FINAL="\${5:-$OLD}"
+rename_app() {
+  [ "$FINAL" != "$OLD" ] || return 0
+  if [ -e "$FINAL" ] || [ -L "$FINAL" ] || ! mv "$OLD" "$FINAL"; then echo "kept the name $OLD"; FINAL="$OLD"; return 0; fi
+  echo "$(date '+%F %T') renamed: $OLD -> $FINAL"
+  # Leave no link at the old path: System Settings would keep showing the old name, the Dock a second icon.
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$FINAL" 2>/dev/null
+  repin_dock
+}
+# The Dock drops an item whose file is gone. Point ours, if there is one, to the new path.
+repin_dock() {
+  local list i=0 item url changed=
+  list="$(mktemp -t studio-dock)" && /usr/bin/defaults export com.apple.dock "$list" 2>/dev/null || return 0
+  edit() { /usr/libexec/PlistBuddy -c "$1" "$list" 2>/dev/null; }
+  while item=":persistent-apps:$i:tile-data" && edit "Print $item" >/dev/null; do
+    url="$(edit "Print $item:file-data:_CFURLString")"
+    case "$url" in
+      "$OLD" | "$OLD/") url="$FINAL" ;;
+      "file://\${OLD// /%20}/") url="file://\${FINAL// /%20}/" ;;
+      *) url= ;;
+    esac
+    if [ -n "$url" ] && edit "Set $item:file-data:_CFURLString $url"; then
+      edit "Delete $item:file-data:_CFURLAliasData"; edit "Delete $item:book"
+      edit "Set $item:file-label $(basename "$FINAL" .app)"
+      changed=1
+    fi
+    i=$((i + 1))
+  done
+  if [ -n "$changed" ] && /usr/bin/defaults import com.apple.dock "$list"; then /usr/bin/killall Dock; sleep 1; echo "Dock item updated"; fi
+  rm -f "$list"
+}
 echo "$(date '+%F %T') waiting for pid $PID"
 for i in $(seq 1 240); do kill -0 "$PID" 2>/dev/null || break; sleep 0.5; done
 if kill -0 "$PID" 2>/dev/null; then echo "the app did not quit: update skipped"; exit 1; fi
+if [ -z "$NEW" ]; then
+  # Reopened already, or a background process is still using the files: the next quit tries again.
+  for i in $(seq 1 10); do pgrep -f "$OLD/Contents/" >/dev/null || break; sleep 0.5; done
+  if pgrep -f "$OLD/Contents/" >/dev/null; then echo "still in use: rename skipped"; exit 0; fi
+  rename_app
+  exit 0
+fi
 if [ ! -d "$NEW/Contents/MacOS" ]; then echo "new app missing: $NEW"; exit 1; fi
 /usr/bin/xattr -dr com.apple.quarantine "$NEW" 2>/dev/null
 BAK="$(dirname "$OLD")/.$(basename "$OLD" .app).old-$$.app"
@@ -156,20 +201,32 @@ fi
 rm -rf "$BAK"
 /usr/bin/xattr -dr com.apple.quarantine "$OLD" 2>/dev/null
 echo "$(date '+%F %T') updated: $OLD"
-[ "$RELAUNCH" = 1 ] && /usr/bin/open "$OLD"
+rename_app
+[ "$RELAUNCH" = 1 ] && /usr/bin/open "$FINAL"
 exit 0
 `;
 
 /** Start the helper (detached); the caller quits the app right after. */
 export function spawnMacInstaller(newApp: string, relaunch: boolean, bundle = currentBundle()): void {
+  if (!existsSync(newApp)) throw new Error("下载的新版本不见了，请重新检查更新");
+  startHelper(bundle, newApp, relaunch);
+}
+
+/** On quit without an update: an app still called ClaudeStudio.app gets the product name. */
+export function renameMacBundle(bundle = currentBundle()): boolean {
+  if (cannotSelfUpdate(bundle) || brandedBundle(bundle) === bundle) return false;
+  startHelper(bundle, "", false);
+  return true;
+}
+
+function startHelper(bundle: string, newApp: string, relaunch: boolean) {
   const dir = UPDATE_DIR();
   mkdirSync(dir, { recursive: true });
   const script = path.join(dir, "install.sh");
   writeFileSync(script, HELPER, { mode: 0o755 });
-  if (!existsSync(newApp)) throw new Error("下载的新版本不见了，请重新检查更新");
   const log = openSync(UPDATE_LOG(), "a");
   try {
-    const p = spawn("/bin/bash", [script, String(process.pid), bundle, newApp, relaunch ? "1" : "0"], { detached: true, stdio: ["ignore", log, log] });
+    const p = spawn("/bin/bash", [script, String(process.pid), bundle, newApp, relaunch ? "1" : "0", brandedBundle(bundle)], { detached: true, stdio: ["ignore", log, log] });
     p.once("error", (e) => console.error("[update] 无法启动安装脚本", e.message));
     if (!p.pid) throw new Error("无法启动安装脚本");
     p.unref();

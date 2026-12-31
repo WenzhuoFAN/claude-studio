@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { MacAccess, MacPermissions, MacPrivacyPane, MaoApi } from "../../shared/types";
+import { APP_NAME } from "../../shared/brand";
 import { WorkspaceIcon } from "./WorkspaceIcon";
 
 const mao = (window as unknown as { mao: MaoApi }).mao;
@@ -46,6 +47,8 @@ export function MacPermissionsPage({ bundle }: { bundle?: string }) {
       setError("请手动打开「系统设置 → 隐私与安全性」，选择" + (pane === "screen" ? "「屏幕与系统音频录制」" : "「辅助功能」") + "。");
     }
   };
+  // System Settings lists an app under its file name.
+  const name = bundle?.split("/").pop()?.replace(/\.app$/, "") || APP_NAME;
   return (
     <section className="s-permissions">
       <header className="page-head">
@@ -72,7 +75,7 @@ export function MacPermissionsPage({ bundle }: { bundle?: string }) {
       {error && <div className="set-hint bad-text" role="alert">{error}</div>}
       <div className="permission-help">
         <b>如何授权</b>
-        <p>在「隐私与安全性」里为当前应用打开对应开关。模拟输入由「辅助功能」管理。返回这里会自动检查，若系统提示重启，请先保存工作。</p>
+        <p>在「隐私与安全性」里为「{name}」打开对应开关，工作室启动的智能体共用这一项。模拟输入由「辅助功能」管理。返回这里会自动检查，若系统提示重启，请先保存工作。</p>
         {bundle && <code>{bundle}</code>}
         <p className="muted">子进程的结果仅供参考。脚本在终端或其他应用中运行时，需在实际运行环境里复查。</p>
       </div>

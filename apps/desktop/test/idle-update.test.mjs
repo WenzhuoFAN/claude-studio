@@ -92,6 +92,27 @@ test("unmanaged updates keep their normal behavior, a short queued turn resets t
   assert.equal(f.idle.installing, false);
 });
 
+test("an approved update that also renames ClaudeStudio.app counts as installed, another copy does not", async (t) => {
+  const real = [Object.getOwnPropertyDescriptor(process, "execPath"), Object.getOwnPropertyDescriptor(process, "platform")];
+  const restore = () => ["execPath", "platform"].forEach((key, i) => Object.defineProperty(process, key, real[i]));
+  t.after(restore);
+  const at = (app) => Object.defineProperty(process, "execPath", { ...real[0], value: app + "/Contents/MacOS/Starweave Studio" });
+  for (const [app, state] of [["/Applications/Starweave Studio.app", "installed"], ["/Users/me/Starweave Studio.app", "error"]]) {
+    const f = fixture(t);
+    f.managed = true;
+    Object.defineProperty(process, "platform", { ...real[1], value: "darwin" });
+    at("/Applications/ClaudeStudio.app");
+    f.idle.authorize(grant);
+    await f.pass(30000);
+    assert.equal(f.status().state, "installing");
+    at(app);
+    f.current = grant.version;
+    f.boot();
+    assert.equal(f.status().state, state);
+    restore();
+  }
+});
+
 test("work arriving during async verification invalidates it, even if it ends before verification", async (t) => {
   const f = fixture(t);
   let finish;

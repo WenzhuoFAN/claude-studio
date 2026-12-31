@@ -12,9 +12,9 @@ Windows 选名字以 `StarweaveStudio-Setup-` 开头、以 `.exe` 结尾的安�
 
 当前 Mac 安装包使用项目自建签名，未使用 Apple Developer ID 进行签名和公证。先核实来源。若你无法确认文件可信，暂停安装。如已核实，请按「系统设置 → 隐私与安全性」的提示操作。不要关闭系统保护。
 
-### 老用户看到 ClaudeStudio.app 或旧目录名
+### 老用户看到 ClaudeStudio 或旧目录名
 
-这是为兼容既有安装和数据而保留的名称。在正在使用的应用里点「设置 → 关于与更新」，避免同时安装两个副本。请勿重命名数据目录。详见[从旧版迁移](installation.md)。
+Mac 上的 `ClaudeStudio.app` 更新后会在完全退出时自动改名为 `Starweave Studio.app`。如果一直没有改名，请检查同一文件夹里是否已有另一份 `Starweave Studio.app`。Windows 的程序文件 `ClaudeStudio.exe` 和两个平台的数据目录名是为兼容既有安装保留的，请勿重命名。详见[从旧版迁移](installation.md)。
 
 ### 关闭窗口后任务还在运行，更新也没安装
 
@@ -61,6 +61,8 @@ Claude Code 或 Codex 登录失效时，按应用提示完成登录。Codex 的�
 ## Mac 录屏和输入
 
 「设置 → 系统权限」分别显示屏幕录制、辅助功能和模拟输入状态。能截屏不代表能操作键盘和鼠标。先核对当前应用路径，按需开启对应权限，然后返回工作室重新检查。
+
+权限列表里的「Starweave Studio」（改名前显示为「ClaudeStudio」）是工作室的条目，工作室启动的智能体共用它。大写的「Claude」是 Claude 桌面版，小写的「claude」通常是 Claude 桌面版启动的 Claude Code，它单独申请权限，与工作室无关。
 
 如果以前使用过临时签名的旧版，系统显示允许录屏但实际仍被拒绝，可以尝试重新登记旧条目。
 

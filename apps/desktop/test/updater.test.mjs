@@ -58,6 +58,14 @@ for (const [os, Updater] of [
     assert.deepEqual(state.installs, []);
   });
 
+  test(os + " an ordinary quit without an update only gives the Mac app its product name", () => {
+    reset();
+    new Updater();
+    app.emit("will-quit");
+    assert.deepEqual(state.installs, []);
+    assert.equal(state.renames, os === "macOS" ? 1 : 0);
+  });
+
   test(os + " a click installs what is only kept from installing itself on quit", async () => {
     const updater = await withPending();
     updater.setInstallGuard(() => true, () => false);

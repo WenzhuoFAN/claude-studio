@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { brandedMacPath } from "../shared/brand.ts";
 import { writePrivateJson } from "./profileStorage";
 import type { Updater } from "./updater";
 
@@ -32,6 +33,9 @@ interface Options {
 const compare = (a: string, b: string) => a.localeCompare(b, "en", { numeric: true });
 const quietMs = 30_000;
 const reason = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 240);
+
+/** The Mac updater may have given ClaudeStudio.app its current name: still the same copy. */
+const sameExe = (before: string) => before === process.execPath || (process.platform === "darwin" && brandedMacPath(before) === process.execPath);
 
 function checkGrant(g: InstallGrant) {
   if (!g?.projectId || !g.owner || !Number.isSafeInteger(g.revision) || g.revision < 0 ||
@@ -97,7 +101,7 @@ export class IdleUpdate {
     const t = this.ticket;
     if (t?.state === "installing" && !this.locked) {
       try {
-        if (t.before?.exe !== process.execPath || this.opts.updater.status.current !== t.grant.version)
+        if (!t.before || !sameExe(t.before.exe) || this.opts.updater.status.current !== t.grant.version)
           throw new Error("重启后应用路径或实际版本与安装记录不一致");
         const after = new Set(this.opts.inventory());
         if (!t.before.inventory.every((id) => after.has(id))) throw new Error("重启后未找到全部项目和对话，请检查账号及本机数据");

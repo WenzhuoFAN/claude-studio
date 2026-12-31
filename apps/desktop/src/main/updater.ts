@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { autoUpdater } from "electron-updater";
 import type { UpdateStatus } from "../shared/types";
-import { RELEASES, cannotSelfUpdate, MacUpdateIdentityError, pickZip, prepareMacUpdate, spawnMacInstaller, verifyMacUpdate, type MacFile } from "./macupdate";
+import { RELEASES, cannotSelfUpdate, MacUpdateIdentityError, pickZip, prepareMacUpdate, renameMacBundle, spawnMacInstaller, verifyMacUpdate, type MacFile } from "./macupdate";
 import { isQuitting, markQuitting, resetQuitting } from "./tray";
 
 type Approved = { version: string; sha512: string };
@@ -56,6 +56,12 @@ export class Updater extends EventEmitter {
           spawnMacInstaller(this.pending.path, false);
         } catch {
           /* the next start checks again */
+        }
+      } else if (MAC && app.isPackaged && !this.installing) {
+        try {
+          renameMacBundle();
+        } catch {
+          /* the next quit tries again */
         }
       }
     });

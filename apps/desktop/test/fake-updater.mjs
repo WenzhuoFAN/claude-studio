@@ -18,6 +18,7 @@ export const spawnMacInstaller = (path) => {
   if (state.failInstall) throw new Error("installer failed");
   state.installs.push(path);
 };
+export const renameMacBundle = () => ((state.renames = (state.renames ?? 0) + 1), true);
 export async function verifyMacUpdate(path, version) {
   if (path !== version || state.wrongSignature) throw new Error("签名无效");
 }
@@ -30,6 +31,7 @@ export function reset() {
     checks: 0,
     downloads: [],
     installs: [],
+    renames: 0,
     failCheck: false,
     failDownload: false,
     wrongSignature: false,
