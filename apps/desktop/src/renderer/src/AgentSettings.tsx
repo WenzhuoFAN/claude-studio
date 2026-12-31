@@ -311,7 +311,7 @@ export function AgentSettings({ agents, initialAgent, ...props }: Props) {
     const ids = agents.filter(a => a.type === "openai" && a.enabled && a.openai?.hasKey).map(a => a.id);
     if (ids.length) void window.mao.refreshQuota(ids).catch(() => {});
   };
-  const [active, setActive] = useState<string | null>(initialAgent ?? "codex");
+  const [active, setActive] = useState<string | null>(initialAgent ?? null);
   const [adding, setAdding] = useState(false);
   const [browserOpen, setBrowserOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);

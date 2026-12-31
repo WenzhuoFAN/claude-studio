@@ -87,6 +87,8 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     await click(one(".side-settings"));
     check(all("[data-agent-card]").length===5 && !one(".setup-grid"),"Each agent needs exactly one card");
     check(one(".browser-settings") && !card("browser"),"Browser must be a separate tool");
+    check(!one('.agent-summary[aria-expanded="true"]'),"Settings must open with every agent folded");
+    await toggle("codex");
     check(card("codex").innerText.includes("小助手") && card("codex").innerText.includes("0.172.0") && button("重新登录",card("codex")),"Renamed Codex lost its login or version");
     check(one(".mpick",card("codex")).offsetWidth && button("编辑资料",card("codex")),"Setup, model and profile not together");
     const own=()=>all(".agent-switch",card("codex")).find(l=>/登录|不影响/.test(l.innerText));
