@@ -57,11 +57,17 @@ module.exports = async (win) => {
           const projects = ["天气看板", "旧博客", "海岛小镇"].map((name, i) => ({ id: "p" + (i + 1), name, folder: "/demo/" + i, createdAt: i + 1 }));
           window.projectsChanged(projects);
           await update();
-          same([layout(), all(".hist").length], [{ ahead: [], rest: ["旧博客", "海岛小镇", "天气看板"] }, 2], "With nothing in progress the project used last comes first, open");
+          same([layout(), all(".hist").length], [{ ahead: [], rest: ["旧博客", "海岛小镇", "天气看板"] }, 5], "With nothing in progress the project used last comes first, and all conversations show");
+          const fold = async (name) => {
+            project(name).querySelector(".proj-main").click();
+            await wait();
+          };
+          await fold("海岛小镇");
           // The open project is a block of its own, the folded ones are plain rows, and all names and buttons keep their line.
           const block = (name) => getComputedStyle(project(name)).backgroundColor !== "rgba(0, 0, 0, 0)";
           const edges = (css, side = "left") => new Set(all(css).map((el) => Math.round(el.getBoundingClientRect()[side]))).size;
           same([block("旧博客"), block("海岛小镇"), edges(".proj-name, .hist-title"), edges(".proj-new")], [true, false, 1, 1], "An open project does not stand out, or its rows are out of line");
+          await fold("海岛小镇");
           // One control center with a direct inbox badge, even with a two-digit count in a narrow column.
           window.mao.listActions = async () => Array.from({ length: 28 }, (_, i) => ({ key: "k" + i, runId: "x" + i, projectId: "p1", kind: "review", title: "", detail: "", thread: "", since: start, seq: 1, blocked: 0 }));
           await focus(true);
@@ -93,11 +99,17 @@ module.exports = async (win) => {
           same(lines("生成海岸线"), ["生成海岸线", "已完成 1/2 项 · 画出地图", "运行 1 小时 5 分钟 · 43.3k tokens"], "A conversation in the background does not show how far it is");
           same([lines("接入天气接口")[1], all(".hist-who > *", row("接入天气接口")).length], ["读取文件（api.md）", 1], "The lead's own step is missing");
 
-          same([project("海岛小镇").querySelector(".proj-more").innerText, !!row("选定美术风格")], ["+1", false], "Quiet conversations of a project at work are not folded");
-          project("海岛小镇").querySelector(".proj-main").click();
+          same([!!row("选定美术风格"), project("海岛小镇").querySelector(".proj-main").getAttribute("aria-expanded"), all(".hist").length], [true, "true", 5], "A conversation that is not archived was folded by itself");
+          await fold("海岛小镇");
+          same([project("海岛小镇").querySelector(".proj-more").innerText, !!row("选定美术风格"), !!row("生成海岸线")], ["+1", false, true], "The project does not fold when the user wants it");
+          // The choice of the user holds in both groups.
+          await update("i1", { status: "done" });
+          window.choose("i1");
           await wait();
-          same([!!row("选定美术风格"), project("海岛小镇").querySelector(".proj-main").getAttribute("aria-expanded")], [true, "true"], "The project does not unfold");
-          project("海岛小镇").querySelector(".proj-main").click();
+          window.choose("b1");
+          await wait();
+          same([layout().rest.includes("海岛小镇"), !!row("选定美术风格")], [true, false], "A project the user folded opens by itself");
+          await update("i1", { status: "running" });
           window.choose("i2");
           await wait();
           same(row("选定美术风格")?.classList.contains("active"), true, "The open conversation is hidden in a folded project");

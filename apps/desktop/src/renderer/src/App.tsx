@@ -537,8 +537,6 @@ function Sidebar(props: {
   const [renaming, setRenaming] = useState<string | null>(null);
   /** projects whose 已归档 list is open */
   const [showArch, setShowArch] = useState<Record<string, boolean>>({});
-  /** projects in progress that also show their quiet conversations */
-  const [showQuiet, setShowQuiet] = useState<Record<string, boolean>>({});
   const [menu, setMenu] = useState<{ x: number; y: number; run: RunMeta } | null>(null);
   useEffect(() => {
     if (!menu) return;
@@ -557,6 +555,7 @@ function Sidebar(props: {
     setMenu(null);
     mao.archiveRun(r.id, on).catch((e) => alert(cleanError(e)));
   };
+  /** Projects the user folded. Nothing else folds a project or hides a conversation that is not archived. */
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => {
     try {
       return JSON.parse(localStorage.getItem("collapsed") ?? "{}");
@@ -762,13 +761,6 @@ function Sidebar(props: {
   );
   const { live: ahead, rest } = useMemo(() => splitProjects(matches), [matches]);
   const grouped = !term && ahead.length > 0;
-  // A small workspace shows all its conversations. In a large one only those projects are open that the user goes to, at the
-  // start the one used last. This is decided once, so that nothing folds by itself while the app is open.
-  const large = useRef<boolean | undefined>(undefined);
-  if (props.projects.length && props.runs.length) large.current ??= props.projects.length + props.runs.filter((r) => !r.archivedAt).length > 14;
-  const opened = useRef(new Set<string>());
-  const home = props.runs.find((r) => r.id === selRunId)?.projectId ?? (opened.current.size || grouped || term ? undefined : rest[0]?.project.id);
-  if (home) opened.current.add(home);
   // The conversation on screen stays in view, also when its project moves up because it starts to run.
   const list = useRef<HTMLElement>(null);
   const selLive = ahead.some((p) => p.live.some((r) => r.id === selRunId));
@@ -846,13 +838,13 @@ function Sidebar(props: {
           {ahead.map(({ project: p, convs, archived, live }) => {
             const quiet = convs.filter((r) => !live.includes(r));
             const more = quiet.length + archived.length;
-            const open = more > 0 && (showQuiet[p.id] ?? !large.current);
+            const open = more > 0 && !collapsed[p.id];
             // The conversation on screen is never hidden behind the fold.
             const shown = open ? live : convs.filter((r) => live.includes(r) || r.id === selRunId).sort((a, b) => a.startedAt - b.startedAt);
             return (
               <div key={p.id} className="proj open">
                 {more > 0
-                  ? row(p, open, () => setShowQuiet((x) => ({ ...x, [p.id]: !open })), !open && <span className="proj-more" title={`另有 ${more} 个对话`}>+{more}</span>)
+                  ? row(p, open, () => toggle(p.id, open), !open && <span className="proj-more" title={`另有 ${more} 个对话`}>+{more}</span>)
                   : row(p, undefined, () => props.onSelectRun(live[0].id))}
                 <div className="convs">
                   {shown.map((r) => conv(p, r))}
@@ -873,7 +865,7 @@ function Sidebar(props: {
             </div>
           )}
           {(term ? [...ahead, ...rest] : rest).map(({ project: p, convs, archived, nRunning }) => {
-            const isCollapsed = term ? !!foldedResults[p.id] : (collapsed[p.id] ?? (!!large.current && !opened.current.has(p.id)));
+            const isCollapsed = term ? !!foldedResults[p.id] : !!collapsed[p.id];
             return (
               <div key={p.id} className={"proj" + (isCollapsed ? "" : " open")}>
                 {row(p, !isCollapsed, () => (term ? toggleResult(p.id) : toggle(p.id, !isCollapsed)),
