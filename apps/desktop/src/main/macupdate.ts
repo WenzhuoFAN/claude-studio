@@ -163,6 +163,8 @@ rename_app() {
   if [ -e "$FINAL" ] || [ -L "$FINAL" ] || ! mv "$OLD" "$FINAL"; then echo "kept the name $OLD"; FINAL="$OLD"; return 0; fi
   # Dock items and scripts may still point to the former name: leave a link that Finder does not show.
   ln -s "$(basename "$FINAL")" "$OLD" && /usr/bin/chflags -h hidden "$OLD" 2>/dev/null
+  # System Settings and the Dock ask Launch Services for the name: tell it now, not at the next start.
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$FINAL" 2>/dev/null
   echo "$(date '+%F %T') renamed: $OLD -> $FINAL"
 }
 echo "$(date '+%F %T') waiting for pid $PID"
