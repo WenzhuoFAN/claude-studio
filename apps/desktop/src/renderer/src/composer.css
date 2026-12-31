@@ -18,7 +18,6 @@
 .composer.drag { background: #1b2433; box-shadow: inset 0 0 0 2px var(--band-2); }
 .composer-extras:not(:empty) { display: flex; flex-direction: column; gap: 8px; max-height: 24vh; padding: 10px 3px 0; overflow-y: auto; }
 .composer-error { padding: 0 6px; color: var(--bad); font-size: 12.5px; }
-.composer-warn { padding: 9px 12px; border-radius: 11px; background: color-mix(in srgb, var(--warn) 11%, transparent); color: #f4dcb0; font-size: 12.5px; line-height: 1.6; }
 .attachment-progress { padding: 0 6px; color: var(--muted); font-size: 12.5px; }
 
 /* The upper edge resizes the field. Its handle shows when the pointer comes near. */

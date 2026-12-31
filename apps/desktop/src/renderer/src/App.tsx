@@ -2824,7 +2824,6 @@ function AppInner() {
   const board = projectId ? boards[projectId] : undefined;
   const running = meta?.status === "running";
   const isNew = !meta;
-  const othersRunning = runs.filter((r) => r.projectId && r.projectId === projectId && r.status === "running" && r.id !== meta?.id);
 
   const stage = async (work: () => Promise<StageResult>) => {
     if (current.sending) return;
@@ -3238,12 +3237,6 @@ function AppInner() {
             {!!current.staging && (
               <div role="status" className="attachment-progress">
                 正在准备附件，可以继续编辑…
-              </div>
-            )}
-            {othersRunning.length > 0 && !running && (
-              <div className="composer-warn">
-                这个项目里还有 {othersRunning.length} 个对话正在运行（{othersRunning.map((r) => `「${r.title}」`).join("、")}），它们和这里共用同一个文件夹。
-                组长会先查看项目看板，登记要改的文件。遇到冲突时，组长会决定排队、先做其他任务或协商，处理结果显示在右侧「项目动态」里。
               </div>
             )}
             {project && !running && needsGroup && presets && (
