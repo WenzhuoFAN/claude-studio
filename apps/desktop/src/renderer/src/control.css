@@ -76,9 +76,8 @@
 .cc-field:focus-within { box-shadow: inset 0 0 0 1px var(--line2); }
 .cc-field textarea { min-height: 34px; padding: 6px 8px; font-size: 13px; }
 .cc-field .btn { flex: none; margin-bottom: 3px; }
-.cc-suggestions { display: grid; justify-items: start; gap: 4px; }
-.cc-suggestions button { max-width: 100%; padding: 5px 11px; border: 0; border-radius: 9px; background: var(--fill); color: var(--muted); font-size: 12.5px; text-align: left; }
-.cc-suggestions button:hover { background: var(--fill2); color: var(--text); }
+.cc-suggestion { justify-self: start; max-width: 100%; padding: 5px 11px; border: 0; border-radius: 9px; background: var(--fill); color: var(--muted); font-size: 12.5px; text-align: left; }
+.cc-suggestion:hover { background: var(--fill2); color: var(--text); }
 
 .cc-rest { margin-top: 26px; }
 .cc-rest summary { display: flex; align-items: center; gap: 8px; width: fit-content; min-height: 32px; padding: 0 12px 0 8px; border-radius: 9px; color: var(--muted); font-size: 13px; list-style: none; cursor: pointer; }

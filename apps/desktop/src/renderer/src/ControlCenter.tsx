@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { filterActions, type ActionItem } from "../../shared/actions";
-import { latestSuggestions } from "../../shared/suggestions";
+import { latestSuggestion } from "../../shared/suggestions";
 import type { HandoffState } from "../../shared/handoff";
 import type { AgentDef, Board, GroupPresets, Project, Quota, RunMeta, Settings, WorkGroup } from "../../shared/types";
 import { Avatar, STATUS_TEXT, Ticking, cleanError } from "./display";
@@ -48,8 +48,6 @@ export interface ControlProps {
   settings: Partial<Settings>;
   quota: Quota;
   presets: GroupPresets | null;
-  /** the lead of a conversation takes messages in the middle of a turn */
-  takesSteering: (run: RunMeta) => boolean;
   reply: (text: string, runId: string) => ReactNode;
   groups: WorkGroup[];
   preferredGroup: string;
@@ -63,15 +61,15 @@ export interface ControlProps {
 }
 
 /** The lead's last reply, read when the user asks for it. */
-function LastReply({ run, render, steer, done }: { run: RunMeta; render: ControlProps["reply"]; steer: boolean; done: () => void }) {
-  const [last, setLast] = useState<{ text: string; suggestions: string[] }>();
+function LastReply({ run, render, done }: { run: RunMeta; render: ControlProps["reply"]; done: () => void }) {
+  const [last, setLast] = useState<{ text: string; suggestion?: string }>();
   const [error, setError] = useState("");
   useEffect(() => {
     let gone = false;
     api.getRun(run.id).then(page => {
       if (gone) return;
       const events = page?.events ?? [];
-      setLast({ text: events.filter(e => e.k === "text").at(-1)?.text ?? "", suggestions: latestSuggestions(events)?.items ?? [] });
+      setLast({ text: events.filter(e => e.k === "text").at(-1)?.text ?? "", suggestion: latestSuggestion(events)?.text });
     }, e => { if (!gone) setError(cleanError(e)); });
     return () => { gone = true; };
   }, [run.id, run.lastAt]);
@@ -80,7 +78,7 @@ function LastReply({ run, render, steer, done }: { run: RunMeta; render: Control
   return (
     <>
       {last.text ? <div className="cc-result">{render(last.text, run.id)}</div> : <p className="cc-note">这一轮没有文字回复，打开对话可以查看经过。</p>}
-      <Reply run={run} steer={steer} suggestions={last.suggestions} placeholder="接着安排下一步" done={done} />
+      <Reply run={run} suggestion={last.suggestion} done={done} />
     </>
   );
 }
@@ -101,8 +99,8 @@ function Row({ kind, project, title, icon, children, side, more }: {
   );
 }
 
-function RunningRow({ run, project, waitingFor, steer, open }: {
-  run: RunMeta; project: string; waitingFor?: string; steer: boolean; open: () => void;
+function RunningRow({ run, project, waitingFor, open }: {
+  run: RunMeta; project: string; waitingFor?: string; open: () => void;
 }) {
   const now = useSyncExternalStore(progress.subscribe, () => progress.get(run.id));
   const [replying, setReplying] = useState(false);
@@ -123,8 +121,7 @@ function RunningRow({ run, project, waitingFor, steer, open }: {
         <button className="action-minor" data-command="stop" disabled={stopping} onClick={() => void stop()}>{stopping ? "正在停止" : "停止"}</button>
         <button className="action-jump" onClick={open}>打开<WorkspaceIcon name="forward" size={15} /></button>
       </>}
-      more={replying && <Reply run={run} steer={steer} placeholder={steer ? "补充需求，组长做完当前这一步后接收" : "本轮结束后交给组长处理"}
-        done={() => { setReplying(false); setNote(steer ? "补充已送达，组长做完当前这一步后接收" : "已排队，本轮结束后处理"); }} />}>
+      more={replying && <Reply run={run} done={() => { setReplying(false); setNote("已发给组长"); }} />}>
       <span className="sdot running" />
       <span>{waitingFor ? "等待「" + waitingFor + "」用完文件" : now?.text ?? STATUS_TEXT.running}</span>
       {note && <span className="cc-note" role="status">{note}</span>}
@@ -169,7 +166,7 @@ function PendingRow({ need, items, run, project, jump }: {
           : <button className={look} onClick={() => jump(item)}>{coordinatorItem(item) ? "查看统筹" : NEED_ACTION[item.kind]}</button>}
       </>}
       more={several ? open && <ul className="cc-needs">{items.map(i => <NeedLine key={i.key} item={i} jump={() => jump(i)} />)}</ul>
-        : answer ? open && <Reply run={run} steer={false} placeholder="回复组长" done={() => setOpen(false)} />
+        : answer ? open && <Reply run={run} done={() => setOpen(false)} />
         : note}>
       <span className="cc-need" title={text}>{text}</span>
       {others > 0 && <span className="cc-others">另有 {others} 项</span>}
@@ -178,8 +175,8 @@ function PendingRow({ need, items, run, project, jump }: {
   );
 }
 
-function ResultRow({ run, project, render, steer, seen, open, dismiss }: {
-  run: RunMeta; project: string; render: ControlProps["reply"]; steer: boolean; seen: () => void; open: () => void; dismiss: () => void;
+function ResultRow({ run, project, render, seen, open, dismiss }: {
+  run: RunMeta; project: string; render: ControlProps["reply"]; seen: () => void; open: () => void; dismiss: () => void;
 }) {
   const [reading, setReading] = useState(false);
   const ended = run.endedAt ?? run.lastAt ?? run.startedAt;
@@ -190,7 +187,7 @@ function ResultRow({ run, project, render, steer, seen, open, dismiss }: {
         <button className="action-minor" aria-expanded={reading} onClick={() => { if (!reading) seen(); setReading(!reading); }}>{reading ? "收起" : "看结果"}</button>
         <button className="action-jump" onClick={open}>打开<WorkspaceIcon name="forward" size={15} /></button>
       </>}
-      more={reading && <LastReply run={run} render={render} steer={steer} done={dismiss} />}>
+      more={reading && <LastReply run={run} render={render} done={dismiss} />}>
       <WorkspaceIcon name={run.status === "done" ? "check" : "failed"} size={14} />
       <span>{run.status === "done" ? "已完成" : run.status === "stopped" ? "已停止" : "没有完成"} · {ago(ended)}</span>
     </Row>
@@ -240,7 +237,7 @@ function Assign({ projects, account, start, groups, preferredGroup, manageGroups
   };
   return (
     <section className="cc-assign" ref={box} id="cc-assign" aria-label="派新任务" onFocus={used}>
-      <Field value={text} onChange={t => { setText(t); setNote(""); }} onSend={() => void send()} label="新任务" placeholder="写一项任务，再选择派给哪些项目" />
+      <Field value={text} onChange={t => { setText(t); setNote(""); }} onSend={() => void send()} label="新任务" />
       <div className="cc-targets" role="group" aria-label="派给哪些项目">
         {projects.map(p => <button key={p.id} aria-pressed={to.includes(p.id)} title={p.folder}
           onClick={() => setTo(ids => ids.includes(p.id) ? ids.filter(id => id !== p.id) : [...ids, p.id])}>{p.name}</button>)}
@@ -358,7 +355,7 @@ export function ControlCenter(props: ControlProps) {
         {page.tab === "efficiency" && <EfficiencyView projects={projects} />}
         {page.tab === "folders" && <ProjectFolders projects={recent} runs={runs} devices={props.handoffs} agents={props.agents} focus={page.focusProject} />}
         {page.tab === "actions" && <ActionCenter key={page.entry} account={props.account} items={items}
-          projects={projects} error={props.error} jump={jump} runs={byId} takesSteering={props.takesSteering} />}
+          projects={projects} error={props.error} jump={jump} runs={byId} />}
         {listed && <CoordinationList projects={projects} runs={runs} plans={coordination.plans} items={pending} unseen={unseen} agents={props.agents}
           settings={props.settings} quota={props.quota} presets={props.presets} open={props.open} jump={jump} manage={manage} />}
         {page.tab === "coordination" && !listed && (selected
@@ -382,11 +379,11 @@ export function ControlCenter(props: ControlProps) {
           {running.length > 0 && <section className="cc-group" data-group="running">
             <h2>正在推进<span>{running.length}</span><Free agents={props.agents} running={running} /></h2>
             {running.map(r => <RunningRow key={r.id} run={r} project={name(r.projectId)} waitingFor={waitingFor(r)}
-              steer={props.takesSteering(r)} open={() => props.open(r.id)} />)}
+              open={() => props.open(r.id)} />)}
           </section>}
           {results.length > 0 && <section className="cc-group" data-group="results">
             <h2>新结果<span>{results.length}</span></h2>
-            {results.map(r => <ResultRow key={r.id} run={r} project={name(r.projectId)} render={props.reply} steer={props.takesSteering(r)}
+            {results.map(r => <ResultRow key={r.id} run={r} project={name(r.projectId)} render={props.reply}
               seen={() => { setReading(list => [...list, r.id]); props.seen(r.id); }} open={() => props.open(r.id)} dismiss={() => dismiss(r.id)} />)}
           </section>}
           {idle.length > 0 && <details className="cc-rest" data-group="idle">

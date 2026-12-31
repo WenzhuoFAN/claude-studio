@@ -143,16 +143,14 @@ for (const lead of ["claude", "codex", "gemini", "api"]) {
     assert.equal(attempt.input.match(/\[当前用户请求\]/g)?.length, 1);
     assert.match(attempt.input, /接续说明结束[\s\S]*\[当前用户请求\]\s*继续/);
     if (lead === "claude") attempt.call.line({ type: "system", subtype: "init", session_id: "failed-thread" });
-    if (lead === "codex") attempt.call.line({ type: "thread.started", thread_id: "failed-thread" });
     if (lead === "gemini") attempt.call.line({ event: "init", conversation_id: "failed-thread" });
     attempt.call.close(1);
     assert.equal(app.meta(m.id).transfer.pending, true);
 
     const retry = await send(host(lead), m.id, lead);
     assert.match(retry.input, /接续说明/);
-    assert.doesNotMatch(retry.call.args.join(" "), /failed-thread/);
+    assert.doesNotMatch(retry.call.args.join(" "), /failed-thread|resume/);
     if (lead === "codex") {
-      retry.call.line({ type: "thread.started", thread_id: "local-thread" });
       retry.call.line({ type: "item.completed", item: { type: "agent_message", text: "本机继续完成" } });
       finish(retry.call, { type: "turn.completed" });
     } else if (lead === "gemini") {
@@ -167,7 +165,7 @@ for (const lead of ["claude", "codex", "gemini", "api"]) {
     assert.equal(next.meta(m.id).status, "done");
     const second = await send(next, m.id, lead);
     assert.doesNotMatch(second.input, /接续说明|刚才确认过排版/);
-    if (lead !== "api") assert.ok(second.call.args.includes("local-thread"));
+    if (lead !== "api") assert.ok(second.call.args.includes(lead === "codex" ? retry.call.thread : "local-thread"));
     else assert.ok(second.input.includes("本机继续完成"));
     assert.equal(next.events(m.id).filter(e => e.k === "user" && e.text === "继续").length, 3);
     assert.ok(!next.events(m.id).some(e => e.k === "user" && e.text.includes("接续说明")));

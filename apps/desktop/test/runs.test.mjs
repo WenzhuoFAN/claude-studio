@@ -531,7 +531,6 @@ test("a resumed lead receives this turn's members, permission, hard rules and sp
   const app = studio(config);
   const options = { ...opts, groupId: "second" };
   const m = await app.start("列出问题", project, "p", options);
-  calls[0].line({ type: "thread.started", thread_id: "test-session" });
   finish(calls[0], { type: "turn.completed" });
   config.groupPresets[0].members.push({ id: "claude", role: "组员" });
   config.hardRules = { custom: ["Use local test fixtures only."] };
@@ -539,7 +538,7 @@ test("a resumed lead receives this turn's members, permission, hard rules and sp
   app.setOptions(m.id, { ...options, permission: "plan" });
   await app.send(m.id, "继续检查");
   finish(calls[1], { type: "turn.completed" });
-  assert.ok(calls[1].args.includes("test-session"));
+  assert.ok(calls[1].args.includes(calls[0].thread));
   const text = calls[1].input;
   assert.ok(text.includes("计划模式"));
   assert.ok(text.includes("Use local test fixtures only."));
@@ -839,7 +838,6 @@ test("Codex lead reports only incremental tokens and cache after restart, includ
   const first = studio();
   const m = await first.start("第一题", project, "p", { ...opts, groupId: "second" });
   const emit = (child, input, cached, output, failed = false) => {
-    child.line({ type: "thread.started", thread_id: "test-codex-cost" });
     if (!failed) child.line({ type: "item.completed", item: { type: "agent_message", text: "已回答" } });
     finish(child, { type: failed ? "turn.failed" : "turn.completed", usage: {
       input_tokens: input, cached_input_tokens: cached, output_tokens: output,
@@ -848,7 +846,7 @@ test("Codex lead reports only incremental tokens and cache after restart, includ
   emit(calls[0], 23012, 7424, 5);
   const app = studio();
   await app.send(m.id, "第二题");
-  assert.ok(calls[1].args.includes("test-codex-cost"));
+  assert.ok(calls[1].args.includes(calls[0].thread));
   emit(calls[1], 46045, 30433, 10);
   await app.send(m.id, "第三题");
   emit(calls[2], 46065, 30438, 15, true);

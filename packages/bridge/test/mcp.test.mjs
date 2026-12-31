@@ -91,6 +91,26 @@ test("a stale member id reports the synchronized registry without silently picki
   assert.match(missing.text,/无法读取本轮已同步的智能体配置/);
 });
 
+test("messages sent while the lead works come with its next tool result, once", async t => {
+  const { call, logs } = await setup(t, { MAO_LEAD: "gemini" });
+  const inbox = path.join(logs, "inbox-turn1.jsonl");
+  assert.doesNotMatch((await call("list_agents")).text, /外置硬盘/);
+  fs.mkdirSync(logs, { recursive: true });
+  fs.appendFileSync(inbox, JSON.stringify({ sid: "s1", text: "装在外置硬盘" }) + "\n" + '{"sid":"s2","te');
+  const first = await call("list_agents");
+  assert.match(first.text, /alice[\s\S]*装在外置硬盘$/);
+  assert.doesNotMatch((await call("list_agents")).text, /外置硬盘/);
+  fs.appendFileSync(inbox, 'xt":"先回答我"}\n');
+  assert.match((await call("list_agents")).text, /先回答我$/);
+  const read = fs.readFileSync(path.join(logs, "tasks-turn1.jsonl"), "utf8").trim().split("\n").map((x) => JSON.parse(x)).filter((e) => e.k === "steer_read");
+  assert.deepEqual(read.map((e) => e.id), ["s1", "s2"]);
+  // Codex takes messages in itself.
+  const codex = await setup(t, { MAO_LEAD: "codex" });
+  fs.mkdirSync(codex.logs, { recursive: true });
+  fs.writeFileSync(path.join(codex.logs, "inbox-turn1.jsonl"), JSON.stringify({ sid: "s1", text: "装在外置硬盘" }) + "\n");
+  assert.doesNotMatch((await codex.call("list_agents")).text, /外置硬盘/);
+});
+
 test("an empty worker response fails a task, but actual isolated changes remain reviewable", async t => {
   const { call,submit,cwd } = await setup(t);
   const blank = await call("wait_all",{ids:[await submit("alice","EMPTY")]});

@@ -22,12 +22,6 @@ module.exports = async (win) => {
         const node = el(selector);
         check(node && node.scrollWidth <= node.clientWidth + 1, selector + " overflow " + node?.scrollWidth + "/" + node?.clientWidth);
       };
-      const setDelivery = async value => {
-        const delivery = el(".delivery");
-        delivery.value = value;
-        delivery.dispatchEvent(new Event("change", { bubbles:true }));
-        await wait();
-      };
       await wait();
       try {
         window.agentsChanged([...agents,...added]);
@@ -46,9 +40,6 @@ module.exports = async (win) => {
         check(members()===chips.length, "Missing members in expanded work group");
         el(".wg-toggle")?.click();
         await wait();
-        const mode = el(".delivery").value;
-        await setDelivery("redirect");
-        check(el(".send-action").innerText.includes("打断"), "Wrong redirect label");
         for (const selector of [".sidebar",".center",".topbar",".composer",".composer-actions",".chip-options",".panel-body",".wgcard"]) fits(selector);
         el(".composer-expand").click();
         await wait();
@@ -60,7 +51,6 @@ module.exports = async (win) => {
         fits(".optpop");
         chips[chips.length-1].click();
         el(".composer-auto").click();
-        await setDelivery(mode);
         el(".side-settings").click();
         await wait();
         for (const page of ["agents","groups","models","appearance","rules","data","about"]) {

@@ -22,12 +22,14 @@ import { registerProjectConversations } from "./projectConversations.js";
 import { runWorkerReply, workerReplyMode, type WorkerProfile } from "./workerReply.js";
 import { runComputerWorker } from "./computerWorker.js";
 import { Scheduler, type Request, type Outcome } from "./tasks.js";
+import { deliverWithResults } from "./steering.js";
 import { discardStage, RecoveryError, review, reviewText, stageAfter, stageBefore, stageNote } from "./review.js";
 import { SnapshotLimitError } from "./snapshot.js";
 import path from "node:path";
 import os from "node:os";
 
 const server = new McpServer({ name: "mao-bridge", version: "0.3.0" });
+if (process.argv[2] !== "--lead" && !["claude", "codex"].includes(process.env.MAO_LEAD ?? "claude")) deliverWithResults(server);
 
 const text = (t: string, isError = false) => ({ content: [{ type: "text" as const, text: t }], isError });
 

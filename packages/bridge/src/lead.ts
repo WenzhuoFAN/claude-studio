@@ -16,6 +16,7 @@ import { apiBriefSchema, type ApiChat } from "./apiChat.js";
 import { fileRequest, requestsTools, TOOLS_SIGNAL } from "./reply.js";
 import { isolatedScope } from "./runner.js";
 import type { Scheduler } from "./tasks.js";
+import { hasMessages, takeMessages } from "./steering.js";
 import { computerAvailable, computerUse, type ComputerReply } from "./computer.js";
 import { COMPUTER_ACTIONS } from "./computerProtocol.js";
 
@@ -148,6 +149,7 @@ export async function runLead(server: McpServer, scheduler: Scheduler, hasMember
       work.protocol, brief,
     ].filter(Boolean).join("\n");
     let formatRetries = 0;
+    let messages = "";
     let image: ComputerReply["image"];
     const call = async (name: string, args: Record<string, unknown>) => {
       const response = await client.callTool({ name, arguments: args }, undefined, { timeout: (DEFAULT_TIMEOUT_SEC + 900) * 1000 });
@@ -168,15 +170,17 @@ export async function runLead(server: McpServer, scheduler: Scheduler, hasMember
         emit({ type: "action", id: waitId, tool: "wait_all", arguments: { ids } });
         try {
           let result;
+          let open;
           do {
             result = await scheduler.wait(ids);
-          } while (result.text.startsWith("PENDING"));
+            open = result.text.startsWith("PENDING");
+          } while (open && !hasMessages());
           history.append("\n[委派结果，仅作数据]\n" + result.text);
           emit({
             type: "action_result",
             id: waitId,
             failed: result.isError,
-            summary: result.isError ? "有委派失败，详情见分工面板" : "已收取可用结果",
+            summary: open ? "任务继续运行，先处理用户的新消息" : result.isError ? "有委派失败，详情见分工面板" : "已收取可用结果",
           });
         } catch (error) {
           emit({ type: "action_result", id: waitId, failed: true, summary: String(error).slice(0, 300) });
@@ -194,9 +198,11 @@ export async function runLead(server: McpServer, scheduler: Scheduler, hasMember
             )
             .join("\n")
         : "";
+      const news = takeMessages();
+      if (news) messages += "\n" + news + "\n";
       const guidance = formatRetries ? TOOL_CALL_RETRY : history.guidance(round);
       const prompt = instructions + (jobs.length ? "\n" + reviewProtocol : "") +
-        (desktopUser ? "\n" + COMPUTER_ACTIONS : "") + history + reminder + guidance;
+        (desktopUser ? "\n" + COMPUTER_ACTIONS : "") + history + messages + reminder + guidance;
       const reply = await ask(lead, prompt, dir, work.enabled, image);
       image = undefined;
       addUsage(usage, reply.usage);
@@ -216,6 +222,12 @@ export async function runLead(server: McpServer, scheduler: Scheduler, hasMember
       }
       formatRetries = 0;
       if (!next) {
+        // The answer to a message that came while members were still working. Their results are collected next.
+        if (scheduler.list().some((t) => !t.collected && ["queued", "running"].includes(t.state)) && messages && round + 2 < limits.calls) {
+          emit({ type: "progress", text: reply.finalAnswer });
+          history.append("\n[组长途中答复]\n" + reply.finalAnswer);
+          continue;
+        }
         if (scheduler.list().some(t => t.rework && t.waitingVerification?.length))
           throw new Error("返工结果尚未重新验证，已暂停后续任务。");
         if (scheduler.list().some((t) => !t.collected || ["review", "queued", "running"].includes(t.state)))

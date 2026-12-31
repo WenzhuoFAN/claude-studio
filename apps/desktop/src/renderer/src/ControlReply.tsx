@@ -4,11 +4,11 @@ import { cleanError } from "./display";
 
 const api = window.mao;
 
-export function Field({ value, onChange, onSend, label, placeholder, focus }: {
-  value: string; onChange: (text: string) => void; onSend: () => void; label: string; placeholder: string; focus?: boolean;
+export function Field({ value, onChange, onSend, label, focus }: {
+  value: string; onChange: (text: string) => void; onSend: () => void; label: string; focus?: boolean;
 }) {
   return (
-    <textarea rows={1} autoFocus={focus} aria-label={label} placeholder={placeholder} value={value}
+    <textarea rows={1} autoFocus={focus} aria-label={label} value={value}
       onChange={e => onChange(e.target.value)}
       onKeyDown={e => {
         if (e.nativeEvent.isComposing) return;
@@ -20,7 +20,7 @@ export function Field({ value, onChange, onSend, label, placeholder, focus }: {
 }
 
 /** Answers a conversation from here: a new message, or a word to a lead that is at work. */
-export function Reply({ run, steer, placeholder, suggestions = [], done }: { run: RunMeta; steer: boolean; placeholder: string; suggestions?: string[]; done: () => void }) {
+export function Reply({ run, suggestion, done }: { run: RunMeta; suggestion?: string; done: () => void }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -29,7 +29,7 @@ export function Reply({ run, steer, placeholder, suggestions = [], done }: { run
     setBusy(true);
     setError("");
     try {
-      if (run.status === "running") await api.steerRun(run.id, text.trim(), undefined, steer ? "steer" : "queue");
+      if (run.status === "running") await api.steerRun(run.id, text.trim(), undefined, "steer");
       else await api.sendMessage(run.id, text.trim());
       done();
     } catch (e) {
@@ -39,11 +39,9 @@ export function Reply({ run, steer, placeholder, suggestions = [], done }: { run
   };
   return (
     <div className="cc-reply">
-      {suggestions.length > 0 && <div className="cc-suggestions">
-        {suggestions.map(s => <button key={s} onClick={() => setText(s)}>{s}</button>)}
-      </div>}
+      {suggestion && <button className="cc-suggestion" onClick={() => setText(suggestion)}>{suggestion}</button>}
       <div className="cc-field">
-        <Field focus value={text} onChange={setText} onSend={() => void send()} label={"回复「" + run.title + "」"} placeholder={placeholder} />
+        <Field focus value={text} onChange={setText} onSend={() => void send()} label={"回复「" + run.title + "」"} />
         <button className="btn small primary" disabled={busy || !text.trim()} onClick={() => void send()}>发送</button>
       </div>
       {error && <div className="cc-error" role="alert">{error}</div>}

@@ -53,9 +53,8 @@ app
     document.querySelector(".task-toggle").click();await wait();
     document.querySelector(".task-cancel").click();await wait();
     check(window.cancelled==="d0000000000000001","Cancel targeted wrong member");
-    check(document.querySelector('[aria-label="消息发送方式"] option[value="steer"]'),"Live steering unavailable");
+    check(!document.querySelector('[aria-label="消息发送方式"]') && !draft().placeholder,"A message on the way needs no mode and no hint");
     window.choose("b");await wait();
-    check(!document.querySelector('[aria-label="消息发送方式"] option[value="steer"]'),"Promised unsupported live delivery");
     check(draft().offsetHeight<expanded && !!document.querySelector(".composer-expand"),"Manual height leaked into another conversation");
     check(!document.querySelector('[aria-label="拆分任务"]'),"Split toggle still visible");
     const selectAgent=async id=>{document.querySelector('.optchips [data-agent="'+id+'"]').click();await wait()};
@@ -85,7 +84,7 @@ app
     await selectAgent("fixed");
     type("next");await wait();
     document.querySelector(".composer-actions .primary").click();await wait();
-    check(window.sent==="queue","Wrong delivery mode");
+    check(window.sent==="steer","Wrong delivery mode");
     window.choose("a");await wait();
     check(draft().offsetHeight===expanded,"Lost preferred height on switch");
     document.querySelector(".composer-auto").click();await wait();

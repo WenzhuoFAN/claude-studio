@@ -148,6 +148,36 @@ test("API 组长能通过内置工具查看同项目对话并发送指令，凭�
   assert.ok(!JSON.stringify([events, f.prompts]).includes(token));
 });
 
+test("等待成员时发来的消息立即交给 API 组长，成员继续工作，途中答复不会结束本轮", async (t) => {
+  const answered = Promise.withResolvers();
+  const f = await fixture(t, async (id, n, body) => {
+    if (id === "a") {
+      // The desktop writes the message first and then wakes the waiting tool.
+      fs.appendFileSync(path.join(f.logs, "inbox-probe.jsonl"), JSON.stringify({ sid: "s1", text: "[任务中引导] 改装到外置硬盘" }) + "\n");
+      fs.writeFileSync(path.join(f.logs, "steer.json"), JSON.stringify({ seq: Date.now() }));
+      await answered.promise;
+      return "A_DONE";
+    }
+    if (n === 1) return tool("submit_task", job("a"));
+    assert.match(body, /改装到外置硬盘/);
+    if (n === 2) {
+      assert.doesNotMatch(body, /A_DONE/);
+      setTimeout(answered.resolve, 50);
+      return "收到，改到外置硬盘。";
+    }
+    assert.match(body, /收到，改到外置硬盘/);
+    assert.match(body, /A_DONE/);
+    return "最终总结";
+  });
+  const { events, trace, exit } = await f.run();
+  assert.equal(exit, 0);
+  assert.equal(f.prompts.head.length, 3);
+  assert.equal(f.prompts.a.length, 1);
+  assert.deepEqual(events.filter((e) => e.type === "progress").map((e) => e.text), ["收到，改到外置硬盘。"]);
+  assert.deepEqual(trace.filter((e) => e.k === "steer_read").map((e) => e.id), ["s1"]);
+  assert.deepEqual(trace.filter((e) => e.k === "delegate_result").map((e) => e.answer), ["A_DONE"]);
+});
+
 test("R1 快速待审任务提前返回，慢任务在审批前结束，组长应收到慢任务的结论", async (t) => {
   const deferred = Promise.withResolvers();
   const f = await fixture(t, async (id, n, body, trace) => {

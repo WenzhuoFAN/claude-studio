@@ -29,7 +29,7 @@ module.exports = (win) =>
       await wait();
       check(!row.querySelector("textarea") && row.querySelector("[role=status]"), "a delivered message needs a confirmation");
     }
-    check(JSON.stringify(sent) === JSON.stringify([["a", "先看空输入", "steer"], ["b", "先看空输入", "queue"]]), "wrong delivery " + JSON.stringify(sent));
+    check(JSON.stringify(sent) === JSON.stringify([["a", "先看空输入", "steer"], ["b", "先看空输入", "steer"]]), "wrong delivery " + JSON.stringify(sent));
 
     let stopped;
     window.mao.stopRun = async id => { stopped = id; };

@@ -109,7 +109,7 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
     const [direct, queued] = [...chat().querySelectorAll(".project-source")].map(el => el.closest(".bubble"));
     check(direct?.innerText.includes("同项目指令 · 来自「同项目协调窗口」") && direct.innerText.includes("核对进度") &&
       !direct.querySelector(".steer-state"), "Direct project instructions should show their source without a queue state");
-    check(queued?.innerText.includes("请继续第三步") && queued.querySelector(".steer-state")?.innerText.includes("排队中"),
+    check(queued?.innerText.includes("请继续第三步") && queued.querySelector(".steer-state")?.innerText.includes("最晚在这一轮结束时送达"),
       "Project instructions lost their queued delivery state");
     window.liveEvent("a", event({ k:"steer_ack", sid:"p1" }, 520000));
     await wait();

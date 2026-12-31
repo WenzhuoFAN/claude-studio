@@ -74,8 +74,8 @@ export function duration(ms: number) {
 
 type Jump = (item: ActionItem) => void;
 
-function ActionCard({ item, project, jump, now, run, takesSteering }: {
-  item: ActionItem; project: string; jump: Jump; now: number; run?: RunMeta; takesSteering: (run: RunMeta) => boolean;
+function ActionCard({ item, project, jump, now, run }: {
+  item: ActionItem; project: string; jump: Jump; now: number; run?: RunMeta;
 }) {
   const [replying, setReplying] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -149,8 +149,7 @@ function ActionCard({ item, project, jump, now, run, takesSteering }: {
           </button>
         </div>
       </div>
-      {replying && run && <div className="cc-more"><Reply run={run} steer={takesSteering(run)}
-        placeholder={run.status === "running" && !takesSteering(run) ? "本轮结束后交给组长处理" : "回复组长"} done={() => setReplying(false)} /></div>}
+      {replying && run && <div className="cc-more"><Reply run={run} done={() => setReplying(false)} /></div>}
       {(item.quotaPause || !!item.related?.length) && <div className="action-extra">
         {item.quotaPause && <ResumeControls runId={runId} pause={item.quotaPause} />}
         {!!item.related?.length && <details className="related-alerts">
@@ -172,8 +171,8 @@ function ActionCard({ item, project, jump, now, run, takesSteering }: {
   );
 }
 
-export function ActionCenter({ items: pending, projects, runs, takesSteering, jump, error: pendingError, account }: {
-  items: ActionItem[]; projects: Project[]; jump: Jump; runs: Map<string, RunMeta>; takesSteering: (r: RunMeta) => boolean; error: string; account: string;
+export function ActionCenter({ items: pending, projects, runs, jump, error: pendingError, account }: {
+  items: ActionItem[]; projects: Project[]; jump: Jump; runs: Map<string, RunMeta>; error: string; account: string;
 }) {
   const [archived, setArchived] = useState(false);
   const history = useActions(projects, account, archived ? "archived" : null);
@@ -238,7 +237,7 @@ export function ActionCenter({ items: pending, projects, runs, takesSteering, ju
       {error && <div className="action-warning" role="alert">{error}</div>}
       <div className="action-list">
         {results.map(item => <ActionCard key={item.runId + ":" + item.key} item={item}
-          project={names.get(item.projectId ?? "") ?? "未归类"} jump={jump} now={now} run={runs.get(item.runId)} takesSteering={takesSteering} />)}
+          project={names.get(item.projectId ?? "") ?? "未归类"} jump={jump} now={now} run={runs.get(item.runId)} />)}
         {!loading && !error && !results.length && <div className="action-empty">
           <WorkspaceIcon name={archived ? "archive" : "inbox"} size={38} />
           <h2>{active ? "没有匹配的事项" : archived ? "暂时没有已归档的事项" : "目前没有需要你处理的事项"}</h2>

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { calls, finish, opts, project, settings, studio, success } from "./run-fixture.mjs";
-import { latestSuggestions } from "../src/shared/suggestions.ts";
+import { latestSuggestion } from "../src/shared/suggestions.ts";
 import { ActionIndex } from "../src/shared/actions.ts";
 
 const assistant = (...texts) => ({ type: "assistant", message: { content: texts.map(text => ({ type: "text", text })) } });
@@ -17,7 +17,7 @@ test("Claude preserves a distinct final frame after a progress message, includin
   const texts = events.filter(e => e.k === "text");
   assert.deepEqual(texts.map(e => e.text), ["正在核对结果。", "检查发现两个未使用的文件。要删除吗？"]);
   assert.equal(events.find(e => e.k === "result").answerSeq, texts[1].seq);
-  assert.deepEqual(latestSuggestions(events), { seq: texts[1].seq, items: ["先保留"] });
+  assert.deepEqual(latestSuggestion(events), { seq: texts[1].seq, text: "先保留" });
   assert.equal(calls.length, 1);
 });
 
@@ -40,7 +40,7 @@ test("a last-block echo cannot replace the conclusion or drop the lead's suggest
   finish(calls[0], { ...success, result: "需要查看详情吗？" });
   const events = app.events(id);
   assert.deepEqual(events.filter(e => e.k === "text").map(e => e.text), ["检查发现两处冲突。\n\n需要查看详情吗？"]);
-  assert.deepEqual(latestSuggestions(events)?.items, ["查看详情"]);
+  assert.equal(latestSuggestion(events)?.text, "查看详情");
 });
 
 test("each Claude result refers to its own answer even without an echoed result string", async () => {
@@ -97,6 +97,6 @@ test("a delivery without a reply cannot revive questions or suggestions from pro
   const events = app.events(id);
   const index = new ActionIndex();
   for (const event of events) index.accept(event);
-  assert.equal(latestSuggestions(events), undefined);
+  assert.equal(latestSuggestion(events), undefined);
   assert.equal(index.list(app.meta(id)).some(a => a.kind === "question"), false);
 });

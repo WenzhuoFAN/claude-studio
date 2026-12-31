@@ -59,7 +59,7 @@ import { inProgress, progress, splitProjects } from "./progress";
 import { useUnseen } from "./useUnseen";
 import { ComposerInput } from "./ComposerInput";
 import { groupReplies, stripVerdict, type ChatTool, type ChatItem, type ChatRow } from "./chatReplies";
-import { latestSuggestions } from "../../shared/suggestions";
+import { latestSuggestion } from "../../shared/suggestions";
 import {
   AGENT_ORDER,
   allWork,
@@ -1414,13 +1414,12 @@ function Lightbox({ src, onClose }: { src: string; onClose: () => void }) {
 /** Show the originating conversation independently of delivery state. */
 function MessageTag({ ev, acked, live }: { ev: Extract<RunEvent, { k: "user" }>; acked: boolean; live: boolean }) {
   const { steer: mode, projectFrom } = ev;
-  const kind = mode === "redirect" ? "打断并改向" : "任务中引导";
-  const state = acked ? "已送达" : !live ? "未送达" : mode === "live" ? "等组长做完当前这一步" : mode === "redirect" ? "正在停止当前这一轮" : "排队中，本轮结束后送达";
+  const state = acked ? "已送达" : !live ? "未送达" : mode === "live" ? "组长做完当前这一步就会看到" : mode === "redirect" ? "正在停止当前这一轮" : "最晚在这一轮结束时送达";
   return (
     <div className={"steer-tag" + (acked ? " ok" : "")}>
       {projectFrom ? (
         <span className="project-source" title={`${projectFrom.title} · ${projectFrom.id}`}>同项目指令 · 来自「{projectFrom.title}」</span>
-      ) : <span className="steer-kind">{kind}</span>}
+      ) : mode === "redirect" && <span className="steer-kind">打断并改向</span>}
       {mode && <span className="steer-state">{state}</span>}
     </div>
   );
@@ -2291,7 +2290,6 @@ function AppInner() {
     paths: PathGrant[];
     height?: number;
     groupId?: string;
-    delivery?: "queue" | "steer" | "redirect";
     sending?: boolean;
     staging?: number;
     attachmentError?: string;
@@ -2325,7 +2323,7 @@ function AppInner() {
     });
   const [dragOver, setDragOver] = useState(false);
   /** 建议指令 hidden with Esc: "run:seq" of the reply they belong to */
-  const [hiddenSuggestions, setHiddenSuggestions] = useState("");
+  const [hiddenSuggestion, setHiddenSuggestion] = useState("");
   const [error, setError] = useState<string | null>(null);
   const busy = !!current.sending || !!current.staging;
   const navigation = useRef(0);
@@ -2742,8 +2740,6 @@ function AppInner() {
     if (cur.length !== grants.length) setGrants(cur);
   };
   const hasAnnots = !!meta && annots.some((a) => a.runId === meta.id && !a.sent);
-  /** Only Claude takes a message in the middle of a turn. */
-  const ledByClaude = (run: RunMeta | null) => (run?.turnLead ?? run?.managedLead ?? resolveGroup(presets, run?.options?.groupId, agents)?.lead) === "claude";
   const selectedGroup = meta ? meta.options?.groupId : current.groupId ?? newGroupId(presets);
   const group = useMemo(() => meta?.managedLead ? managedGroup(presets, agents, meta.managedLead, selectedGroup, meta.coordinator)
     : resolveGroup(presets, selectedGroup, agents), [presets, selectedGroup, agents, meta?.managedLead, meta?.coordinator]);
@@ -2753,8 +2749,6 @@ function AppInner() {
     editDraft(d => ({ ...d, groupId: meta ? undefined : groupId, sendError: undefined }));
     if (meta) changeOpts({ ...shownOpts, groupId });
   };
-  const liveLead = (meta?.turnLead ?? group?.lead) === "claude";
-  const delivery = current.delivery === "redirect" ? "redirect" : !liveLead || current.delivery === "queue" ? "queue" : "steer";
   const send = async () => {
     // queued 局部标注 go first, as quotes, so the lead knows which part each comment is about
     const pending = meta ? annots.filter((a) => a.runId === meta.id && !a.sent) : [];
@@ -2773,7 +2767,7 @@ function AppInner() {
     editDraft((d) => ({ ...d, sending: true, sendError: undefined }));
     try {
       if (running && meta) {
-        await mao.steerRun(meta.id, text, att, delivery);
+        await mao.steerRun(meta.id, text, att, "steer");
       } else if (!isNew) {
         await mao.sendMessage(meta!.id, text, att);
         if (origin === navigation.current) chatPlace.current?.follow();
@@ -2826,47 +2820,25 @@ function AppInner() {
       </ConfirmModal>,
     );
 
-  const leadNow = project ? (() => {
-    const l = (running && meta?.turnLead) || group?.lead;
-    if (!l || needsGroup && !running) return "选定的组长";
-    return l === "claude" ? ` ${who(l).name} ` : ` ${agents.find((a) => a.id === l)?.name ?? l}（组长）`;
-  })() : "组长";
-  // Offered only while the box is empty or holds an unedited one of several, so Tab can never replace the user's own words.
-  const suggested = useMemo(() => (running ? undefined : latestSuggestions(events)), [events, running]);
+  // Offered only while the box is empty, so Tab can never replace the user's own words.
+  const suggested = useMemo(() => (running ? undefined : latestSuggestion(events)), [events, running]);
   const suggestionKey = meta && suggested ? meta.id + ":" + suggested.seq : "";
-  const suggestions =
-    suggested && project && !busy && suggestionKey !== hiddenSuggestions && (!draft || (suggested.items.length > 1 && suggested.items.includes(draft)))
-      ? suggested.items
-      : [];
-  const chosen = suggestions.indexOf(draft);
-  const offered = suggestions[(chosen + 1) % suggestions.length];
-  const fillIn = (suggestion: string) => {
-    setDraft(suggestion);
+  const suggestion = project && !busy && !draft && suggestionKey !== hiddenSuggestion ? suggested?.text : undefined;
+  const fillIn = () => {
+    setDraft(suggestion!);
     document.querySelector<HTMLTextAreaElement>("#composer-message")?.focus();
   };
   // Reading and clicking in the reply takes the focus out of the field. The key shown beside a suggestion works then as well.
   useEffect(() => {
-    if (!suggestions.length || showSettings || pageOpen || modal) return;
+    if (!suggestion || showSettings || pageOpen || modal) return;
     const tab = (e: KeyboardEvent) => {
       if (e.key !== "Tab" || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey || e.defaultPrevented || document.activeElement !== document.body) return;
       e.preventDefault();
-      fillIn(offered);
+      fillIn();
     };
     window.addEventListener("keydown", tab);
     return () => window.removeEventListener("keydown", tab);
   });
-  const placeholder = !project
-    ? "先在上面选一个项目，或新建一个"
-    : isNew
-      ? "描述你的任务，例如：用 TypeScript 写一个命令行待办事项工具，支持 add/list/done，并配上单元测试"
-      : running
-        ? delivery === "queue"
-          ? `本轮结束后交给${leadNow}处理`
-          : delivery === "redirect"
-            ? "发送后立即停止本轮，按新要求继续"
-            : "补充需求，组长做完当前这一步后接收"
-        : `继续对${leadNow}说（会接着这个对话的上下文）`;
-
   // Draft text, selection and height change on every keystroke. Reuse the
   // surrounding panes until their own inputs change, including avatar updates.
   // Use the same assignment index and real-time total in all three panes.
@@ -2984,7 +2956,7 @@ function AppInner() {
       {sidebar}
       {page && <PresenceContext.Provider value={{ env, activity, quota, auth, agents }}><ControlCenter key={actionAccount} account={actionAccount} handoffs={handoffs} projects={projects} runs={runs} boards={boards}
         page={page} navigate={setPage} coordination={coordination} initialProject={project?.id} items={pending} error={actions.error}
-        unseen={unseen} agents={agents} settings={modelSettings} quota={quota} presets={presets} takesSteering={ledByClaude}
+        unseen={unseen} agents={agents} settings={modelSettings} quota={quota} presets={presets}
         reply={(text, runId) => <Md text={text} runId={runId} />}
         groups={choices} preferredGroup={newGroupId(presets)} manageGroups={() => setShowSettings("groups")}
         start={(text, p, groupId) => mao.startRun(text, p.id, { ...opts, permission: p.permission ?? "whitelist", groupId })}
@@ -3053,37 +3025,15 @@ function AppInner() {
           </div>}
         <UpdateBanner />
         <div className="chat-frame">{chat}</div>
-        {suggestions.length > 0 && (
-          <div className="suggestions" role="group" aria-label="建议指令">
-            <div className="suggestions-head">
-              建议指令
-              <button type="button" title="收起（Esc）" aria-label="收起建议" onClick={() => setHiddenSuggestions(suggestionKey)}>
-                <WorkspaceIcon name="close" size={12} />
-              </button>
-            </div>
-            {suggestions.map((s, i) => (
-              <button
-                key={s}
-                type="button"
-                className={"suggestion" + (i === Math.max(chosen, 0) ? " current" : "")}
-                aria-pressed={i === chosen}
-                title={s + "\n点击填入输入框，修改后再发送"}
-                onClick={() => fillIn(s)}
-              >
-                <span>{s}</span>
-                <small>
-                  {i === chosen ? (
-                    <WorkspaceIcon name="check" size={14} />
-                  ) : (
-                    s === offered && (
-                      <>
-                        <kbd>Tab</kbd> {chosen < 0 ? "填入" : "换这条"}
-                      </>
-                    )
-                  )}
-                </small>
-              </button>
-            ))}
+        {suggestion && (
+          <div className="suggestion-sheet" role="group" aria-label="建议指令">
+            <button type="button" className="suggestion" title={suggestion + "\n点击填入输入框，修改后再发送"} onClick={fillIn}>
+              <span>{suggestion}</span>
+              <small><kbd>Tab</kbd> 填入</small>
+            </button>
+            <button type="button" className="suggestion-close" title="收起（Esc）" aria-label="收起建议" onClick={() => setHiddenSuggestion(suggestionKey)}>
+              <WorkspaceIcon name="close" size={12} />
+            </button>
           </div>
         )}
         <div
@@ -3155,7 +3105,6 @@ function AppInner() {
             onHeightChange={(height) => editDraft((d) => ({ ...d, height }))}
             value={draft}
             disabled={!project}
-            placeholder={placeholder}
             onChange={(e) => setDraft(e.target.value)}
             onPaste={(e) => {
               const files = Array.from(e.clipboardData.files);
@@ -3165,10 +3114,10 @@ function AppInner() {
             }}
             onKeyDown={(e) => {
               const plain = !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && !e.nativeEvent.isComposing && e.keyCode !== 229;
-              if (plain && suggestions.length && (e.key === "Tab" || e.key === "Escape")) {
-                // Tab: the first suggestion, then the next one. With nothing to offer it moves the focus as usual.
-                if (e.key === "Escape") setHiddenSuggestions(suggestionKey);
-                else setDraft(offered);
+              if (plain && suggestion && (e.key === "Tab" || e.key === "Escape")) {
+                // With nothing to offer Tab moves the focus as usual.
+                if (e.key === "Escape") setHiddenSuggestion(suggestionKey);
+                else setDraft(suggestion);
                 e.preventDefault();
                 return;
               }
@@ -3200,26 +3149,13 @@ function AppInner() {
             )}
             {running ? (
               <>
-                <select
-                  aria-label="消息发送方式"
-                  className="delivery"
-                  value={delivery}
-                  onChange={(e) => {
-                    const next = e.target.value as Draft["delivery"];
-                    editDraft((d) => ({ ...d, delivery: next }));
-                  }}
-                >
-                  {liveLead && <option value="steer">补充要求</option>}
-                  <option value="queue">下一轮执行</option>
-                  <option value="redirect">立即改向</option>
-                </select>
                 <button
-                  className={"btn send-action " + (delivery === "redirect" ? "danger" : "primary")}
+                  className="btn primary send-action"
                   title={SEND_KEYS}
                   onClick={() => send()}
                   disabled={(!draft.trim() && !att.length && !hasAnnots) || busy}
                 >
-                  {delivery === "redirect" ? "打断并发送" : delivery === "queue" ? "排队发送" : "发送"}<WorkspaceIcon name="send" size={14} />
+                  发送<WorkspaceIcon name="send" size={14} />
                 </button>
                 <button className="btn stop-action" onClick={() => meta && mao.stopRun(meta.id)} title="停止本轮全部任务" aria-label="停止本轮全部任务">
                   <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">

@@ -8,7 +8,7 @@ import { agyWorkspaceArgs } from "../../../../packages/bridge/src/agyPermissions
 import { computerActionLabel, redactLogImages, type ComputerCaller } from "../../../../packages/bridge/src/computerProtocol";
 import type { DesktopScope } from "./computerController";
 import { spawn, execFile, type ChildProcess } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { APP_NAME } from "../shared/brand";
 import { admitResume, checkpoint, checkSnapshot, ownerKey, snapshot, withDispatch, type ResumeManifest } from "./quotaResume";
@@ -35,6 +35,7 @@ import { existingStore, RecoveryChecks, recoveryMessage, scanDispatch } from "./
 import type { ActionCommand, ActionItem, ActionResult, ActionView } from "../shared/actions";
 import { legacyLeases, type StoredTask } from "../../../../packages/bridge/src/dispatchStore";
 import { ClaudeLines, writeUserMessage } from "./messageStream";
+import { CodexServer } from "./codexTurn";
 import { adopt, runAttachDir } from "./attachments";
 import { claudeRule, cleanGrants, grantsPrompt } from "./grants";
 import { ALLOWED_TOOLS, BRIDGE, DATA, RUNS, boardPath, locateClaude } from "./paths";
@@ -283,7 +284,7 @@ const FULL_RULES = `
 const STEER_RULES = `
 [任务中引导] Prioritize updates. Acknowledge and adapt. For DETACHED use wait_delegation or cancel_delegation, inspect partial edits and rework as needed. Resolve all. [打断并改向] inspect before continuing.`;
 
-const STEER_LIVE = "[任务中引导] 用户在你工作时发来补充 / 纠正：\n";
+const STEER_LIVE = "[任务中引导] 用户在你工作时发来消息。自行判断是补充、改向还是提问并照办，不受影响的工作接着做：\n";
 const STEER_QUEUED = "[任务中引导] 用户在你上一轮工作时发来的补充（上一轮已结束才送达）：\n";
 const STEER_REDIRECT = "[打断并改向] 用户打断了你上一轮的工作（已在中途停止），要求改为：\n";
 
@@ -393,6 +394,8 @@ interface LeadRestore {
   options: RunMeta["options"];
   usage: Usage;
   startedAt: number;
+  /** This Codex could not be driven over its app-server: `codex exec` runs the turn. */
+  exec?: boolean;
 }
 
 interface PendingInput {
@@ -401,6 +404,8 @@ interface PendingInput {
   sid: string;
   projectFrom?: ProjectFrom;
   sourceOptions?: RunOptions;
+  /** meant for the next turn */
+  later?: boolean;
 }
 
 class QuotaNotReady extends Error {}
@@ -431,6 +436,12 @@ interface Active {
   stopped: boolean;
   /** stdin still open: more user messages can go straight into the running turn */
   open: boolean;
+  /** How a lead other than Claude gets a message in the middle of its turn. */
+  relay?: {
+    /** Read after the current step. Otherwise with the next result of a studio tool. */
+    soon: boolean;
+    send: (message: PendingInput) => boolean;
+  };
   /** A new request must be able to use the normal tools on resume. */
   textOnly?: boolean;
   /** Live messages awaiting Claude's stdin echo, in write order (null = the turn's own message). */
@@ -1555,28 +1566,49 @@ export class RunManager extends EventEmitter {
   private deliver(id: string, a: Active, text: string, files: Attachment[], mode: "steer" | "redirect" | "queue",
     projectFrom?: ProjectFrom, sourceOptions?: RunOptions) {
     const sid = newId();
-    const live = mode === "steer" && !a.textOnly && a.open && a.child && !a.stopped;
-    const delivery = live ? "live" : mode === "redirect" ? "redirect" : "queued";
+    const pending: PendingInput = { text, files, sid, projectFrom, sourceOptions, ...(mode === "queue" ? { later: true } : {}) };
+    // Another conversation's instruction makes the turn read-only, which only Claude's turn can take on midway.
+    const live = mode === "steer" && !a.textOnly && !a.stopped && (a.open ? !!a.child : !projectFrom && !!a.relay);
+    const delivery = live && (a.open || a.relay?.soon) ? "live" : mode === "redirect" ? "redirect" : "queued";
     const event = this.push(id, { k: "user", text, ...(files.length ? { attachments: files } : {}),
       ...(projectFrom ? { projectFrom } : {}), steer: delivery, sid });
-    const pending = { text, files, sid, projectFrom, sourceOptions };
     a.after.push(pending);
-    if (live) {
-      if (projectFrom && a.project) a.project.readOnly = true;
-      a.unacked.push(pending);
-      this.writeInput(id, a, projectFrom ? projectMessage(projectFrom, text) : STEER_LIVE + (text.trim() || "（见附件）"), files);
-      // Tell the bridge: a delegation that is still running hands control back so Claude sees this now.
-      const f = path.join(this.dir(id), "steer.json");
-      let seq = 0;
-      try {
-        seq = Number(JSON.parse(readFileSync(f, "utf8")).seq) || 0;
-      } catch {
-        /* first steer */
-      }
-      writeFileSync(f, JSON.stringify({ seq: seq + 1, at: Date.now() }));
-    }
+    if (live) this.pass(id, a, pending);
     if (mode === "redirect" && !a.stopped) this.stop(id, true);
     return { delivery, sid, seq: event.seq };
+  }
+
+  /** Hands a message to the turn that is running. It stays in `after` until the lead has read it. */
+  private pass(id: string, a: Active, message: PendingInput) {
+    const { text, files, projectFrom } = message;
+    if (a.open) {
+      if (projectFrom && a.project) a.project.readOnly = true;
+      a.unacked.push(message);
+      this.writeInput(id, a, projectFrom ? projectMessage(projectFrom, text) : STEER_LIVE + (text.trim() || "（见附件）"), files);
+    } else if (!a.relay?.send(message)) return;
+    // Tell the bridge: a delegation that is still running hands control back so the lead sees this now.
+    const f = path.join(this.dir(id), "steer.json");
+    let seq = 0;
+    try {
+      seq = Number(JSON.parse(readFileSync(f, "utf8")).seq) || 0;
+    } catch {
+      /* first steer */
+    }
+    writeFileSync(f, JSON.stringify({ seq: seq + 1, at: Date.now() }));
+  }
+
+  /** What the user sent while the turn was starting, or while it still was a plain answer without tools. */
+  private passWaiting(id: string, a: Active) {
+    if (!a.textOnly && !a.stopped)
+      for (const message of a.after) if (!message.later && !message.projectFrom && !a.unacked.includes(message)) this.pass(id, a, message);
+  }
+
+  private confirmRead(id: string, a: Active, sid: string) {
+    const left = a.after.filter((message) => message.sid !== sid);
+    if (left.length === a.after.length) return false;
+    a.after = left;
+    this.push(id, { k: "steer_ack", sid });
+    return true;
   }
 
   private deliverQueued(id: string, act: Active) {
@@ -1692,6 +1724,7 @@ export class RunManager extends EventEmitter {
           uncollected.delete(body.id);
           return;
         }
+        if (body.k === "steer_read") return void this.confirmRead(id, active, body.id);
         if (body.k === "delegate") {
           if (body.expectsReceipt) receipts.add(body.id);
           active.tasks.add(body.id);
@@ -2618,6 +2651,7 @@ export class RunManager extends EventEmitter {
     });
     child.stdin!.on("error", () => {});
     this.writeInput(id, act, prompt, files);
+    this.passWaiting(id, act);
   }
 
   /** Stateless leads get recent dialogue, never raw tool logs or other conversations. */
@@ -2747,11 +2781,13 @@ export class RunManager extends EventEmitter {
     const hash = createHash("sha256").update(JSON.stringify([role, policy, manual, g.id, env.MAO_GROUP])).digest("hex");
     const prior = meta.nativeBrief;
     const reuse = session && prior?.session === session && prior.lead === g.lead && prior.hash === hash && !handoff && !restore;
-    const attachNote = files.length ? `\n\n[附件] 用户随这条消息附带了这些文件：\n${files.map((f) => `- ${f.name}：${f.path}`).join("\n")}` : "";
+    const attachNote = (files: Attachment[]) =>
+      files.length ? `\n\n[附件] 用户随这条消息附带了这些文件：\n${files.map((f) => `- ${f.name}：${f.path}`).join("\n")}` : "";
+    const steering = ({ text, files }: PendingInput) => STEER_LIVE + (text.trim() || "（见附件）") + attachNote(files);
     const body = [
       role, reuse ? "沿用分工规则，以本轮权限和成员状态为准。" : manual, policy, status, board, FINAL_REPLY,
       handoff, steerPrefix(steer),
-      requestHeader(steer), (text.trim() || "（见附件）") + attachNote,
+      requestHeader(steer), (text.trim() || "（见附件）") + attachNote(files),
     ].filter(Boolean).join("\n");
 
     // Keep the normal brief as a fallback if the relay observes a policy
@@ -2768,6 +2804,9 @@ export class RunManager extends EventEmitter {
     let childEnv: NodeJS.ProcessEnv = { ...process.env, ...attributionGitEnv(st.hardRules?.noCoAuthor !== false) };
     let stdin: string;
     let releaseBridge: (() => void) | undefined;
+    // A plain answer is over in seconds. Work takes messages on the way.
+    const serve = kind === "codex" && !mode && !restore?.exec;
+    let config: Record<string, unknown> = {};
     if (kind === "coordinator") {
       args = [BRIDGE, "--lead", ...(mode ? [mode === "files" ? "--read" : "--reply"] : [])];
       childEnv = { ...childEnv, ...env, MAO_PROJECT_DIR: meta.workdir };
@@ -2792,17 +2831,20 @@ export class RunManager extends EventEmitter {
       }
     } else if (kind === "codex") {
       const sandbox = mode || perm === "plan" ? "read-only" : perm === "full" ? "danger-full-access" : "workspace-write";
-      const toml = (v: string) => JSON.stringify(v);
-      const mcp = mode ? codexReplyArgs(mode === "files") : [
-        "-c", `mcp_servers.mao.command=${toml(process.execPath)}`,
-        "-c", `mcp_servers.mao.args=[${toml(BRIDGE)}]`,
-        "-c", `mcp_servers.mao.env={${Object.entries(env).map(([k, v]) => `${k}=${toml(v)}`).join(",")}}`,
-        "-c", `mcp_servers.mao.default_tools_approval_mode="approve"`,
-        "-c", `mcp_servers.mao.tool_timeout_sec=${st.delegateTimeoutSec + st.loginWaitSec + 300}`,
-        "-c", `mcp_servers.mao.startup_timeout_sec=60`,
-      ];
+      config = {
+        "mcp_servers.mao.command": process.execPath,
+        "mcp_servers.mao.args": [BRIDGE],
+        "mcp_servers.mao.env": env,
+        "mcp_servers.mao.default_tools_approval_mode": "approve",
+        "mcp_servers.mao.tool_timeout_sec": st.delegateTimeoutSec + st.loginWaitSec + 300,
+        "mcp_servers.mao.startup_timeout_sec": 60,
+      };
+      const toml = (v: unknown): string => v && typeof v === "object" && !Array.isArray(v)
+        ? `{${Object.entries(v).map(([k, x]) => `${k}=${toml(x)}`).join(",")}}` : JSON.stringify(v);
+      const mcp = mode ? codexReplyArgs(mode === "files") : Object.entries(config).flatMap(([k, v]) => ["-c", `${k}=${toml(v)}`]);
       const model = modelArgs("codex", meta.options, st, undefined, this.ctx.modelEfforts);
-      args = session
+      config.sandbox_mode = sandbox;
+      args = serve ? ["app-server"] : session
         ? ["exec", "resume", "--json", "--skip-git-repo-check", "-c", `sandbox_mode="${sandbox}"`, ...mcp, ...model, session, "-"]
         : [
             "exec",
@@ -2869,6 +2911,8 @@ export class RunManager extends EventEmitter {
       releaseBridge?.();
       return fail("组长启动失败：" + String(error));
     }
+    let refused = false;
+    let server: CodexServer | undefined;
     updateBoard(meta, (c) => {
       c.status = "running";
       if (!c.goal) c.goal = clip(text, 240);
@@ -2949,6 +2993,8 @@ export class RunManager extends EventEmitter {
           this.push(id, { k: "tool", id: ev.id, name: tool, summary: ev.summary || toolSummary(tool, ev.arguments), started: true, ...(description ? { description } : {}) });
         } else if (ev.type === "action_result") {
           this.push(id, { k: "tool_result", id: ev.id, isError: ev.failed, preview: clip(ev.summary, 300) });
+        } else if (ev.type === "progress") {
+          say(ev.text, true);
         } else if (ev.type === "answer" || ev.type === "error") {
           addUsage(usage, { totalTokens: ev.tokens, cachedInputTokens: ev.cachedTokens, outputTokens: ev.outputTokens, missingCalls: ev.missingUsage });
           if (ev.type === "answer") {
@@ -3062,8 +3108,10 @@ export class RunManager extends EventEmitter {
       buf += d;
       let i;
       while ((i = buf.indexOf("\n")) >= 0) {
-        onLine(buf.slice(0, i));
+        const line = buf.slice(0, i);
         buf = buf.slice(i + 1);
+        if (server) server.line(line);
+        else onLine(line);
       }
     });
     child.stderr!.setEncoding("utf8");
@@ -3073,10 +3121,20 @@ export class RunManager extends EventEmitter {
     });
     child.on("error", (e) => this.push(id, { k: "stderr", text: startError(name, e, meta.workdir) }));
     child.on("close", (code) => {
-      if (buf) onLine(buf);
+      if (buf && !server) onLine(buf);
+      act.relay = undefined;
+      clearTimeout(serverTimer);
       // A queued turn may reuse this registration in the same event-loop tick.
       if (releaseBridge) queueMicrotask(releaseBridge);
       tail.stop();
+      if (server && refused && !act.stopped) {
+        // Nothing has reached the model. `codex exec` does the same work, without messages on the way.
+        act.child = undefined;
+        void this.spawnLead(id, g, text, handoff, files, steer, undefined,
+          { active: act, options: meta.options, usage: restore?.usage ?? {}, startedAt, exec: true }).catch(error => fail(String(error), restore?.usage));
+        return;
+      }
+      if (server?.finished) code = ok ? 0 : 1;
       if (kind === "agy" && !agyFinished) addUsage(usage, meter.finish(undefined));
       if (this.unfinished(id, act)) ok = false;
 
@@ -3085,8 +3143,8 @@ export class RunManager extends EventEmitter {
       if (kind !== "coordinator") current.leadUsage = { ...current.leadUsage, [g.lead]: checkpoint };
       // A full launch, even one following a compact native session, must get
       // the complete role, roster and permissions. Do not replay work.
-      const refused = session && kind === "codex" ? leadErrors.find(otherAccount) : undefined;
-      if (refused && !lastAnswer && !usedTools && !deliveredFiles && !act.stopped) {
+      const foreign = session && kind === "codex" ? leadErrors.find(otherAccount) : undefined;
+      if (foreign && !lastAnswer && !usedTools && !deliveredFiles && !act.stopped) {
         // Refused before any work was done: the same request goes to a new thread, with what was said so far.
         const { [g.lead]: _thread, ...leadSessions } = current.leadSessions ?? {};
         const { [g.lead]: _meter, ...leadUsage } = current.leadUsage ?? {};
@@ -3098,7 +3156,7 @@ export class RunManager extends EventEmitter {
           { active: act, options: meta.options, usage: restore?.usage ?? usage, startedAt }).catch(error => fail(String(error), usage));
         return;
       }
-      if (refused) this.push(id, { k: "stderr", text: clip(refused, 500) });
+      if (foreign) this.push(id, { k: "stderr", text: clip(foreign, 500) });
       current.replyLead = mode && ok && code === 0 && lastAnswer && (!usedTools || mode === "files") && !act.stopped ? g.lead : undefined;
       if (requested && !lastAnswer) {
         const limit = this.leadLimit(meta, g.lead);
@@ -3162,6 +3220,50 @@ export class RunManager extends EventEmitter {
       this.deliverQueued(id, act);
     });
     child.stdin!.on("error", () => {});
+    let serverTimer: NodeJS.Timeout | undefined;
+    if (serve) {
+      const giveUp = (reason: string) => {
+        refused = true;
+        appendFileSync(path.join(runDir, `lead-${g.lead}.stderr.log`), "[app-server] " + reason + "\n");
+        killTree(child.pid);
+      };
+      serverTimer = setTimeout(giveUp, 60_000, "没有响应");
+      server = new CodexServer(child.stdin!, {
+        event: (ev) => onLine(JSON.stringify(ev)),
+        ready: () => {
+          clearTimeout(serverTimer);
+          act.relay = { soon: true, send: (message) => server!.steer(message.sid, steering(message)) };
+          this.passWaiting(id, act);
+        },
+        read: (sid) => {
+          // An earlier progress update cannot stand in for a reply to new input.
+          if (this.confirmRead(id, act, sid)) lastAnswer = undefined;
+        },
+        refused: giveUp,
+        done: () => {
+          act.relay = undefined;
+          child.stdin!.end();
+          // Commands left running in the background must not keep the turn open.
+          serverTimer = setTimeout(() => killTree(child.pid), 5_000);
+        },
+      });
+      server.start({ session, cwd: meta.workdir, model: env.MAO_CODEX_MODEL, prompt: stdin,
+        config: { ...config, ...(env.MAO_CODEX_EFFORT ? { model_reasoning_effort: env.MAO_CODEX_EFFORT } : {}) } });
+      return;
+    }
     child.stdin!.end(stdin, "utf8");
+    if (mode || kind === "codex") return;
+    // These programs read their input once. The bridge hands messages on: with its next tool result (Antigravity),
+    // or before the next model request (leads that run inside the bridge).
+    const inbox = path.join(runDir, "inbox-" + env.MAO_TURN_ID + ".jsonl");
+    rmSync(inbox, { force: true });
+    act.relay = {
+      soon: kind === "coordinator",
+      send: (message) => {
+        appendFileSync(inbox, JSON.stringify({ sid: message.sid, text: steering(message) }) + "\n");
+        return true;
+      },
+    };
+    this.passWaiting(id, act);
   }
 }

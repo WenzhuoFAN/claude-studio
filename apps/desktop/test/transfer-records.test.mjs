@@ -106,12 +106,12 @@ test("reject malformed task or approval history before it reaches renderer or ac
 });
 
 test("old quick replies cannot fill the new composer, local suggestions still work", async t => {
-  const { latestSuggestions } = await import("../src/shared/suggestions.ts");
+  const { latestSuggestion } = await import("../src/shared/suggestions.ts");
   for (const offer of [{ text: "回复「全部允许」" }, { text: "请确认", suggestions: ["都允许"] }]) {
     const { rows } = await move(t, [{ k: "text", ...offer }, { k: "exit", code: 0, stopped: false }]);
-    assert.equal(latestSuggestions(rows), undefined);
+    assert.equal(latestSuggestion(rows), undefined);
     rows.push({ k: "text", seq: 4, text: "新答复", suggestions: ["检查文件"] });
-    assert.deepEqual(latestSuggestions(rows)?.items, ["检查文件"]);
+    assert.equal(latestSuggestion(rows)?.text, "检查文件");
   }
 });
 

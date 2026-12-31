@@ -5,7 +5,7 @@ import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { RunEventBody, Worker } from "../shared/types";
 
-type Emit = (body: RunEventBody | { k: "task_collected"; id: string }) => void;
+type Emit = (body: RunEventBody | { k: "task_collected"; id: string } | { k: "steer_read"; id: string }) => void;
 const clip = (s: string, n = 220) => {
   const one = String(s ?? "")
     .replace(/\s+/g, " ")
@@ -101,7 +101,7 @@ export class WorkerTail {
               this.files.set(ev.file, { cursor: new Cursor(), who: ev.who, delegateId: ev.id });
             return;
           }
-          if (!["delegate", "task_wait", "task_responsive", "task_suspended", "task_started", "delegate_detached", "delegate_result", "task_collected", "task_review_progress", "task_review", "verification", "rework"].includes(ev.k)) return;
+          if (!["delegate", "task_wait", "task_responsive", "task_suspended", "task_started", "delegate_detached", "delegate_result", "task_collected", "steer_read", "task_review_progress", "task_review", "verification", "rework"].includes(ev.k)) return;
           if (ev.k === "delegate_result") this.logs(true, ev.id);
           this.emit(ev);
         },
