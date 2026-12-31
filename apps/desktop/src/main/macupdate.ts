@@ -8,36 +8,27 @@
 import { app } from "electron";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { accessSync, closeSync, constants, createWriteStream, existsSync, lstatSync, mkdirSync, openSync, realpathSync, writeFileSync } from "node:fs";
+import { accessSync, closeSync, constants, createWriteStream, existsSync, lstatSync, mkdirSync, openSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import macSigning from "../../../../config/mac-signing.json" with { type: "json" };
-import { APP_NAME } from "../shared/brand.ts";
+import { brandedMacPath } from "../shared/brand.ts";
 
 export const RELEASES = "https://github.com/WenzhuoFAN/claude-studio/releases";
 const UPDATE_DIR = () => path.join(app.getPath("userData"), "update");
 export const UPDATE_LOG = () => path.join(UPDATE_DIR(), "update.log");
 
-/** The running .app bundle (…/Starweave Studio.app), never the link left at its former name. */
+/** The running .app bundle (…/Starweave Studio.app). */
 export function currentBundle(): string {
-  const bundle = path.resolve(app.getPath("exe"), "..", "..", "..");
-  try {
-    return realpathSync(bundle);
-  } catch {
-    return bundle;
-  }
+  return path.resolve(app.getPath("exe"), "..", "..", "..");
 }
-
-// macOS shows an app under its file name (Finder, Dock, System Settings → Privacy) when that differs
-// from the display name. Updates used to keep the file name of the first installation.
-const FORMER_NAMES = ["ClaudeStudio.app", "Claude 的工作室.app"];
 
 /** Where this copy belongs: beside itself under the product name. Names the user chose and occupied places are left alone. */
 export function brandedBundle(bundle = currentBundle()): string {
-  const target = path.join(path.dirname(bundle), APP_NAME + ".app");
-  return FORMER_NAMES.includes(path.basename(bundle)) && !lstatSync(target, { throwIfNoEntry: false }) ? target : bundle;
+  const target = brandedMacPath(bundle);
+  return target !== bundle && lstatSync(target, { throwIfNoEntry: false }) ? bundle : target;
 }
 
 /** Can this copy replace itself? null = yes, otherwise why not (shown to the user). */
@@ -161,11 +152,32 @@ PID="$1"; OLD="$2"; NEW="$3"; RELAUNCH="$4"; FINAL="\${5:-$OLD}"
 rename_app() {
   [ "$FINAL" != "$OLD" ] || return 0
   if [ -e "$FINAL" ] || [ -L "$FINAL" ] || ! mv "$OLD" "$FINAL"; then echo "kept the name $OLD"; FINAL="$OLD"; return 0; fi
-  # Dock items and scripts may still point to the former name: leave a link that Finder does not show.
-  ln -s "$(basename "$FINAL")" "$OLD" && /usr/bin/chflags -h hidden "$OLD" 2>/dev/null
-  # System Settings and the Dock ask Launch Services for the name: tell it now, not at the next start.
-  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$FINAL" 2>/dev/null
   echo "$(date '+%F %T') renamed: $OLD -> $FINAL"
+  # Leave no link at the old path: System Settings would keep showing the old name, the Dock a second icon.
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$FINAL" 2>/dev/null
+  repin_dock
+}
+# The Dock drops an item whose file is gone. Point ours, if there is one, to the new path.
+repin_dock() {
+  local list i=0 item url changed=
+  list="$(mktemp -t studio-dock)" && /usr/bin/defaults export com.apple.dock "$list" 2>/dev/null || return 0
+  edit() { /usr/libexec/PlistBuddy -c "$1" "$list" 2>/dev/null; }
+  while item=":persistent-apps:$i:tile-data" && edit "Print $item" >/dev/null; do
+    url="$(edit "Print $item:file-data:_CFURLString")"
+    case "$url" in
+      "$OLD" | "$OLD/") url="$FINAL" ;;
+      "file://\${OLD// /%20}/") url="file://\${FINAL// /%20}/" ;;
+      *) url= ;;
+    esac
+    if [ -n "$url" ] && edit "Set $item:file-data:_CFURLString $url"; then
+      edit "Delete $item:file-data:_CFURLAliasData"; edit "Delete $item:book"
+      edit "Set $item:file-label $(basename "$FINAL" .app)"
+      changed=1
+    fi
+    i=$((i + 1))
+  done
+  if [ -n "$changed" ] && /usr/bin/defaults import com.apple.dock "$list"; then /usr/bin/killall Dock; sleep 1; echo "Dock item updated"; fi
+  rm -f "$list"
 }
 echo "$(date '+%F %T') waiting for pid $PID"
 for i in $(seq 1 240); do kill -0 "$PID" 2>/dev/null || break; sleep 0.5; done
