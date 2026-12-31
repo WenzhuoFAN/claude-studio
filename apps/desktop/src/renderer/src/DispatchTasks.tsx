@@ -3,6 +3,7 @@ import type { AuthInfo, Quota } from "../../shared/types";
 import { fmtSec, fmtTokens, recentTasks, reviewSummary, usageLabel, taskState, waitText, who, type Card, type deriveTasks, type DispatchTask, type TaskCategory } from "./derive";
 import { ActivityIcon, AgentQuota, PresenceAvatar, cleanError, Ticking } from "./display";
 import { WorkspaceIcon } from "./WorkspaceIcon";
+import { stopText } from "./needs";
 import type { DispatchExpansion } from "./dispatchExpansion";
 
 type Model = ReturnType<typeof deriveTasks>;
@@ -16,6 +17,8 @@ type Props = {
   quota: Quota;
   auth: AuthInfo | null;
   expansion: DispatchExpansion;
+  /** interrupted tasks the user can continue at the end of the conversation */
+  resumable: ReadonlySet<string | undefined>;
 };
 
 const filters = [
@@ -42,7 +45,7 @@ function statusText(card: Card, model: Model) {
 }
 
 function Duration({ card, active }: { card: Card; active: boolean }) {
-  if (card.queued || card.suspended) return <>尚未开始</>;
+  if (card.queued || card.suspended || (card.left && !card.began)) return <>尚未开始</>;
   if (card.status === "running") return <Ticking since={card.startedAt} active={active} />;
   return <>{fmtSec(card.durationSec ?? ((card.endedAt ?? card.startedAt) - card.startedAt) / 1000)}</>;
 }
@@ -147,7 +150,7 @@ type TaskControls = {
 };
 
 function Attempt({ card: c, label, current, context, controls }: { card: Card; label?: string; current: boolean; context: Props; controls: TaskControls }) {
-  const { auth, quota, model, running, visible, expansion } = context;
+  const { auth, quota, model, running, visible, expansion, resumable } = context;
   const { expanded, setExpanded } = expansion;
   const open = !label || (expanded[`attempt:${c.id}`] ?? (current || c.status === "running" || !!c.reviewId));
   const state = taskState(c);
@@ -157,6 +160,7 @@ function Attempt({ card: c, label, current, context, controls }: { card: Card; l
   const login = authState === "needed" || authState === "logging_in";
   const canCancel = running && c.status === "running" && /^d[a-f0-9]{16}$/.test(c.id);
   const check = c.verification;
+  const stopped = stopText(c, model.byId);
   const result = state.label === "已通过" ? "审查通过" : statusText(c, model);
   const summary = c.expired
     ? "未批准，改动已丢弃"
@@ -227,7 +231,7 @@ function Attempt({ card: c, label, current, context, controls }: { card: Card; l
           </button>
         );
       })}
-      {c.error && <div className="card-error">{c.error}</div>}
+      {stopped && <div className={c.left ? undefined : "card-error"}>{stopped}{resumable.has(c.id) && "。要不要接着做，在对话末尾选。"}</div>}
       {c.preflight && !check && (
         <div className={"attempt-check " + (c.preflight.passed ? "muted" : "fail")}>
           隔离副本预检{c.preflight.passed ? "通过" : "失败 · " + c.preflight.summary}
@@ -426,7 +430,7 @@ export const DispatchTasks = memo(function DispatchTasks(props: Props) {
                   <span>{who(current.who).name}</span> ·{" "}
                   {task.starts.length ? (
                     <Ticking since={task.starts} offset={task.seconds} active={props.running && props.visible} />
-                  ) : current.queued && !task.seconds ? (
+                  ) : (current.queued || (current.left && !current.began)) && !task.seconds ? (
                     "尚未开始"
                   ) : (
                     fmtSec(task.seconds)

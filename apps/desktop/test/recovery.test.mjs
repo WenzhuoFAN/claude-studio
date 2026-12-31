@@ -67,7 +67,7 @@ test("Phase 2 resume detects same-size edits, validates confirmation against new
     writeFileSync(join(project, file), "modified");
     const warning = await r.handleAction(m.id, item.key, "resume");
     assert.deepEqual(warning.changed, [file]);
-    assert.match(warning.warning, /SHA-256/);
+    assert.match(warning.warning, /1 个文件改动过/);
     assert.ok(warning.ticket);
     writeFileSync(join(project, file), "changed!");
     const next = await r.handleAction(m.id, item.key, "resume", warning.ticket);
@@ -164,7 +164,7 @@ test("Phase 2 older conversations without a scheduler snapshot require explicit 
   const card = (await recovered.listActions()).find(a => a.runId === m.id);
   const n = calls.length;
   const before = await recovered.handleAction(m.id, card.key, "resume");
-  assert.match(before.warning, /没有.*摘要/);
+  assert.match(before.warning, /没有.*文件记录/);
   writeFileSync(join(folder, "unseen.ts"), "updated");
   const after = await recovered.handleAction(m.id, card.key, "resume", before.ticket);
   assert.notEqual(before.ticket, after.ticket);

@@ -123,8 +123,6 @@
 .hist-who { flex: none; display: flex; }
 .hist-who .avatar + .avatar { margin-left: -5px; }
 .hist-meta > span:first-child { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.hist-resume { flex: none; margin-left: auto; padding: 0 8px; border-radius: 6px; background: var(--fill2); color: var(--text); font-size: 11.5px; line-height: 18px; }
-.hist-resume:hover { background: var(--claude); color: var(--accent-ink); }
 .hist-now.waittext { color: var(--wait); }
 .hist.archived { opacity: .62; }
 .hist.archived:is(:hover, .active) { opacity: 1; }

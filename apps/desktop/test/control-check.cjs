@@ -101,6 +101,22 @@ module.exports = (win) =>
     resume().click();
     await wait(); await wait();
     check(JSON.stringify(handled) === '[["b","t1","resume",null],["b","t1","resume","ok"]]' && needs().length === 1 && needs()[0].innerText.includes("Codex 的任务"), "wrong resume " + JSON.stringify(handled) + needs()[0]?.innerText);
+    // The same words and buttons at the end of the conversation itself.
+    button(needs()[0], "打开对话").click();
+    await wait(); await wait();
+    const card = () => document.querySelector(".chat .resumebar");
+    check(card()?.innerText.includes("Codex 的任务中断了：应用退出") && card().querySelector('[data-command="resume"]'), "an interrupted conversation must say why and offer to go on");
+    const row = [...document.querySelectorAll(".sidebar .hist")].find(e => e.innerText.includes("补充开发文档"));
+    check(row.innerText.includes("Codex 中断，点开继续"), "the sidebar must name the same interruption " + row.innerText);
+    card().querySelector('[data-command="abandon"]').click();
+    await wait(); await wait();
+    check(handled.at(-1).slice(0, 3).join() === "b,t2,abandon", "wrong give-up " + JSON.stringify(handled));
+    stuck = [{ ...b, key: "t3", runId: "b", taskId: "t3", who: "codex", kind: "interrupted", thread: b.title, detail: "应用退出", since: Date.now(), recoveryAt: 1, seq: 1, blocked: 0 }];
+    window.dispatchEvent(new Event("focus"));
+    await wait(); await wait();
+    check(card(), "a new interruption must show again");
+    document.querySelector('[data-page="control"]').click();
+    await wait();
     // A lead at work picks up its interrupted tasks by itself.
     window.changed(before);
     await wait();

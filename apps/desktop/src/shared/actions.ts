@@ -1,4 +1,5 @@
 import type { FileReview, RunEvent, RunMeta, WaitReason } from "./types";
+import { FinishedTasks } from "./finishedTasks.ts";
 
 export const actionLabels = {
   quota: "额度续做", stall: "疑似停滞",
@@ -168,11 +169,13 @@ export class ActionIndex {
   private betweenTurns = false;
   private resolvedRun = -1;
   private taskCount = 0;
+  private finished = new FinishedTasks();
   lastSeq = 0;
 
   accept(e: RunEvent) {
     if (e.seq <= this.lastSeq) return;
     this.lastSeq = e.seq;
+    this.finished.accept(e);
     // Imported conversations have no live tools, leases, approvals or dispatch
     // journal. Keep historical task numbering, but no actionable references.
     if (e.k === "transfer") {
@@ -287,6 +290,8 @@ export class ActionIndex {
         this.open.delete("stall:" + e.id);
         this.waits.delete(e.id);
         for (const kind of ["review", "failed", "verification", "conflict"]) this.open.delete(kind + ":" + e.id);
+        // Older versions recorded it again after the turn, see FinishedTasks.
+        if (this.isFinished(e.id)) break;
         task(e.id, "interrupted", e.reason + (e.fileReviews?.length ? " · " + reviewDetail(e.fileReviews) : ""),
           { title: short(e.task), who: e.who, recoveryAt: e.at, since: e.at, waitReason: e.waitReason });
         break;
@@ -334,7 +339,8 @@ export class ActionIndex {
         this.lastExit = e.seq;
         this.lastExitAt = e.t;
         this.betweenTurns = true;
-        for (const [key, entry] of this.open) if (entry.kind === "review" || entry.kind === "conflict" || entry.native) this.open.delete(key);
+        for (const [key, entry] of this.open)
+          if (entry.kind === "review" || entry.kind === "conflict" || entry.native || (entry.kind === "interrupted" && this.isFinished(entry.taskId!))) this.open.delete(key);
         if (this.question && !e.stopped && e.code === 0 && ![...this.open.values()].some(a => a.kind === "question"))
           add("question:lead", "question", this.question.text, "组长等待你的答复", { since: this.question.since, seq: this.question.seq });
         this.question = undefined;
@@ -361,6 +367,11 @@ export class ActionIndex {
         break;
       }
     }
+  }
+
+  /** The lead ended the turn of this task properly, so an interruption of it asks nothing of the user. */
+  isFinished(taskId: string) {
+    return this.finished.has(taskId);
   }
 
   hasInlineApproval(key: string) {

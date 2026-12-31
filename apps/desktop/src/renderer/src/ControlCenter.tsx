@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { filterActions, type ActionItem, type ActionResult } from "../../shared/actions";
+import { filterActions, type ActionItem } from "../../shared/actions";
 import { latestSuggestions } from "../../shared/suggestions";
 import type { HandoffState } from "../../shared/handoff";
 import type { AgentDef, Board, GroupPresets, Project, Quota, RunMeta, Settings, WorkGroup } from "../../shared/types";
@@ -7,6 +7,7 @@ import { Avatar, STATUS_TEXT, Ticking, cleanError } from "./display";
 import { who } from "./derive";
 import { progress } from "./progress";
 import { NEED_ACTION, needText, needsByRun, taskLabel, type Need } from "./needs";
+import { useResume } from "./Interrupted";
 import { WorkspaceIcon } from "./WorkspaceIcon";
 import { ActionCenter } from "./ActionCenter";
 import { Field, Reply } from "./ControlReply";
@@ -25,7 +26,6 @@ let kept = { account: "", text: "", to: [] as string[] };
 const tabs = { overview: "项目总览", coordination: "项目统筹", actions: "待我处理", history: "执行记录", efficiency: "效率与预算", folders: "项目文件夹" };
 export interface ControlPage {
   tab: keyof typeof tabs;
-  focusRun?: string;
   focusProject?: string;
   entry?: number;
 }
@@ -129,29 +129,6 @@ function RunningRow({ run, project, waitingFor, steer, open }: {
       {note && <span className="cc-note" role="status">{note}</span>}
     </Row>
   );
-}
-
-/** Picks up one interrupted task. It asks again when files changed since the interruption. */
-function useResume(item: ActionItem) {
-  const [busy, setBusy] = useState(false);
-  const [warning, setWarning] = useState<ActionResult>();
-  const [error, setError] = useState("");
-  const resume = async () => {
-    setBusy(true);
-    setError("");
-    try {
-      const result = await api.handleAction(item.runId, item.key, "resume", warning?.ticket);
-      setWarning(result?.warning ? result : undefined);
-    } catch (e) { setError(cleanError(e)); }
-    finally { setBusy(false); }
-  };
-  return {
-    button: <button className="btn small primary" data-command="resume" disabled={busy} onClick={() => void resume()}>
-      {busy ? "正在继续" : warning ? "确认按新版本继续" : "继续任务"}
-    </button>,
-    note: (error || warning) && <div className="cc-error" role="alert">{error || warning!.warning}
-      {!error && !!warning?.changed?.length && <div>{warning.changed.join("、")}</div>}</div>,
-  };
 }
 
 /** One of several things a conversation waits for. */
@@ -299,7 +276,7 @@ export function ControlCenter(props: ControlProps) {
   const { projects, runs, items, unseen, close, page, navigate, coordination } = props;
   const [selection, select] = useState(props.initialProject);
   const sheet = useRef<HTMLElement>(null);
-  useEffect(() => { if (!page.focusRun) sheet.current?.scrollTo(0, 0); }, [page]);
+  useEffect(() => { sheet.current?.scrollTo(0, 0); }, [page]);
   /** The coordination of one project. Without a project the tab lists all of them. */
   const manage = (id: string) => { select(id); navigate({ tab: "coordination", focusProject: id }); };
   const jump = (item: ActionItem) => {
@@ -339,15 +316,13 @@ export function ControlCenter(props: ControlProps) {
     if (page.focusProject !== selected.id) navigate({ tab: "coordination", focusProject: selected.id });
   }, [selected, selection, page.tab, page.focusProject, listed]);
   const pending = useMemo(() => filterActions(items, {}, names), [items, names]);
-  // A lead at work picks up its interrupted tasks by itself, so these do not wait for the user.
-  const waiting = pending.filter(a => a.kind !== "interrupted" || byId.get(a.runId)?.status !== "running");
-  const needs = needsByRun(waiting);
-  const asked = new Set(waiting.map(a => a.runId));
+  const needs = needsByRun(pending);
+  const asked = new Set(pending.map(a => a.runId));
   const known = (r: RunMeta) => !r.archivedAt && names.has(r.projectId ?? "");
   const running = runs.filter(r => r.status === "running" && known(r)).sort((a, b) => a.startedAt - b.startedAt);
   const results = runs.filter(r => r.status !== "running" && r.status !== "waiting" && known(r) && !asked.has(r.id) && (unseen.includes(r.id) || reading.includes(r.id)))
     .sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0));
-  const active = new Set([...waiting, ...running, ...results].map(x => x.projectId));
+  const active = new Set([...pending, ...running, ...results].map(x => x.projectId));
   const idle = recent.filter(p => !active.has(p.id));
   const name = (id?: string) => names.get(id ?? "") ?? "未归类";
   const waitingFor = (r: RunMeta) => {
@@ -381,9 +356,9 @@ export function ControlCenter(props: ControlProps) {
         </div>}
         {page.tab === "efficiency" && <EfficiencyView projects={projects} />}
         {page.tab === "folders" && <ProjectFolders projects={recent} runs={runs} devices={props.handoffs} agents={props.agents} focus={page.focusProject} />}
-        {page.tab === "actions" && <ActionCenter key={page.entry} account={props.account} focusRun={page.focusRun} items={items}
+        {page.tab === "actions" && <ActionCenter key={page.entry} account={props.account} items={items}
           projects={projects} error={props.error} jump={jump} runs={byId} takesSteering={props.takesSteering} />}
-        {listed && <CoordinationList projects={projects} runs={runs} plans={coordination.plans} items={waiting} unseen={unseen} agents={props.agents}
+        {listed && <CoordinationList projects={projects} runs={runs} plans={coordination.plans} items={pending} unseen={unseen} agents={props.agents}
           settings={props.settings} quota={props.quota} presets={props.presets} open={props.open} jump={jump} manage={manage} />}
         {page.tab === "coordination" && !listed && (selected
           ? <CoordinationPanel project={selected} select={manage} settings={props.settings} quota={props.quota} presets={props.presets} manageGroups={props.manageGroups}
@@ -401,7 +376,7 @@ export function ControlCenter(props: ControlProps) {
             <h2 aria-live="polite">{needs.length ? <>{needs.length} 个对话等你处理</> : <><WorkspaceIcon name="check" size={20} />没有等你处理的事</>}
               {needs.length > 0 && <button className="action-minor" onClick={() => navigate({ tab: "actions" })}>查看全部</button>}</h2>
             {needs.map(n => <PendingRow key={n.runId + ":" + (coordinatorItem(n.item) ? "coordination" : "")} need={n} run={byId.get(n.runId)} project={name(n.item.projectId)} jump={jump}
-              items={waiting.filter(a => a.runId === n.runId && coordinatorItem(a) === coordinatorItem(n.item))} />)}
+              items={pending.filter(a => a.runId === n.runId && coordinatorItem(a) === coordinatorItem(n.item))} />)}
           </section>}
           {running.length > 0 && <section className="cc-group" data-group="running">
             <h2>正在推进<span>{running.length}</span><Free agents={props.agents} running={running} /></h2>

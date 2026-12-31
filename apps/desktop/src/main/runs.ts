@@ -1032,6 +1032,7 @@ export class RunManager extends EventEmitter {
     if (profile !== this.dispatchDirectory) return [];
     if (view === "archived") return runs.flatMap(run => this.actionJournal.get(run.id).archived(run));
     const out: ActionItem[] = [];
+    const dropped: StoredTask[] = [];
     for (const run of runs) {
       const id = run.id;
       const index = this.actionJournal.get(id);
@@ -1040,7 +1041,8 @@ export class RunManager extends EventEmitter {
       if (p && p.owner === ownerKey(profile) && !m.archivedAt && m.status === "waiting") out.push({ key: "quota:" + p.id, kind: "quota", quotaPause: p,
         projectId: m.projectId, runId: id, title: m.title, thread: m.title, detail: p.detail,
         since: p.since, blocked: p.pending, waitReason: p.waitReason, seq: index.lastSeq });
-      const pending = byRun.get(id) ?? [];
+      // The scheduler also records a task as interrupted that the lead left behind when it was done.
+      const pending = (byRun.get(id) ?? []).filter(job => !index.isFinished(job.id) || !dropped.push(job));
       if (m.status === "waiting" && !p && !pending.length) {
         // A paused conversation has explicit decisions that survive restart
         // and have no expiry. Don't replay unrelated errors from older turns.
@@ -1072,7 +1074,20 @@ export class RunManager extends EventEmitter {
         }
       }
     }
+    if (dropped.length) this.dropInterrupted(profile, dropped);
     return profile === this.dispatchDirectory ? (runId ? out : coalesceActions(out)) : [];
+  }
+
+  /** Without its record a task no longer holds up a quota resume or a new turn. */
+  private dropInterrupted(profile: string, jobs: StoredTask[]) {
+    try {
+      const db = existingStore(profile);
+      try { for (const job of jobs) db?.takeInterrupted(job.id, job.runId, job.interruptedAt!); }
+      finally { db?.close(); }
+    } catch (error) {
+      // The list above is right without it. The next one tries again.
+      console.warn("[dispatch] 无法清除已结束任务的中断记录", error);
+    }
   }
 
   private groupFor(meta: RunMeta) {
@@ -1865,6 +1880,7 @@ export class RunManager extends EventEmitter {
       MAO_DEFAULT_TIMEOUT_SEC: String(settings.delegateTimeoutSec),
       // Native Claude and Codex timeouts are configured below. Keep the shorter poll for AGY.
       MAO_WAIT_SEC: ["claude", "codex"].includes(g?.lead ?? "claude") ? String(Math.min(300, settings.delegateTimeoutSec + settings.loginWaitSec + 30)) : "45",
+      ...(g && !["claude", "codex"].includes(g.lead) && !agents.find(a => a.id === g.lead)?.openai ? { MAO_CALL_SEC: "150" } : {}),
       MAO_AGENTS_PATH: this.ctx.agentsFile,
       MAO_APP_URL: this.ctx.appUrl,
       MAO_APP_TOKEN: this.ctx.appToken,

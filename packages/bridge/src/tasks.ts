@@ -939,6 +939,13 @@ export class Scheduler {
         return { text: header + "\n" + result + boundedText(notes, 2000), isError: ready.some((t) => held(t) || stateOf(t) === "failed") };
       }
       const steering = seq() > seq0;
+      // Antigravity gives up on a tool call after 3 minutes and never learns the task's id. Answer before that.
+      const callLimit = legacy ? Number(process.env.MAO_CALL_SEC) * 1000 : 0;
+      if (!steering && callLimit > 0 && Date.now() - start >= callLimit) {
+        const [t] = wanted;
+        return { text: "PENDING · 委派 " + t.id + (t.state === "queued" ? " 还在排队，尚未开始。" : " 仍在运行。") +
+          "用 wait_delegation 继续等，勿重复提交。不再需要时用 cancel_delegation 取消。", isError: false };
+      }
       if (steering || (!legacy && Date.now() - start >= maxWaitMs)) {
         const first = wanted[0];
         if (legacy) reportTask({ k: "delegate_detached", id: first.id, bg: first.id });

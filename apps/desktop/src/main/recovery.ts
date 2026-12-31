@@ -38,21 +38,21 @@ export class RecoveryChecks {
       throw new Error("工作目录已移出原项目，不能自动继续");
     const baseline = task.checking ?? task.binding;
     if (baseline.unavailable || baseline.revision !== task.revision || (baseline.root && cwd !== baseline.root))
-      throw new Error("原目录或验证摘要不可用，已停止恢复。请在原对话核对文件后重新派工");
+      throw new Error("找不到中断前的文件记录，不能自动接着做。请直接在对话里告诉组长要接着做什么，再点「不用继续」关掉这条提醒");
     const now = captureInputs(cwd, baseline.paths, task.revision);
     const changes = changedPaths(baseline, now);
     if (!changes) throw new Error("工作目录已改变，无法校验任务版本");
     if (!changes.size) { this.confirmations.delete(task.id); return; }
     return this.confirm(task.id, [meta.id, task.interruptedAt, cwd, now.digests], ticket, {
       changed: [...changes].slice(0, 12),
-      warning: "SHA-256 校验发现 " + changes.size + " 个文件已变化。尚未派工，请先核对。确认后组长将基于当前版本继续，旧验证已失效。",
+      warning: "中断之后又有 " + changes.size + " 个文件改动过，任务还没有开始。确认后，组长会以现在的文件为准接着做，并重新测试。",
     });
   }
 
   checkLegacy(meta: RunMeta, key: string, ticket?: string) {
     const now = captureInputs(meta.workdir, ["."], 0);
     return this.confirm(meta.id, [key, now.root, now.digests], ticket, {
-      warning: "这个对话没有中断前的文件摘要，无法判断先前的改动。请核对项目后确认，继续时将重新检查当前 SHA-256。",
+      warning: "这个对话没有留下中断前的文件记录，看不出哪些文件改过。确认后，组长会先检查现在的文件，再接着做。",
     });
   }
 

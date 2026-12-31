@@ -53,6 +53,8 @@ import type { AccountStatus } from "../../shared/account";
 import { WorkspaceIcon } from "./WorkspaceIcon";
 import { shortToolName, TOOL_LABEL, summarizeToolGroup } from "./toolActivity";
 import { useUpdateStatus } from "./useUpdateStatus";
+import { InterruptedCard } from "./Interrupted";
+import { needLabel, needText, needsByRun, stopText, waitingItems } from "./needs";
 import { inProgress, progress, splitProjects } from "./progress";
 import { useUnseen } from "./useUnseen";
 import { ComposerInput } from "./ComposerInput";
@@ -86,6 +88,7 @@ const mao = window.mao;
 type Who = string;
 /** Editing is the usual case and shows in the number of files. */
 const DELEGATE_MODE: Record<string, string> = { "read-only": "只读", discuss: "讨论" };
+const NOTHING: ActionItem[] = [];
 const DELEGATE_STATUS: Record<string, string> = { timeout: "超时", spawn_error: "启动失败", error: "出错", failed: "失败", cancelled: "已取消" };
 
 /** 局部标注 on a reply: queued for the next message (sent = already sent, shown muted). */
@@ -481,9 +484,6 @@ function Elapsed({ since }: { since: number }) {
   return <>{now - since < 60_000 ? "刚开始" : "运行 " + duration(now - since)}</>;
 }
 
-/** What a conversation in the sidebar needs from the user. */
-const NEEDS: Partial<Record<ActionKind, string>> = { interrupted: "任务中断", question: "等你答复", approval: "等你审批" };
-
 /** A running conversation in the sidebar: who is at work, on what, and for how long. */
 function LiveLines({ run, usage, waiting }: { run: RunMeta; usage: string; waiting?: ReactNode }) {
   const now = useSyncExternalStore(progress.subscribe, () => progress.get(run.id));
@@ -506,7 +506,7 @@ function LiveLines({ run, usage, waiting }: { run: RunMeta; usage: string; waiti
 function Sidebar(props: {
   items: ActionItem[];
   unseen: string[];
-  onActions: (runId?: string) => void;
+  onActions: () => void;
   controlOpen: boolean;
   /** what the coordinating conversations do, which are listed in 控制中心 alone */
   coordinating?: "running" | "fresh";
@@ -575,21 +575,21 @@ function Sidebar(props: {
   };
   const pending = useMemo(() => new Set(props.items.map((i) => i.runId)), [props.items]);
   const needs = useMemo(() => {
-    const kinds = Object.keys(NEEDS);
-    return new Map(props.items.filter((i) => NEEDS[i.kind]).sort((a, b) => kinds.indexOf(a.kind) - kinds.indexOf(b.kind)).map((i) => [i.runId, i]));
+    const kinds: ActionKind[] = ["approval", "question", "interrupted"];
+    const items = props.items.filter((i) => kinds.includes(i.kind)).sort((a, b) => kinds.indexOf(a.kind) - kinds.indexOf(b.kind));
+    return new Map(needsByRun(items).map((n) => [n.runId, n]));
   }, [props.items]);
   const conv = (p: Project, r: RunMeta) => {
       const bc = props.boards[p.id]?.conversations[r.id];
-      const item = needs.get(r.id);
-      // A lead at work picks up interrupted tasks by itself, and an interrupted conversation says so below.
-      const need = item && (item.kind !== "interrupted" || r.status === "done" || r.status === "stopped") ? item : undefined;
+      const need = needs.get(r.id);
+      const label = need && needLabel(need);
       const fresh = props.unseen.includes(r.id);
-      const result = r.status === "done" ? fresh && "已完成" :
+      const result = need?.item.kind === "interrupted" ? "" : r.status === "done" ? fresh && "已完成" :
         r.quotaPause?.state === "scheduled" ? "等待额度恢复" :
         r.quotaPause?.state === "saving" ? "保存续做进度" : STATUS_TEXT[r.status];
       const usage = r.id === selRunId ? props.currentUsage : savedUsageLabel(r);
       const waiting = r.status === "running" && bc?.status === "waiting";
-      const asking = need && <span className="hist-now ask"><span title={need.title}>{need.kind === "interrupted" ? "任务中断，等你继续" : NEEDS[need.kind] + "：" + need.title}</span></span>;
+      const asking = need && <span className="hist-now ask"><span title={needText(need.item, need.alike)}>{label}</span></span>;
       const waitTitle = waiting && bc?.waitingFor ? (props.boards[p.id]?.conversations[bc.waitingFor.conversationId]?.title ?? "其他对话") : "";
       return (
         <button key={r.id} className={"hist " + (r.id === selRunId ? "active" : "") + (r.status === "interrupted" ? " interrupted" : "") + (r.archivedAt ? " archived" : "")}
@@ -666,19 +666,6 @@ function Sidebar(props: {
                     {result && <>{fresh || pending.has(r.id) ? <b className={r.status === "waiting" ? "hist-paused" : undefined}>{result}</b> : result} · </>}
                     {[timeLabel(r.lastAt ?? r.startedAt), usage].filter(Boolean).join(" · ")}
                   </span>
-                  {r.status === "interrupted" && (
-                    <span
-                      className="hist-resume"
-                      role="button"
-                      title="继续上次的任务：从中断的地方接着做"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        props.onActions(r.id);
-                      }}
-                    >
-                      继续
-                    </span>
-                  )}
                 </span>
               </>
             )}
@@ -1476,7 +1463,7 @@ type EarlierPage = { cursor: number; state: "ready" | "loading" | "failed" };
 /** For whoever inserts older records (`keep` the messages in view in their place) or scrolls to a message (`hold` off new records). */
 type ChatPlace = { keep: () => void; hold: (ms: number) => void; follow: () => void };
 
-function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (trigger: HTMLButtonElement) => void; refreshTail: (stillFollowing: () => boolean) => void; earlier: EarlierPage | null; loadEarlier: () => void; place: React.Ref<ChatPlace>; assignments: ReturnType<typeof deriveTasks>["byId"]; events: RunEvent[]; running: boolean; meta: RunMeta | null; project: Project | null; welcome: Omit<WelcomeProps, "project">; authWait?: (id: string) => boolean; annots?: Annot[]; onAnnotate?: (a: { seq: number; quote: string; note: string }) => void }) {
+function ChatView(props: { interrupted: ActionItem[]; onMacPermissions: (trigger: HTMLButtonElement) => void; refreshTail: (stillFollowing: () => boolean) => void; earlier: EarlierPage | null; loadEarlier: () => void; place: React.Ref<ChatPlace>; assignments: ReturnType<typeof deriveTasks>["byId"]; events: RunEvent[]; running: boolean; meta: RunMeta | null; project: Project | null; welcome: Omit<WelcomeProps, "project">; authWait?: (id: string) => boolean; annots?: Annot[]; onAnnotate?: (a: { seq: number; quote: string; note: string }) => void }) {
   const flat = useMemo(() => buildChat(props.events), [props.events]);
   const pause = props.meta?.status !== "waiting" ? undefined
     : props.meta.quotaPause?.state === "scheduled" ? "等待额度恢复"
@@ -1776,9 +1763,10 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
             if (!card) return null;
             const state = taskState(card);
             const review = reviewSummary(card);
-            const label = card.suspended || card.rework?.state === "held" ? state.label
+            const stopped = stopText(card, props.assignments);
+            const label = card.left || card.suspended || card.rework?.state === "held" ? state.label
               : it.ended ?? (r && !r.ok ? DELEGATE_STATUS[r.status] : undefined) ?? state.label;
-            const elapsed = r?.durationSec ?? (it.endedT ? (it.endedT - it.ev.t) / 1000 : undefined);
+            const elapsed = card.left && !card.began ? undefined : r?.durationSec ?? (it.endedT ? (it.endedT - it.ev.t) / 1000 : undefined);
             return (
               <div key={seq} data-seq={seq} id={"del-" + it.ev.id} className={"delegate thread " + it.ev.who} data-state={state.tone} style={acc(it.ev.who)}
                 data-live={(props.running && card.status === "running" && !card.queued) || undefined}>
@@ -1790,8 +1778,8 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
                   </span>
                   <span className={"pill " + state.tone}>{label}</span>
                   <span className="dmeta">
-                    {elapsed !== undefined ? fmtSec(elapsed) : <Ticking since={it.ev.t} />}
-                    {r ? ` · ${usageLabel(r.tokens, r.missingUsage)} · ${review ? "已写入 " + review.written + "/" + review.total : r.files.length} 个文件${r.model ? ` · ${r.model}` : ""}`
+                    {card.left && !card.began ? "尚未开始" : elapsed !== undefined ? fmtSec(elapsed) : <Ticking since={it.ev.t} />}
+                    {card.left && !card.began ? "" : r ? ` · ${usageLabel(r.tokens, r.missingUsage)} · ${review ? "已写入 " + review.written + "/" + review.total : r.files.length} 个文件${r.model ? ` · ${r.model}` : ""}`
                       : card.status === "running" && card.liveTokens !== undefined ? ` · ${usageLabel(card.liveTokens)}` : ""}
                   </span>
                   {r?.resumed && <span className="mtag resumed" title="续接了本对话中该成员的上一次会话">续接上次</span>}
@@ -1819,7 +1807,7 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
                     )}
                   </div>
                 )}
-                {r && !r.ok && r.error && <div className="card-error">{r.error}</div>}
+                {card.left ? <div className="stop-note">{stopped}</div> : (card.interrupted || (r && !r.ok)) && stopped && <div className="card-error">{stopped}</div>}
               </div>
             );
           }
@@ -1899,12 +1887,7 @@ function ChatView(props: { onRecovery: (id: string) => void; onMacPermissions: (
             <span />
           </div>
         ))}
-      {!props.running && props.meta.status === "interrupted" && (
-        <div className="resumebar">
-          <span>这个对话上次意外中断。继续前请先核对文件和待恢复任务。</span>
-          <button className="btn small primary" onClick={() => props.onRecovery(props.meta!.id)}>查看恢复选项</button>
-        </div>
-      )}
+      {props.interrupted.length > 0 && <InterruptedCard key={props.meta.id} items={props.interrupted} />}
     </div>
   );
   return (
@@ -2380,13 +2363,14 @@ function AppInner() {
   const pageOpen = !!page;
   const { unseen, markSeen } = useUnseen(runs, pageOpen || showSettings || sel?.kind !== "run" ? null : sel.id);
   const inboxEntry = useRef(0);
-  const openActions = (focusRun?: string) => setPage({ tab: "actions", focusRun, entry: ++inboxEntry.current });
+  const openActions = () => setPage({ tab: "actions", entry: ++inboxEntry.current });
   const [actionFocus, setActionFocus] = useState<ActionItem>();
   const actionAccount = account.mode + ":" + account.user?.id + ":" + account.profileEpoch;
   const modelCatalogs = useModelCatalogs(accountLoaded && account.mode !== "guest" ? actionAccount : "", agents, env, auth);
   const actions = useActions(projects, actionAccount);
   const coordination = useCoordination(accountLoaded && account.mode !== "guest" ? actionAccount : "", projects);
-  const pending = useMemo(() => withCoordination(actions.items, coordination.plans, projects), [actions.items, coordination.plans, projects]);
+  // The one list of what waits for the user: sidebar, conversation, dispatch panel and 控制中心 all show this.
+  const pending = useMemo(() => waitingItems(withCoordination(actions.items, coordination.plans, projects), runs), [actions.items, coordination.plans, projects, runs]);
   const permissionTrigger = useRef<HTMLButtonElement | null>(null);
   const [presets, setPresets] = useState<GroupPresets | null>(null);
   // Keep separate preferences for compact and wide windows.
@@ -2899,11 +2883,16 @@ function AppInner() {
     () => dispatchUsage(dispatch, records, { tokens: meta?.tokens, cachedTokens: meta?.cachedTokens, missingUsage: meta?.missingUsage }, false),
     [dispatch, records, meta?.tokens, meta?.cachedTokens, meta?.missingUsage],
   );
+  const interrupted = useMemo(() => {
+    const items = pending.filter((i) => i.kind === "interrupted" && i.runId === meta?.id);
+    return items.length ? items : NOTHING;
+  }, [pending, meta?.id]);
+  const resumable = useMemo(() => new Set(interrupted.map((i) => i.taskId)), [interrupted]);
   const chat = useMemo(
     () => (
       <ChatView
         key={navigation.current}
-        onRecovery={openActions}
+        interrupted={interrupted}
         onMacPermissions={trigger => {
           permissionTrigger.current = trigger;
           setShowSettings("permissions");
@@ -2923,7 +2912,7 @@ function AppInner() {
         authWait={(id) => !!auth?.[id] && auth[id].state !== "ok" && auth[id].state !== "missing" && auth[id].state !== "signed_out"}
       />
     ),
-    [earlier, dispatch, events, running, meta, project, annots, projects, auth, regVer, group],
+    [earlier, dispatch, events, running, meta, project, annots, projects, auth, regVer, group, interrupted],
   );
   const panelScope = meta ? "run:" + meta.id : project ? "draft:" + project.id : undefined;
   const panel = useMemo(
@@ -2944,6 +2933,7 @@ function AppInner() {
         project={project}
         events={records}
         running={running}
+        resumable={resumable}
         board={board}
         runs={runs}
         quota={quota}
@@ -2957,7 +2947,7 @@ function AppInner() {
       />
       </PresenceContext.Provider>
     ),
-    [env, activity, panelScope, showRight, showSettings, earlier, before, records, dispatch, shownOpts.agentModels, usage, meta, project, running, board, runs, quota, auth, agents, presets, group, focusTask],
+    [env, activity, panelScope, showRight, showSettings, earlier, before, records, dispatch, shownOpts.agentModels, usage, meta, project, running, board, runs, quota, auth, agents, presets, group, focusTask, resumable],
   );
   // Coordinating conversations have their place in 控制中心, by project.
   const chats = useMemo(() => runs.filter((r) => !r.coordinator), [runs]);

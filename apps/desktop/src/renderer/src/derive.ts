@@ -1,6 +1,7 @@
 // Turn the flat event list into what the chat and the 分工面板 need.
 import type { AgentDef, FileReview, RunEvent, RunMeta, WaitReason, Worker } from "../../shared/types";
 import { DEFAULT_CLAUDE_PROFILE, effectiveClaudeProfile, type ClaudeProfile } from "../../shared/claudeProfile.ts";
+import { FinishedTasks } from "../../shared/finishedTasks.ts";
 import { summarizeReview } from "../../../../../packages/bridge/src/delivery.ts";
 
 export interface Card {
@@ -24,6 +25,10 @@ export interface Card {
   approved?: boolean;
   expired?: boolean;
   interrupted?: boolean;
+  /** the lead gave its answer and ended the turn without this task */
+  left?: boolean;
+  /** false for a task that never got beyond the queue */
+  began?: boolean;
   suspended?: boolean;
   startedAt: number;
   endedAt?: number;
@@ -58,6 +63,7 @@ export function reviewSummary(c: Card) {
 export function taskState(c: Card): { tone: Card["status"] | "waiting" | "partial"; label: string } {
   const review = reviewSummary(c);
   if (review?.status === "partial") return { tone: "partial", label: "部分合并" };
+  if (c.left) return { tone: "cancelled", label: "已取消" };
   if (c.interrupted) return { tone: "failed", label: "已中断" };
   if (c.suspended) return { tone: "waiting", label: "前置任务挂起" };
   if (c.rework?.state === "held") return { tone: "waiting", label: "挂起待处理" };
@@ -155,7 +161,7 @@ export function waitReasonText(reason: WaitReason, byId?: TaskIndex | number): s
 // still awaiting approval, execution or a free slot behind a completed sibling.
 const priority = (c: Card) => (c.reviewId ? 3 : c.status === "running" ? (c.queued ? 1 : 2) : 0);
 
-const seconds = (c: Card) => c.durationSec ?? (c.endedAt === undefined ? 0 : Math.max(0, c.endedAt - c.startedAt) / 1000);
+const seconds = (c: Card) => c.left && !c.began ? 0 : c.durationSec ?? (c.endedAt === undefined ? 0 : Math.max(0, c.endedAt - c.startedAt) / 1000);
 
 export function deriveTasks(cards: Card[]) {
   const byId: TaskIndex = new Map();
@@ -209,7 +215,10 @@ export function deriveCards(events: RunEvent[]): Card[] {
   const eligible = new Map<string, Card>();
   let turnStart = 0;
   let transferStart = 0;
+  const finished = new FinishedTasks();
+  const leave = (c: Card) => Object.assign(c, { left: true, interrupted: false, status: "cancelled", queued: false, reviewId: undefined, error: undefined });
   for (const ev of events) {
+    finished.accept(ev);
     if (ev.k === "delegate") {
       // Older logs lack retryOf. Only link a clear follow-up to the same
       // member's most recent unsuccessful attempt in this turn.
@@ -241,6 +250,7 @@ export function deriveCards(events: RunEvent[]): Card[] {
         id: ev.id,
         who: ev.who,
         queued: ev.queued,
+        began: !ev.queued,
         requireVerified: ev.requireVerified,
         selection: ev.selection,
         dependsOn: ev.dependsOn,
@@ -261,7 +271,12 @@ export function deriveCards(events: RunEvent[]): Card[] {
       const c = byId.get(ev.id);
       if (c) c.rework = ev.rework;
     } else if (ev.k === "task_interrupted") {
-      let c = byId.get(ev.id);
+      // The record can come again after the project was moved, when this turn is long over.
+      let c = byId.get(ev.id) ?? cards.find((card) => card.id === ev.id);
+      if (finished.has(ev.id)) {
+        if (c) leave(c).waitReason = ev.waitReason;
+        continue;
+      }
       if (!c) {
         c = { id: ev.id, task: ev.task, who: ev.who, status: "failed", label: who(ev.who).name,
           files: [], activity: [], startedAt: ev.at };
@@ -284,6 +299,7 @@ export function deriveCards(events: RunEvent[]): Card[] {
       const c = byId.get(ev.id);
       if (c) {
         c.queued = false;
+        c.began = true;
         c.waitReason = undefined;
         c.selection = ev.selection ?? c.selection;
         if (ev.who && c.who !== ev.who) {
@@ -379,6 +395,7 @@ export function deriveCards(events: RunEvent[]): Card[] {
             endedAt: ev.t,
             error: ev.redirect ? "已打断（打断并改向）" : ev.stopped ? "已手动停止" : "主进程已退出，委派被中断",
           });
+        else if (c.interrupted && finished.has(c.id)) leave(c);
       }
       turnStart = cards.length;
       eligible.clear();

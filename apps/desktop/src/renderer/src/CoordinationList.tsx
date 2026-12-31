@@ -96,7 +96,7 @@ function ProjectChat(props: Shared & { project: Project; plan?: Coordination; ru
       </div>
       <div className="cc-side">
         {need && <button className="btn small primary" onClick={() => jump(need.item)}>
-          {coordinatorItem(need.item) ? "查看统筹" : need.item.kind === "interrupted" ? "去处理" : NEED_ACTION[need.item.kind]}</button>}
+          {coordinatorItem(need.item) ? "查看统筹" : NEED_ACTION[need.item.kind]}</button>}
         {run?.archivedAt && <button className="btn small" disabled={busy} onClick={() => void archive(run.id, false)}>恢复</button>}
         <button className="action-minor" data-command="manage" onClick={() => manage(project.id)}>管理</button>
         {run && <button className="action-jump" data-command="open" onClick={() => open(run.id)}>打开对话<WorkspaceIcon name="forward" size={15} /></button>}

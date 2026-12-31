@@ -47,7 +47,7 @@ async function inspect(shot, redispatch, archiveShot) {
       report.warning = q(".action-warning").textContent;
       q("[data-kind=interrupted] .action-minor").click();
       await until(() => q(".action-warning button"), "abandon confirmation");
-      [...q(".action-warning").querySelectorAll("button")].find(b => b.textContent === "确认放弃").click();
+      [...q(".action-warning").querySelectorAll("button")].find(b => b.textContent === "确认不用").click();
       await until(() => q(".action-badge")?.textContent === "5", "badge after abandon");
       q("[data-kind=review] .action-jump").click();
       await until(() => document.activeElement?.id === "attempt-d0000000000000001", "review jump");
@@ -227,7 +227,7 @@ export async function recoveryWorkflow(t, { projects, runs, events }, redispatch
     assert.equal(JSON.parse(readFileSync(join(work, "fixture.json"), "utf8")).result, "回归测试");
   } else {
     assert.deepEqual(report.archived, ["approval", "question"]);
-    assert.match(report.warning, /SHA-256/);
+    assert.match(report.warning, /个文件改动过/);
     assert.equal(report.title, "交付面板与批量审查");
     assert.equal(readFileSync(theme, "utf8"), "edited");
   }

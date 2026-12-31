@@ -25,6 +25,7 @@ interface PanelProps {
   project: Project | null;
   events: RunEvent[];
   running: boolean;
+  resumable: ReadonlySet<string | undefined>;
   board?: Board;
   runs: RunMeta[];
   quota: Quota;
@@ -393,7 +394,7 @@ export function DispatchPanel(props: PanelProps) {
                 更早的任务读取失败，点此重试
               </button>
             )}
-            {!loading && <DispatchTasks model={model} focusTask={props.focusTask} runId={meta.id} running={running} visible={visible} showMessage={props.showMessage} quota={props.quota} auth={props.auth} expansion={expansion} />}
+            {!loading && <DispatchTasks model={model} resumable={props.resumable} focusTask={props.focusTask} runId={meta.id} running={running} visible={visible} showMessage={props.showMessage} quota={props.quota} auth={props.auth} expansion={expansion} />}
             <div className="card dispatch-extras">
               <Overview
                 usage={props.usage}

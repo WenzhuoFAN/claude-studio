@@ -117,7 +117,7 @@ function ActionCard({ item, project, jump, now, run, takesSteering }: {
         </div>
         <h2 title={item.title}>{kind === "interrupted" ? needText(item) : item.title}</h2>
         {kind === "interrupted" && item.taskId && <div className="action-task" title={item.title}>{taskLabel(item.title)}</div>}
-        {(!archived || kind === "failed" || kind === "verification") && <div className="action-detail">{item.detail}</div>}
+        {kind !== "interrupted" && (!archived || kind === "failed" || kind === "verification") && <div className="action-detail">{item.detail}</div>}
         {!archived && reason && <div className="action-reason" title={reason}>{reason}</div>}
       </div>
       <div className="action-side">
@@ -130,12 +130,12 @@ function ActionCard({ item, project, jump, now, run, takesSteering }: {
         <div className="action-buttons">
           {!archived && kind === "interrupted" && !abandoning && (
             <>
-              <button className="action-minor" disabled={busy} onClick={() => setAbandoning(true)}>安全放弃</button>
+              <button className="action-minor" disabled={busy} onClick={() => setAbandoning(true)}>不用继续</button>
               {item.canRedispatch && !warning &&
                 <button className="btn small" data-command="redispatch" disabled={busy} onClick={() => void act("redispatch")}
                   title="用原指令和目标文件重新排队，成员改动仍需审查">重新派发</button>}
               <button className="btn small primary" data-command="resume" disabled={busy} onClick={() => void act("resume")}>
-                {warning ? "确认按新版本继续" : "继续任务"}
+                {warning ? "确认继续" : "继续任务"}
               </button>
             </>
           )}
@@ -163,35 +163,29 @@ function ActionCard({ item, project, jump, now, run, takesSteering }: {
       {(error || abandoning || warning) && <div className="action-warning" role="alert">
         {error && <div>{error}</div>}
         {abandoning ? <>
-          将清除本次恢复记录。已经写入的文件会保留。
+          这项任务不再接着做，也不再提醒。已经写入的文件会保留。
           <button className="btn small" onClick={() => setAbandoning(false)}>返回</button>
-          <button className="btn small" disabled={busy} onClick={() => void act("abandon")}>确认放弃</button>
+          <button className="btn small" disabled={busy} onClick={() => void act("abandon")}>确认不用</button>
         </> : warning && <>{warning.warning}<div>{warning.changed?.join("、")}</div></>}
       </div>}
     </article>
   );
 }
 
-export function ActionCenter({ items: pending, projects, runs, takesSteering, jump, error: pendingError, focusRun, account }: {
-  items: ActionItem[]; projects: Project[]; jump: Jump; runs: Map<string, RunMeta>; takesSteering: (r: RunMeta) => boolean; error: string; focusRun?: string; account: string;
+export function ActionCenter({ items: pending, projects, runs, takesSteering, jump, error: pendingError, account }: {
+  items: ActionItem[]; projects: Project[]; jump: Jump; runs: Map<string, RunMeta>; takesSteering: (r: RunMeta) => boolean; error: string; account: string;
 }) {
   const [archived, setArchived] = useState(false);
   const history = useActions(projects, account, archived ? "archived" : null);
   const items = archived ? history.items : pending;
   const error = archived ? history.error : pendingError;
   const loading = archived && !history.loaded;
-  const [pendingFilter, setPendingFilter] = useState<ActionFilter>(() => focusRun
-    ? { kind: "interrupted", projectId: pending.find(a => a.runId === focusRun)?.projectId }
-    : {});
+  const [pendingFilter, setPendingFilter] = useState<ActionFilter>({});
   const [archiveFilter, setArchiveFilter] = useState<ActionFilter>({});
   const filter = archived ? archiveFilter : pendingFilter;
   const setFilter = archived ? setArchiveFilter : setPendingFilter;
   const heading = archived ? "已归档" : "待我处理";
   const labels = archived ? archiveLabels : actionLabels;
-  useEffect(() => {
-    if (!focusRun) return;
-    document.querySelector<HTMLElement>('.action-card[data-run="' + CSS.escape(focusRun) + '"] [data-command="resume"]')?.focus();
-  }, [focusRun]);
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 15_000);
