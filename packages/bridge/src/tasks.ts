@@ -402,7 +402,8 @@ export class Scheduler {
       const reason = blocked(t, jobs, active, this.limit);
       if (reason) {
         this.waiting(t, reason);
-        if (t.retry && t.retry.at > Date.now()) this.scheduleRetry(t, t.retry.reason, t.retry.at);
+        // Held by its own timer: ask for the next one whatever the clock says by now. A timer can fire a moment early.
+        if (t.retry && (reason === t.retry.reason || t.retry.at > Date.now())) this.scheduleRetry(t, t.retry.reason, t.retry.at);
         continue;
       }
       if (!t.retry && preflight) this.waiting(t, { kind: "preparing" });
