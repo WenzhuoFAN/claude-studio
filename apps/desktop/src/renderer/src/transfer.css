@@ -1,5 +1,3 @@
-.btn.transfer-start { margin-right: auto; }
-.projects-head .transfer-start-icon { margin-left: auto; min-height: 24px; height: 24px; }
 .transfer-bg.modal-bg { width: 100vw; height: 100vh; max-height: none; max-width: none; border: 0; padding: 0; }
 .transfer-bg::backdrop { background: transparent; }
 .transfer-bg:not([open]) { display: none; }

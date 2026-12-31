@@ -492,7 +492,7 @@ export class RunManager extends EventEmitter {
   }
 
   private checkTransfer(projectId?: string) {
-    if (projectId && this.transfers.has(projectId)) throw new Error("项目正在导出交接包或更改文件夹，请稍后再试");
+    if (projectId && this.transfers.has(projectId)) throw new Error("项目正在转移或更改文件夹，请稍后再试");
   }
 
   transferMetas(projectId: string): RunMeta[] {

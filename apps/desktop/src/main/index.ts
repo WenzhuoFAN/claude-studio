@@ -562,30 +562,6 @@ function registerIpc() {
   ipcMain.handle("getWork", (_e, id: string, before: number) => (runs.meta(id) ? runs.workBefore(id, before) : []));
   ipcMain.handle("listProjects", () => projects.list());
   const transferReady = () => { accounts.requireWorkspace(); checkInstalling(); };
-  const filters = [{ name: "工作室交接包", extensions: ["starweave"] }];
-  ipcMain.handle("previewTransfer", (_e, id) => {
-    transferReady();
-    return transfer.preview(id);
-  });
-  ipcMain.handle("exportTransfer", async (_e, id, withCode, selected) => {
-    transferReady();
-    const title = (projects.get(id)?.name || "项目").replace(/[\\/<>:"|?*\x00-\x1f]/g, "_");
-    const save = await dialog.showSaveDialog(win!, { title: "导出交接包", defaultPath: title + ".starweave", filters });
-    if (save.canceled || !save.filePath) return null;
-    transferReady();
-    return transfer.export(id, withCode === true, selected, save.filePath);
-  });
-  ipcMain.handle("openTransfer", async () => {
-    transferReady();
-    const open = await dialog.showOpenDialog(win!, { title: "导入交接包", filters, properties: ["openFile"] });
-    if (open.canceled || !open.filePaths[0]) return null;
-    transferReady();
-    return transfer.open(open.filePaths[0]);
-  });
-  ipcMain.handle("importTransfer", (_e, folder, group) => {
-    transferReady();
-    return transfer.import(folder, group);
-  });
   ipcMain.handle("cancelTransfer", () => transfer.cancel());
   ipcMain.handle("projectFolders", async () => Object.fromEntries(await Promise.all(projects.list().map(async p =>
     [p.id, await fsp.stat(p.folder).then(s => s.isDirectory(), () => false)]))));
@@ -807,7 +783,7 @@ function registerIpc() {
     return runs.send(id, resumeMessage(m, last ? [last] : []));
   });
   const checkExport = (id: string) => {
-    if (runs.isTransferring(id)) throw new Error("项目正在导出或更改文件夹，请稍后重试");
+    if (runs.isTransferring(id)) throw new Error("项目正在转移或更改文件夹，请稍后重试");
   };
   ipcMain.handle("renameProject", (_e, id: string, name: string) => { checkExport(id); projects.rename(id, name); });
   ipcMain.handle("setProjectPermission", (_e, id: string, p: string) => {

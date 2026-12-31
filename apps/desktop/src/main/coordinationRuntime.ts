@@ -319,7 +319,7 @@ export class CoordinationRuntime {
   }
 
   async command(projectId: string, cmd: CoordinationCommand) {
-    if (this.ctx.runs.isTransferring?.(projectId)) throw new Error("项目正在导出交接包，请稍后再试");
+    if (this.ctx.runs.isTransferring?.(projectId)) throw new Error("项目正在转移或更改文件夹，请稍后再试");
     const p = this.project(projectId);
     const c = this.store.get(projectId);
     const runs = this.ctx.runs;
@@ -456,7 +456,7 @@ export class CoordinationRuntime {
   async restoreTree(m?: RunMeta | null) {
     if (!m?.projectId || !m.managedLead || this.closed || this.ctx.owner() === "guest") return;
     await this.tidying.get(m.projectId);
-    if (this.ctx.runs.isTransferring?.(m.projectId)) throw new Error("项目正在导出交接包，请稍后再试");
+    if (this.ctx.runs.isTransferring?.(m.projectId)) throw new Error("项目正在转移或更改文件夹，请稍后再试");
     if (existsSync(m.workdir)) return;
     const plans = this.store;
     const c = plans.get(m.projectId);

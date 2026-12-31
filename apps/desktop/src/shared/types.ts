@@ -575,10 +575,6 @@ export interface MaoApi {
   /** What can be done with a folder that the user picked, the most likely wish first. */
   folderChoices(projectId: string, folder: string): Promise<FolderChoice[]>;
   relocateProject(projectId: string, choice: FolderChoice): Promise<Project>;
-  previewTransfer(projectId: string): Promise<TransferPreview>;
-  exportTransfer(projectId: string, withCode: boolean, selected: string[]): Promise<string | null>;
-  openTransfer(): Promise<TransferImport | null>;
-  importTransfer(folder: string, groupId?: string): Promise<Project>;
   cancelTransfer(): Promise<void>;
   onTransferProgress(cb: (progress: TransferProgress) => void): () => void;
   getHandoffs(refresh?: boolean): Promise<HandoffState>;

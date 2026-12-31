@@ -197,14 +197,14 @@ async function inventory(folder: string, signal?: AbortSignal): Promise<Inventor
   const ignored = new Set<string>(), modes = new Map<string, number>();
   if (!marker) {
     if (await exists(path.join(folder, "HEAD")) && await exists(path.join(folder, "objects")) && await exists(path.join(folder, "refs")))
-      throw new Error("这是 Git 数据目录，请从工作区根目录导出。");
+      throw new Error("这是 Git 数据目录，请从工作区根目录转移。");
     for (let dir = path.dirname(folder); path.dirname(dir) !== dir; dir = path.dirname(dir)) {
       if (await exists(path.join(dir, ".git"))) return { ignored, modes, filesOnly: "它属于上级目录的仓库 " + dir };
     }
     return { ignored, modes };
   }
   const git = command(folder, signal);
-  if (await realpath(await git(["rev-parse", "--show-toplevel"])) !== folder) throw new Error("请从 Git 工作区根目录导出。");
+  if (await realpath(await git(["rev-parse", "--show-toplevel"])) !== folder) throw new Error("请从 Git 工作区根目录转移。");
   const state = await status(folder, signal, ignored);
   const index = await git(["ls-files", "-t", "--stage", "-z"]);
   for (const entry of index.split("\0").filter(Boolean)) {
@@ -336,11 +336,11 @@ export async function selectCode(folder: string, scan: CodeScan, selected: strin
   const files = [...scan.files];
   for (const name of new Set(selected)) {
     const selectedFiles = scan.candidates.get(name);
-    if (!selectedFiles) throw new Error("选择的文件不在导出清单内，请重新扫描。");
+    if (!selectedFiles) throw new Error("选择的文件不在转移清单内，请重新扫描。");
     for (const file of selectedFiles) {
       signal?.throwIfAborted();
       const stat = await lstat(path.join(folder, file.path));
-      if (file.link ? !stat.isSymbolicLink() : !stat.isFile()) throw new Error("文件已改变，请重新打开导出清单 " + file.path);
+      if (file.link ? !stat.isSymbolicLink() : !stat.isFile()) throw new Error("文件已改变，请重新打开转移清单 " + file.path);
       files.push(file);
     }
   }
@@ -354,7 +354,7 @@ export async function writeBundle(folder: string, bundlePath: string, snapshot: 
   const current = await status(folder, signal);
   if (current.branch !== snapshot.branch || current.commit !== snapshot.commit ||
       JSON.stringify(current.changes) !== JSON.stringify(snapshot.changes))
-    throw new Error("Git 状态已变化，请重新打开导出清单。");
+    throw new Error("Git 状态已变化，请重新打开转移清单。");
   const objects = await source(["rev-parse", "--path-format=absolute", "--git-path", "objects"]);
   const temp = await mkdtemp(path.join(os.tmpdir(), "starweave-bundle-"));
   try {

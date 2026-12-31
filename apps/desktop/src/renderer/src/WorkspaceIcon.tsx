@@ -55,7 +55,6 @@ const paths = {
   rules: "m12 3 8 3v6c0 5-5 8-8 9-3-1-8-4-8-9V6l8-3Zm-4 9 2.5 2.5L16 9",
   about: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 11v5m0-8v.1",
   update: "M12 3v12M7 10l5 5 5-5M4 15v5h16v-5",
-  upload: "M12 3v12M7 8l5-5 5 5M4 15v5h16v-5",
   expand: "M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5",
   collapse: "M4 9h5V4m6 0v5h5M4 15h5v5m6 0v-5h5",
 };

@@ -340,7 +340,7 @@ export class ProjectTransfer {
     if (includeCode) {
       try {
         if (!(await stat(p.folder))) throw new Error("找不到项目文件夹 " + p.folder + "，请在「控制中心 → 项目文件夹」重新指定。");
-        await protectProfile(root, p.folder, "不能连代码一起打包，可以改选「只带对话」");
+        await protectProfile(root, p.folder, "不能连代码一起打包，可以改选「只带对话和附件」");
         await checkWorktrees(p.folder, workdirs, signal);
         const code = await scanCode(p.folder, signal);
         scan = this.ctx.target ? forTarget(code, this.ctx.target.source, this.ctx.target.receiver) : code;
@@ -395,11 +395,11 @@ export class ProjectTransfer {
       this.summary = undefined;
       this.report("正在核对项目状态");
       const preview = this.previewed;
-      if (preview?.id !== id || !Array.isArray(selected)) throw new Error("请先打开导出清单");
+      if (preview?.id !== id || !Array.isArray(selected)) throw new Error("请先打开转移清单");
       const { p, metas, attachments, histories, scan, view, stamp, codeStamp } = await this.inventory(id, signal, withCode);
       if (withCode && !scan) throw new Error(view.codeError);
       if (preview.stamp !== stamp || (withCode && preview.codeStamp !== codeStamp))
-        throw new Error("清单已改变，请关闭窗口后重新导出");
+        throw new Error("清单已改变，请关闭窗口后重新转移");
       const parent = await fs.realpath(path.dirname(file));
       if (existsSync(p.folder) && inside(await fs.realpath(p.folder), parent)) throw new Error("请将交接包保存到项目目录之外");
       if (await stat(file)) throw new Error("交接包已存在，请选择新的文件名");
@@ -613,7 +613,7 @@ export class ProjectTransfer {
         if (delivery) await delivery.beforePublish();
         signal.throwIfAborted();
         const current = this.ctx.groups();
-        if (metas.some((m) => !current.some((g) => g.id === m.options!.groupId))) throw new Error("工作组已变化，请重新导入");
+        if (metas.some((m) => !current.some((g) => g.id === m.options!.groupId))) throw new Error("工作组已变化，请重新接收");
         publish(this.ctx, p, metas, moves, code);
         committed = true;
         runs.registerTransfer(metas);

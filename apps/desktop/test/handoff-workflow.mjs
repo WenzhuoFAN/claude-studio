@@ -145,6 +145,13 @@ async function exercise(side, workspace, shots, report) {
       await back();
       const returned = await until(s => s.jobs.find(j => j.status === "done" && j.id !== job.id), "return receipt");
       check(returned.projectId === job.projectId && declined.projectId === job.projectId, "project identity changed");
+      const moved = workspace + "/换个位置";
+      const [choice] = await mao.folderChoices(owned.id, moved);
+      check(choice.copy && choice.folder.endsWith("换个位置"), "folder choices " + JSON.stringify(choice));
+      await mao.relocateProject(owned.id, choice);
+      check((await mao.listProjects())[0].folder === choice.folder, "project folder unchanged");
+      const runs = await mao.listRuns();
+      check(runs.length === 2 && runs.every(r => r.workdir === choice.folder && r.transfer.pending), "conversations left in the old folder");
     }
     await report({ ok: true });
   } catch (error) { await report({ error: error.message }); }

@@ -33,10 +33,10 @@ test("project lock blocks new, resumed and managed work, keeps other projects li
   finish(calls[0]);
   const release = app.lockTransfer("locked");
   assert.equal(app.busyForUpdate(), true);
-  assert.throws(() => app.lockTransfer("locked"), /导出/);
-  await assert.rejects(app.send(m.id, "继续"), /导出/);
-  await assert.rejects(app.start("别启动", project, "locked", opts), /导出/);
-  assert.throws(() => app.startManaged("统筹", project, "locked", opts, "claude", true, () => {}), /导出/);
+  assert.throws(() => app.lockTransfer("locked"), /转移/);
+  await assert.rejects(app.send(m.id, "继续"), /转移/);
+  await assert.rejects(app.start("别启动", project, "locked", opts), /转移/);
+  assert.throws(() => app.startManaged("统筹", project, "locked", opts, "claude", true, () => {}), /转移/);
   await app.start("别处", project, "elsewhere", opts);
   finish(calls[1]);
   assert.deepEqual(app.transferMetas("locked").map(m => m.id), [m.id]);

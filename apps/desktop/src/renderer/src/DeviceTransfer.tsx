@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { AgentDef, Project } from "../../shared/types";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { AgentDef, Project, TransferPreview } from "../../shared/types";
 import { ongoing, type DevicePreview, type Handoff, type HandoffState, type Peer, type ReceivePlan, type SharedProject } from "../../shared/handoff";
-import { OptionalFiles, size } from "./TransferDialog";
 import { GroupPresetEditor } from "./Settings";
 import { cleanError } from "./display";
 import { WorkspaceIcon } from "./WorkspaceIcon";
+import "./transfer.css";
 import "./handoff.css";
 
 const mao = window.mao;
@@ -24,6 +24,46 @@ export function localVersion(state: HandoffState, localId?: string) {
   const stale = !!cloud && (link?.revision !== cloud.revision || cloud.owner !== current(state)?.profileId);
   const sending = cloud && state.jobs.some(j => j.projectId === cloud.id && j.source === current(state)?.id && ongoing(j.status));
   return { cloud, stale, sending, link };
+}
+
+function size(bytes: number) {
+  const unit = Math.min(4, Math.floor(Math.log2(Math.max(1, bytes)) / 10));
+  return +(bytes / 1024 ** unit).toFixed(1) + " " + ["B", "KB", "MB", "GB", "TB"][unit];
+}
+
+function OptionalFiles({ files, selected, toggle }: {
+  files: TransferPreview["optional"];
+  selected: Set<string>;
+  toggle: (path: string) => void;
+}) {
+  // An ignored dependency tree may contain thousands of files. Bound the
+  // initial render and keep every file selectable by name.
+  const [query, setQuery] = useState("");
+  const [limit, setLimit] = useState(50);
+  const filtered = useMemo(() => {
+    const term = query.toLowerCase().trim();
+    const list = term ? files.filter(f => f.path.toLowerCase().includes(term)) : files;
+    return [...list.filter(f => f.secret), ...list.filter(f => !f.secret)];
+  }, [files, query]);
+  return (
+    <details className="transfer-files" open={files.length <= 6}>
+      <summary>可选文件 · 已选 {selected.size} / {files.length} 项</summary>
+      {files.length > 12 && <input type="search" aria-label="搜索可选文件" placeholder="搜索文件名或路径" value={query}
+        onChange={event => { setQuery(event.target.value); setLimit(50); }} />}
+      <div className="transfer-list">
+        {filtered.slice(0, limit).map(file => (
+          <label key={file.path}>
+            <input type="checkbox" checked={selected.has(file.path)} onChange={() => toggle(file.path)} />
+            <bdi>{file.path}</bdi>
+            {file.secret && <span className="transfer-secret"><WorkspaceIcon name="key" size={13} />可能含密钥</span>}
+            <span className="transfer-size">{size(file.size)}</span>
+          </label>
+        ))}
+        {!filtered.length && <span>没有匹配的文件</span>}
+        {filtered.length > limit && <button className="linkbtn" onClick={() => setLimit(n => n + 50)}>显示更多</button>}
+      </div>
+    </details>
+  );
 }
 
 function Sheet({ title, children, close, busy, error, actions }: {

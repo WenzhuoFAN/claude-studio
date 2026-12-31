@@ -8,7 +8,7 @@ import type { Attachment, Board, RunEvent, RunMeta } from "../shared/types";
 import { TransferDigest } from "./transferBrief.ts";
 import { portable } from "./transferArchive.ts";
 
-const invalid = () => new Error("交接包中的对话或看板记录不完整，请在原电脑核对后重新导出");
+const invalid = () => new Error("交接包中的对话或看板记录不完整，请在原电脑核对后重新转移");
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === "object" && !Array.isArray(v);
 const validTime = (v: number) => Number.isFinite(v) && Math.abs(v) <= 8.64e15;

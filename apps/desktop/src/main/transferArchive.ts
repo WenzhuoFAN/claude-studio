@@ -97,7 +97,7 @@ export async function writeArchive(file: string, appVersion: string, data: unkno
         if (path.isAbsolute(rel) || rel === ".." || rel.startsWith(".." + path.sep)) throw new Error("文件超出项目范围：" + item.path);
       }
       const before = await fs.lstat(source);
-      if (!before.isFile() || before.size !== size) throw new Error("文件已改变，请重新导出：" + item.path);
+      if (!before.isFile() || before.size !== size) throw new Error("文件已改变，请重新转移：" + item.path);
       const input = await fs.open(source, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
       try {
         const hash = createHash("sha256");

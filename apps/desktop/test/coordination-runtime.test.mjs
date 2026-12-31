@@ -462,7 +462,7 @@ test("quota resumption respects the current supervisor, manual takeover, deferra
 test("project export excludes coordination changes and accounts for queued follow-ups", async t => {
   const { env, control, setup, modules } = example(t);
   env.runs.isTransferring = id => id === "p";
-  await assert.rejects(setup("managed"), /导出/);
+  await assert.rejects(setup("managed"), /转移/);
   env.runs.isTransferring = () => false;
   await setup("managed");
   modules.push({ id: "another", startedAt: 5, projectId: "p", workdir: env.folder, status: "done" });

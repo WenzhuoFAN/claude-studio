@@ -82,16 +82,15 @@ node --test apps/desktop/test/branding.test.mjs apps/desktop/test/updater.test.m
 ```sh
 npm --prefix apps/desktop run test:workflow
 npm --prefix apps/desktop run test:actions
-npm --prefix apps/desktop run test:transfer
 ```
 
 工作流测试在临时项目中启动真实 Electron 和 MCP 服务，用模拟 CLI 和本地接口核对模型参数、留言、隔离编辑、审批、任务依赖、用量和退出顺序。长对话场景使用 2 万条消息和真实 PNG 检查分页、粘贴及原图加载。第二项检查待处理事项与恢复流程。运行时可能短暂显示测试窗口。
 
-交接测试依次启动两份独立的 Electron 应用，使用临时 Git 项目、模拟 CLI 和文件选择框，检查旧电脑离线后能否打开图片并继续对话。另可在至少有 10 GB 剩余空间的临时盘上执行 `MAO_LARGE_TRANSFER=1 node --max-old-space-size=256 --test apps/desktop/test/transfer-archive.test.mjs`，实测单文件及整包超过 4 GiB 的读写和校验。
+改动项目转移的打包格式后，可在至少有 10 GB 剩余空间的临时盘上执行 `MAO_LARGE_TRANSFER=1 node --max-old-space-size=256 --test apps/desktop/test/transfer-archive.test.mjs`，实测单文件及整包超过 4 GiB 的读写和校验。
 
 ### 账号服务
 
-开发账号服务或验证登录和项目交接时需要额外安装此子项目的依赖。`test:handoff` 在 Windows 和 macOS 上分别启动两个独立的 Electron 进程，使用本机测试服务器和临时账号，核对确认、接收、拒绝、回传和丢失回执。`test:accounts` 适用于 macOS。详见[账号服务文档](../apps/accounts/README.md)。
+开发账号服务或验证登录和项目交接时需要额外安装此子项目的依赖。`test:handoff` 在 Windows 和 macOS 上分别启动两个独立的 Electron 进程，使用本机测试服务器和临时账号，核对确认、接收、拒绝、回传和丢失回执，并检查更改项目文件夹。`test:accounts` 适用于 macOS。详见[账号服务文档](../apps/accounts/README.md)。
 
 发布前还会运行 [handoff](../.github/workflows/handoff.yml) 工作流。macOS 生成测试项目，Windows 校验并导入、修改后传回，另一台 macOS 再核对归档对话、附件原始字节与显示名称、Git 历史、暂存区和未提交改动。这里用临时工作流文件交换测试包，不连接真实账号。两个安装包工作流单独验证在线交接。
 
