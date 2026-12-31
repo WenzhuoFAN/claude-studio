@@ -194,6 +194,9 @@ module.exports = async (win) => {
       check(el(filter).value === "p" && el(".coord-history li").innerText.includes("调整计划 "+active.revision), "History was not scoped and newest first");
       await fill(filter,"q");
       check(document.querySelectorAll(".coord-history li").length === 1 && el(".coord-history").innerText.includes("保留另一项目的记录"), "Records leaked between projects");
+      check(!el("[data-tab=history]") && el(".cc-tabs [aria-current]").dataset.tab === "coordination", "The records are a page of 项目统筹, not a tab");
+      await click(".coord-back");
+      check(el('[aria-label="选择统筹项目"]').value === "p", "Back did not return to the project");
       await click('[data-tab="coordination"]');
       const row = "[data-project=p]";
       check(el(row).innerText.includes("工程组"), "Group missing");

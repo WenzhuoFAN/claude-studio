@@ -12,7 +12,7 @@ import { WorkspaceIcon } from "./WorkspaceIcon";
 import { ActionCenter } from "./ActionCenter";
 import { Field, Reply } from "./ControlReply";
 import { coordinatorItem, type CoordinationState } from "./useCoordination";
-import { CoordinationPanel, ExecutionHistory } from "./CoordinationPanel";
+import { CoordinationHistory, CoordinationPanel } from "./CoordinationPanel";
 import { CoordinationList } from "./CoordinationList";
 import { EfficiencyView } from "./EfficiencyView";
 import { ProjectFolders } from "./ProjectFolders";
@@ -23,9 +23,10 @@ const api = window.mao;
 /** What the user typed for several projects at once. It survives a look into a conversation, until the account changes. */
 let kept = { account: "", text: "", to: [] as string[] };
 
-const tabs = { overview: "项目总览", coordination: "项目统筹", actions: "待我处理", history: "执行记录", efficiency: "效率与预算", folders: "项目文件夹" };
+const tabs = { overview: "项目总览", coordination: "项目统筹", actions: "待我处理", efficiency: "效率与预算", folders: "项目文件夹" };
 export interface ControlPage {
-  tab: keyof typeof tabs;
+  /** The records belong to 项目统筹 and open from there. */
+  tab: keyof typeof tabs | "history";
   focusProject?: string;
   entry?: number;
 }
@@ -346,8 +347,8 @@ export function ControlCenter(props: ControlProps) {
           </div>
         </header>
         <nav className="cc-tabs" aria-label="控制中心页面">
-          {(Object.keys(tabs) as ControlPage["tab"][]).map(tab =>
-            <button key={tab} data-tab={tab} aria-current={page.tab === tab ? "page" : undefined} onClick={() => navigate({ tab })}>
+          {(Object.keys(tabs) as (keyof typeof tabs)[]).map(tab =>
+            <button key={tab} data-tab={tab} aria-current={page.tab === tab || (page.tab === "history" && tab === "coordination") ? "page" : undefined} onClick={() => navigate({ tab })}>
               {tabs[tab]}{tab === "folders" && props.handoffs?.jobs.some(j => j.status === "offered" && j.target === props.handoffs?.devices.find(d => d.current)?.id) && <span>1</span>}{tab === "actions" && !!pending.length && <span>{pending.length}</span>}
             </button>)}
         </nav>
@@ -366,8 +367,8 @@ export function ControlCenter(props: ControlProps) {
               coordination={coordination} open={props.open} history={() => navigate({ tab: "history" })} />
           : <div className="action-empty"><h2>先建一个项目，再指定统筹负责人</h2>
               <button className="btn small primary" onClick={props.newProject}>新项目</button></div>)}
-        {page.tab === "history" && <ExecutionHistory plans={coordination.plans} projects={projects}
-          runs={byId} open={props.open} initialProject={selection} />}
+        {page.tab === "history" && <CoordinationHistory plans={coordination.plans} projects={projects}
+          runs={byId} open={props.open} initialProject={selection} back={() => selected ? manage(selected.id) : navigate({ tab: "coordination" })} />}
         {page.tab === "overview" && <>
           {projects.length > 0 ? (assigning || !active.size) && <Assign projects={recent} account={props.account} start={props.start} groups={props.groups} preferredGroup={props.preferredGroup} manageGroups={props.manageGroups} wanted={wanted} used={() => setAssigning(true)} />
             : <div className="action-empty"><WorkspaceIcon name="folder" size={38} /><h2>先建一个项目，再从这里派任务</h2>

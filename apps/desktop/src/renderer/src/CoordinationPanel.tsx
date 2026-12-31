@@ -400,15 +400,15 @@ export function CoordinationPanel(props: PanelProps) {
         <span className="coord-path" title={project.folder}>
           {projects.some(p => p.id !== project.id && p.name === project.name) ? "" : project.folder}
         </span>
-        <button className="action-minor" onClick={history}>查看执行记录</button>
+        <button className="action-minor" onClick={history}>查看统筹记录</button>
       </div>
       {coordination.plans ? <ProjectPlan key={project.id} {...props} /> : !coordination.error && <p>正在读取统筹设置…</p>}
     </section>
   );
 }
 
-export function ExecutionHistory({ plans, projects, runs, open, initialProject }: {
-  plans?: Record<string, Coordination>; projects: Project[]; runs: Map<string, RunMeta>; open: (id: string) => void; initialProject?: string;
+export function CoordinationHistory({ plans, projects, runs, open, initialProject, back }: {
+  plans?: Record<string, Coordination>; projects: Project[]; runs: Map<string, RunMeta>; open: (id: string) => void; initialProject?: string; back: () => void;
 }) {
   const [selected, select] = useState(initialProject ?? "");
   const [limit, setLimit] = useState(60);
@@ -417,10 +417,11 @@ export function ExecutionHistory({ plans, projects, runs, open, initialProject }
     (plans?.[p.id]?.history ?? []).map(entry => ({ ...entry, project: p }))).sort((a, b) => b.at - a.at),
     [plans, projects, active]);
   return (
-    <section className="coord" aria-label="执行记录">
+    <section className="coord" aria-label="统筹记录">
       <div className="coord-row">
+        <button className="action-minor coord-back" onClick={back}><WorkspaceIcon name="back" size={14} />项目统筹</button>
         <ProjectPicker value={active} projects={projects} onChange={id => { select(id); setLimit(60); }} all />
-        <span className="coord-hint">统筹决定、验收与发布记录</span>
+        <span className="coord-hint">统筹记录：负责人的决定、验收和发布</span>
       </div>
       {records.length ? <ol className="coord-history">
         {records.slice(0, limit).map((entry, i) => {

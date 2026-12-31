@@ -817,7 +817,7 @@ function Sidebar(props: {
       </div>
       <nav className="side-pages" aria-label="总览">
         <button className="action-entry" data-page="control" aria-pressed={props.controlOpen} onClick={props.onControl}
-          title="查看项目进度、统筹、待办与执行记录">
+          title="查看项目进度、统筹与待办">
           <WorkspaceIcon name="control" size={16} />控制中心
           {props.coordinating && <span className={"sdot " + props.coordinating} role="img" aria-label={props.coordinating === "running" ? "项目统筹正在推进" : "项目统筹有新结果"}
             title={props.coordinating === "running" ? "项目统筹正在推进" : "项目统筹有新结果"} />}
