@@ -80,6 +80,18 @@ export function resolveGroup(ps: GroupPresets | null | undefined, id: string | u
     : savedGroup(ps, id, agents);
 }
 
+/** The group of a conversation that 项目统筹 set up. Its lead is pinned, its members are those of a preset of the user:
+ * the chosen one, else (also for conversations from before 2.8.2) one with this lead, else the one for new conversations.
+ * Everybody who is switched on takes part only while there is no preset at all. */
+export function managedGroup(ps: GroupPresets | null | undefined, agents: AgentDef[], lead: string, groupId?: string, coordinator?: boolean): WorkGroup {
+  const groups = allGroups(ps, agents);
+  const first = groups.find(g => g.id === ps?.defaultGroupId);
+  const group = groups.find(g => g.id === groupId) ?? (first?.lead === lead ? first : groups.find(g => g.lead === lead)) ?? first ?? groups[0];
+  if (!group) return { ...defaultGroup(agents, [], { lead }), lead, name: coordinator ? "项目统筹" : "项目模块" };
+  if (group.lead === lead) return group;
+  return normalize({ ...group, lead, members: posts([{ id: group.lead }, ...group.members].filter(m => m.id !== lead)) }, agents);
+}
+
 export const newGroupId = (ps: GroupPresets | null | undefined) =>
   savedGroups(ps).find(g => g.id === ps?.defaultGroupId)?.id ?? "";
 

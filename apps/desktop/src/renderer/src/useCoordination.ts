@@ -1,14 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Coordination, CoordinationCommand } from "../../shared/coordination";
 import type { ActionItem } from "../../shared/actions";
-import type { AgentDef, Project } from "../../shared/types";
-import { defaultGroup } from "../../shared/groups";
+import type { Project } from "../../shared/types";
 import { cleanError } from "./display";
-
-/** Managed conversations retain the designated leader, even if that agent goes offline. */
-export function managedGroup(agents: AgentDef[], lead: string, coordinator?: boolean) {
-  return { ...defaultGroup(agents, [], { lead }), lead, name: coordinator ? "项目统筹" : "项目模块" };
-}
 
 type Plans = Record<string, Coordination>;
 export type CoordinationState = ReturnType<typeof useCoordination>;

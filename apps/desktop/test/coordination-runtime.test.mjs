@@ -76,6 +76,27 @@ test("project setup, scope and manual choices survive a new owner session withou
   assert.equal(control.access(modules[1], modules[0], false), false);
   await assert.rejects(tool({ kind: "status" }), /统筹/);
 });
+test("a coordinating conversation starts with the chosen permission and models", async (t) => {
+  const { setup, command, modules } = example(t);
+  const base = { action: "setup", mode: "managed", goal: "验收" };
+  await assert.rejects(command({ ...base, lead: "claude", options: { permission: "plan" } }), /计划权限/);
+  assert.equal(modules.length, 1);
+  await command({ ...base, lead: "claude", options: { permission: "auto", claudeModel: "opus", claudeEffort: "high" } });
+  assert.deepEqual(modules[1].options, { codexModel: "", codexEffort: "", permission: "auto", claudeModel: "opus", claudeEffort: "high" });
+  await setup("auto");
+  assert.equal(modules.length, 2);
+  await command({ ...base, lead: "codex" });
+  assert.equal(modules[2].options.permission, "whitelist");
+});
+test("new modules stay within the manager's work group", async (t) => {
+  const { setup, tool, modules, env } = example(t);
+  env.group = () => ({ id: "team", name: "Team", lead: "claude", members: [] });
+  await setup("managed");
+  assert.deepEqual(JSON.parse(await tool({ kind: "status" })).leads, ["claude"]);
+  await assert.rejects(tool({ kind: "create", task: "Build", lead: "codex" }), /指定智能体/);
+  await tool({ kind: "create", task: "Build" });
+  assert.equal(modules[2].options.groupId, "team");
+});
 test("a changed plan prevents an outstanding approval from authorizing a new candidate", async (t) => {
   const { setup, command } = example(t);
   await setup("managed");

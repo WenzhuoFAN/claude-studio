@@ -4,7 +4,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { execFile } from "node:child_process";
 import type { ProjectRequest } from "../../../../packages/bridge/src/projectConversations";
-import type { Project, RunMeta } from "../shared/types";
+import type { Project, RunMeta, WorkGroup } from "../shared/types";
 import type { Coordination, CoordinationCommand, ModulePlan, ReleaseProgress } from "../shared/coordination";
 import type { RunManager } from "./runs";
 import type { IdleUpdate, InstallGrant } from "./idleUpdate";
@@ -32,6 +32,8 @@ interface Context {
   projects: () => Project[];
   runs: RunManager;
   leads: () => string[];
+  /** the work group a managed conversation runs with */
+  group?: (m: RunMeta) => WorkGroup;
   changed: () => void;
   git: typeof import("./coordinationGit");
   update: Pick<IdleUpdate, "authorize" | "cancel" | "status">;
@@ -356,6 +358,8 @@ export class CoordinationRuntime {
       const previous = c.runId && runs.meta(c.runId);
       if (cmd.action === "setup" && (!previous || previous.archivedAt || c.lead !== cmd.lead)) {
         if (!this.ctx.leads().includes(cmd.lead)) throw new Error("请选择可用的负责人");
+        // canAct refuses to do anything in plan mode, so such a manager could never follow up by itself.
+        if (cmd.options?.permission === "plan") throw new Error("统筹对话不能使用计划权限，请选择其他权限等级");
         if (previous && runs.isRunning(previous.id)) {
           // Invalidate the old capability immediately and keep its running work intact.
           next.retired = [...(next.retired ?? []), previous.id];
@@ -367,7 +371,7 @@ export class CoordinationRuntime {
           next.goal,
           p.folder,
           p.id,
-          { permission: p.permission ?? "whitelist", codexEffort: "", codexModel: "" },
+          { permission: p.permission ?? "whitelist", codexEffort: "", codexModel: "", ...cmd.options },
           cmd.lead,
           true,
           (id) => {
@@ -477,6 +481,12 @@ export class CoordinationRuntime {
     }
   }
 
+  /** Who may lead a new module: only those in the work group the user chose. */
+  private moduleLeads(m: RunMeta) {
+    const group = this.ctx.group?.(m);
+    return this.ctx.leads().filter((id) => !group || id === group.lead || group.members.some((x) => x.id === id));
+  }
+
   async tool(m: RunMeta, op: Operation, guard: () => void) {
     const p = this.project(m.projectId!);
     this.assertRun(m);
@@ -518,7 +528,7 @@ export class CoordinationRuntime {
         modules: modules.slice(offset, offset + 40),
         nextOffset: modules.length > offset + 40 ? offset + 40 : undefined,
         history: history.map((x) => ({ ...x, text: x.text.slice(0, 360) })),
-        leads: this.ctx.leads(),
+        leads: this.moduleLeads(m),
       });
     }
     if (c.release?.stage === "published" && op.kind !== "create") throw new Error("当前批次已发布，请等待用户开启下一批次");
@@ -528,7 +538,7 @@ export class CoordinationRuntime {
     }
     if (op.kind === "create") {
       const lead = op.lead ?? c.lead!;
-      if (c.mode === "assist" || !op.task || !this.ctx.leads().includes(lead))
+      if (c.mode === "assist" || !op.task || !this.moduleLeads(m).includes(lead))
         throw new Error("请检查统筹模式、任务和指定智能体");
       const key = hash(JSON.stringify([p.id, c.epoch, lead, op.task]));
       if (c.sent?.[key]) return c.sent[key];
@@ -544,7 +554,8 @@ export class CoordinationRuntime {
           current();
         }
         // No extra paths or pending approvals ever flow to a fresh module.
-        const options = { codexModel: "", codexEffort: "", permission: m.options?.permission ?? ("whitelist" as const) };
+        const options = { codexModel: "", codexEffort: "", permission: m.options?.permission ?? ("whitelist" as const),
+          groupId: this.ctx.group?.(m)?.id ?? m.options?.groupId };
         const next = this.ctx.runs.startManaged(
           op.task,
           tree?.dir ?? p.folder,

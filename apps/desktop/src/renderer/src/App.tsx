@@ -4,15 +4,16 @@ import DOMPurify from "dompurify";
 import { PERMISSIONS } from "../../shared/types";
 import { APP_NAME } from "../../shared/brand";
 import { projectFolderError } from "../../shared/workspace";
-import { DEFAULT_OPTS, catalogEfforts, modelChoice, savedModelOptions, setModelChoice } from "../../shared/models";
-import { ModelCatalogs, claudeFamilies, claudeModelName, toolDefault, useModelCatalogs } from "./modelCatalogs";
-import { glmEffort, glmEfforts, glmModelLabel, glmPackModel, glmPackPriority, nextGlmChange } from "../../shared/glm";
-import { providerFor } from "../../shared/providers";
+import { DEFAULT_OPTS, modelChoice, savedModelOptions, setModelChoice } from "../../shared/models";
+import { ModelCatalogs, useModelCatalogs } from "./modelCatalogs";
+import { useModelPicker } from "./modelPicker";
+import { FULL_CONFIRM, PERM_INFO } from "./permissions";
+import { glmPackPriority } from "../../shared/glm";
 import { shown } from "./privacy";
 import { renderMarkdown } from "./markdown";
 import { previewOf, stageInput } from "./attachments";
 import { MAX_COUNT } from "../../shared/attachmentLimits";
-import { LEGACY_GROUP_ID, newGroupId, resolveGroup, savedGroups } from "../../shared/groups";
+import { LEGACY_GROUP_ID, managedGroup, newGroupId, resolveGroup, savedGroups } from "../../shared/groups";
 import type {
   Permission,
   WorkGroup,
@@ -41,7 +42,7 @@ import { duration, useActions } from "./ActionCenter";
 import { emptyHandoffs, type HandoffState } from "../../shared/handoff";
 import { localVersion, ownerName } from "./DeviceTransfer";
 import { ControlCenter, type ControlPage } from "./ControlCenter";
-import { managedGroup, useCoordination, withCoordination } from "./useCoordination";
+import { useCoordination, withCoordination } from "./useCoordination";
 import { LEAD, PORTRAIT, teamPicture } from "./teamPicture";
 import { deniedCommand as isDenied, type ActionItem, type ActionKind } from "../../shared/actions";
 import { PresenceContext, presence } from "./presence";
@@ -58,7 +59,6 @@ import { useUnseen } from "./useUnseen";
 import { ComposerInput } from "./ComposerInput";
 import { groupReplies, stripVerdict, type ChatTool, type ChatItem, type ChatRow } from "./chatReplies";
 import { latestSuggestions } from "../../shared/suggestions";
-import { EffortPicker, agentEfforts, claudeEfforts, codexEfforts, effortName } from "./EffortPicker";
 import {
   AGENT_ORDER,
   allWork,
@@ -71,6 +71,7 @@ import {
   leadWaiting,
   fmtSec,
   usageLabel,
+  savedUsageLabel,
   turnUsageDetails,
   setRegistry,
   who,
@@ -184,13 +185,6 @@ const MsgTime = ({ t }: { t?: number }) =>
       {timeLabel(t)}
     </time>
   ) : null;
-
-function savedUsageLabel(r: RunMeta) {
-  const counts = Object.values(r.tokens ?? {});
-  const missing = Object.values(r.missingUsage ?? {}).reduce((a, b) => a + b, 0);
-  if (!counts.length && !missing) return "";
-  return usageLabel(counts.length ? counts.reduce((a, b) => a + b, 0) : undefined, missing);
-}
 
 /** Rules that allow a command: one per program in it (cd x && docker build … → Bash(cd:*), Bash(docker:*)). */
 function commandRules(tool: string, cmd: string): { rules: string[]; names: string[] } {
@@ -518,6 +512,8 @@ function Sidebar(props: {
   unseen: string[];
   onActions: (runId?: string) => void;
   controlOpen: boolean;
+  /** what the coordinating conversations do, which are listed in 控制中心 alone */
+  coordinating?: "running" | "fresh";
   onControl: () => void;
   incoming?: string;
   onFolders: (projectId?: string) => void;
@@ -844,6 +840,8 @@ function Sidebar(props: {
         <button className="action-entry" data-page="control" aria-pressed={props.controlOpen} onClick={props.onControl}
           title="查看项目进度、统筹、待办与执行记录">
           <WorkspaceIcon name="control" size={16} />控制中心
+          {props.coordinating && <span className={"sdot " + props.coordinating} role="img" aria-label={props.coordinating === "running" ? "项目统筹正在推进" : "项目统筹有新结果"}
+            title={props.coordinating === "running" ? "项目统筹正在推进" : "项目统筹有新结果"} />}
         </button>
         {props.items.length > 0 && (
           <button className="action-badge" aria-label={`待我处理，${props.items.length} 项`} aria-live="polite"
@@ -1997,9 +1995,7 @@ function OptionsChips({
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState<null | string>(null);
-  const { entries, refresh } = useContext(ModelCatalogs);
-  const labels = entries.claude?.labels ?? {};
-  const models = entries.codex?.codex ?? [];
+  const { other, choice, agentName, describe, agentShort, fields, refresh } = useModelPicker({ quota, opts, setOpts, agents, settings });
   useEffect(() => {
     if (!open) return;
     const h = (e: MouseEvent) => {
@@ -2040,43 +2036,11 @@ function OptionsChips({
   const memberIds = (group ? [group.lead, ...group.members.map((m) => m.id)] : []).filter(
     (x, i, l) => l.indexOf(x) === i && (x === "claude" || agents.some((a) => a.id === x && a.enabled)),
   );
-  const other = (id: string) => agents.find((a) => a.id === id);
   useEffect(() => {
     if (!open?.startsWith("agent:")) return;
     const id = open.slice(6);
     if (modelChoice(id, opts, settings, other(id)).modelOk) refresh(id);
   }, [open, refresh]);
-  useQuotaExpiry(Math.min(...Object.values(quota.apiBalances ?? {}).map(q => nextGlmChange(q))));
-  const listedLevels = (id: string, model: string) =>
-    catalogEfforts(id, model, models, entries[id]?.list) ?? glmEfforts(other(id)?.openai?.baseUrl, model);
-  const choice = (id: string) => {
-    const agent = other(id);
-    const v = modelChoice(id, opts, settings, agent, listedLevels);
-    const packs = quota.apiBalances?.[id];
-    const route = !v.customModel ? glmPackModel(agent?.openai, packs) : undefined;
-    // The pack decides the model, and the chosen level is fitted to it.
-    return { ...v, route, level: route ? glmEffort(agent?.openai?.baseUrl, route, v.effort, packs?.packCatalog) : v.effort };
-  };
-  const agentName = (id: string) => (id === "claude" ? who(id).name : id === "codex" ? "ChatGPT" : (other(id)?.name ?? id));
-  const modelName = (id: string, value: string) => {
-    if (id === "claude") return claudeModelName(value, labels);
-    if (!value) return toolDefault(entries[id]) || "由工具决定";
-    if (id === "codex") return models.find((m) => m.slug === value)?.name ?? value;
-    return value;
-  };
-  const describe = (id: string) => {
-    const v = choice(id);
-    const level = !v.level && listedLevels(id, v.route ?? v.model)?.length === 0 ? "固定" : effortName(id, v.level, other(id));
-    const parts = [v.route ? "自动 · " + glmModelLabel(v.route) : v.modelOk ? modelName(id, v.model) : "", v.effortOk ? level : ""];
-    return parts.filter(Boolean).join(" · ") || "由工具决定";
-  };
-  const agentShort = (id: string) => {
-    const v = choice(id);
-    if (v.custom) return describe(id);
-    const key = v.model || "default";
-    const version = id === "claude" && Object.hasOwn(labels, key) && labels[key];
-    return version ? agentName(id) + " · " + version : agentName(id);
-  };
   const agentChip = (id: string) => {
     const custom = choice(id).custom;
     const label = agentName(id) + (id === group?.lead ? "（组长）" : "") + " · " + (custom ? "" : "默认 · ") + describe(id);
@@ -2099,20 +2063,7 @@ function OptionsChips({
   const agentPop = (id: string) => {
     const a = other(id);
     const v = choice(id);
-    const source = id === "claude" ? claudeFamilies(labels) : id === "codex" ? models.map((m) => m.slug) : entries[id]?.list?.models ?? (entries[id]?.loading ? undefined : []);
     const auto = glmPackPriority(a?.openai);
-    const optionsFor = (model: string) => {
-      const nextLevels = id === "claude" ? claudeEfforts(model || v.defaultModel) : listedLevels(id, model || v.defaultModel);
-      const reset = id === "codex" || (v.customEffort && nextLevels && !nextLevels.includes(v.customEffort));
-      return setModelChoice(opts, id, { model, ...(reset ? { effort: "" } : {}) });
-    };
-    // While pinned, preview what selecting "自动" would actually do.
-    const preview = auto && v.customModel ? glmPackModel(a?.openai, quota.apiBalances?.[id]) : v.route;
-    const fallback = auto && !source?.length ? providerFor(a?.openai?.baseUrl)?.models : undefined;
-    const values = [...(fallback ?? source ?? []), preview, v.defaultModel, v.customModel].filter((m): m is string => !!m);
-    const list = [...new Map(values.map(m => [auto ? m.toLowerCase() : m, m])).values()];
-    const levels = (model: string) =>
-      id === "claude" ? claudeEfforts(model) : id === "codex" ? codexEfforts(model, models) : agentEfforts(a, model, entries[id]?.list);
     return (
       <div className="pop-group">
         <div className="model-head">
@@ -2132,39 +2083,7 @@ function OptionsChips({
             </button>
           )}
         </div>
-        <label className="sel">
-          模型
-          <select
-            value={v.customModel}
-            disabled={!v.modelOk}
-            title={v.route ? "按资源包自动选择 " + glmModelLabel(v.route) : v.modelOk ? modelName(id, v.model) : "参数模板中没有 {model}"}
-            onChange={(e) => setOpts(optionsFor(e.target.value))}
-          >
-            <option value="">{auto ? "自动（" + (preview ? glmModelLabel(preview) : v.defaultModel) + "）" : v.modelOk ? "默认（" + modelName(id, v.defaultModel) + "）" : "不支持"}</option>
-            {v.modelOk && !source && (
-              <option disabled value="loading">
-                正在读取可选模型…
-              </option>
-            )}
-            {list.map((m) => (
-              <option key={m} value={m}>
-                {modelName(id, m)}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="sel">
-          {id === "codex" ? "推理" : "思考"}
-          <EffortPicker
-            id={id}
-            agent={a}
-            value={v.customEffort}
-            inherited={v.defaultEffort}
-            disabled={!v.effortOk}
-            options={levels(v.model)}
-            onChange={(effort) => setOpts(setModelChoice(opts, id, { effort }))}
-          />
-        </label>
+        {fields(id, "sel")}
         <div className="muted small">
           {auto
             ? v.customModel ? "已指定模型。选择「自动」后恢复专属包优先。"
@@ -2254,16 +2173,6 @@ function OptionsChips({
   );
 
 }
-const PERM_INFO: Record<Permission, { name: string; icon: "shield" | "bolt" | "plan" | "warn"; tip: string }> = {
-  whitelist: { icon: "shield", name: "白名单", tip: "只自动运行少数安全命令（npm、node、git status…）；别的命令会在对话里问你「允许一次 / 本项目总是允许」" },
-  auto: { icon: "bolt", name: "自动", tip: "Claude Code 的自动模式：普通命令经安全检查后直接运行，明显有风险的仍会被拒绝并问你" },
-  plan: { icon: "plan", name: "计划", tip: "只读取和分析、给出计划，不改任何文件（ChatGPT 只读）；确认后再切到别的模式执行" },
-  full: { icon: "warn", name: "完全权限", tip: "允许直接运行命令（docker、ssh、launchctl…），ChatGPT 不再有沙箱" + (IS_MAC ? "。屏幕录制和辅助功能仍需在系统中单独授权。" : "") },
-};
-const FULL_CONFIRM =
-  "切换到「完全权限」？\n\n" +
-  "智能体将可以用你这台电脑上的账号直接运行命令，无需逐次确认。它们可以删除或改动任何文件、使用 SSH 密钥、运行 docker / launchctl、推送代码等。ChatGPT 的委派也不再有沙箱，Gemini（Antigravity）也能运行命令。\n\n" +
-  "只在你信任这个任务时使用。它只对你选择的对话生效（中途切换从下一条消息开始），随时可以点「完全权限」改回白名单。";
 /** Line icons for the composer toolbar (currentColor). */
 function Icon({ name }: { name: "shield" | "bolt" | "plan" | "warn" }) {
   const p: Record<string, ReactNode> = {
@@ -2798,7 +2707,7 @@ function AppInner() {
   const openTransfer = (source?: Project) => setModal(
     <TransferDialog source={source} agents={agents} onClose={() => setModal(null)} onImported={async (p) => {
       setModal(null);
-      const latest = (await mao.listRuns().catch(() => [])).find(r => r.projectId === p.id && !r.archivedAt);
+      const latest = (await mao.listRuns().catch(() => [])).find(r => r.projectId === p.id && !r.archivedAt && !r.coordinator);
       if (latest) void selectRun(latest.id);
       else newConversation(p.id);
     }} />,
@@ -2884,7 +2793,7 @@ function AppInner() {
   /** Only Claude takes a message in the middle of a turn. */
   const ledByClaude = (run: RunMeta | null) => (run?.turnLead ?? run?.managedLead ?? resolveGroup(presets, run?.options?.groupId, agents)?.lead) === "claude";
   const selectedGroup = meta ? meta.options?.groupId : current.groupId ?? newGroupId(presets);
-  const group = useMemo(() => meta?.managedLead ? managedGroup(agents, meta.managedLead, meta.coordinator)
+  const group = useMemo(() => meta?.managedLead ? managedGroup(presets, agents, meta.managedLead, selectedGroup, meta.coordinator)
     : resolveGroup(presets, selectedGroup, agents), [presets, selectedGroup, agents, meta?.managedLead, meta?.coordinator]);
   const needsGroup = !meta?.managedLead && (!group || group.id === LEGACY_GROUP_ID);
   const choices = useMemo(() => savedGroups(presets), [presets]);
@@ -3075,18 +2984,23 @@ function AppInner() {
     ),
     [env, activity, panelScope, showRight, showSettings, earlier, before, records, dispatch, shownOpts.agentModels, usage, meta, project, running, board, runs, quota, auth, agents, presets, group, focusTask],
   );
+  // Coordinating conversations have their place in 控制中心, by project.
+  const chats = useMemo(() => runs.filter((r) => !r.coordinator), [runs]);
+  const coordinators = runs.filter((r) => r.coordinator && !r.archivedAt);
+  const coordinating = coordinators.some((r) => r.status === "running") ? "running" : coordinators.some((r) => unseen.includes(r.id)) ? "fresh" : undefined;
   const sidebar = useMemo(
     () => (
       <Sidebar
         items={pending}
         unseen={unseen}
         onActions={openActions}
-        controlOpen={pageOpen}
+        controlOpen={pageOpen || !!meta?.coordinator}
+        coordinating={coordinating}
         onControl={() => setPage({ tab: "overview" })}
         incoming={incoming}
         onFolders={focusProject => setPage({ tab: "folders", focusProject })}
         projects={projects}
-        runs={runs}
+        runs={chats}
         boards={boards}
         currentUsage={usage.reported || usage.missing ? usageLabel(usage.reported ? usage.total : undefined, usage.missing) : ""}
         activity={activity}
@@ -3105,7 +3019,7 @@ function AppInner() {
         env={env}
       />
     ),
-    [projects, runs, boards, usage.total, usage.reported, usage.missing, activity, quota, auth, sel, env, projectId, regVer, account, pending, pageOpen, unseen, incoming],
+    [projects, chats, coordinating, meta?.coordinator, boards, usage.total, usage.reported, usage.missing, activity, quota, auth, sel, env, projectId, regVer, account, pending, pageOpen, unseen, incoming],
   );
 
   const workspace = (
@@ -3113,7 +3027,7 @@ function AppInner() {
       {sidebar}
       {page && <PresenceContext.Provider value={{ env, activity, quota, auth, agents }}><ControlCenter key={actionAccount} account={actionAccount} handoffs={handoffs} projects={projects} runs={runs} boards={boards}
         page={page} navigate={setPage} coordination={coordination} initialProject={project?.id} items={pending} error={actions.error}
-        unseen={unseen} agents={agents} takesSteering={ledByClaude}
+        unseen={unseen} agents={agents} settings={modelSettings} quota={quota} presets={presets} takesSteering={ledByClaude}
         reply={(text, runId) => <Md text={text} runId={runId} />}
         groups={choices} preferredGroup={newGroupId(presets)} manageGroups={() => setShowSettings("groups")}
         start={(text, p, groupId) => mao.startRun(text, p.id, { ...opts, permission: p.permission ?? "whitelist", groupId })}
@@ -3143,6 +3057,10 @@ function AppInner() {
           </div>
           {meta && (
             <div className="top-links">
+              {meta.coordinator && meta.projectId && <button className="top-action" title="在控制中心查看这个项目的统筹" aria-label="查看项目统筹"
+                onClick={() => setPage({ tab: "coordination", focusProject: meta.projectId })}>
+                <WorkspaceIcon name="control" size={15} /><span>项目统筹</span>
+              </button>}
               <button className="top-action" onClick={() => mao.openPath(meta.workdir)} title="打开目录" aria-label="打开目录">
                 <WorkspaceIcon name="folder" size={15} /><span>打开目录</span>
               </button>

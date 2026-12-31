@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactN
 import { filterActions, type ActionItem, type ActionResult } from "../../shared/actions";
 import { latestSuggestions } from "../../shared/suggestions";
 import type { HandoffState } from "../../shared/handoff";
-import type { AgentDef, Board, Project, RunMeta, WorkGroup } from "../../shared/types";
+import type { AgentDef, Board, GroupPresets, Project, Quota, RunMeta, Settings, WorkGroup } from "../../shared/types";
 import { Avatar, STATUS_TEXT, Ticking, cleanError } from "./display";
 import { who } from "./derive";
 import { progress } from "./progress";
@@ -12,6 +12,7 @@ import { ActionCenter } from "./ActionCenter";
 import { Field, Reply } from "./ControlReply";
 import { coordinatorItem, type CoordinationState } from "./useCoordination";
 import { CoordinationPanel, ExecutionHistory } from "./CoordinationPanel";
+import { CoordinationList } from "./CoordinationList";
 import { EfficiencyView } from "./EfficiencyView";
 import { ProjectFolders } from "./ProjectFolders";
 import "./control.css";
@@ -43,6 +44,9 @@ export interface ControlProps {
   items: ActionItem[];
   unseen: string[];
   agents: AgentDef[];
+  settings: Partial<Settings>;
+  quota: Quota;
+  presets: GroupPresets | null;
   /** the lead of a conversation takes messages in the middle of a turn */
   takesSteering: (run: RunMeta) => boolean;
   reply: (text: string, runId: string) => ReactNode;
@@ -296,10 +300,11 @@ export function ControlCenter(props: ControlProps) {
   const [selection, select] = useState(props.initialProject);
   const sheet = useRef<HTMLElement>(null);
   useEffect(() => { if (!page.focusRun) sheet.current?.scrollTo(0, 0); }, [page]);
+  /** The coordination of one project. Without a project the tab lists all of them. */
+  const manage = (id: string) => { select(id); navigate({ tab: "coordination", focusProject: id }); };
   const jump = (item: ActionItem) => {
     if (!coordinatorItem(item)) return props.jump(item);
-    select(item.projectId);
-    navigate({ tab: "coordination" });
+    if (item.projectId) manage(item.projectId);
   };
   const [wanted, setWanted] = useState<{ id?: string }>();
   const [assigning, setAssigning] = useState(kept.account === props.account && !!(kept.text || kept.to.length));
@@ -324,10 +329,15 @@ export function ControlCenter(props: ControlProps) {
     return times;
   }, [runs]);
   const recent = useMemo(() => [...projects].sort((a, b) => (last.get(b.id) ?? b.createdAt) - (last.get(a.id) ?? a.createdAt)), [projects, last]);
-  const selected = projects.find(p => p.id === selection) ?? recent[0];
+  const coordinated = runs.some(r => r.coordinator && projects.some(p => p.id === r.projectId));
+  const selected = projects.find(p => p.id === (page.tab === "coordination" && page.focusProject || selection)) ?? recent[0];
+  const listed = page.tab === "coordination" && coordinated && !page.focusProject;
   useEffect(() => {
-    if (page.tab === "coordination" && selected && selected.id !== selection) select(selected.id);
-  }, [selected, selection, page.tab]);
+    if (page.tab !== "coordination" || listed || !selected) return;
+    if (selected.id !== selection) select(selected.id);
+    // The first coordinator set up here must not turn the page into the list.
+    if (page.focusProject !== selected.id) navigate({ tab: "coordination", focusProject: selected.id });
+  }, [selected, selection, page.tab, page.focusProject, listed]);
   const pending = useMemo(() => filterActions(items, {}, names), [items, names]);
   // A lead at work picks up its interrupted tasks by itself, so these do not wait for the user.
   const waiting = pending.filter(a => a.kind !== "interrupted" || byId.get(a.runId)?.status !== "running");
@@ -373,8 +383,11 @@ export function ControlCenter(props: ControlProps) {
         {page.tab === "folders" && <ProjectFolders projects={recent} runs={runs} devices={props.handoffs} agents={props.agents} focus={page.focusProject} />}
         {page.tab === "actions" && <ActionCenter key={page.entry} account={props.account} focusRun={page.focusRun} items={items}
           projects={projects} error={props.error} jump={jump} runs={byId} takesSteering={props.takesSteering} />}
-        {page.tab === "coordination" && (selected
-          ? <CoordinationPanel project={selected} select={select} projects={recent} runs={runs} agents={props.agents}
+        {listed && <CoordinationList projects={projects} runs={runs} plans={coordination.plans} items={waiting} unseen={unseen} agents={props.agents}
+          settings={props.settings} quota={props.quota} presets={props.presets} open={props.open} jump={jump} manage={manage} />}
+        {page.tab === "coordination" && !listed && (selected
+          ? <CoordinationPanel project={selected} select={manage} settings={props.settings} quota={props.quota} presets={props.presets} manageGroups={props.manageGroups}
+              back={coordinated ? () => navigate({ tab: "coordination" }) : undefined} projects={recent} runs={runs} agents={props.agents}
               coordination={coordination} open={props.open} history={() => navigate({ tab: "history" })} />
           : <div className="action-empty"><h2>先建一个项目，再指定统筹负责人</h2>
               <button className="btn small primary" onClick={props.newProject}>新项目</button></div>)}

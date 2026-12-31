@@ -13,7 +13,7 @@ import { agyCatalog, deepseekCatalog, dshProfile, dshProfileCommand, fetchApiMod
 import { readClaudeModelLabels } from "./claudeModels";
 import { ApiChecks } from "./apiChecks";
 import { needsApiKey } from "../shared/apiBuiltins";
-import { allGroups, resolveGroup, savedGroup, defaultGroup, leadChoices } from "../shared/groups";
+import { allGroups, resolveGroup, savedGroup, leadChoices, managedGroup } from "../shared/groups";
 import { getPresets, migrateCustomGroup, migrateProjectGroups, orderPresets, presetEvents, savePreset, setDefaultPreset } from "./grouppresets";
 import { checkPath, cleanGrants } from "./grants";
 import { execFile } from "node:child_process";
@@ -538,6 +538,10 @@ function registerIpc() {
   ipcMain.handle("coordinate", (_e, projectId, command) => {
     accounts.requireWorkspace();
     checkInstalling();
+    if (command?.action === "setup" && command.options) {
+      const { permission, claudeModel, claudeEffort, codexModel, codexEffort, agentModels, groupId } = cleanOptions(command.options);
+      command = { ...command, options: { permission, claudeModel, claudeEffort, codexModel, codexEffort, agentModels, groupId } };
+    }
     return coordination.command(projectId,command);
   });
   ipcMain.handle("listActions", (_e, view?: ActionView) => accounts.status().mode === "guest"
@@ -1271,7 +1275,7 @@ app.whenReady().then(async () => {
     },
     projectRules: (pid) => projects.get(pid)?.allowRules ?? [],
     group: m => m.managedLead
-      ? { ...defaultGroup(agents.all(), [], {lead:m.managedLead}), lead:m.managedLead, name:m.coordinator ? "项目统筹" : "项目模块" }
+      ? managedGroup(getPresets(), agents.all(), m.managedLead, m.options?.groupId, m.coordinator)
       : process.env.MAO_AUTORUN_TASK && m.options?.groupId === undefined
         ? resolveGroup(getPresets(), undefined, agents.all())
         : savedGroup(getPresets(), m.options?.groupId, agents.all()),
@@ -1467,6 +1471,7 @@ app.whenReady().then(async () => {
   coordination = new CoordinationRuntime({
     owner, folder: DATA, projects: () => projects.list(), runs,
     leads: () => leadChoices(agents.all()).map(a => a.id),
+    group: m => managedGroup(getPresets(), agents.all(), m.managedLead ?? "claude", m.options?.groupId, m.coordinator),
     git: coordinationGit, update: idleUpdate, changed: () => { changed(); idleUpdate.activity(); },
   });
   runs.coordination = coordination;

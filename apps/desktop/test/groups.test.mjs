@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { registerHooks } from "node:module";
-import { allGroups, newGroupId, resolveGroup } from "../src/shared/groups.ts";
+import { allGroups, managedGroup, newGroupId, resolveGroup } from "../src/shared/groups.ts";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "studio-groups-"));
 after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -155,4 +155,17 @@ test("upgrading a full synced list keeps the last user preset and preserves the 
   assert.equal(newGroupId(synced), "team-99");
   assert.deepEqual(synced.groupPresets.slice(1), groupPresets);
   assert.equal(synced.groupPresets[0].deputy, "offline");
+});
+
+test("a coordinating conversation has the members of a user's preset, never everybody", () => {
+  const agents = ["codex", "deepseek", "gemini"].map(id => ({ id, name: id, type: "builtin", builtin: id, enabled: true }));
+  const g = (id, lead, ...members) => ({ id, name: id, lead, members: members.map(m => ({ id: m, role: "" })) });
+  const ps = { defaultGroupId: "b", groupPresets: [g("a", "claude", "codex", "gemini"), g("b", "claude", "codex"), g("c", "codex", "deepseek")] };
+  const team = (...args) => { const r = managedGroup(...args); return [r.id, r.lead, ...r.members.map(m => m.id)].join(); };
+  assert.equal(team(ps, agents, "claude", "a"), "a,claude,codex,gemini");
+  assert.equal(team(ps, agents, "claude"), "b,claude,codex", "conversations from before follow the preset for new ones");
+  assert.equal(team(ps, agents, "codex", "deleted"), "c,codex,deepseek");
+  assert.equal(team(ps, agents, "gemini", "c"), "c,gemini,codex,deepseek", "the lead stays pinned");
+  assert.equal(team(ps, agents, "deepseek"), "b,deepseek,claude,codex");
+  assert.equal(team(null, agents, "claude"), "default,claude,codex,deepseek,gemini");
 });

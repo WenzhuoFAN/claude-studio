@@ -1,25 +1,36 @@
-import { useMemo, useRef, useState } from "react";
-import type { AgentDef, Project, RunMeta } from "../../shared/types";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { PERMISSIONS, type AgentDef, type GroupPresets, type Permission, type Project, type Quota, type RunMeta, type RunOptions, type Settings } from "../../shared/types";
 import type { Coordination, CoordinationCommand, CoordinationMode, ModulePlan, ModuleScope, ReleaseChoice } from "../../shared/coordination";
-import { leadChoices } from "../../shared/groups";
+import { leadChoices, managedGroup, newGroupId, savedGroups } from "../../shared/groups";
+import { DEFAULT_OPTS } from "../../shared/models";
 import { cleanError, PresenceAvatar, STATUS_TEXT } from "./display";
 import { who } from "./derive";
 import type { CoordinationState } from "./useCoordination";
 import { WorkspaceIcon } from "./WorkspaceIcon";
 import { ResumeControls } from "./QuotaResume";
+import { useModelPicker } from "./modelPicker";
+import { FULL_CONFIRM, PERM_INFO } from "./permissions";
 import "./coordination.css";
 
-const modeNames = { assist: "协调", managed: "自主管理", auto: "全自动" };
+export const modeNames = { assist: "协调", managed: "自主管理", auto: "全自动" };
 const descriptions = {
   assist: "跟进已有对话、分派任务、独立验收和安排返工。由你决定发布范围并执行合并、推送和发布。",
   managed: "可新建模块、规划版本、合并和推送候选分支。正式发布和更新本机前需要你确认。",
   auto: "验证通过后，可向绑定的仓库推送、合并并正式发布。获准的本机更新会等工作室全部任务结束后安装。",
 };
-type Submit = (command: CoordinationCommand) => Promise<boolean>;
+/** options: for the conversation that exists already, before the command. */
+type Submit = (command?: CoordinationCommand, options?: RunOptions) => Promise<boolean>;
 type PanelProps = {
   project: Project; projects: Project[]; select: (id: string) => void; runs: RunMeta[]; agents: AgentDef[];
-  coordination: CoordinationState; open: (id: string) => void; history: () => void;
+  coordination: CoordinationState; settings: Partial<Settings>; quota: Quota; presets: GroupPresets | null;
+  manageGroups: () => void; open: (id: string) => void; history: () => void;
+  /** back to all coordinating conversations, once there are any */
+  back?: () => void;
 };
+/** The conversations a project's coordinator looks after. */
+export const modulesOf = (project: Project, runs: RunMeta[], plan?: Coordination) =>
+  runs.filter(r => r.projectId === project.id && r.id !== plan?.runId && !r.coordinator && !r.archivedAt &&
+    (!r.workdir || r.workdir === (plan?.modules[r.id]?.tree?.dir ?? project.folder)));
 const stamp = (at: number) => new Date(at).toLocaleString("zh-CN", { hour12: false });
 
 function ProjectPicker({ projects, value, onChange, all }: {
@@ -41,21 +52,48 @@ function ProjectPicker({ projects, value, onChange, all }: {
   );
 }
 
-function Owner({ agents, plan, submit, open }: {
-  agents: AgentDef[]; plan?: Coordination; submit: Submit; open: (id: string) => void;
+function Owner({ project, agents, plan, run, settings, quota, presets, manageGroups, submit, open }: {
+  project: Project; agents: AgentDef[]; plan?: Coordination; run?: RunMeta; settings: Partial<Settings>; quota: Quota;
+  presets: GroupPresets | null; manageGroups: () => void; submit: Submit; open: (id: string) => void;
 }) {
   const choices = leadChoices(agents);
   const [editing, edit] = useState(false);
-  const [lead, choose] = useState(plan?.lead || choices[0].id);
   const [goal, setGoal] = useState(plan?.goal ?? "");
   const [mode, setMode] = useState<CoordinationMode>(plan?.mode ?? "managed");
   const existing = plan?.runId;
   const form = !existing || editing;
+  // Nothing happens by itself in plan mode, so a new coordinator cannot have it.
+  const saved = (): RunOptions => run ? { ...DEFAULT_OPTS, ...run.options, permission: run.options?.permission ?? "whitelist" }
+    : { ...DEFAULT_OPTS, permission: project.permission === "plan" ? "whitelist" : project.permission ?? "whitelist" };
+  const [draft, setOptions] = useState(saved);
+  const options = form ? draft : saved();
+  const permission = options.permission!;
+  const groups = savedGroups(presets);
+  /** The group of the conversation as it is, which keeps its lead even where the preset has got another one. */
+  const present = existing && plan.lead ? managedGroup(presets, agents, plan.lead, run?.options?.groupId, true) : undefined;
+  const preset = groups.find(g => g.id === (options.groupId ?? present?.id ?? (newGroupId(presets) || groups[0]?.id)));
+  const group = present && (!preset || preset.id === present.id) ? present : preset && managedGroup(presets, agents, preset.lead, preset.id, true);
+  const lead = group?.lead ?? plan?.lead ?? "claude";
   const change = existing && plan.lead !== lead;
-  const available = choices.some(c => c.id === lead);
+  const available = !!group && choices.some(c => c.id === lead);
+  const names = (id: string) => id === "claude" ? who(id).name : agents.find(a => a.id === id)?.name ?? id;
+  const { fields, refresh, describe } = useModelPicker({ quota, opts: options, setOpts: setOptions, agents, settings });
+  useEffect(() => { if (form && lead) refresh(lead); }, [form, lead, refresh]);
+  /** The next command starts a new conversation. */
+  const starts = !run || !!run.archivedAt || !!change;
+  const pickPermission = (next: Permission) => {
+    if (next !== "full" || confirm(FULL_CONFIRM)) setOptions({ ...options, permission: next });
+  };
   const apply = async () => {
-    const modeOnly = existing && !change && plan.goal === goal.trim() && plan.mode !== mode;
-    if (await submit(modeOnly ? { action: "mode", mode } : { action: "setup", lead, goal: goal.trim(), mode })) edit(false);
+    const text = goal.trim();
+    if (starts) {
+      if (await submit({ action: "setup", lead, goal: text, mode, options: { ...options, groupId: preset?.id } })) edit(false);
+      return;
+    }
+    // Another model or permission alone must not restart the review of a release.
+    const command: CoordinationCommand | undefined = plan!.goal !== text ? { action: "setup", lead, goal: text, mode }
+      : plan!.mode !== mode ? { action: "mode", mode } : undefined;
+    if (await submit(command, JSON.stringify(options) === JSON.stringify(saved()) ? undefined : options)) edit(false);
   };
   return (
     <section className="coord-owner">
@@ -72,26 +110,44 @@ function Owner({ agents, plan, submit, open }: {
       </div>
       {form ? (
         <form className="coord-form" onSubmit={e => { e.preventDefault(); void apply(); }}>
-          <label className="field">负责人
-            <select aria-label="统筹负责人" value={lead} onChange={e => choose(e.target.value)}>
-              {!available && <option value={lead} disabled>{lead}（不可用）</option>}
-              {choices.map(c => <option key={c.id} value={c.id}>{c.id === "claude" ? who(c.id).name : c.name}</option>)}
+          {groups.length || !presets ? <label className="field">工作组
+            <select aria-label="统筹工作组" value={preset?.id ?? ""} onChange={e => setOptions({ ...options, groupId: e.target.value })}>
+              {!preset && <option value="" disabled>请选择工作组</option>}
+              {groups.map(g => { const usable = choices.some(c => c.id === g.lead);
+                return <option key={g.id} value={g.id} disabled={!usable}>{g.name}{!usable && "（组长不可用）"}</option>; })}
             </select>
-          </label>
+          </label> : <div className="field">工作组
+            <button type="button" className="btn small" onClick={manageGroups}>{existing ? "创建工作组" : "先创建工作组"}</button>
+          </div>}
           <label className="field">管理模式
             <select aria-label="管理模式" value={mode} onChange={e => setMode(e.target.value as CoordinationMode)}>
               {Object.entries(modeNames).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
             </select>
           </label>
+          {group && <p className="coord-span coord-team">
+            <span><b>组长</b>{names(lead)}</span>
+            {group.deputy && <span><b>副组长</b>{names(group.deputy)}</span>}
+            {group.members.some(m => m.id !== group.deputy) && <span><b>组员</b>{group.members.filter(m => m.id !== group.deputy).map(m => names(m.id)).join("、")}</span>}
+          </p>}
           <p className="coord-span" data-warning={mode === "auto"}>{descriptions[mode]}</p>
+          <div className="coord-span coord-options">
+            <label className="field">权限等级
+              <select aria-label="权限等级" value={permission} data-full={permission === "full"} onChange={e => pickPermission(e.target.value as Permission)}>
+                {PERMISSIONS.filter(p => p !== "plan" || permission === "plan").map(p =>
+                  <option key={p} value={p} disabled={p === "plan"}>{PERM_INFO[p].name}{p === "plan" ? "（无法自动跟进）" : ""}</option>)}
+              </select>
+            </label>
+            {fields(lead, "field", "推理强度")}
+          </div>
+          <p className="coord-span" data-warning={permission === "full"}>{PERM_INFO[permission].tip}。统筹新建的模块沿用这个权限和工作组。模型和推理强度用于组长。{!starts && "改动从下一轮生效。"}</p>
           <label className="field coord-span">统筹目标
             <textarea aria-label="统筹目标" rows={2} maxLength={4000} placeholder="例如，跟进所有模块，独立验收后汇总进度和未解决的问题"
               value={goal} onChange={e => setGoal(e.target.value)} required />
           </label>
           <div className="coord-row coord-span">
-            {change && <span className="coord-hint">保存后交接给新负责人，原负责人失去调度权。</span>}
+            {change && <span className="coord-hint">这个工作组的组长不同。保存后会新建统筹对话并交接，原负责人失去调度权。</span>}
             {existing && <button type="button" className="action-minor" onClick={() => {
-              choose(plan.lead!); setGoal(plan.goal); setMode(plan.mode); edit(false);
+              setGoal(plan.goal); setMode(plan.mode); setOptions(saved()); edit(false);
             }}>取消</button>}
             <button className="btn primary" type="submit" disabled={!available || !goal.trim()} data-command="setup">
               {existing ? "保存调整" : "建立统筹对话"}
@@ -102,7 +158,9 @@ function Owner({ agents, plan, submit, open }: {
         <p className="coord-goal">{plan.goal}</p>
         <div className="coord-row">
           <span className="coord-mode" title={descriptions[plan.mode]}>{modeNames[plan.mode]}</span>
-          <button className="action-minor" onClick={() => edit(true)}>调整负责人、目标和模式</button>
+          {group && <span>{group.name} · {group.members.length + 1} 人</span>}
+          {run && <span title={PERM_INFO[permission].tip}>{PERM_INFO[run.options?.permission ?? "whitelist"].name} · {describe(plan.lead!)}</span>}
+          <button className="action-minor" onClick={() => { setOptions(saved()); edit(true); }}>调整</button>
           <span className="coord-space" />
           <button className="btn small" onClick={() => submit({ action: "wake" })} disabled={plan.paused}>立即跟进</button>
           <button className="btn small" data-command="pause" onClick={() => submit({ action: "pause", on: !plan.paused })}>
@@ -197,6 +255,11 @@ function Modules({ modules, plan, submit, open }: {
 }
 
 const stages = { building: "正在构建", ready: "待确认发布", publishing: "正在发布", published: "已发布", failed: "发布失败" };
+/** What is planned or going on for a release, in a few words. */
+export function releaseLabel({ release, version }: Coordination) {
+  if (!release) return version ? "计划发布 v" + version : "";
+  return (version ? "v" + version + " " : "") + (release.stage === "ready" && !release.runId ? "候选分支已推送" : stages[release.stage]);
+}
 const installStates: Record<string, string> = {
   waiting: "等待本机空闲", verifying: "正在校验更新", installing: "正在安装", installed: "本机已更新",
   cancelled: "已取消更新", error: "本机更新失败",
@@ -284,17 +347,19 @@ function Release({ plan, submit, running }: { plan: Coordination; submit: Submit
   );
 }
 
-function ProjectPlan({ project, projects, agents, open, runs, coordination }: PanelProps) {
+function ProjectPlan({ project, projects, agents, open, runs, coordination, settings, quota, presets, manageGroups }: PanelProps) {
   const plan = coordination.plans?.[project.id];
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const alert = useRef<HTMLDivElement>(null);
-  const submit: Submit = async command => {
+  const manager = runs.find(r => r.id === plan?.runId);
+  const submit: Submit = async (command, options) => {
     if (busy) return false;
     setBusy(true);
     setError("");
     try {
-      await coordination.send(project.id, command);
+      if (options && manager) await window.mao.setRunOptions(manager.id, options);
+      if (command) await coordination.send(project.id, command);
       return true;
     } catch (e) {
       setError(cleanError(e));
@@ -302,8 +367,7 @@ function ProjectPlan({ project, projects, agents, open, runs, coordination }: Pa
       return false;
     } finally { setBusy(false); }
   };
-  const modules = runs.filter(r => r.projectId === project.id && r.id !== plan?.runId && !r.coordinator && !r.archivedAt &&
-      (!r.workdir || r.workdir === (plan?.modules[r.id]?.tree?.dir ?? project.folder)))
+  const modules = modulesOf(project, runs, plan)
     .sort((a, b) => b.startedAt - a.startedAt);
   const active = new Map<string, number>();
   for (const run of runs) if (run.status === "running" || run.quotaPause?.state === "saving" || run.quotaPause?.state === "scheduled") {
@@ -318,7 +382,8 @@ function ProjectPlan({ project, projects, agents, open, runs, coordination }: Pa
   return (
     <fieldset disabled={busy} className="coord-plan" aria-busy={busy}>
       {error && <div ref={alert} className="coord-attention" role="alert">{error}</div>}
-      <Owner key={[plan?.lead, plan?.mode ?? "managed", plan?.runId, plan?.goal].join(":")} agents={agents} plan={plan} submit={submit} open={open} />
+      <Owner key={[plan?.lead, plan?.mode ?? "managed", plan?.runId, plan?.goal].join(":")} project={project} agents={agents} plan={plan} run={manager} settings={settings} quota={quota}
+        presets={presets} manageGroups={manageGroups} submit={submit} open={open} />
       {plan?.runId && <Release plan={plan} submit={submit} running={running} />}
       <Modules modules={modules} plan={plan} submit={submit} open={open} />
     </fieldset>
@@ -326,10 +391,11 @@ function ProjectPlan({ project, projects, agents, open, runs, coordination }: Pa
 }
 
 export function CoordinationPanel(props: PanelProps) {
-  const { projects, project, select, coordination, history } = props;
+  const { projects, project, select, coordination, history, back } = props;
   return (
     <section className="coord" aria-label="项目统筹">
       <div className="coord-row">
+        {back && <button className="action-minor coord-back" data-command="all" onClick={back}><WorkspaceIcon name="back" size={14} />全部统筹</button>}
         <ProjectPicker value={project.id} projects={projects} onChange={select} />
         <span className="coord-path" title={project.folder}>
           {projects.some(p => p.id !== project.id && p.name === project.name) ? "" : project.folder}

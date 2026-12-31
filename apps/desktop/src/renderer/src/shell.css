@@ -144,6 +144,7 @@
 /* One dot per conversation. A finished one stays quiet. */
 .sdot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--dim); }
 .hist > .sdot { position: absolute; left: 10px; top: 11px; }
+.action-entry .sdot { margin-left: 2px; }
 .sdot.done { background: none; box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, .2); }
 .sdot.stopped { background: none; box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, .2); }
 .sdot.running { background: linear-gradient(140deg, var(--band-1), var(--band-2) 50%, var(--band-3)); }

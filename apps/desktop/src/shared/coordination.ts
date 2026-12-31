@@ -1,3 +1,5 @@
+import type { RunOptions } from "./types";
+
 export type CoordinationMode = "assist" | "managed" | "auto";
 export type ModuleScope = "managed" | "manual" | "excluded";
 export type ReleaseChoice = "include" | "defer";
@@ -63,7 +65,7 @@ export interface Coordination {
   history: { at: number; text: string; runId?: string }[];
 }
 export type CoordinationCommand =
-  | { action: "setup"; lead: string; goal: string; mode: CoordinationMode }
+  | { action: "setup"; lead: string; goal: string; mode: CoordinationMode; /** permission and models of a new conversation */ options?: RunOptions }
   | { action: "mode"; mode: CoordinationMode }
   | { action: "pause" | "pauseRelease"; on: boolean }
   | { action: "scope"; id: string; scope: ModuleScope }

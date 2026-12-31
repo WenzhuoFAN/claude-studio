@@ -761,7 +761,8 @@ export class RunManager extends EventEmitter {
       if (!data) throw new Error("续做凭据已失效");
       if (this.ctx.canResume?.(m) === false) throw new Error("账号或项目已不可用");
       const group = m.managedLead ? this.groupFor(m) : this.ctx.groups?.().find(g => g.id === p.groupId);
-      if (!group || group.id !== p.groupId || group.lead !== p.waitReason?.agentId ||
+      // A managed conversation keeps its lead when the user gives it another group.
+      if (!group || (!m.managedLead && group.id !== p.groupId) || group.lead !== p.waitReason?.agentId ||
           (m.managedLead ? m.managedLead !== group.lead || this.coordination?.resumeEpoch(m) === undefined :
             group.id === LEGACY_GROUP_ID || m.coordinator))
         throw new Error("原工作组或指定负责人已改变");

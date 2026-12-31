@@ -95,7 +95,7 @@ const WorkGroupCard = memo(function WorkGroupCard({
         <div className="wg-settings" id="group-settings">
           {!cur && <span className="muted small">{meta ? "原工作组不可用，请重新选择" : groups.length ? "为这次对话选择工作组" : "还没有工作组，请先创建"}</span>}
           {meta?.managedLead ? <div className="wg-note">
-            {meta.coordinator ? "负责人由控制中心的项目统筹指定。" : "此模块由项目统筹指定组长。"}
+            {meta.coordinator ? "在控制中心的项目统筹中更换工作组。" : "此模块由项目统筹指定组长。"}
           </div> : <div className="wg-head">
             <b>{nextLead ? "下一轮" : "工作组"}</b>
             {groups.length > 0 && <select

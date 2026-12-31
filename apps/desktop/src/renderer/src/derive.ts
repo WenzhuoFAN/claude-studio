@@ -613,3 +613,11 @@ export function fmtTokens(n?: number): string {
   if (n >= 1000) return (n / 1000).toFixed(1) + "k";
   return String(n);
 }
+
+/** Tokens of a whole conversation, from its saved totals. */
+export function savedUsageLabel(r: RunMeta) {
+  const counts = Object.values(r.tokens ?? {});
+  const missing = Object.values(r.missingUsage ?? {}).reduce((a, b) => a + b, 0);
+  if (!counts.length && !missing) return "";
+  return usageLabel(counts.length ? counts.reduce((a, b) => a + b, 0) : undefined, missing);
+}

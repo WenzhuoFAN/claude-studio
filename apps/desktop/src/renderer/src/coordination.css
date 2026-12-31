@@ -28,6 +28,31 @@
 .coord-form .coord-row { justify-content: end; }
 .coord-form .coord-hint { flex: 1 1 210px; }
 .coord-form p { font-size: 12.5px; }
+.coord-form .coord-team { display: flex; flex-wrap: wrap; gap: 2px 16px; color: var(--text); }
+.coord-team b { margin-right: 6px; color: var(--dim); font-weight: 500; }
+.coord-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 14px; }
+.coord-options select { width: 100%; }
+.coord-options select[data-full=true] { color: var(--warn); }
+.coord-back { display: inline-flex; align-items: center; gap: 4px; }
+
+/* All coordinating conversations, one block per project. */
+.coord-chats { display: grid; gap: 8px; }
+.coord-chats .cc-row { grid-template-columns: 40px minmax(0, 1fr) auto; padding: 14px 14px 14px 16px; border-radius: 16px; }
+.coord-chats .cc-name b { color: var(--text); font-size: 15px; }
+.coord-chats .cc-state { line-height: 22px; }
+.coord-chats .cc-state > .coord-ask { color: var(--tone); font-weight: 550; }
+.coord-chats .cc-state > .coord-new { color: var(--ok); font-weight: 550; }
+.coord-chats .cc-state > small { flex: none; }
+.coord-facts { display: flex; flex-wrap: wrap; gap: 0 14px; min-width: 0; color: var(--dim); font-size: 12px; line-height: 20px; }
+.coord-facts [data-tone=warn] { color: var(--warn); }
+.coord-facts [data-tone=ok] { color: var(--ok); }
+.coord-chats .cc-more { grid-column: 2 / -1; margin-top: 6px; }
+.coord-old ul { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.coord-old li { display: flex; align-items: center; gap: 10px; min-height: 32px; }
+.coord-old li > span { flex: 1; min-width: 0; overflow: hidden; color: var(--text); white-space: nowrap; text-overflow: ellipsis; }
+.coord-start { margin-top: 24px; }
+.coord-start .workspace-icon { margin-left: auto; }
+.coord-start p { margin: 0 0 8px 8px; }
 .coord-form [data-warning=true] { color: var(--warn); }
 .coord-span { grid-column: 1 / -1; min-width: 0; }
 .coord-form textarea { padding: 9px 11px; min-height: 60px; field-sizing: fixed; background: var(--fill); box-shadow: inset 0 0 0 1px var(--line2); font-size: 13px; resize: vertical; }
@@ -81,6 +106,8 @@
   .coord-path { flex: 1 0 100%; order: 1; }
   .coord-picker { margin-right: auto; }
   .coord-owner { padding: 14px; }
+  .coord-chats .cc-row { grid-template-columns: 40px minmax(0, 1fr); }
+  .coord-chats :is(.cc-side, .cc-more) { grid-column: 1 / -1; justify-content: flex-end; margin-top: 8px; }
   .coord-labels { display: none; }
   .coord-module:not([data-scope=excluded]) { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
   .coord-verdict { justify-self: end; }
@@ -88,7 +115,7 @@
   .coord-modules progress { display: none; }
 }
 @container (max-width: 500px) {
-  .coord-form, .coord-history li { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .coord-form, .coord-options, .coord-history li { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .coord-history time { padding-left: 19px; }
   .coord-space { display: none; }
 }
