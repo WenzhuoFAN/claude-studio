@@ -21,7 +21,8 @@ test("Claude keeps a compact team prompt, dispatch and approval tools, and the c
   const { system, message, env } = request(calls[0]);
   finish(calls[0]);
   // Count UTF-8 bytes, since CJK and ASCII have very different token density.
-  assert.ok(Buffer.byteLength(system) < 6000, "standard lead prompt bytes: " + Buffer.byteLength(system));
+  // A Mac adds its permission rules (273 bytes).
+  assert.ok(Buffer.byteLength(system) < (process.platform === "darwin" ? 6000 : 6000 - 273), "standard lead prompt bytes: " + Buffer.byteLength(system));
   assert.ok(calls[0].args.includes("--chrome"));
   assert.equal(calls[0].env.CLAUDE_CODE_DISABLE_CFC_PROMPT, "1", "the studio has its own browser rules");
   for (const name of ["Read", "Edit", "Bash(grep *)", "Bash(find *)", "mcp__claude-in-chrome"]) assert.ok(calls[0].args.includes(name), name);

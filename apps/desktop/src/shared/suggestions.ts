@@ -5,9 +5,10 @@ import type { RunEvent } from "./types";
 
 const MAX_LENGTH = 300;
 
-// Sent with every turn and part of the lead prompt budget (test/claude-prompt.test.mjs), hence this short.
+// Sent with every turn and part of the lead prompt budget, hence this short. The Mac prompt is the longest
+// (test/claude-prompt.test.mjs, test/lead-outcomes.test.mjs).
 export const SUGGEST_RULES =
-  "\nEnd final answer (if format is free) with\n```next-steps\none line, user's voice: the order that now advances the whole project goal most. Decide yourself. Concrete, no options or questions\n```\nOmit if nothing is left.\n";
+  "\nEnd free-format final answers with\n```next-steps\nuser's one best next order for the project goal, not a question\n```\n(skip if done)\n";
 
 const FENCE = /^[ \t]*```next-steps[ \t]*\r?\n([\s\S]*?)(?:^[ \t]*```[ \t]*$|(?![\s\S]))/gm;
 

@@ -815,7 +815,8 @@ test("ordinary team instructions fit the prompt budget without duplicating roles
   assert.equal(c.input.split("按指定范围操作").length, 2);
   assert.equal(c.input.split("专长：kimi").length, 2);
   const overhead = Buffer.byteLength(c.input.replace(project, ""));
-  assert.ok(overhead < 3450, "lead bytes excluding workdir " + overhead);
+  // A Mac adds its permission rules (273 bytes). Leave room for them here too, or only the Mac build notices.
+  assert.ok(overhead < (process.platform === "darwin" ? 3450 : 3450 - 273), "lead bytes excluding workdir " + overhead);
   assert.match(c.input, /review_changes/);
 });
 
