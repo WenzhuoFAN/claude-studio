@@ -1,6 +1,9 @@
 import type { AgentDef, ApiBuiltin } from "../../../../packages/bridge/src/registry";
 import { PROVIDERS } from "./providers.ts";
 
+/** DeepSeek is stored as its own kind of member (see bridge/src/deepseek.ts). */
+export const DEEPSEEK_ROLE = "更便宜：样板代码、单元测试、文档、第二意见代码评审；能在沙箱里跑构建/测试命令（受 Claude 监管）";
+
 /** First provider is the default for a new card. Existing accounts keep their endpoint and model. */
 export const API_BUILTINS: { id: ApiBuiltin; name: string; providers: string[]; role: string }[] = [
   { id: "glm", name: "GLM", providers: ["zhipu", "zai"], role: "适合软件工程、长程编程任务、故障排查和代码审查。" },

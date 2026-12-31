@@ -38,8 +38,9 @@ function presenceBase(w: string, env: EnvStatus | null, act: Activity): { state:
     ok = !!env.codex;
     why = ok ? "" : "未安装或没有找到";
   } else {
-    ok = !!env.dsh && env.deepseekKey;
-    why = !env.dsh ? "未安装或没有找到" : env.deepseekKey ? "" : "缺少 DEEPSEEK_API_KEY";
+    const lost = env.deepseekHarness && !env.dsh;
+    ok = !lost && env.deepseekKey;
+    why = lost ? "没有找到 DeepSeek Harness" : ok ? "" : "缺少 API Key";
   }
   const n = act[w] ?? 0;
   if (!ok) return { state: "off", tip: `${who(w).name}：不可用（${why}）` };

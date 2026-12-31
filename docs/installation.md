@@ -14,7 +14,7 @@
 - Windows 的开始菜单和桌面会出现 Starweave Studio 快捷方式。当前 Windows 安装包没有发布者签名，请先核实来源。
 - Mac 版使用项目自己的签名证书，未经 Apple Developer ID 签名和公证。如果 macOS 提示无法验证，请先核对下载来源和文件名，再查看「系统设置 → 隐私与安全性」中的提示。不要关闭系统保护。
 - 首装无需下载 `.blockmap`、`.yml` 或 Mac 自动更新使用的 `.zip`。GitHub 的 Source code 归档是源码。需要开发版请看[构建指南](development.md)。
-- 模型和运行工具按需接入。已有本机命令行工具可在「设置 → 智能体」里检查登录和安装状态。也可用 `CLAUDE_PATH`、`CODEX_PATH`、`DSH_PATH` 指定程序。使用 API 时请确认接口和计费方式。
+- 模型和运行工具按需接入。DeepSeek、GLM 和 Kimi 只需填写 API Key。已有本机命令行工具可在「设置 → 智能体」里检查登录和安装状态。也可用 `CLAUDE_PATH`、`CODEX_PATH`、`DSH_PATH` 指定程序。使用 API 时请确认接口和计费方式。
 
 ## 从「Claude 的工作室」升级
 

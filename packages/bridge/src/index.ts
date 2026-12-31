@@ -503,7 +503,7 @@ if (inGroup("deepseek")) server.registerTool(
   "delegate_to_deepseek",
   {
     title: "Delegate to DeepSeek",
-    description: "Synchronous DeepSeek Harness task in a copy. Review proposals with review_changes.",
+    description: "Synchronous DeepSeek task in a copy. Review proposals with review_changes.",
     inputSchema: {
       task: z.string().min(1).describe("Self-contained task"),
       cwd: z.string().describe("Absolute workdir"),
@@ -542,7 +542,8 @@ team?.registerTool(
 async function runMember(agentId: string, a: Request, asyncTask: boolean, assignment: string): Promise<Outcome> {
   validate(agentId, a);
   const def = readAgents().find((x) => x.id === agentId);
-  const deepseek = agentId === "deepseek" || def?.builtin === "deepseek";
+  // Its own Harness. Without that, DeepSeek is an API member like GLM and Kimi.
+  const deepseek = def?.type !== "openai" && (agentId === "deepseek" || def?.builtin === "deepseek");
   const cancelled = () => preCancelled.has(delegationScope.getStore()!);
   if (cancelled()) throw new Error("已取消");
   if (a.apiRoute) {
@@ -570,7 +571,7 @@ async function runMember(agentId: string, a: Request, asyncTask: boolean, assign
   const previous = key && !a.resumeId && !a.fresh ? pickSessionState(agentId, key) : undefined;
   // Never shorten a running workflow. Preserve the native thread for both a
   // follow-up chat and the first request that actually needs project tools.
-  const apiText = def?.type === "openai" && (def.builtin === "glm" || def.builtin === "kimi");
+  const apiText = def?.type === "openai" && !!def.builtin;
   const mode = previous && !previous.compact ? undefined : workerReplyMode(a, !!key, previous?.compact, apiText);
   if (key) markBusy(agentId);
   try {

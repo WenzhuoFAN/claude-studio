@@ -15,7 +15,7 @@ const hook = registerHooks({
     if (ctx.parentURL?.startsWith(main.href)) {
       if (id === "./paths") return fake("export const DATA=" + JSON.stringify(root));
       if (id === "./secretstore") return fake('export const encryptSecret=s=>Buffer.from(s).toString("base64"),decryptSecret=s=>Buffer.from(s,"base64").toString()');
-      if (id.endsWith("bridge/src/locate")) return fake('export const locateAgy=()=>"fake-agy",agyInstallPath=()=>"fake-agy"');
+      if (id.endsWith("bridge/src/locate")) return fake('export const locateAgy=()=>"fake-agy",agyInstallPath=()=>"fake-agy",deepseekKey=()=>"fake-key"');
       if (id.startsWith(".")) return { url: new URL(id + ".ts", ctx.parentURL).href, shortCircuit: true };
     }
     return next(id, ctx);
@@ -60,6 +60,21 @@ test("fresh profiles have two inactive API cards without changing cloud state or
   selectProfile(dir, true);
   store.loadProfile();
   assert.deepEqual(store.all(), []);
+});
+
+test("DeepSeek keeps its stored entry and key, whatever engine runs it", async t => {
+  const { deepseekApi } = await import("../../../packages/bridge/src/deepseek.ts");
+  const { store, disk } = open(t);
+  store.setDefaults("deepseek", "deepseek-v4-pro");
+  const stored = store.get("deepseek");
+  const api = deepseekApi(stored);
+  assert.deepEqual([api.type, api.builtin, api.openai.baseUrl, api.openai.model], ["openai", "deepseek", "https://api.deepseek.com", "deepseek-v4-pro"]);
+  assert.equal(deepseekApi(store.get("codex")), store.get("codex"));
+  assert.equal(store.secret("deepseek"), "fake-key");
+  store.setDefaults("deepseek", "", "off");
+  const saved = disk().find(a => a.id === "deepseek");
+  assert.deepEqual([saved.type, saved.openai, saved.defaultEffort], ["builtin", undefined, "off"]);
+  assert.equal(deepseekApi(saved).openai.model, "deepseek-flash");
 });
 
 test("registration preserves old IDs, secrets, custom descriptions, groups and sync hash, including legacy Kimi copy", t => {

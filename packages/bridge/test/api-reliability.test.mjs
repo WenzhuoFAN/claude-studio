@@ -36,6 +36,13 @@ const calls = (name, args) => {
   );
 };
 
+/** Several complete function calls in one answer. */
+const batch = (...list) => stream(
+  { choices: [{ delta: { tool_calls: list.map(([name, args], index) => ({ index, id: "call_" + index, type: "function", function: { name, arguments: typeof args === "string" ? args : JSON.stringify(args) } })) } }] },
+  { choices: [{ delta: {}, finish_reason: "tool_calls" }], usage },
+  "[DONE]",
+);
+
 /** Answers the provider's requests in order. The last one is repeated. */
 function provider(t, answers, own) {
   const requests = [];
@@ -120,7 +127,7 @@ async function studio(t, answers, options = {}) {
   const logs = path.join(root, "logs");
   fs.mkdirSync(cwd);
   fs.writeFileSync(path.join(cwd, "math.js"), "module.exports = 1;\n");
-  const def = { id: "glm", name: "GLM", type: "openai", builtin: options.builtin, enabled: true, defaultEffort: "low", openai: { model: "GLM-5.4", baseUrl: ZHIPU, hasKey: true, ...options.openai } };
+  const def = { id: "glm", name: "GLM", type: "openai", builtin: options.builtin, enabled: true, defaultEffort: "low", openai: { model: "GLM-5.4", baseUrl: ZHIPU, hasKey: true, ...options.openai }, ...options.def };
   const registry = path.join(root, "agents.json");
   fs.writeFileSync(registry, JSON.stringify([def]));
   const balance = { at: Date.now(), balances: [], packs: (options.packs ?? []).map((scope) => ({ scope, unit: "tokens", remaining: 1000 })) };
@@ -165,7 +172,7 @@ async function studio(t, answers, options = {}) {
     }),
     member: (extra = {}) => call("delegate_to_agent", { agentId: "glm", cwd, task: "把 math.js 改成 2", mode: "workspace-write", ...extra }),
     models: () => requests.map((r) => [r.model, r.reasoning_effort]),
-    log: () => fs.readdirSync(logs).filter((f) => f.endsWith("_glm.jsonl")).map((f) => fs.readFileSync(path.join(logs, f), "utf8")).join(""),
+    log: () => fs.readdirSync(logs).filter((f) => f.endsWith("_" + def.id + ".jsonl")).map((f) => fs.readFileSync(path.join(logs, f), "utf8")).join(""),
   };
 }
 const edit = { path: "math.js", oldText: "= 1", newText: "= 2" };
@@ -184,6 +191,85 @@ test("Zhipu and Kimi work with their own function calls from the first request t
   assert.equal(fs.readFileSync(path.join(a.cwd, "math.js"), "utf8"), "module.exports = 1;\n");
   await a.call("review_changes", { id: result.match(/审查编号 (r[\w-]+)/)[1], decision: "approve" });
   assert.equal(fs.readFileSync(path.join(a.cwd, "math.js"), "utf8"), "module.exports = 2;\n");
+});
+
+/** As the app stores it. Neither the endpoint nor a key is written there. */
+const DEEPSEEK = { def: { id: "deepseek", name: "DeepSeek", builtin: "deepseek", type: "builtin", defaultEffort: "off", openai: undefined }, env: { MAO_DEEPSEEK_API: "1", DSH_PATH: "/nowhere/dsh" } };
+const sandbox = process.platform === "darwin" || (process.platform === "linux" && fs.existsSync("/usr/bin/bwrap"));
+
+test("DeepSeek reads, edits and tests through its own API, without its Harness", async (t) => {
+  const check = "node -p \"require('./math.js') * 21\" | tail -n 1 > out.txt; cat out.txt";
+  const a = await studio(t, [
+    batch(["list_files", { path: "." }], ["read_file", { path: "math.js" }]),
+    batch(["edit_file", edit], ["run_command", sandbox ? { program: "bash", args: ["-c", check] } : { program: "node", args: ["math.js"] }]),
+    says("已改成 2"),
+  ], { ...DEEPSEEK, env: { ...DEEPSEEK.env, MAO_PERMISSION: "whitelist" } });
+  const result = await a.call("delegate_to_deepseek", { cwd: a.cwd, task: "把 math.js 改成 2" });
+  assert.match(result, /status: completed/);
+  assert.match(result, /已改成 2/);
+  assert.match(result, /model: deepseek-flash/);
+  assert.equal(a.requests.length, 3);
+  assert.equal(a.requests[0].url, "https://api.deepseek.com/chat/completions");
+  // The Harness calls it "off".
+  assert.deepEqual(a.models(), Array(3).fill(["deepseek-flash", "none"]));
+  const seen = a.requests[1].messages.at(-1).content;
+  assert.match(seen, /list_files[\s\S]+math\.js[\s\S]+read_file math\.js[\s\S]+module\.exports = 1/);
+  assert.match(seen, /最多还能操作 58 次/);
+  if (sandbox) assert.match(a.requests[2].messages.at(-1).content, /退出码 0\n42/);
+  assert.equal(fs.readFileSync(path.join(a.cwd, "math.js"), "utf8"), "module.exports = 1;\n");
+  await a.call("review_changes", { id: result.match(/审查编号 (r[\w-]+)/)[1], decision: "approve" });
+  assert.equal(fs.readFileSync(path.join(a.cwd, "math.js"), "utf8"), "module.exports = 2;\n");
+});
+
+test("DeepSeek uses the model of the settings, of the conversation or of the task", async (t) => {
+  const choice = { MAO_AGENT_MODELS: JSON.stringify({ deepseek: { model: "deepseek-chosen", effort: "max" } }) };
+  for (const [env, extra, expected] of [
+    [{}, {}, ["deepseek-v4-pro", "none"]],
+    [choice, {}, ["deepseek-chosen", "max"]],
+    [choice, { model: "deepseek-flash" }, ["deepseek-flash", "max"]],
+  ]) await t.test(expected[0], async (t) => {
+    const a = await studio(t, [says("完成")], { def: { ...DEEPSEEK.def, defaultModel: "deepseek-v4-pro" }, env: { ...DEEPSEEK.env, ...env } });
+    assert.match(await a.call("delegate_to_deepseek", { cwd: a.cwd, task: "检查 math.js 的导出并说明风险", mode: "read-only", ...extra }), /status: completed/);
+    assert.deepEqual(a.models(), [expected]);
+  });
+});
+
+test("calls of one answer stop at the first failure, and the model learns which ones did not run", async (t) => {
+  const a = await studio(t, [
+    batch(["edit_file", { ...edit, oldText: "= 7" }], ["write_file", { path: "new.js", content: "x" }], ["delete_file", { path: "math.js" }]),
+    batch(["read_file", { path: "math.js" }], ["write_file", '{"path":"new.js"']),
+    says("没有改动"),
+  ]);
+  const result = await a.member();
+  assert.match(result, /files changed \(0\)/);
+  assert.match(a.requests[1].messages.at(-1).content, /后面的 2 个操作未执行：上一个操作失败/);
+  assert.match(a.requests[2].messages.at(-1).content, /module\.exports = 1[\s\S]+后面的 1 个操作未执行：下一个调用的参数不是有效的 JSON/);
+  assert.equal(a.requests.length, 3);
+});
+
+test("one answer cannot fetch more than the next request can hold", async (t) => {
+  const pages = [0, 16000, 32000, 48000].map((offset) => ["read_file", { path: "long.txt", offset }]);
+  for (const [name, options, left] of [["GLM", {}, 3], ["DeepSeek", DEEPSEEK, 0]]) await t.test(name, async (t) => {
+    const a = await studio(t, [batch(...pages), says("读完了")], options);
+    fs.writeFileSync(path.join(a.cwd, "long.txt"), "长".repeat(64000));
+    assert.match(await a.call(name === "GLM" ? "delegate_to_agent" : "delegate_to_deepseek", { ...(name === "GLM" ? { agentId: "glm" } : {}), cwd: a.cwd, task: "通读 long.txt 并总结要点", mode: "read-only" }), /读完了/);
+    const seen = a.requests[1].messages.at(-1).content;
+    if (left) assert.match(seen, new RegExp("后面的 " + left + " 个操作未执行：返回内容已较多"));
+    else assert.doesNotMatch(seen, /未执行/);
+  });
+});
+
+test("an edit or a test run outdates only the pages of files that changed", async (t) => {
+  const a = await studio(t, [
+    batch(["read_file", { path: "math.js" }], ["read_file", { path: "./keep.js" }]),
+    calls("edit_file", edit),
+    says("完成"),
+  ]);
+  fs.writeFileSync(path.join(a.cwd, "keep.js"), "module.exports = 'keep';\n");
+  await a.member({ task: "参考 keep.js，把 math.js 改成 2" });
+  const seen = a.requests[2].messages.at(-1).content;
+  assert.match(seen, /module\.exports = 'keep'/);
+  assert.doesNotMatch(seen, /module\.exports = 1/);
 });
 
 test("a call that a model writes as text is asked for again and never taken for the answer", async (t) => {

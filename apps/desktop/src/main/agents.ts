@@ -1,7 +1,7 @@
 import { AGY_OLD_ROLE, AGY_ROLE, antigravityAgent, isAntigravity } from "./antigravity";
 import { apiCapabilities } from "../../../../packages/bridge/src/apiAccess";
 import { apiRole } from "../../../../packages/bridge/src/apiRole";
-import { agyInstallPath, locateAgy } from "../../../../packages/bridge/src/locate";
+import { agyInstallPath, deepseekKey, locateAgy } from "../../../../packages/bridge/src/locate";
 // Agent registry for the app: <userData>/data/agents.json (read by the bridge too),
 // avatars in <userData>/data/avatars/<id>.png, API keys encrypted (see secretstore.ts)
 // in <userData>/data/secrets.json. Keys are never written in plain text, sent to the renderer, or logged.
@@ -13,7 +13,7 @@ import type { AgentDef } from "../../../../packages/bridge/src/registry";
 import { DATA } from "./paths";
 import { profileFile, profileIsGuest, writePrivateJson } from "./profileStorage";
 import { PROVIDERS, balanceProvider, sameEndpoint, validProviderLogo } from "../shared/providers";
-import { API_BUILTINS, isApiBuiltin, isApiBuiltinId, legacyApiBuiltin, needsApiKey } from "../shared/apiBuiltins";
+import { API_BUILTINS, DEEPSEEK_ROLE, isApiBuiltin, isApiBuiltinId, legacyApiBuiltin, needsApiKey } from "../shared/apiBuiltins";
 
 export const AGENTS_FILE = path.join(DATA, "agents.json");
 const secretsFile = () => profileFile("secrets.json");
@@ -39,7 +39,7 @@ export const BUILTINS: AgentDef[] = [
     builtin: "deepseek",
     type: "builtin",
     color: "#5b7cff",
-    role: "更便宜：样板代码、单元测试、文档、第二意见代码评审；能在沙箱里跑构建/测试命令（受 Claude 监管）",
+    role: DEEPSEEK_ROLE,
     canEdit: true,
     canRun: true,
     enabled: true,
@@ -426,6 +426,7 @@ export class AgentStore extends EventEmitter {
 
   /** Decrypted key, only for use inside the main process. */
   secret(id: string): string | null {
+    if (this.get(id)?.builtin === "deepseek") return deepseekKey() ?? null;
     const v = this.secrets()[id];
     return v ? decryptSecret(v) : null;
   }

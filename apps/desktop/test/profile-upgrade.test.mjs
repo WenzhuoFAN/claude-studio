@@ -20,7 +20,7 @@ const hook = registerHooks({
       if (s === "./paths") return fake("export const DATA=" + JSON.stringify(tmp));
       if (s === "./settings") return fake("export const DEFAULT_SETTINGS={}");
       if (s === "./secretstore") return fake('export const decryptSecret=()=>"x".repeat(43),encryptSecret=()=>"mock"');
-      if (s.endsWith("bridge/src/locate")) return fake('export const locateAgy=()=>"fake-agy",agyInstallPath=()=>"fake-agy"');
+      if (s.endsWith("bridge/src/locate")) return fake('export const locateAgy=()=>"fake-agy",agyInstallPath=()=>"fake-agy",deepseekKey=()=>"fake-key"');
       if (s.startsWith(".")) return { url: new URL(s + ".ts", c.parentURL).href, shortCircuit: true };
     }
     return n(s, c);

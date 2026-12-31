@@ -59,10 +59,10 @@ export function useModelCatalogs(scope: string, agents: AgentDef[], env: EnvStat
     for (const a of agents) {
       if (a.id === "codex" || !a.enabled || needsApiKey(a) || !supportsCatalog(a)) continue;
       map.set(a.id, JSON.stringify([scope, a.openai?.baseUrl, a.openai?.hasKey, a.cli?.exe,
-        a.builtin === "deepseek" && [env.dsh, env.deepseekKey]]));
+        a.builtin === "deepseek" && [env.deepseekHarness && env.dsh, env.deepseekKey]]));
     }
     return map;
-  }, [scope, agents, env?.claude, env?.codex, env?.dsh, env?.deepseekKey, auth?.claude?.state, auth?.codex?.state]);
+  }, [scope, agents, env?.claude, env?.codex, env?.dsh, env?.deepseekHarness, env?.deepseekKey, auth?.claude?.state, auth?.codex?.state]);
 
   useLayoutEffect(() => {
     const removed = new Set<string>();

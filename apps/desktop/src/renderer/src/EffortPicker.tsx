@@ -58,8 +58,7 @@ type Props = {
 
 function parameterName(id: string, agent?: AgentDef) {
   if (id === "codex") return "model_reasoning_effort";
-  if (agent?.builtin === "deepseek") return "reasoningEffort";
-  if (agent?.type === "openai") return "reasoning_effort";
+  if (agent?.builtin === "deepseek" || agent?.type === "openai") return "reasoning_effort";
   if (agent?.type === "cli" && !isAgyAgent(agent)) return "{effort}";
   return "--effort";
 }

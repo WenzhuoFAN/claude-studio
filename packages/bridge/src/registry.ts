@@ -14,6 +14,7 @@ import { addUsage, AgyUsage, normalizeUsage } from "./usage.js";
 import { sessionUsage } from "./sessions.js";
 import { apiCapabilities } from "./apiAccess.js";
 import { apiRole } from "./apiRole.js";
+import { deepseekApi } from "./deepseek.js";
 import { supportsAgyNoSlash } from "./cliOptions.js";
 import { agyWorkspaceArgs } from "./agyPermissions.js";
 import type { ComputerReply } from "./computer.js";
@@ -114,7 +115,9 @@ function readRegistry(): AgentDef[] {
     if (!Array.isArray(list) || list.some(a => !a || typeof a.id !== "string" || !a.id)) throw new Error("invalid registry");
     // this conversation's own choice (composer) wins over 设置's default
     const ov = memberOverrides();
-    return list.map((a) => {
+    return list.map((stored) => {
+      // The app says which engine DeepSeek has on this device.
+      const a = process.env.MAO_DEEPSEEK_API === "1" ? deepseekApi(stored) : stored;
       if (typeof a.name !== "string" || !a.name) a.name = a.id;
       if (a.type === "openai" && a.openai) {
         Object.assign(a, apiCapabilities(a.openai.projectAccess));
@@ -425,6 +428,7 @@ export async function runOpenAiAgent(def: AgentDef, task: string | { brief: stri
       ok: !!j.ok,
       status: j.ok ? "completed" : j.timeout ? "timeout" : "failed",
       finalAnswer: String(j.text ?? ""),
+      ...(Array.isArray(j.more) && j.more.length ? { moreCalls: j.more.map(String) } : {}),
       durationSec: Math.round((Date.now() - started) / 100) / 10,
       usage: j.usage,
       contextTokens: j.usage?.inputTokens,

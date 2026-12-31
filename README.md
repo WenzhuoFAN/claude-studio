@@ -94,8 +94,8 @@
 
 | 接入方式 | 可选成员 | 配置要点 |
 | --- | --- | --- |
-| 本机工具 | Claude Code、ChatGPT（Codex）、Gemini（Antigravity）、DeepSeek Harness | 检查相应工具的安装、登录状态和程序路径 |
-| 内置 API | GLM、Kimi | 在对应卡片中填写自己的 Key 并选择模型 |
+| 本机工具 | Claude Code、ChatGPT（Codex）、Gemini（Antigravity） | 检查相应工具的安装、登录状态和程序路径 |
+| 内置 API | DeepSeek、GLM、Kimi | 在对应卡片中填写自己的 Key 并选择模型 |
 | 自定义 | OpenAI 兼容接口、本地模型、命令行程序 | 按需设置服务地址、参数、能力和权限 |
 
 可选角色取决于工具能力。并非所有组长都能使用同样的浏览器、文件和命令工具。详见[接入与模型配置](docs/agents.md)。

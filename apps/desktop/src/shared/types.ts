@@ -40,6 +40,9 @@ export interface Settings {
   trayHintShown?: boolean;
   /** 「程序路径」: executable overrides; empty = find it automatically. */
   agentPaths?: Partial<Record<AgentPathId, string>>;
+  /** DeepSeek works in the DeepSeek Harness (dsh) installed on this device instead of through its API. Not synced.
+   * Unset: decided once, see chooseEngine. */
+  deepseekHarness?: boolean;
   /** Browser tools run without a visible window (default: a window you can watch). */
   browserHeadless?: boolean;
   /** own = the user's Chrome via Claude in Chrome (claude --chrome); isolated = the app's own browser. Unset: own when the extension is found */
@@ -493,6 +496,8 @@ export interface EnvStatus {
   claude: string | null;
   codex: string | null;
   dsh: string | null;
+  /** DeepSeek uses that program (Settings.deepseekHarness) */
+  deepseekHarness: boolean;
   deepseekKey: boolean;
   bridgeBuilt: boolean;
   root: string;
@@ -525,8 +530,10 @@ export interface SetupTool {
   auth?: AuthStatus;
   /** 「独立登录」: that login belongs to the app alone (claude / codex) */
   ownLogin?: boolean;
-  /** API key (deepseek via dsh): stored in the app / found in the environment */
+  /** API key (deepseek): stored in the app / found in the environment */
   key?: { stored: boolean; env: boolean };
+  /** dsh: the program does DeepSeek's work. Otherwise its API does, and nothing has to be installed. */
+  inUse?: boolean;
   /** gemini (Antigravity CLI): Google sign-in state */
   agy?: { loggedIn?: boolean; loggingIn: boolean };
   /** --version, when known */

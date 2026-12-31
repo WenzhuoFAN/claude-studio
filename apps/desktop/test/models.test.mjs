@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { catalogEfforts, modelChoice, setModelChoice, modelArgs, codexEnvironment, memberEnvironment, savedModelOptions } from "../src/shared/models.ts";
-import { agyCatalog, apiCatalog, dshProfile, dshProfileCommand, deepseekCatalog } from "../src/main/modelCatalog.ts";
+import { agyCatalog, apiCatalog, dshProfile, dshProfileCommand, deepseekCatalog, OFFICIAL } from "../src/main/modelCatalog.ts";
 
 test("the Windows Harness launcher keeps the complete installation path and the profile arguments", () => {
   const path = String.raw`C:\Users\Test User\Programs\DeepSeek Harness\bin\dsh.cmd`;
@@ -28,6 +28,8 @@ test("DeepSeek reads the headless default and queries only the official route wi
   assert.ok((await deepseekCatalog(profile, undefined, unexpected)).models.includes("deepseek-next"));
   assert.deepEqual((await deepseekCatalog({provider:"local",model:"custom"}, "test", unexpected)).models, ["custom"]);
   assert.ok((await deepseekCatalog(undefined, "test", unexpected)).error);
+  // Without a Harness on the computer.
+  assert.deepEqual(await deepseekCatalog(OFFICIAL, "test", fetchList), { models: ["deepseek-future"], defaultModel: "deepseek-flash" });
   const failed = await deepseekCatalog(profile, "test", async () => ({models:[], error:"offline"}));
   assert.equal(failed.error, "offline");
   assert.ok(failed.models.includes("deepseek-flash"));

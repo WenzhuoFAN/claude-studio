@@ -206,6 +206,7 @@ export function deviceSettings(dir: string): Partial<Settings> {
     ...(s.trayHintShown ? { trayHintShown: true } : {}),
     ...(s.autoUpdateTools === false ? { autoUpdateTools: false } : {}),
     ...(safeRecord(s.ownLogins) ? { ownLogins: s.ownLogins } : {}),
+    ...(typeof s.deepseekHarness === "boolean" ? { deepseekHarness: s.deepseekHarness } : {}),
   };
 }
 

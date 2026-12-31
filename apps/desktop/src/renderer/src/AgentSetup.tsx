@@ -11,8 +11,8 @@ const META: Record<SetupTool["id"], { name: string; desc: string; keyUrl?: strin
   claude: { name: "Claude Code", desc: "组长：规划、委派、审查。需要 Claude 账号登录。" },
   codex: { name: "ChatGPT（Codex）", desc: "实现与重构，运行 OpenAI 的 Codex 命令行。需要 ChatGPT / OpenAI 账号登录。" },
   dsh: {
-    name: "DeepSeek（dsh）",
-    desc: "便宜的样板代码、测试、文档。需要 DeepSeek Harness 和 API Key。",
+    name: "DeepSeek Harness",
+    desc: "DeepSeek 的任务由这个程序执行。它和内置接口用同一个 API Key。",
     keyUrl: "https://platform.deepseek.com/api_keys",
     download: "https://deepseek.com/harness/en/",
   },
@@ -26,6 +26,7 @@ export function phase(t: SetupTool, jobs: SetupInfo["jobs"]): Phase {
   const isAgy = t.id === "gemini";
   const job = jobs[isAgy ? "agy" : t.id];
   if (ownChrome(t)) return t.chrome!.host || t.chrome!.extension ? { label: "就绪", cls: "ok" } : { label: "未连接", cls: "warn" };
+  if (t.id === "dsh" && !t.inUse) return keyPhase(t); // works through its API
   if (job?.running) return { label: "安装中", cls: "busy" };
   if (!t.path && job?.ok === false) return { label: "安装失败", cls: "warn" };
   if (!t.path) return { label: "未安装", cls: "off" };
@@ -43,8 +44,9 @@ export function phase(t: SetupTool, jobs: SetupInfo["jobs"]): Phase {
     if (s === "logging_in" || s === "needed" || s === "simulated") return { label: "登录中", cls: "busy" };
     return { label: "未登录", cls: "warn" };
   }
-  return t.key?.stored || t.key?.env ? { label: "就绪", cls: "ok" } : { label: "缺少 Key", cls: "warn" };
+  return keyPhase(t);
 }
+const keyPhase = (t: SetupTool): Phase => (t.key?.stored || t.key?.env ? { label: "就绪", cls: "ok" } : { label: "缺少 Key", cls: "warn" });
 
 /** Only the saved flag reaches the renderer. Never put stored keys in component state. */
 export function KeyBox({ name, stored, fromEnv, keyUrl, onSave }: {
@@ -242,7 +244,7 @@ export function SetupControls({ t, jobs, onRecheck }: { t: SetupTool; jobs: Setu
   return (
     <>
       {t.id === "browser" && <BrowserModeSwitch t={t} onRecheck={onRecheck} />}
-      {!ownChrome(t) && (
+      {!ownChrome(t) && (t.id !== "dsh" || t.inUse) && (
         <div className="agent-line">
           <span className="agent-label">
             <WorkspaceIcon name="terminal" />
@@ -251,7 +253,7 @@ export function SetupControls({ t, jobs, onRecheck }: { t: SetupTool; jobs: Setu
           </span>
           <div className="agent-connection">
             <span className="sc-path" title={[t.managed ? "由应用安装" : "", t.path].filter(Boolean).join(" · ")}>
-              {t.id === "dsh" ? "DeepSeek Harness" : t.id === "browser" ? "Chromium" : program}
+              {t.id === "browser" ? "Chromium" : program}
               {t.version && <span className="sc-version">v{t.version.replace(/^(?:codex-cli )?v?/i, "")}</span>}
             </span>
             {job?.running ? (

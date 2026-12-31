@@ -2,6 +2,7 @@ import { useContext, useEffect, useId, useRef, useState } from "react";
 import type { AgentDef, AgentModelList, AgentTestResult, Quota, Settings, SetupInfo, SetupTool } from "../../shared/types";
 import { isApiBuiltin, needsApiKey } from "../../shared/apiBuiltins";
 import { providerFor } from "../../shared/providers";
+import { DEEPSEEK_URL } from "../../../../../packages/bridge/src/deepseek";
 import { modelChoice } from "../../shared/models";
 import { ModelCatalogs, claudeModelName } from "./modelCatalogs";
 import { AgentDefaults } from "./AgentDefaults";
@@ -61,7 +62,11 @@ function AgentCard({ agent, info, open, onToggle, onRecheck, settings, saveSetti
   const custom = agent && !agent.builtin;
   const api = agent?.type === "openai";
   const missingKey = needsApiKey(agent);
-  const badge = !agent ? "Claude Code" : agent.builtin === "codex" ? "Codex" : agent.builtin === "deepseek" ? "dsh"
+  const deepseek = agent?.builtin === "deepseek";
+  const harness = deepseek && settings.deepseekHarness === true;
+  // The entry itself names no endpoint: it is the same for everyone.
+  const direct = deepseek && !harness;
+  const badge = !agent ? "Claude Code" : agent.builtin === "codex" ? "Codex" : harness ? "Harness" : direct ? "内置 API"
     : agent.builtin === "gemini" ? "Antigravity" : isApiBuiltin(agent) ? "内置 API" : api ? "API" : "命令行";
   const role = (agent ? agent.role : claude.role) || "未填写职责";
   const { model, modelOk } = modelChoice(id, undefined, settings, agent);
@@ -93,7 +98,7 @@ function AgentCard({ agent, info, open, onToggle, onRecheck, settings, saveSetti
   useEffect(() => {
     ++testVersion.current;
     setTest(undefined);
-  }, [model, agent?.defaultEffort, agent?.openai, agent?.cli?.exe, refresh]);
+  }, [model, agent?.defaultEffort, agent?.openai, agent?.cli?.exe, harness, refresh]);
 
   // Saving a replacement key does not necessarily change the endpoint or hasKey.
   useEffect(() => {
@@ -102,7 +107,7 @@ function AgentCard({ agent, info, open, onToggle, onRecheck, settings, saveSetti
 
   const status: Phase = missingKey ? { label: "缺少 Key", cls: "warn" }
     : agent?.enabled === false ? { label: "已停用", cls: "off" }
-    : !custom && !api ? toolStatus(info, tool)
+    : !custom && !api && !(direct && test) ? toolStatus(info, tool)
     : test === "running" ? { label: "测试中", cls: "busy" }
     : !test ? api ? apiStatus(apiList) : { label: "已配置", cls: "off" }
     : test.ok ? { label: "就绪", cls: "ok" } : { label: "连接失败", cls: "warn" };
@@ -119,10 +124,10 @@ function AgentCard({ agent, info, open, onToggle, onRecheck, settings, saveSetti
     const result = await window.mao.testAgent(def).catch(e => ({ ok: false, error: cleanError(e), text: "", durationSec: 0 }));
     if (version === testVersion.current) setTest(result);
   };
-  const pathId = toolId === "claude" || toolId === "codex" || toolId === "dsh" ? toolId : undefined;
+  const pathId = toolId === "claude" || toolId === "codex" || (harness && toolId === "dsh") ? toolId : undefined;
   const ownProgram = !!tool?.managed && (tool.id === "claude" || tool.id === "codex");
   const autoUpdate = settings.autoUpdateTools !== false;
-  const endpoint = api ? agent.openai?.baseUrl : agent?.cli?.exe;
+  const endpoint = direct ? DEEPSEEK_URL : api ? agent.openai?.baseUrl : agent?.cli?.exe;
   return (
     <article className={"agent-card" + (open ? " open" : "")} data-agent-card={id} data-enabled={agent?.enabled}>
       <button className="agent-summary" aria-expanded={open} aria-controls={panel} onClick={onToggle}>
@@ -152,12 +157,12 @@ function AgentCard({ agent, info, open, onToggle, onRecheck, settings, saveSetti
         ) : (
           <>
             {tool && info && <SetupControls t={tool} jobs={info.jobs} onRecheck={onRecheck} />}
-            {(custom || api) && (
+            {(custom || api || direct) && (
               <div className="agent-line">
-                <span className="agent-label"><WorkspaceIcon name="terminal" />{api ? "接口地址" : "程序路径"}</span>
+                <span className="agent-label"><WorkspaceIcon name="terminal" />{api || direct ? "接口地址" : "程序路径"}</span>
                 <div className="agent-connection">
                   <span className="sc-path" title={endpoint}>{endpoint}</span>
-                  <button className="btn small" disabled={missingKey || test === "running"} title={api ? "发送一条简短的模型请求，可能消耗额度" : undefined} onClick={() => testConnection(agent)}>
+                  <button className="btn small" disabled={missingKey || (direct && toolStatus(info, tool).cls !== "ok") || test === "running"} title={api || direct ? "发送一条简短的模型请求，可能消耗额度" : undefined} onClick={() => testConnection(agent)}>
                     {test === "running" ? "测试中…" : "测试连接"}
                   </button>
                 </div>
@@ -209,16 +214,30 @@ function AgentCard({ agent, info, open, onToggle, onRecheck, settings, saveSetti
                 </label>
               </div>
             )}
-            {agent?.builtin === "deepseek" && (
-              <>
-                <div className="agent-line">
-                  <span className="agent-label"><WorkspaceIcon name="usage" />账户</span>
-                  <div className="agent-connection">
-                    <DeepseekBalance q={quota.deepseek} />
-                    <button className="btn small" disabled={saving} onClick={() => act(window.mao.refreshBalance())}>刷新余额</button>
-                  </div>
+            {deepseek && (
+              <div className="agent-line">
+                <span className="agent-label"><WorkspaceIcon name="usage" />账户</span>
+                <div className="agent-connection">
+                  <DeepseekBalance q={quota.deepseek} />
+                  <button className="btn small" disabled={saving} onClick={() => act(window.mao.refreshBalance())}>刷新余额</button>
                 </div>
-              </>
+              </div>
+            )}
+            {deepseek && (harness || tool?.path) && (
+              <div className="agent-line agent-special">
+                <span className="agent-label">
+                  <WorkspaceIcon name="terminal" />执行方式
+                  <Help wide>
+                    <p>DeepSeek 默认直接使用官方接口，不需要安装其他程序。</p>
+                    <p>你在 DeepSeek Harness 里配置了自己的通道或插件，或者任务要用到它的命令环境时，可以打开这一项。两种方式使用同一个 Key、模型和思考等级，下一轮对话起生效。</p>
+                  </Help>
+                </span>
+                <label className="agent-switch">
+                  <input type="checkbox" role="switch" checked={harness} disabled={saving}
+                    onChange={e => act(saveSettings({ deepseekHarness: e.target.checked }))} />
+                  用本机的 DeepSeek Harness 执行任务
+                </label>
+              </div>
             )}
             {agent?.builtin === "gemini" && (
               <div className="agent-line agent-special">

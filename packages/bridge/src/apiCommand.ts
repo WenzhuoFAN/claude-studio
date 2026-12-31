@@ -10,7 +10,10 @@ import { cancellers, delegationScope, preCancelled } from "./runner.js";
 import { prepareWindowsCommand } from "./windowsCommand.js";
 
 const basic = ["node", "npm", "ls", "cat", "tail", "head", "grep", "wc"];
-export const programs = process.env.MAO_PERMISSION === "whitelist" ? basic : [...basic, "python3", "pytest", "go", "cargo", "make", "tsc", "rg"];
+// The sandbox is the limit, not the program: npm scripts and make run a shell anyway.
+const all = [...basic, "python3", "pytest", "go", "cargo", "make", "tsc", "rg", ...(process.platform === "win32" ? [] : ["bash"])];
+/** DeepSeek had every command in its own Harness, in each permission level that can edit. */
+export const programsFor = (def: { builtin?: string }) => (process.env.MAO_PERMISSION === "whitelist" && def.builtin !== "deepseek" ? basic : all);
 const children = new Set<number>();
 function stop(pid: number) {
   if (process.platform === "win32") {
@@ -122,7 +125,7 @@ function launcher(root: string, cwd: string, tmp: string, program: string, args:
   throw new Error("本机缺少受支持的命令沙箱，未执行命令。");
 }
 
-export async function runSandboxed(root: string, cwd: string, program: string, args: string[], commands: CmdRecord[], timeout: number) {
+export async function runSandboxed(root: string, cwd: string, program: string, args: string[], commands: CmdRecord[], timeout: number, programs = all) {
   const record = classifyCommand([program, ...args], cwd, [root]);
   commands.push(record);
   if (

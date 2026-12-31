@@ -37,6 +37,7 @@ function desktopFixture(t) {
       codexEffort: "medium",
       geminiBackground: false,
       keepAwake: false,
+      deepseekHarness: true, // the dsh below, not the real API
     }),
   );
   const desktop = fileURLToPath(new URL("../", import.meta.url));

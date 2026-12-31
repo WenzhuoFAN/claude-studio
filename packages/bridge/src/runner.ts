@@ -44,6 +44,8 @@ export interface AgentResult {
   ok: boolean;
   status: "completed" | "failed" | "timeout" | "spawn_error" | "auth_required" | "cancelled";
   finalAnswer: string;
+  /** Further function calls of the same answer, in order (API members). */
+  moreCalls?: string[];
   filesChanged: FileChanges;
   durationSec: number;
   usage?: Usage;

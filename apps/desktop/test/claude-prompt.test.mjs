@@ -6,6 +6,7 @@ import { execFileSync } from "node:child_process";
 import { claudeHelp } from "./fake-leads.mjs";
 import { calls, finish, opts, project, settings, stageBlob, studio } from "./run-fixture.mjs";
 
+const { deepseekApi } = await import("../../../packages/bridge/src/deepseek.ts");
 const team = ["codex", "deepseek", "gemini"].map(id => ({ id, builtin: id, name: id, enabled: true }));
 function request(child) {
   const arg = name => child.args[child.args.indexOf(name) + 1];
@@ -36,6 +37,18 @@ test("Claude keeps a compact team prompt, dispatch and approval tools, and the c
     assert.ok(calls[0].args.includes("mcp__mao-bridge__" + tool), tool);
   }
   assert.ok(message.includes("审查项目") && message.includes(project));
+});
+
+test("the bridge learns which engine DeepSeek has in this turn, and its Harness alone needs extra rules", async () => {
+  for (const [who, own] of [[team[1], true], [deepseekApi({ ...team[1], type: "builtin" }), false]]) {
+    const app = studio(settings, [team[0], { type: "builtin", ...who }]);
+    await app.start("审查项目", project, "p", opts);
+    const { system, env } = request(calls.at(-1));
+    finish(calls.at(-1));
+    assert.equal(env.MAO_DEEPSEEK_API, own ? undefined : "1");
+    assert.equal(system.includes("DeepSeek 命令提醒"), own);
+    assert.match(system, /delegate_to_deepseek/);
+  }
 });
 
 const unused = ["ScheduleWakeup", "ReportFindings", "ListAgents"];

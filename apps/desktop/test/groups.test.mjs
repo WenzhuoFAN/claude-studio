@@ -134,7 +134,7 @@ test("legacy member order, explicit no deputy and a colliding preset id survive 
 });
 
 test("portable settings keep the rework limit but device-specific budgets and logins stay local", () => {
-  saveSettings({ autoUpdateTools: false, ownLogins: { claude: true }, maxAutoRework: 0, deliveryRanking: false,
+  saveSettings({ autoUpdateTools: false, deepseekHarness: false, ownLogins: { claude: true }, maxAutoRework: 0, deliveryRanking: false,
     projectTokenBudgets: { here: 200, invalid: -1, rounded: 1.5 } });
   const synced = travel(loadSettings());
   assert.equal(synced.maxAutoRework, 0);
@@ -142,7 +142,8 @@ test("portable settings keep the rework limit but device-specific budgets and lo
   assert.equal(synced.projectTokenBudgets, undefined);
   assert.equal(synced.ownLogins, undefined);
   assert.equal(synced.autoUpdateTools, undefined);
-  assert.deepEqual(deviceSettings(root), { autoUpdateTools: false, ownLogins: { claude: true }, projectTokenBudgets: { here: 200 } });
+  assert.equal(synced.deepseekHarness, undefined);
+  assert.deepEqual(deviceSettings(root), { autoUpdateTools: false, deepseekHarness: false, ownLogins: { claude: true }, projectTokenBudgets: { here: 200 } });
   assert.deepEqual(travel({ defaultGroup: { index: -1, name: 7, lead: "../x", deputy: {}, without: ["ok", null, "A B"] } }).defaultGroup, { without: ["ok"] });
   assert.equal(travel({}).defaultGroup, undefined);
 });

@@ -9,7 +9,8 @@ import { affectedTasks, causeOf, NoticeBatch, NoticeGate } from "../shared/actio
 import type { RunEvent } from "../shared/types";
 import { glmEfforts, glmPackModel, glmRoutes } from "../shared/glm";
 import { catalogEfforts, validateModelOptions } from "../shared/models";
-import { agyCatalog, deepseekCatalog, dshProfile, dshProfileCommand, fetchApiModels, listedEfforts } from "./modelCatalog";
+import { agyCatalog, deepseekCatalog, dshProfile, dshProfileCommand, fetchApiModels, listedEfforts, OFFICIAL, OFFICIAL_PROVIDERS } from "./modelCatalog";
+import { DEEPSEEK_MODEL, deepseekApi } from "../../../../packages/bridge/src/deepseek";
 import { readClaudeModelLabels } from "./claudeModels";
 import { ApiChecks } from "./apiChecks";
 import { needsApiKey } from "../shared/apiBuiltins";
@@ -169,11 +170,16 @@ const safe = <T>(f: () => T): T | null => {
   }
 };
 
+/** DeepSeek works through its API, unless this device uses the user's own Harness. */
+const ownHarness = () => loadSettings().deepseekHarness === true;
+const running = (a: AgentDef) => (ownHarness() ? a : deepseekApi(a));
+
 function envStatus(): EnvStatus {
   return {
     claude: locateClaude(),
     codex: safe(locateCodex),
     dsh: safe(locateDsh),
+    deepseekHarness: ownHarness(),
     deepseekKey: !!safe(deepseekKey), // only a boolean ever leaves this function
     bridgeBuilt: existsSync(BRIDGE),
     root: ROOT,
@@ -206,6 +212,12 @@ function apiChecks() {
 /** "测试连接": run a tiny prompt through the agent. */
 async function testAgent(def: AgentDef, apiKey?: string | null): Promise<AgentTestResult> {
   const prompt = "This is a connection test. Reply with exactly: OK";
+  if (def.builtin === "deepseek") {
+    const key = safe(deepseekKey);
+    if (!key) return { ok: false, text: "", error: "缺少 API Key", durationSec: 0 };
+    const { ok, text, error, durationSec } = await callOpenAi(deepseekApi(def), key, prompt, 120, undefined, { retries: 0 });
+    return { ok, text, error, durationSec };
+  }
   if (def.type === "openai") {
     const key = apiKey === undefined ? agents.keyForEndpoint(def.id, def.openai?.baseUrl) : apiKey;
     const history = apiChecks();
@@ -267,8 +279,9 @@ async function agentModels(id: string, fresh = false): Promise<AgentModelList> {
   const a = agents.get(id);
   if (!a) return { models: [] };
   if (a.builtin === "deepseek") {
-    if (fresh) resetLocateCache();
     const key = a.enabled && !profileIsGuest() && process.env.MAO_DEMO_MODE !== "1" ? safe(deepseekKey) : undefined;
+    if (!ownHarness()) return deepseekCatalog(OFFICIAL, key ?? undefined);
+    if (fresh) resetLocateCache();
     const profile = await readDshProfile(fresh);
     return deepseekCatalog(profile, key ?? undefined);
   }
@@ -328,6 +341,18 @@ async function readDshProfile(fresh = false) {
   const result = await read;
   if (dshProbe?.read === read) dshDefault = result?.model;
   return result;
+}
+
+/** Once per device: a Harness that was set up for another provider keeps doing the work. The official one has nothing to add. */
+async function chooseEngine() {
+  const unset = () => !profileIsGuest() && loadSettings().deepseekHarness === undefined;
+  if (!unset() && !ownHarness()) return;
+  const profile = await readDshProfile();
+  if (!profile || !unset()) return;
+  const own = !OFFICIAL_PROVIDERS.includes(profile.provider);
+  saveSettings({ deepseekHarness: own });
+  // The model it used so far came from there.
+  if (!own && profile.model !== DEEPSEEK_MODEL && !agents.get("deepseek")?.defaultModel) agents.setDefaults("deepseek", profile.model);
 }
 
 let modelsCache: CodexModel[] | null = null;
@@ -712,14 +737,16 @@ function registerIpc() {
     accounts.requireWorkspace();
     // 工作组预设 have their own calls: a settings form holding an older copy must not write them back
     if (s && typeof s === "object") for (const k of ["groupPresets", "defaultGroupId", "defaultMemberOrder", "defaultGroup", "ownLogins", "projectTokenBudgets"] as const) delete (s as any)[k];
-    const before = JSON.stringify(loadSettings().agentPaths ?? {});
+    const programs = (x: Settings) => JSON.stringify([x.agentPaths ?? {}, x.deepseekHarness === true]);
+    const before = programs(loadSettings());
     const next = saveSettings(s);
     if (Object.hasOwn(s, "claudeProfile")) win?.webContents.send("agentsChanged", agents.all());
     if ("keepAwake" in s) keepAwake(Object.values(runs.activity()).some((count) => count > 0));
     if (s && "geminiBackground" in s && geminiBackground()) quota.refreshGemini();
-    if (JSON.stringify(next.agentPaths ?? {}) !== before) {
+    if (programs(next) !== before) {
       applyAgentPaths(next);
       resetModelCaches();
+      void chooseEngine().catch(() => {});
       auth.recheckInstalled();
       pushSetup();
       win?.webContents.send("envChanged");
@@ -791,7 +818,7 @@ function registerIpc() {
     projects.setPermission(id, p as Permission);
   });
   // what Codex uses when the app passes no model / effort: its own config.toml (no secrets in these two keys)
-  void readDshProfile().catch(() => {});
+  void chooseEngine().catch(() => {});
   ipcMain.handle("toolDefaults", () => {
     const out: { codex?: { model?: string; effort?: string }; deepseek?: { model?: string } } = {};
     try {
@@ -802,7 +829,7 @@ function registerIpc() {
     } catch {
       /* no config */
     }
-    out.deepseek = { model: dshDefault };
+    out.deepseek = { model: ownHarness() ? dshDefault : DEEPSEEK_MODEL };
     return out;
   });
   // 工作组预设
@@ -1194,7 +1221,7 @@ app.whenReady().then(async () => {
       const a = agents.get(id);
       if (id === "claude") return !!locateClaude();
       if (id === "codex") return !!safe(locateCodex);
-      if (id === "deepseek") return !!safe(locateDsh);
+      if (id === "deepseek") return !ownHarness() || !!safe(locateDsh);
       if (a && isAntigravity(a)) return !!locateAgy();
       return true;
     },
@@ -1228,7 +1255,7 @@ app.whenReady().then(async () => {
     return { ...status, routes };
   });
   runs = new RunManager({
-    agents: () => agents.all(),
+    agents: () => agents.all().map(running),
     settings: loadSettings,
     beforeTurn: () => { checkInstalling(); applyLoginHomes(loadSettings()); }, // settings changed in the usual folder since the last turn
     modelEfforts: (id, model) => {
@@ -1336,6 +1363,7 @@ app.whenReady().then(async () => {
       win?.webContents.send("envChanged");
       pushSetup();
       if (accounts.status().mode !== "guest") {
+        void chooseEngine().catch(() => {});
         if (ownerChanged) void quota.refreshCodex();
         void quota.refreshDeepseek();
         quota.refreshIfStale("claude", 10 * 60_000);

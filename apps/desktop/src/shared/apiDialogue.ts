@@ -3,7 +3,7 @@ import type { ApiChat } from "../../../../packages/bridge/src/apiChat";
 import { apiRole } from "../../../../packages/bridge/src/apiRole.ts";
 import { fileRequest, replyMode, toolFreeQuestion } from "../../../../packages/bridge/src/reply.ts";
 import { inlineTransform, workerQuestion } from "../../../../packages/bridge/src/workerQuestion.ts";
-import { API_BUILTINS } from "./apiBuiltins.ts";
+import { API_BUILTINS, DEEPSEEK_ROLE } from "./apiBuiltins.ts";
 import { providerFor } from "./providers.ts";
 import type { Settings } from "./types";
 
@@ -12,9 +12,10 @@ import type { Settings } from "./types";
 function ordinaryProfile(def: AgentDef) {
   const provider = providerFor(def.openai?.baseUrl);
   const builtin = provider && API_BUILTINS.find(b => b.providers.includes(provider.key));
-  if (!builtin || def.type !== "openai") return false;
+  const deepseek = def.builtin === "deepseek";
+  if (!provider || (!builtin && !deepseek) || def.type !== "openai") return false;
   const role = apiRole(def.role || "").trim();
-  if (!role || role === builtin.role || role === `通过 API 接入的${provider.label}模型，适合编程、测试、故障排查和代码审查。`) return true;
+  if (!role || role === (deepseek ? DEEPSEEK_ROLE : builtin!.role) || role === `通过 API 接入的${provider.label}模型，适合编程、测试、故障排查和代码审查。`) return true;
   // Older cards also used short lists of specialties. Require the entire
   // description to consist of skill names, never guess from a substring.
   const skills = role.replace(/^(?:使用\s*API\s*接入\s*)?(?:擅长|适合|专长|核心强项(?:集中在)?)/i, "");

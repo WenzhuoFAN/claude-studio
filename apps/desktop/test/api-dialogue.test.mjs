@@ -4,7 +4,8 @@ import { calls, finish, opts, project, settings, studio } from "./run-fixture.mj
 
 const { callOpenAi } = await import("../src/main/appserver.ts");
 const { saveSettings } = await import("../src/main/settings.ts");
-const { API_BUILTINS } = await import("../src/shared/apiBuiltins.ts");
+const { API_BUILTINS, DEEPSEEK_ROLE } = await import("../src/shared/apiBuiltins.ts");
+const { deepseekApi } = await import("../../../packages/bridge/src/deepseek.ts");
 const providers = [
   { baseUrl: "https://open.bigmodel.cn/api/paas/v4", model: "GLM-5.4" },
   { baseUrl: "https://api.moonshot.cn/v1", model: "kimi-k3.1-pro" },
@@ -13,6 +14,7 @@ const roster = API_BUILTINS.map((a, i) => ({
   ...a, id: "account-" + i, type: "openai", builtin: a.id, enabled: true, openai: providers[i],
   defaultEffort: i ? undefined : "low",
 }));
+roster.push(deepseekApi({ id: "deepseek", name: "DeepSeek", builtin: "deepseek", type: "builtin", role: DEEPSEEK_ROLE, enabled: true, defaultEffort: "max" }));
 const question = "用一句话解释什么是潮汐";
 const user = content => ({ role: "user", content });
 const assistant = content => ({ role: "assistant", content });
@@ -28,7 +30,7 @@ function provider(t) {
   return requests;
 }
 
-test("GLM and Kimi send the direct API body for ordinary text and retain model, reasoning and usage", async t => {
+test("GLM, Kimi and DeepSeek send the direct API body for ordinary text and retain model, reasoning and usage", async t => {
   const sent = provider(t);
   for (const a of roster) {
     const answer = await callOpenAi(a, null, "original team brief", 5, undefined, {

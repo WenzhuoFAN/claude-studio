@@ -90,8 +90,8 @@ When ready to make changes, review the permission mode and switch to an appropri
 
 ## Agents and data
 
-- **Local tools** include Claude Code, ChatGPT (Codex), Gemini (Antigravity) and DeepSeek Harness. Check installation and sign-in on each device.
-- **Built-in API profiles** include GLM and Kimi. You can also add OpenAI-compatible endpoints, local models and custom command-line programs.
+- **Local tools** include Claude Code, ChatGPT (Codex) and Gemini (Antigravity). Check installation and sign-in on each device.
+- **Built-in API profiles** include DeepSeek, GLM and Kimi. They only need your API key. You can also add OpenAI-compatible endpoints, local models and custom command-line programs.
 - **Capabilities** depend on the selected lead, the tools installed and the permission mode. Some edits go directly to the project. Isolated edits require review before they are applied.
 - **Model requests** may include project contents, conversation context and tool output. Choose services authorized to process your project.
 - **Account sync** saves a separate configuration for each device. Under Settings → Account & Sync, choose a source and destination to copy agents, saved API keys, team presets and preferences once. CLI credentials and system permissions stay on each device.

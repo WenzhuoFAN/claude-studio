@@ -989,10 +989,11 @@ function EnvBanner({ env, group, onRefresh, onOpenPaths }: {
         <b>ChatGPT（Codex 命令行）未安装</b>（委派给 ChatGPT 会失败）。{fix}。
       </li>,
     );
-  if (needs("deepseek") && !env.dsh)
+  const harnessLost = needs("deepseek") && env.deepseekHarness && !env.dsh;
+  if (harnessLost)
     problems.push(
       <li key="d">
-        <b>DeepSeek Harness 未安装</b>（委派给 DeepSeek 会失败，不用 DeepSeek 可以忽略）。从官网下载安装后点「重新检测」，或在设置里指定程序路径。
+        <b>没有找到 DeepSeek Harness</b>（委派给 DeepSeek 会失败）。在「设置 → 智能体 → DeepSeek」里关掉「用本机的 DeepSeek Harness 执行任务」就能改用内置接口，也可以重新指定程序路径。
       </li>,
     );
   else if (needs("deepseek") && !env.deepseekKey) problems.push(<li key="k">还没有 DeepSeek API Key（委派给 DeepSeek 会失败）。在「设置 → 智能体 → DeepSeek」里填入即可。</li>);
@@ -1016,7 +1017,7 @@ function EnvBanner({ env, group, onRefresh, onOpenPaths }: {
           重新检测
         </button>
         <button className="linkbtn" onClick={() => onOpenPaths(claude ? "claude" : codex ? "codex" :
-          needs("deepseek") && (!env.dsh || !env.deepseekKey) ? "deepseek" : true)}>
+          harnessLost || (needs("deepseek") && !env.deepseekKey) ? "deepseek" : true)}>
           一键安装 / 登录…
         </button>
         <button className="linkbtn" disabled={copied === "busy"} onClick={copy} title="复制查找过程（PATH、查找过的位置、版本号）到剪贴板，不含任何 Key">

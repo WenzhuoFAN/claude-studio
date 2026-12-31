@@ -67,7 +67,7 @@ export async function setupInfo(
     { id: "claude", path: claude, managed: !!claude && claude === managedClaude(), auth: ctx.auth.info.claude, ownLogin: !!own?.claude },
     { id: "codex", path: codex, managed: !!codex && codex === managedCodex(), auth: ctx.auth.info.codex, ownLogin: !!own?.codex },
     // Windows: a DEEPSEEK_API_KEY set in the user environment after the app started is found too.
-    { id: "dsh", path: dsh, managed: false, key: { stored: ds.stored, env: ds.env || (!ds.stored && !!safe(deepseekKey)) } },
+    { id: "dsh", path: dsh, managed: false, inUse: loadSettings().deepseekHarness === true, key: { stored: ds.stored, env: ds.env || (!ds.stored && !!safe(deepseekKey)) } },
     { id: "gemini", path: agy, managed: !!agy && agy === safe(managedAgy) },
   ];
   // Browser tools (Playwright MCP + its Chromium), installed by the app only.
@@ -88,7 +88,7 @@ export async function setupInfo(
   if (withVersions)
     await Promise.all(
       tools.map(async (t) => {
-        if (t.id === "browser") return;
+        if (t.id === "browser" || (t.id === "dsh" && !t.inUse)) return;
         if (t.id === "gemini" && !probeAgy) return; // agy not run in the background: the version comes with 重新检测
         t.version = await versionOf(t.path);
         // Each Claude Code only offers the models it knows: Opus 5.6 needs 2.1.354.

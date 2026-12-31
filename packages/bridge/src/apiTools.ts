@@ -52,7 +52,7 @@ export function memberTools(allow: { edit: boolean; run: boolean; computer: bool
     );
   if (allow.run)
     tools.push(
-      tool("run_command", "在离线沙箱运行单个命令，不经过 shell", {
+      tool("run_command", "在离线沙箱运行单个命令" + (allow.programs.includes("bash") ? "。管道和多步脚本用 bash，参数为 -c 和脚本" : "，不经过 shell"), {
         program: { type: "string", enum: allow.programs, description: "程序" },
         args: { type: "array", items: { type: "string" }, description: "参数" },
         cwd: text("相对目录，默认为根目录"),

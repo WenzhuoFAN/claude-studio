@@ -11,7 +11,7 @@
 | Node.js 与 npm | 建议使用较新的 Node.js 22 LTS 补丁版本或更新版本，确认终端能运行 `node`、`npm` |
 | Claude Code | 先完成登录，脚本直接调用 PATH 上的 `claude` |
 | Codex | 使用已登录的 Codex CLI。Bridge 可通过 `Get-AppxPackage OpenAI.Codex` 定位 Codex 桌面版附带的 `codex.exe`，也会查找 PATH |
-| DeepSeek Harness | Bridge 会查找 `%LOCALAPPDATA%\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd` 和 PATH 中的 `dsh` |
+| DeepSeek Harness | Bridge 会查找 `%LOCALAPPDATA%\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd` 和 PATH 中的 `dsh`。只有命令行模式需要它，桌面版默认直接调用 DeepSeek 官方接口 |
 | DeepSeek 凭据 | 按所用渠道配置。使用 `DEEPSEEK_API_KEY` 时优先取当前进程的值，Windows 还会查询用户环境变量 `HKCU\Environment` |
 
 找不到成员程序时，用 `CODEX_PATH`、`DSH_PATH` 指定各自可执行文件的完整路径。排查顺序见 [locate.ts](../packages/bridge/src/locate.ts)。不要把密钥写进项目、任务文本或示例命令。

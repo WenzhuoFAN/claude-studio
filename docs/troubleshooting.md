@@ -39,10 +39,10 @@ Claude Code 或 Codex 登录失效时，按应用提示完成登录。Codex 的�
 | 套餐已到期或不含这个模型 | 更换模型或续订套餐。 |
 | 模型不存在、已下线或账号无权使用 | 在「设置 → 智能体」刷新模型后重新选择。工作室不会替你更换选好的模型，因为价格可能不同。 |
 | HTTP 401 | Key 无效或已撤销，重新填写。 |
-| 已达 24 次调用上限 | 任务太大，请让组长拆小。 |
+| 已达 24 次（内置 DeepSeek 为 60 次）调用上限 | 任务太大，请让组长拆小。 |
 | 超时 | 每项任务默认 15 分钟，可在「设置 → 任务调度」调整。组长可以给 DeepSeek 和 API 智能体更多时间，不能给得更少。思考几分钟没有输出属于正常情况。 |
 
-DeepSeek 提示 `blocked command` 时，是工作室的[命令检查](permissions.md#deepseek-harness)终止了任务。
+使用本机 DeepSeek Harness 时提示 `blocked command`，是工作室的[命令检查](permissions.md#deepseek-harness)终止了任务。
 
 ### 可以读取文件却不能运行命令
 

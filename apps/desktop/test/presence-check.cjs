@@ -6,7 +6,7 @@ module.exports = win => win.webContents.executeJavaScript(`(async () => {
   const original = api.status;
   const agents = await api.listAgents();
   const extra = { id:"new-agent", name:"新智能体", color:"#bd85ff", enabled:true, type:"openai", openai:{baseUrl:"https://example.test/v1",model:"test",hasKey:true} };
-  let env = { claude:"claude", codex:"codex", dsh:"dsh", deepseekKey:true, bridgeBuilt:true, root:"/demo", agents:{gemini:"",fixed:"没有设置程序"} };
+  let env = { claude:"claude", codex:"codex", dsh:null, deepseekHarness:false, deepseekKey:true, bridgeBuilt:true, root:"/demo", agents:{gemini:"",fixed:"没有设置程序"} };
   const avatar = id => document.querySelector('.sidebar-team .pres[data-agent="' + id + '"]');
   const ring = node => getComputedStyle(node, "::before");
   const active = id => {

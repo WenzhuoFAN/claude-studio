@@ -32,12 +32,12 @@
 | --- | --- |
 | Claude Code | 安装或选择现有 CLI，登录 Claude 账号。 |
 | ChatGPT（Codex） | 安装或选择 Codex CLI，登录对应账号。 |
-| DeepSeek Harness | 单独安装 Harness，再点「重新检测」，配置 Key、余额查询和命令权限。 |
 | Gemini | 使用 [Antigravity CLI](#gemini-与-antigravity-cli) 和 Google 账号。 |
+| DeepSeek | 在内置卡片里填写 API Key 即可，不用安装其他程序。想继续用自己装的 Harness，见 [DeepSeek](#deepseek)。 |
 | GLM、Kimi | 展开内置卡片，首次保存 API Key 后自动启用，清除 Key 后停用。 |
 | 其他模型 | 使用 OpenAI 兼容 API 或自定义命令行程序。 |
 
-Claude Code、ChatGPT 和 DeepSeek 支持自动检测、浏览和测试程序路径。若出现找不到程序、缺少 Key 等提示，先检查相应卡片。开发版缺少协作服务时，可按提示点「编译 bridge」。
+Claude Code 和 ChatGPT 支持自动检测、浏览和测试程序路径。若出现找不到程序、缺少 Key 等提示，先检查相应卡片。开发版缺少协作服务时，可按提示点「编译 bridge」。
 
 内置卡片沿用升级前的模型、头像、Key 和工作组关系。同一品牌只选一条记录作为内置成员，其他账号可以独立启用、停用或删除。需要同一服务的第二个账号时，点「添加智能体」。
 
@@ -77,7 +77,15 @@ Claude Code、ChatGPT 和 DeepSeek 支持自动检测、浏览和测试程序路
 
 **检测模型和测试连接有何区别？** 打开设置时，工作室查询已启用 API 的模型列表，结果可复用一分钟。点「重新检测」还可刷新支持的余额和资源包信息。列表确认当前型号时会显示就绪，真实回复由手动测试验证。测试结果按账号与配置在本机保留，24 小时内用于状态判断。更换 Key、接口、型号或强度后重新判断，认证或网络失败时按卡片提示处理。
 
-API 智能体可在隔离副本中列目录、读写文件、运行受限测试并根据输出继续修复。智谱、Kimi、DeepSeek、阿里云百炼和 OpenAI 的官方接口使用各自的函数调用，其他接口的模型需要能按提示返回 JSON 工具请求。每轮最多 24 次模型调用，最后一次留给答复。工作室记住已读文件和分页位置，在只读任务中遇到重复读取会提醒模型总结。任务和工具输出会发给所选服务，可用操作及写回审批见[权限与隔离](permissions.md)。
+API 智能体可在隔离副本中列目录、读写文件、运行受限测试并根据输出继续修复。智谱、Kimi、DeepSeek、阿里云百炼和 OpenAI 的官方接口使用各自的函数调用，其他接口的模型需要能按提示返回 JSON 工具请求。模型可以在一次回答里连续调用几个函数，工作室按顺序执行，出错就停下。每轮最多 24 次模型调用，内置 DeepSeek 为 60 次，最后一次留给答复。工作室记住已读文件和分页位置，在只读任务中遇到重复读取会提醒模型总结。任务和工具输出会发给所选服务，可用操作及写回审批见[权限与隔离](permissions.md)。
+
+### DeepSeek
+
+填写 [DeepSeek 开放平台](https://platform.deepseek.com/api_keys)的 API Key 后就能使用。工作室直接调用官方接口，读写文件和运行命令都由工作室在[隔离副本](permissions.md#隔离副本与写回审批)里完成，改动照常审查后写回。读文件、改文件不需要其他程序。在 Windows 上运行命令要用到本机的 Codex CLI，见[项目工具的离线命令](permissions.md#项目工具的离线命令)。
+
+以前安装过 DeepSeek Harness 的电脑升级后也改用官方接口，原来的 Key、型号、工作组和对话都保留。如果 Harness 配置的是官方以外的通道，升级后继续使用 Harness。
+
+检测到本机装有 Harness 时，卡片里会出现「用本机的 DeepSeek Harness 执行任务」开关，只对这台电脑生效。Harness 使用自己的沙箱和配置，适合需要联网命令或自定义通道的任务。两者的命令限制见[权限说明](permissions.md#deepseek-harness)。
 
 ### 自定义命令行程序
 
@@ -110,7 +118,7 @@ API 智能体可在隔离副本中列目录、读写文件、运行受限测试�
 
 - Claude 按工作室实际调用的 Claude Code 显示版本，能选哪些型号也由它的版本决定，例如 Opus 5.6 需要 2.1.354 或更高。全新的系列会自动加入列表。「默认」采用工具的配置，可能与明确选择 Opus 或 Sonnet 不同。独立的 Claude 桌面客户端和工作室可以各自安装不同版本的 Claude Code。
 - ChatGPT 和 Gemini 分别从 Codex CLI 和 Antigravity CLI 读取可用模型。OpenAI 为每个新型号规定了最低的 Codex 版本，版本太旧时列表里没有它。
-- DeepSeek 读取本机 Harness 的配置。使用官方通道并设置了 Key 时还会查询[官方模型列表](https://api-docs.deepseek.com/api/list-models/)。自定义通道只读取本机默认型号。
+- DeepSeek 查询[官方模型列表](https://api-docs.deepseek.com/api/list-models/)，没有选型号时使用 `deepseek-flash`。改用本机 Harness 时读取它的配置，自定义通道只读取本机默认型号。
 - Kimi、GLM 和其他 OpenAI 兼容接口向各自的服务查询 `/models`。接口没有提供列表时可以手动填写。普通自定义命令行程序没有统一的模型查询命令，参数模板支持 `{model}` 时可选择「自定义…」输入型号。
 
 ### 自动更新命令行程序
@@ -131,7 +139,7 @@ Claude Code 和 Codex CLI 要更新后才会出现新型号，而它们在工作
 
 - [Claude Code](https://code.claude.com/docs/en/model-config#adjust-effort-level) 的 `XHigh` 和 [Codex](https://github.com/openai/codex/blob/main/codex-rs/tui/src/chatwidget/model_popups.rs) 的 `Extra high` 都传入 `xhigh`。Codex 读取本机的模型列表。选择默认模型时优先按命令行配置中的型号显示。
 - [Gemini（Antigravity CLI）](https://antigravity.google/docs/cli/commands/effort/) 按型号列出可选档位。Orchestrator 等强度不可调的模型显示「固定」。
-- [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/llm/llm-deepseek/README.zh.md) 的 `Off` 表示关闭思考，「默认」表示交给工具决定。旧设置里的 `medium` 在官方通道按 [DeepSeek 的兼容规则](https://api-docs.deepseek.com/guides/thinking_mode/) 以 `High` 执行，自定义通道保留原值。
+- DeepSeek 的 `Off` 表示关闭思考，「默认」表示交给官方接口或[本机 Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/llm/llm-deepseek/README.zh.md) 决定。旧设置里的 `medium` 在官方通道按 [DeepSeek 的兼容规则](https://api-docs.deepseek.com/guides/thinking_mode/) 以 `High` 执行，自定义通道保留原值。
 - OpenAI 兼容接口优先使用 `/models` 声明的档位，按原值发送 `reasoning_effort`。接口未声明时显示通用档位。
 
 设置中的默认模型和强度会立即保存，使用「默认」的对话从下一轮生效。已有对话会保留曾经单独选择的值，包括旧版本复制到对话的默认值。点「默认」恢复跟随。新建对话会记住在新版新对话输入框中做过的选择。
@@ -173,7 +181,7 @@ GLM 任务结束后会立即刷新余额与资源包，并在 15 秒后复查一
 
 工作室在启动、相应智能体完成任务后和每 10 分钟刷新读数，窗口在前台时最多每 5 分钟补查一次，分派任务前按需补查。订阅的某个周期重置后，窗口可见时会在一两分钟内补读。窗口不可见且没有任务运行时，不读取 Claude 和 Gemini 的额度。API 读数可复用一分钟。Gemini 的后台读取开关也影响自动刷新，分派时只参考 15 分钟内的有效读数。
 
-Claude、ChatGPT、DeepSeek Harness 和 Gemini 的读数缓存在本机当前配置目录的 `quota.json`。内置与自定义 API 仅对已适配的服务商地址查询余额和资源包，读数只保存在内存里。更换接口或 Key 时清除原读数。
+Claude、ChatGPT、DeepSeek 和 Gemini 的读数缓存在本机当前配置目录的 `quota.json`。内置与自定义 API 仅对已适配的服务商地址查询余额和资源包，读数只保存在内存里。更换接口或 Key 时清除原读数。
 
 ## 浏览器
 

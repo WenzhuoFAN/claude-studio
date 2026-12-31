@@ -1,4 +1,9 @@
 import type { AgentModelList } from "../shared/types";
+import { DEEPSEEK_MODEL, DEEPSEEK_URL } from "../../../../packages/bridge/src/deepseek.ts";
+
+export const OFFICIAL_PROVIDERS = ["deepseek-official", "deepseek-account"];
+/** What the app uses without a Harness. */
+export const OFFICIAL = { provider: OFFICIAL_PROVIDERS[0], model: DEEPSEEK_MODEL };
 
 export function dshProfileCommand(exe: string, windows = process.platform === "win32") {
   const args = ["--profile", "headless", "--dump-config"];
@@ -19,11 +24,11 @@ export function dshProfile(output: string) {
 
 export async function deepseekCatalog(profile: ReturnType<typeof dshProfile>, key?: string, query = fetchApiModels): Promise<AgentModelList> {
   const defaultModel = profile?.model;
-  const models = [...new Set([...(defaultModel ? [defaultModel] : []), "deepseek-flash", "deepseek-v4-pro"])];
+  const models = [...new Set([...(defaultModel ? [defaultModel] : []), DEEPSEEK_MODEL, "deepseek-v4-pro"])];
   if (!profile) return { models, error: "未能读取 DeepSeek Harness 配置，请检查程序路径" };
   if (profile.provider !== "deepseek-official") return { models: [profile.model], defaultModel, notice: "自定义通道仅显示本机默认模型，也可手动填写" };
-  if (!key) return { models, defaultModel, notice: "已读取本机配置，设置 DeepSeek API Key 后可查询官方模型列表" };
-  const list = await query("https://api.deepseek.com", key);
+  if (!key) return { models, defaultModel, notice: "设置 DeepSeek API Key 后可查询官方模型列表" };
+  const list = await query(DEEPSEEK_URL, key);
   // dsh's model override accepts identifiers, not arbitrary API display names.
   const valid = list.models.filter(id => /^[\w.:-]+$/.test(id));
   if (!valid.length) return { models, defaultModel, issue: list.issue, error: list.error || "官方接口未返回可用模型" };

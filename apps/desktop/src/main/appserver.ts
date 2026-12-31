@@ -3,6 +3,7 @@
 import http from "node:http";
 import { addUsage, normalizeUsage, type Usage } from "../../../../packages/bridge/src/usage.ts";
 import { nativeTools, toolRequest, type ApiTool } from "../../../../packages/bridge/src/apiTools.ts";
+import { deepseekApi, DEEPSEEK_URL } from "../../../../packages/bridge/src/deepseek.ts";
 import { apiError, MAX_REPEATS, retryDelay, sleep, type FailureKind } from "./apiRetry.ts";
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync } from "node:fs";
@@ -22,6 +23,8 @@ import { projectRequestSchema, type ProjectRequest } from "../../../../packages/
 export interface OpenAiResult {
   ok: boolean;
   text: string;
+  /** Further function calls of the same answer, in order. The first one is the text. */
+  more?: string[];
   error?: string;
   /** what the failure was about, if the provider said so */
   kind?: FailureKind;
@@ -75,6 +78,8 @@ interface Attempt extends OpenAiResult {
 
 /** Endpoint and model that refused functions, until the app restarts. */
 const withoutTools = new Set<string>();
+/** More than this in one answer is left out. The model asks again once it has seen the first results. */
+const MAX_CALLS = 16;
 
 /**
  * One answer. What passes by itself (a rate limit, an overloaded service, a broken connection) is tried
@@ -128,7 +133,9 @@ async function attempt(def: AgentDef, key: string | null, task: string, timeoutM
   const { asLead = false, projectTools = false, replyOnly = false, image } = opts;
   const started = Date.now();
   const base = def.openai!.baseUrl.replace(/\/+$/, "");
-  const how = tools ? "需要操作时调用一个提供的函数。" : opts.tools ? WITHOUT_TOOLS : "需要操作时按工作室协议仅回复一个 studioTool JSON。";
+  // Its Harness calls the level without thinking "off".
+  const effort = base === DEEPSEEK_URL && def.defaultEffort === "off" ? "none" : def.defaultEffort;
+  const how = tools ? "需要操作时调用提供的函数。" : opts.tools ? WITHOUT_TOOLS : "需要操作时按工作室协议仅回复一个 studioTool JSON。";
   let usage: Usage | undefined;
   let finishError: Error | undefined;
   let begun = false;
@@ -156,7 +163,7 @@ async function attempt(def: AgentDef, key: string | null, task: string, timeoutM
         stream: true,
         stream_options: { include_usage: true },
         ...(tools ? { tools } : {}),
-        ...(def.defaultEffort ? { reasoning_effort: def.defaultEffort } : {}),
+        ...(effort ? { reasoning_effort: effort } : {}),
       }),
       signal: AbortSignal.any([AbortSignal.timeout(Math.max(1, Math.round(timeoutMs))), stalled.signal, ...(opts.cancel ? [opts.cancel] : [])]),
     });
@@ -176,13 +183,13 @@ async function attempt(def: AgentDef, key: string | null, task: string, timeoutM
     const ctype = res.headers.get("content-type") ?? "";
     let text = "";
     let thought = 0;
-    // One operation at a time. The model asks for the others again once it has seen this result.
-    let call: { name?: string; arguments?: string } | undefined;
+    const called: { name?: string; arguments?: string }[] = [];
     const collect = (calls: any) => {
       if (!tools || !Array.isArray(calls)) return;
       for (const part of calls) {
-        if ((part?.index ?? 0) !== 0 || !part?.function) continue;
-        call ??= {};
+        const index = part?.index ?? 0;
+        if (!part?.function || !Number.isSafeInteger(index) || index < 0 || index >= MAX_CALLS) continue;
+        const call = (called[index] ??= {});
         if (part.function.name) call.name = String(part.function.name);
         const args = part.function.arguments;
         if (args) call.arguments = (call.arguments ?? "") + (typeof args === "string" ? args : JSON.stringify(args));
@@ -208,7 +215,7 @@ async function attempt(def: AgentDef, key: string | null, task: string, timeoutM
       begun = true;
       const message = checkedChoice(body)?.message;
       text = String(message?.content ?? "");
-      collect(message?.tool_calls?.slice?.(0, 1));
+      collect(message?.tool_calls?.map?.((call: any, index: number) => ({ ...call, index })));
     } else {
       const reader = res.body!.getReader();
       const dec = new TextDecoder();
@@ -256,7 +263,8 @@ async function attempt(def: AgentDef, key: string | null, task: string, timeoutM
     }
     if (finishError) throw finishError;
     // Words beside a call only announce it. The bridge expects the request alone.
-    if (call) return { ok: true, text: toolRequest(call), usage, begun, durationSec: dur() };
+    const [first, ...more] = called.filter(Boolean).map(toolRequest);
+    if (first) return { ok: true, text: first, ...(more.length ? { more } : {}), usage, begun, durationSec: dur() };
     // Some reasoning models wrap thoughts in <think>…</think>; keep only the answer.
     text = text.replace(/<think>[\s\S]*?<\/think>/g, "").trim();
     if (!text) throw new Interrupted("接口返回了空回答");
@@ -380,7 +388,12 @@ export function startAppServer(agents: AgentStore, macPermissions?: () => Promis
         return send(400, { ok: false, text: "无效的桌面操作请求。" });
       return send(200, await computer({ runId: p.runId, turnId: p.turnId, agentId: p.agentId, taskId: p.taskId }, parsed.data));
     }
-    const def = agents.get(String(p.agentId));
+    // The bridge has settled on DeepSeek's engine for this turn. Its own Harness never asks for a run, and names no endpoint.
+    const find = (id: string) => {
+      const a = agents.get(id);
+      return a && (req.url === "/agent/run" || p.endpoint) ? deepseekApi(a) : a;
+    };
+    const def = find(String(p.agentId));
     if (!def) return send(400, { ok: false, error: "找不到智能体" });
     if (!def.enabled) return send(400, { ok: false, error: `${def.name} 已停用` });
     // A lead can make multiple requests in one turn. Never continue its transcript at a changed endpoint.
@@ -394,7 +407,7 @@ export function startAppServer(agents: AgentStore, macPermissions?: () => Promis
       try {
         const approved = await reviewLead({ name: def.name, project: p.project, detail: p.detail,
           ...(typeof p.runId === "string" && typeof p.turnId === "string" ? { runId: p.runId, turnId: p.turnId } : {}) });
-        const current = agents.get(def.id);
+        const current = find(def.id);
         if (!current?.enabled || current.type !== def.type || (current.type === "openai" && (current.openai?.baseUrl !== p.endpoint || (current.openai?.projectAccess ?? "run") !== p.access)))
           return send(409, { ok: false, error: "审批期间配置已更改，未写入项目。" });
         return send(200, { ok: true, approved });

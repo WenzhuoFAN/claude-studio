@@ -29,7 +29,7 @@ async function pause(t, init = {}) {
   exhausted = true;
   finish(calls.at(-1), limit);
   assert.equal(app.busyForUpdate(), true);
-  for (let i = 0; app.meta(id).quotaPause?.state === "saving" && i < 5000; i++) await turn();
+  for (let i = 0; app.meta(id).quotaPause?.state === "saving" && i < 200_000; i++) await turn();
   const m = app.meta(id);
   assert.equal(m.status, "waiting");
   const plan = m.quotaPause;
@@ -237,7 +237,7 @@ test("quota after a real two-lead handoff retains original and later queued inst
   exhausted.add("codex");
   calls[2].stderr.write("usage limit reached, retry after 70");
   calls[2].close(1);
-  for (let i = 0; app.meta(id).quotaPause?.state === "saving" && i < 5000; i++) await turn();
+  for (let i = 0; app.meta(id).quotaPause?.state === "saving" && i < 200_000; i++) await turn();
   assert.equal(app.meta(id).quotaPause?.waitReason?.retryAt, until);
   t.mock.timers.tick(50_000);
   const other = create();
@@ -272,7 +272,7 @@ test("a guessed reset or missing balance never arms a one-hour model request", a
     : { ok: false, note: "余额不足" };
   const app = studio(config, undefined, state);
   const { id } = await app.start("保留现场", dir, "p" + number, { ...opts, groupId: "team" });
-  for (let i = 0; app.meta(id).quotaPause?.state === "saving" && i < 5000; i++) await turn();
+  for (let i = 0; app.meta(id).quotaPause?.state === "saving" && i < 200_000; i++) await turn();
   const pause = app.meta(id).quotaPause;
   assert.equal(pause?.state, "attention");
   assert.match(pause.detail, /恢复时间/);
@@ -303,7 +303,7 @@ test("renaming a thread while its file check is underway retains the claimed lea
   const { app, id } = await pause(t);
   t.mock.timers.tick(60_000);
   const pending = app.checkQuotaResumes();
-  for (let i = 0; !app.quotaOwners.has(id) && i < 5000; i++) await turn();
+  for (let i = 0; !app.quotaOwners.has(id) && i < 200_000; i++) await turn();
   assert.ok(app.quotaOwners.has(id));
   app.rename(id, "修改后标题");
   await pending;
@@ -320,7 +320,7 @@ test("cancelling while hashing wins without launching a worker or leaking the cl
   const { app, id, plan } = await pause(t);
   t.mock.timers.tick(60_000);
   const pending = app.checkQuotaResumes();
-  for (let i = 0; !app.quotaOwners.has(id) && i < 5000; i++) await turn();
+  for (let i = 0; !app.quotaOwners.has(id) && i < 200_000; i++) await turn();
   assert.ok(app.quotaOwners.has(id));
   await app.quotaAction(id, plan.id, "cancel");
   await pending;
@@ -388,7 +388,7 @@ test("availability is rechecked after hashing, before consuming the ticket", asy
   const { app, id } = await pause(t);
   t.mock.timers.tick(60_000);
   const checking = app.checkQuotaResumes();
-  for (let i = 0; !app.quotaOwners.has(id) && i < 5000; i++) await turn();
+  for (let i = 0; !app.quotaOwners.has(id) && i < 200_000; i++) await turn();
   assert.ok(app.quotaOwners.has(id));
   app.ctx.memberState = () => ({ ok: false, note: "登录账号已失效" });
   await checking;
@@ -426,7 +426,7 @@ test("a delayed handoff keeps only the unfinished Claude request and does not du
   replay(1);
   app.ctx.memberState = () => Date.now() >= due ? ok : { ok: false, note: "额度用尽", quotaRetryAt: due };
   finish(child, limit);
-  for (let i = 0; app.meta(id).quotaPause?.state === "saving" && i < 5000; i++) await turn();
+  for (let i = 0; app.meta(id).quotaPause?.state === "saving" && i < 200_000; i++) await turn();
   t.mock.timers.tick(60_000);
   await app.checkQuotaResumes();
   assert.equal(calls.length, 2);
@@ -478,7 +478,7 @@ for (const withdrawn of [true, false]) test("delayed project instruction " + (wi
   finish(calls[1]);
   limited = true;
   finish(calls[2], limit);
-  for (let i = 0; app.meta(target.id).quotaPause?.state === "saving" && i < 5000; i++) await turn();
+  for (let i = 0; app.meta(target.id).quotaPause?.state === "saving" && i < 200_000; i++) await turn();
   assert.equal(app.meta(target.id).quotaPause?.state, "scheduled");
   if (withdrawn) app.archive(source.id, true);
   t.mock.timers.tick(60_000);
@@ -522,7 +522,7 @@ for (const coordinator of [true, false]) for (const revoked of [false, true]) {
     const original = calls.length;
     exhausted = true;
     finish(calls.at(-1), limit);
-    for (let i = 0; app.meta(id).quotaPause?.state === "saving" && i < 5000; i++) await turn();
+    for (let i = 0; app.meta(id).quotaPause?.state === "saving" && i < 200_000; i++) await turn();
     assert.equal(calls.length, original);
     assert.equal(app.meta(id).quotaPause?.state, "scheduled", app.meta(id).quotaPause?.detail);
     assert.equal(app.meta(id).quotaPause.waitReason.agentId, "claude");

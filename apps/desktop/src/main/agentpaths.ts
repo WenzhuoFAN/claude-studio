@@ -158,6 +158,7 @@ export async function diagnostics(settings: Settings): Promise<string> {
     }
   }
   L.push("");
+  L.push(`DeepSeek 执行方式：${settings.deepseekHarness ? "本机的 DeepSeek Harness" : "内置接口（不使用 dsh）"}`);
   L.push(`DEEPSEEK_API_KEY：${deepseekKey() ? "已设置" : "未设置"}（只显示是否设置） · Antigravity CLI：${short(locateAgy() ?? "没有")}`);
   L.push(`应用安装的工具：${short(toolsDir() || "(无)")} · Node.js ${managedNode() ? "✓" : "✗"} · Claude Code ${managedClaude() ? "✓" : "✗"} · Codex ${managedCodex() ? "✓" : "✗"}`);
   L.push(`  PATH 前面加上：${managedBinDirs().map(short).join("，") || "(无)"}`);

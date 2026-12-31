@@ -1882,6 +1882,8 @@ export class RunManager extends EventEmitter {
       MAO_WAIT_SEC: ["claude", "codex"].includes(g?.lead ?? "claude") ? String(Math.min(300, settings.delegateTimeoutSec + settings.loginWaitSec + 30)) : "45",
       ...(g && !["claude", "codex"].includes(g.lead) && !agents.find(a => a.id === g.lead)?.openai ? { MAO_CALL_SEC: "150" } : {}),
       MAO_AGENTS_PATH: this.ctx.agentsFile,
+      // That file names no engine for DeepSeek. The bridge has to use the one this turn was planned with.
+      ...(agents.some(a => a.builtin === "deepseek" && a.type === "openai") ? { MAO_DEEPSEEK_API: "1" } : {}),
       MAO_APP_URL: this.ctx.appUrl,
       MAO_APP_TOKEN: this.ctx.appToken,
       ...(process.platform === "darwin" ? { MAO_MAC_PERMISSIONS: "1" } : {}),
@@ -2292,7 +2294,7 @@ export class RunManager extends EventEmitter {
     if (!full) sys += "\nOnly write within cwd and writable grants. No global installs, PATH/system changes, git push or external repos.";
     if (perm === "whitelist") sys += CMD_RULES;
     if (team.text) {
-      const hasDsh = perm !== "plan" && member("deepseek");
+      const hasDsh = perm !== "plan" && member("deepseek") && agents.some(a => a.builtin === "deepseek" && a.type === "builtin");
       sys += CLAUDE_DISPATCH + GUI_RULES;
       // CLAUDE_DISPATCH and the roster already say that review_changes decides DeepSeek's edits.
       sys += teamRules(team.deputy ? leadName(team.deputy, agents, st.claudeProfile) : undefined, false);

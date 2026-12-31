@@ -46,4 +46,5 @@ export const resetLocateCache = () => { registrations.push({ action: "locate-aga
 export const killTree = () => {};
 export const managedBrowserMcp = () => undefined;
 
+export const deepseekKey = () => "fake-key";
 export const agyInstallPath = () => "fake-agy";
